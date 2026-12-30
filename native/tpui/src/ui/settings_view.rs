@@ -106,6 +106,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             updates_itself: state.updates_itself,
             managed_by_tp: crate::releases::is_managed_by_tp(),
             package_label: crate::releases::package_label(),
+            skipped: state.update_skipped.as_ref(),
             status: &state.update_status,
         },
         &mut state.tp_updates,

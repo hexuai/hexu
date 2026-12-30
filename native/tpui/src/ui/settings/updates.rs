@@ -6,12 +6,20 @@ use super::{
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
 use crate::config::{AppConfig, SettingsLevel};
+use crate::known_good::Skipped;
 use crate::releases::ReleaseStatus;
 use crate::self_install::{self, CLI_DOWNLOAD_PROGRESS};
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::icons::Icon;
 use crate::ui::widgets::{Tone, busy_button, confirm_dialog, notice, toggle_switch};
 use crossbeam_channel::Receiver;
+use std::time::{Duration, Instant};
+
+/// How long the first check waits after the start, so that it does not slow it down.
+const FIRST_CHECK: Duration = Duration::from_secs(15);
+const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// After a check that failed, for example without a network.
+const RETRY: Duration = Duration::from_secs(30 * 60);
 
 /// Snapshot of the local `tp` installation and latest GitHub release check.
 #[derive(Clone, Debug)]
@@ -41,6 +49,12 @@ pub struct TpUpdatesState {
     pub(crate) daemon_restart_error: Option<String>,
     pub(crate) confirm_daemon_restart: bool,
     pub(crate) daemon_updated_since_restart: bool,
+    /// Changes with everything that [`Self::poll`] and the start of an update change.
+    pub(crate) revision: u64,
+    /// When the next check in the background is due.
+    next_check: Option<Instant>,
+    /// The release of tpui that was installed without a click, or could not be.
+    tried: Option<String>,
 }
 
 impl TpUpdatesState {
@@ -69,6 +83,14 @@ impl TpUpdatesState {
                 && !snap.local.report.runs_turbopaseo()
             {
                 self.daemon_updated_since_restart = false;
+            }
+            let has_failed = match &result {
+                Ok(snap) => matches!(snap.check, Some(Err(_))),
+                Err(trouble) => matches!(trouble, Trouble::Failed(_)),
+            };
+            if has_failed {
+                let retry = Instant::now() + RETRY;
+                self.next_check = self.next_check.map(|next| next.min(retry));
             }
             self.snapshot = Some(result);
             changed = true;
@@ -125,11 +147,47 @@ impl TpUpdatesState {
                 }
                 Err(error) => {
                     self.daemon_restart_error = Some(error);
+                    // `tp` may have gone back to the earlier release, which the check finds out.
+                    self.daemon_updated_since_restart = false;
+                    self.check_now(ctx);
                 }
             }
             changed = true;
         }
+        self.revision += u64::from(changed);
         (changed, cli_installed)
+    }
+
+    /// Looks for releases in the background: soon after the start, and every 6 hours from then on.
+    pub fn keep_checking(&mut self, ctx: &egui::Context, now: Instant) {
+        let due = *self.next_check.get_or_insert(now + FIRST_CHECK);
+        if now < due {
+            ctx.request_repaint_after(due - now);
+        } else if !self.is_checking() && !self.is_updating() && !self.is_restarting_daemon() {
+            self.next_check = Some(now + INTERVAL);
+            self.tried = None;
+            self.check_now(ctx);
+        }
+    }
+
+    /// Whether [`Self::install_tpui`] has a release of tpui to install, if updates are `automatic`.
+    pub fn installs_tpui(&self, automatic: bool) -> bool {
+        let Some(check) = self.latest().filter(|_| automatic) else { return false };
+        let tag = check.effective_tpui_tag();
+        // A `tp` that tells of skipped releases can also go back, and updates tpui alone.
+        check.skipped.is_some()
+            && check.tpui_update_available
+            && check.current_tpui_tag.as_deref().is_some_and(|current| crate::releases::is_newer(tag, current))
+            && self.tried.as_deref() != Some(tag)
+    }
+
+    /// Has `tp` install the new release of tpui, once for each check in the background.
+    pub fn install_tpui(&mut self, ctx: &egui::Context) {
+        if self.is_checking() || self.is_updating() || self.is_restarting_daemon() {
+            return;
+        }
+        self.tried = self.latest().map(|check| check.effective_tpui_tag().to_owned());
+        self.start_update(ctx, Some("tpui"));
     }
 
     pub(crate) fn cli_installed(&mut self) {
@@ -180,7 +238,9 @@ impl TpUpdatesState {
         self.last_outcome = None;
         self.daemon_restart_error = None;
         self.progress = Some(if missing_cli { CLI_DOWNLOAD_PROGRESS } else { "Starting tp update" }.into());
+        self.revision += 1;
         if cfg!(test) {
+            self.update_rx = Some(crossbeam_channel::never());
             return;
         }
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -265,6 +325,16 @@ impl TpUpdatesState {
         self.snapshot.as_ref()?.as_ref().ok()?.check.as_ref()
     }
 
+    /// What the last check found, if it worked.
+    pub(crate) fn latest(&self) -> Option<&UpdateCheck> {
+        self.update_check()?.as_ref().ok()
+    }
+
+    /// The release of the daemon on disk.
+    pub(crate) fn installed_tag(&self) -> Option<&str> {
+        self.local()?.report.tag.as_deref()
+    }
+
     /// Whether the local TurboPaseo daemon is running an older release than installed on disk.
     pub fn daemon_needs_restart(&self) -> bool {
         let Some(local) = self.local() else {
@@ -314,7 +384,11 @@ fn inspect_local_tp() -> Result<TpUpdateSnapshot, Trouble> {
 }
 
 pub(super) fn available(build: Build<'_>, state: &TpUpdatesState) -> bool {
-    build.update_ready || matches!(build.status, ReleaseStatus::Available { .. } | ReleaseStatus::Installed { .. })
+    let is_new = match build.status {
+        ReleaseStatus::Available { latest } => build.skipped.is_none_or(|skipped| skipped.tag != *latest),
+        status => matches!(status, ReleaseStatus::Installed { .. }),
+    };
+    build.update_ready || is_new
         || state.update_check().is_some_and(|check| check.as_ref().is_ok_and(|c| c.update_available))
 }
 
@@ -429,6 +503,29 @@ pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, upd
     ui.add_space(12.0);
 }
 
+const AUTOMATIC: &str = "Update and restart automatically";
+
+/// Tells which release automatic updates leave out, and why. Returns whether to install it again.
+fn skipped_row(ui: &mut Ui, p: &Palette, name: &str, skipped: &Skipped, is_busy: bool) -> bool {
+    let number = crate::ui::update_toast::number;
+    let tag = number(&skipped.tag);
+    let back = skipped.restored.as_deref().map_or("The earlier version", number);
+    let (title, detail, button) = if skipped.is_by_hand() {
+        let detail = format!("You went back to {back} with tp rollback. Updates leave {tag} out.");
+        (format!("{name} {tag} is left out"), detail, "Install again")
+    } else {
+        let detail = format!("It did not start: {}. {back} is back, and automatic updates leave {tag} out.", skipped.reason);
+        (format!("{name} {tag} was rolled back"), detail, "Try again")
+    };
+    let color = if skipped.is_by_hand() { p.dot_idle } else { p.dot_warning };
+    let mut is_clicked = false;
+    status_row_with(ui, p, (&title, &detail, p.foreground_muted, color), |ui| {
+        let button = TextButton::new(ButtonKind::Secondary, button);
+        is_clicked = ui.add_enabled_ui(!is_busy, |ui| button.show(ui, p)).inner.clicked();
+    });
+    is_clicked
+}
+
 fn show_tpui_card(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -439,14 +536,41 @@ fn show_tpui_card(
 ) {
     let any_checking = build.status.is_busy() || tp_updates.is_checking();
     card(ui, p, |ui| {
-        if build.updates_itself {
-            let detail = "Look for a new release on GitHub every 6 hours, and install it.";
-            setting_row(ui, p, "Download updates", detail, |ui| {
-                let on = &mut config.download_updates;
-                action.config_changed |= toggle_switch(ui, p, on, "Download updates");
+        if build.updates_itself || build.managed_by_tp {
+            let can_go_back = build.package_label != "Flatpak";
+            let detail = if can_go_back {
+                "Install new releases of TPUI, checked every 6 hours, and restart after 3 seconds of inactivity. \
+                 If one does not start, the earlier version comes back."
+            } else {
+                "Install new releases of TPUI, checked every 6 hours, and restart after 3 seconds of inactivity."
+            };
+            setting_row(ui, p, AUTOMATIC, detail, |ui| {
+                let mut on = config.updates_automatically();
+                if toggle_switch(ui, p, &mut on, AUTOMATIC) {
+                    (config.download_updates, config.restart_on_update) = (on, on);
+                    action.config_changed = true;
+                }
             });
+        } else {
+            let detail = "Restart after 3 seconds of inactivity when a new build is installed.";
+            setting_row(ui, p, "Restart automatically", detail, |ui| {
+                let on = &mut config.restart_on_update;
+                action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
+            });
+        }
+        row_rule(ui, p);
+        if let Some(skipped) = build.skipped {
+            let is_busy = any_checking || tp_updates.is_updating();
+            if skipped_row(ui, p, "TPUI", skipped, is_busy) {
+                if build.managed_by_tp {
+                    tp_updates.start_update(ui.ctx(), Some("tpui"));
+                } else {
+                    action.install_tpui_update = true;
+                }
+            }
             row_rule(ui, p);
-        } else if build.managed_by_tp {
+        }
+        if build.managed_by_tp {
             let tp_ready = tp_updates.local().is_some();
             let tpui_update_tag = tp_updates
                 .update_check()
@@ -497,18 +621,6 @@ fn show_tpui_card(
             });
             row_rule(ui, p);
         }
-
-        setting_row(
-            ui,
-            p,
-            "Restart automatically",
-            "Restart after 3 seconds of inactivity when a new build is installed.",
-            |ui| {
-                let on = &mut config.restart_on_update;
-                action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
-            },
-        );
-        row_rule(ui, p);
 
         let version = crate::releases::version();
         let pkg = build.package_label;
@@ -763,6 +875,16 @@ fn show_daemon_card(
             }
         });
 
+        if let Some(skipped) = check_ok.and_then(|check| check.skipped.as_ref()) {
+            for (name, only, skipped) in [("Daemon", "paseo-tp", &skipped.daemon), ("tp", "tp", &skipped.tp)] {
+                let Some(skipped) = skipped else { continue };
+                row_rule(ui, p);
+                if skipped_row(ui, p, name, skipped, tp_updates.is_checking()) {
+                    tp_updates.start_update(ui.ctx(), Some(only));
+                }
+            }
+        }
+
         if tp_updates.daemon_needs_restart() {
             row_rule(ui, p);
             let pid_label = report
@@ -906,11 +1028,11 @@ fn show_restart_confirm_dialog(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::tp::{Daemon, Report};
+    use crate::tp::{Daemon, Report, SkippedReleases};
 
-    fn snapshot_running(tag: &str, latest: &str, older_running_daemon: bool) -> TpUpdateSnapshot {
+    pub(crate) fn snapshot_running(tag: &str, latest: &str, older_running_daemon: bool) -> TpUpdateSnapshot {
         let mut issues = Vec::new();
         if older_running_daemon {
             issues.push("daemon is running paseo-old; run tp restart to switch releases".into());
@@ -946,9 +1068,173 @@ mod tests {
                 paseo_update_available: update_available,
                 tpui_update_available: update_available,
                 update_available,
+                ..Default::default()
             })),
             checked_at: "Checked now".into(),
         }
+    }
+
+    /// A check of an installation of `current` that finds `latest` for all three programs.
+    pub(crate) fn found(current: &str, latest: &str, skipped: SkippedReleases) -> TpUpdatesState {
+        let mut snapshot = snapshot_running(current, latest, false);
+        let Some(Ok(check)) = &mut snapshot.check else { unreachable!() };
+        check.current_tpui_tag = Some(current.into());
+        check.skipped = Some(skipped);
+        TpUpdatesState { snapshot: Some(Ok(snapshot)), revision: 1, ..Default::default() }
+    }
+
+    /// Ends the update that runs, as its thread does.
+    pub(crate) fn finish_update(ctx: &egui::Context, updates: &mut TpUpdatesState, outcome: Result<UpdateOutcome, String>) {
+        updates.attach_update_channel().send(UpdateEvent::Done(outcome)).unwrap();
+        updates.poll(ctx);
+    }
+
+    fn texts(ctx: &egui::Context, events: Vec<egui::Event>, mut draw: impl FnMut(&mut Ui)) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput { events, ..Default::default() };
+        let out = ctx.run_ui(input, |ui| draw(ui));
+        let mut texts = Vec::new();
+        for shape in &out.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                texts.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
+            }
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(ctx: &egui::Context, at: egui::Pos2, mut draw: impl FnMut(&mut Ui)) {
+        texts(ctx, vec![egui::Event::PointerMoved(at)], &mut draw);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let event = egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+            texts(ctx, vec![event], &mut draw);
+        }
+    }
+
+    #[test]
+    fn one_switch_updates_and_restarts() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let build = Build {
+            time: None,
+            update_ready: false,
+            updates_itself: true,
+            managed_by_tp: false,
+            package_label: "standalone",
+            skipped: None,
+            status: &ReleaseStatus::Idle,
+        };
+        let mut action = SettingsAction::default();
+        let mut updates = TpUpdatesState::default();
+        for on in [false, true] {
+            let config = &mut state.config;
+            let mut draw = |ui: &mut Ui| show_tpui_card(ui, config, &p, build, &mut updates, &mut action);
+            let shown = texts(&ctx, Vec::new(), &mut draw);
+            assert!(!shown.iter().any(|(text, _)| text == "Restart automatically"), "{shown:?}");
+            let (_, label) = shown.iter().find(|(text, _)| text == AUTOMATIC).expect("the switch");
+            let right = shown.iter().map(|(_, rect)| rect.right()).fold(0.0, f32::max);
+            click(&ctx, egui::pos2(right - 12.0, label.center().y + 8.0), &mut draw);
+            assert_eq!((config.download_updates, config.restart_on_update), (on, on));
+        }
+        assert!(action.config_changed);
+        // Someone who had turned one of the two off gets neither without a click.
+        state.config.restart_on_update = false;
+        assert!(!state.config.updates_automatically());
+    }
+
+    #[test]
+    fn a_version_that_was_rolled_back_can_be_tried_again() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let skipped: Skipped = serde_json::from_value(serde_json::json!({
+            "tag": "tpui-v1.4.0", "restored": "tpui-v1.3.0", "reason": "it ended before its window was ready", "at": "now",
+        }))
+        .unwrap();
+        for managed_by_tp in [false, true] {
+            let build = Build {
+                time: None,
+                update_ready: false,
+                updates_itself: !managed_by_tp,
+                managed_by_tp,
+                package_label: "standalone",
+                skipped: Some(&skipped),
+                status: &ReleaseStatus::Available { latest: "tpui-v1.4.0".into() },
+            };
+            let mut updates = found("v1", "v1", SkippedReleases::default());
+            assert!(!available(build, &updates), "nothing new to install");
+            let mut action = SettingsAction::default();
+            let mut draw = |ui: &mut Ui| show_tpui_card(ui, &mut state.config, &p, build, &mut updates, &mut action);
+            let shown = texts(&ctx, Vec::new(), &mut draw);
+            let has = |part: &str| shown.iter().any(|(text, _)| text.contains(part));
+            assert!(has("TPUI 1.4.0 was rolled back") && has("it ended before its window was ready"), "{shown:?}");
+            assert!(has("1.3.0 is back"), "{shown:?}");
+            let (_, button) = shown.iter().find(|(text, _)| text == "Try again").expect("a button");
+            click(&ctx, button.center(), &mut draw);
+            assert_eq!(action.install_tpui_update, !managed_by_tp);
+            assert_eq!(updates.progress.is_some(), managed_by_tp);
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_was_rolled_back_is_named_with_its_reason() {
+        let (ctx, _) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let daemon = Skipped { tag: "v2".into(), restored: Some("v1".into()), reason: "it stopped".into(), ..Default::default() };
+        let mut updates = found("v1", "v1", SkippedReleases { daemon: Some(daemon), ..Default::default() });
+        let shown = texts(&ctx, Vec::new(), |ui| show_daemon_card(ui, &p, &mut updates, &mut SettingsAction::default()));
+        assert!(shown.iter().any(|(text, _)| text == "Daemon 2 was rolled back"), "{shown:?}");
+        assert!(shown.iter().any(|(text, _)| text.contains("it stopped. 1 is back")), "{shown:?}");
+    }
+
+    #[test]
+    fn checks_go_on_in_the_background_without_polling() {
+        let ctx = egui::Context::default();
+        let start = Instant::now();
+        let mut updates = TpUpdatesState::default();
+        updates.keep_checking(&ctx, start);
+        assert_eq!(updates.next_check, Some(start + FIRST_CHECK));
+        updates.keep_checking(&ctx, start + Duration::from_secs(1));
+        assert_eq!(updates.next_check, Some(start + FIRST_CHECK));
+        let first = start + FIRST_CHECK;
+        updates.keep_checking(&ctx, first);
+        assert_eq!(updates.next_check, Some(first + INTERVAL));
+
+        // Without a network the next one comes earlier, and without `tp` it does not.
+        for (result, is_early) in [(Trouble::Failed("no network".into()), true), (Trouble::Missing, false)] {
+            updates.next_check = Some(start + INTERVAL);
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            updates.check_rx = Some(rx);
+            tx.send(Err(result)).unwrap();
+            updates.poll(&ctx);
+            assert_eq!(updates.next_check < Some(start + INTERVAL), is_early);
+        }
+    }
+
+    #[test]
+    fn a_tpui_of_tp_is_installed_once_when_that_is_automatic() {
+        let ctx = egui::Context::default();
+        let mut updates = found("tpui-v1.0.0", "tpui-v1.1.0", SkippedReleases::default());
+        assert!(!updates.installs_tpui(false) && updates.installs_tpui(true));
+        updates.install_tpui(&ctx);
+        assert!(updates.progress.is_some() && !updates.installs_tpui(true), "a failure is not repeated at once");
+        // An older tp cannot update tpui alone, nor go back.
+        let Some(Ok(TpUpdateSnapshot { check: Some(Ok(check)), .. })) = &mut updates.snapshot else { unreachable!() };
+        check.skipped = None;
+        updates.tried = None;
+        assert!(!updates.installs_tpui(true));
+    }
+
+    #[test]
+    fn a_failed_reload_leaves_it_to_the_check_whether_the_daemon_went_back() {
+        let ctx = egui::Context::default();
+        let mut updates = found("v2", "v2", SkippedReleases::default());
+        updates.daemon_updated_since_restart = true;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        updates.restart_rx = Some(rx);
+        tx.send(Err("v2 did not start. Rolled back to v1".into())).unwrap();
+        updates.poll(&ctx);
+        assert!(!updates.daemon_needs_restart());
+        assert!(updates.daemon_restart_error.is_some());
     }
 
     #[test]
@@ -1087,6 +1373,7 @@ mod tests {
             updates_itself: false,
             managed_by_tp: true,
             package_label: "managed by tp",
+            skipped: None,
             status: &ReleaseStatus::Idle,
         };
         let mut action = SettingsAction::default();
@@ -1109,6 +1396,7 @@ mod tests {
                 updates_itself,
                 managed_by_tp: false,
                 package_label: "standalone",
+                skipped: None,
                 status: &status,
             };
             let mut tp_updates = TpUpdatesState::default();

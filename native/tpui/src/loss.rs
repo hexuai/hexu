@@ -331,7 +331,7 @@ impl AppState {
     /// answered and a tab that waits for its background work has closed: both would be forgotten.
     pub(crate) fn takes_restart(&mut self, paused: bool) -> bool {
         let is_settled = self.loss_question.is_none() && self.closing_tabs.is_empty();
-        std::mem::take(&mut self.restart_requested) || paused && self.config.restart_on_update && is_settled
+        std::mem::take(&mut self.restart_requested) || paused && self.restarts_by_itself() && is_settled
     }
 
     /// Archives a workspace, after a question if that stops work or deletes files.

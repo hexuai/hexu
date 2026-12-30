@@ -1122,6 +1122,7 @@ pub fn compute_frame_key(
     h = hash_u64(h, badge.active as u64);
     h = hash_u64(h, badge.awaiting as u64);
     h = hash_u64(h, state.bug_reports.revision);
+    h = hash_u64(h, state.update_toast.revision);
     h = hash_u64(h, state.config.titlebar_style as u64);
     if state.palette.win2k || state.palette.winxp || crate::ui::titlebar::is_active(state) {
         let tag = if state.palette.winxp { 0x7870 } else { 0 };

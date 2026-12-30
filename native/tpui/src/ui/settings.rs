@@ -596,6 +596,8 @@ pub struct Build<'a> {
     pub updates_itself: bool,
     pub managed_by_tp: bool,
     pub package_label: &'a str,
+    /// The release of tpui that automatic updates leave out.
+    pub skipped: Option<&'a crate::known_good::Skipped>,
     pub status: &'a crate::releases::ReleaseStatus,
 }
 

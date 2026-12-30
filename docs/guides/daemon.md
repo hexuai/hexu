@@ -154,11 +154,25 @@ tp term attach review
 - `tp update --only-daemon` (aliases `--only daemon`/`paseo-tp`): daemon + eligible bundled plugins.
 - `tp update --only-tp` (alias `--only tp`): launcher only (verifies SHA-256 + `--version` first).
 - `tp releases`: retained, active, rollback releases.
-- `tp rollback [tag]`: select previous/named release (`tp restart` to switch).
-- `tp prune --dry-run`: preview removable releases (Linux `tp prune` deletes).
+- `tp rollback [tag]`: select previous/named release (`tp restart` to switch). `--only tp` or `--only tpui` goes back with that program alone.
+- `tp prune --dry-run`: preview removable releases. `tp prune` deletes them; `--keep <N>` changes how many earlier ones stay (default 3, min 1).
 - `tp remove`: remove release/links (stop daemon first; keeps launcher, settings, `~/.paseo`).
 
 Without `--apply`: `tp restart` (full) or `tp reload` (worker), then `tp status`. `tp` <= v0.22.4-13: run `tp update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
+
+#### Earlier versions and automatic rollback
+
+The current version and the 3 before it stay on disk. `tp install` and `tp update` delete older ones after a verified installation, never one that is current, the rollback target, or in use.
+
+| Program | Kept in `<prefix>/opt/turbopaseo/` | A new version has to | Otherwise |
+| --- | --- | --- | --- |
+| `tp` | `versions/tp/<tag>/` | Report its tag and read its command table, before and after it takes the place of the old one | The old one comes back, `tp update` fails |
+| `paseo-tp` | `paseo-<version>-porffor-<host>[-N]/` | Answer within 120 s of `tp start`, `restart`, `reload` or `update --apply` and keep running. `TP_START_WINDOW=<seconds>` changes the limit | `current` returns to the last release that answered and that daemon starts. The command fails and names the cause |
+| `tpui` | `versions/tpui/<tag>/` | Show its window and keep its event loop running for a second | See [TPUI](tpui.md#when-a-new-version-does-not-start) |
+
+`tp update` leaves out a version that was rolled back, or left with `tp rollback`, until there is a newer one. `tp update --only tp|paseo-tp|tpui` installs it all the same. `tp update --check --json` lists it under `skipped`.
+
+A daemon gets no automatic rollback without an earlier release that has answered on this computer, or when something other than `tp` starts it, such as a service. Use `tp rollback`, then `tp restart`.
 
 Foreign `bin/paseo`: warns, untouched (use `paseo-tp`). Foreign `bin/paseo-tp`: refused. Both survive rollback.
 

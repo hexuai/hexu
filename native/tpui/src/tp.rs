@@ -1,6 +1,7 @@
 //! The `tp` command, and moving this computer from another Paseo to the daemon of TurboPaseo. All of
 //! it runs programs, so it belongs on a worker thread.
 
+use crate::known_good::Skipped;
 use crate::{cpu_limit, host, processes};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -19,6 +20,8 @@ const UPDATE_CHECK: Duration = Duration::from_secs(15);
 const VERSION_CHECK: Duration = Duration::from_secs(5);
 /// How long `tp update` or `tp install` may take to download and unpack a release.
 const UPDATE: Duration = Duration::from_secs(10 * 60);
+/// How long `tp` may take to start a daemon, and to go back to the earlier one if that fails.
+const START: Duration = Duration::from_secs(6 * 60);
 /// How long a daemon may take to stop and start again. `tp` gives the old one two minutes to stop.
 const CHANGE: Duration = Duration::from_secs(180);
 /// How long the daemon of a service may take until it answers.
@@ -105,9 +108,33 @@ pub struct UpdateCheck {
     pub paseo_update_available: bool,
     pub tpui_update_available: bool,
     pub update_available: bool,
+    pub tp_tag: Option<String>,
+    /// `None` from a `tp` that does not go back to earlier versions.
+    pub skipped: Option<SkippedReleases>,
+}
+
+/// The releases that `tp update` leaves out because they did not start here.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SkippedReleases {
+    pub tp: Option<Skipped>,
+    #[serde(rename = "paseo-tp")]
+    pub daemon: Option<Skipped>,
+    pub tpui: Option<Skipped>,
 }
 
 impl UpdateCheck {
+    /// Offers no release that `tp update` leaves out.
+    fn without_skipped(mut self) -> Self {
+        let Some(skipped) = &self.skipped else { return self };
+        let is_skipped = |release: &Option<Skipped>, tag: &str| release.as_ref().is_some_and(|skipped| skipped.tag == tag);
+        self.tp_update_available &= !is_skipped(&skipped.tp, self.tp_tag.as_deref().unwrap_or(&self.tag));
+        self.paseo_update_available &= !is_skipped(&skipped.daemon, &self.tag);
+        self.tpui_update_available &= !is_skipped(&skipped.tpui, self.effective_tpui_tag());
+        self.update_available = self.tp_update_available || self.paseo_update_available || self.tpui_update_available;
+        self
+    }
+
     /// Release tag for `tpui`, falling back to `tag` for older `tp` binaries.
     pub fn effective_tpui_tag(&self) -> &str {
         self.tpui_tag
@@ -1603,6 +1630,7 @@ fn parse_update_check(text: &str) -> Result<UpdateCheck, String> {
         .find(|line| !line.trim().is_empty())
         .unwrap_or(text);
     serde_json::from_str(line)
+        .map(UpdateCheck::without_skipped)
         .map_err(|error| format!("Could not read tp update --check output: {error}"))
 }
 
@@ -1620,6 +1648,7 @@ fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
         paseo_update_available: paseo_update,
         tpui_update_available: paseo_update,
         update_available: paseo_update,
+        ..Default::default()
     }
 }
 
@@ -1759,7 +1788,7 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
         .join(if cfg!(windows) { "tp.exe" } else { "tp" });
     let words = ["reload", "--home", local.report.home.as_str(), "--json"];
     let mut command = in_shell(tp.as_os_str(), &folder, &words);
-    cpu_limit::run_within(&mut command, CHANGE)
+    cpu_limit::run_within(&mut command, START)
         .map_err(|error| reload_error(message_of(&crate::display::error_text(&error))))?;
     wait_until_ready(Report::runs_turbopaseo)
 }
@@ -1778,7 +1807,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
         let folder = format!("TP_PREFIX={}", local.report.prefix);
         let tp = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "tp.exe" } else { "tp" });
         let mut command = in_shell(tp.as_os_str(), &folder, words);
-        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::display::error_text(&error)))?;
+        cpu_limit::run_within(&mut command, START).map_err(|error| message_of(&crate::display::error_text(&error)))?;
         return wait_until_ready(Report::runs_turbopaseo);
     };
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
@@ -1962,6 +1991,28 @@ fn service_override(shell: &str, paseo: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_that_tp_leaves_out_is_not_offered() {
+        let text = |tool: &str, tag: &str| {
+            format!(
+                r#"{{"tag":"v2","tp_tag":"tp-v2","tpui_tag":"tpui-v2","tp_update_available":true,"paseo_update_available":true,
+                "tpui_update_available":true,"update_available":true,"skipped":{{"{tool}":{{"tag":"{tag}","reason":"it stopped"}}}}}}"#
+            )
+            .replace('\n', " ")
+        };
+        let offers = |tool, tag| {
+            let check = parse_update_check(&text(tool, tag)).expect("a check");
+            assert!(check.update_available, "the other two");
+            (check.tp_update_available, check.paseo_update_available, check.tpui_update_available)
+        };
+        assert_eq!(offers("tp", "tp-v2"), (false, true, true));
+        assert_eq!(offers("paseo-tp", "v2"), (true, false, true));
+        assert_eq!(offers("tpui", "tpui-v2"), (true, true, false));
+        assert_eq!(offers("tpui", "tpui-v1"), (true, true, true), "a later release");
+        let old = parse_update_check(r#"{"tag":"v2","update_available":true}"#).expect("a check of an older tp");
+        assert!(old.update_available && old.skipped.is_none());
+    }
 
     #[test]
     fn a_daemon_belongs_to_turbopaseo_by_its_folder() {

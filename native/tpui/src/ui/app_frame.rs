@@ -522,6 +522,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             toast_anchor
         });
     let toast_anchor = center.inner;
+    let (content, above_composer) = (center.response.rect, toast_anchor);
 
     // 5. Overlays: Command Center (Ctrl+K), Add Project, YOLO Warning, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
     stroll::show(&ctx, state);
@@ -588,6 +589,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     manager_dictation::show(&ctx, state);
     manager_dictation::show_rename_dialog(&ctx, state);
+    if !phone && !is_covered && !media::is_lightbox_open(&ctx) && !mermaid::is_fullscreen_open(&ctx) {
+        let sidebar = state.update_toast.sidebar.filter(|_| sidebar_open);
+        super::update_toast::show(&ctx, state, sidebar, content, above_composer);
+    }
     show_toast(&ctx, state, toast_anchor);
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);

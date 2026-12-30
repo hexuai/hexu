@@ -640,6 +640,15 @@ pub struct AppState {
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
     pub update_ready: bool,
+    /// The release tag of that update, if it is known.
+    pub update_version: Option<String>,
+    /// The release of tpui that did not start here.
+    pub update_skipped: Option<crate::known_good::Skipped>,
+    /// The user asked for an update, so the restart into it needs no setting.
+    pub update_wanted: bool,
+    pub update_toast: crate::ui::update_toast::UpdateToast,
+    /// Whether `tp` installed this tpui.
+    pub managed_by_tp: bool,
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
     pub update_status: crate::releases::ReleaseStatus,
@@ -965,6 +974,11 @@ impl AppState {
             space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
+            update_version: None,
+            update_skipped: None,
+            update_wanted: false,
+            update_toast: crate::ui::update_toast::UpdateToast::default(),
+            managed_by_tp: false,
             updates_itself: false,
             update_status: crate::releases::ReleaseStatus::Idle,
             check_updates_requested: false,

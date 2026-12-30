@@ -230,9 +230,9 @@ const GROUPS: &[Destination] = &[
     group(
         Updates,
         "Updates",
-        "tpui check auto update download updates restart automatically install version release github",
+        "tpui check auto update download updates restart automatically install version release github rollback roll back earlier skipped",
     ),
-    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart reload update"),
+    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart reload update rollback roll back skipped"),
     advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
 ];
 

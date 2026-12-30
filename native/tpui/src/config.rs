@@ -1107,6 +1107,8 @@ pub struct AppConfig {
     pub settings_level: SettingsLevel,
     pub setup_pending: bool,
     pub dismiss_self_install: bool,
+    /// The notices about updates that the user closed, by the names that `ui::update_toast` gives them.
+    pub dismissed_updates: Vec<String>,
     pub theme: ThemeKind,
     #[serde(default)]
     pub agent_graph_mode: GraphMode,
@@ -1344,6 +1346,7 @@ impl Default for AppConfig {
         Self {
             setup_pending: false,
             dismiss_self_install: false,
+            dismissed_updates: Vec::new(),
             theme: ThemeKind::PaseoDark,
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
@@ -1427,6 +1430,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Whether new releases are installed and restarted into without a click.
+    pub const fn updates_automatically(&self) -> bool {
+        self.download_updates && self.restart_on_update
+    }
+
     /// Apply only the preferences edited in setup so background updates survive.
     pub(crate) fn apply_setup(&mut self, draft: &Self) {
         self.settings_level = draft.settings_level;

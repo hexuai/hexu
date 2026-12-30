@@ -1,7 +1,9 @@
 //! Fetches new releases for a tpui that nothing else updates: an AppImage, a Flatpak, the app of
 //! macOS, or the program file alone. `update.rs` notices the new build and restarts into it.
 
+use crate::known_good::Versions;
 use crate::session::{state_dir, write_private};
+use crate::update::Found;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -72,10 +74,24 @@ pub fn github_base() -> String {
     std::env::var(STAND_IN).ok().unwrap_or_else(|| "https://github.com".into())
 }
 
-/// Returns whether `path` sits inside a `tp`-managed `opt/turbopaseo` tree.
-pub(crate) fn is_in_tp_prefix(path: &Path) -> bool {
+/// The `opt/turbopaseo` folder of `tp` that `path` sits in.
+pub(crate) fn tp_folder(path: &Path) -> Option<&Path> {
     let suffix = Path::new("opt").join("turbopaseo");
-    path.ancestors().any(|folder| folder.ends_with(&suffix))
+    path.ancestors().find(|folder| folder.ends_with(&suffix))
+}
+
+pub(crate) fn is_in_tp_prefix(path: &Path) -> bool {
+    tp_folder(path).is_some()
+}
+
+/// The `opt/turbopaseo` folder of `tp` if it has installed this app.
+#[cfg(target_os = "macos")]
+pub(crate) fn tp_folder_of_app(app: &Path) -> Option<PathBuf> {
+    let opt = mac_tp_prefix()?.join("opt").join("turbopaseo");
+    let record = std::fs::read(opt.join("tpui-macos.json")).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&record).ok()?;
+    let path = record.get("path").and_then(serde_json::Value::as_str).map(Path::new);
+    (path == Some(app) || path == Some(&mac_app_target(app))).then_some(opt)
 }
 
 /// Whether this running `tpui` binary (or AppImage) was installed and is managed by `tp`.
@@ -207,11 +223,12 @@ impl Package {
     }
 
     /// Downloads this package of the release `tag` and puts it in place of the present one.
-    fn install(&self, base: &str, tag: &str) -> Result<()> {
+    /// `keep` runs after the download has proven to start, right before the present one goes.
+    fn install(&self, base: &str, tag: &str, keep: impl FnOnce() -> Result<()>) -> Result<()> {
         match self {
             Self::File { path, asset } => {
                 let new = beside(path)?;
-                let done = download(base, tag, asset, &new).and_then(|_| replace(path, &new));
+                let done = download(base, tag, asset, &new).and_then(|_| replace(path, &new, keep));
                 let _ = std::fs::remove_file(&new);
                 done
             }
@@ -238,7 +255,7 @@ impl Package {
                 let stage = beside(&target)?;
                 let stage = stage.with_extension(crate::client::next_req_id("update"));
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
-                let done = install_app(base, tag, bundle, &target, &stage);
+                let done = install_app(base, tag, bundle, &target, &stage, keep);
                 if done.is_ok() {
                     let _ = std::fs::remove_dir_all(&stage);
                 }
@@ -249,19 +266,31 @@ impl Package {
 }
 
 /// Where the replacement of `path` is made ready.
-fn beside(path: &Path) -> Result<PathBuf> {
+pub(crate) fn beside(path: &Path) -> Result<PathBuf> {
     let name = path.file_name().ok_or("this program has no file name")?;
     Ok(path.with_file_name(format!(".{}.update", name.to_string_lossy())))
 }
 
 /// Puts the program `new` in place of `old`, if it starts. A process that runs from `old` keeps it.
-fn replace(old: &Path, new: &Path) -> Result<()> {
+fn replace(old: &Path, new: &Path, keep: impl FnOnce() -> Result<()>) -> Result<()> {
     #[cfg(windows)]
     recover_executable(old).map_err(failed(old.display()))?;
     let mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
     std::fs::set_permissions(new, mode).map_err(failed(new.display()))?;
     crate::update::probe(new).map_err(failed("the download does not start"))?;
+    keep()?;
     swap(old, new).map_err(failed(old.display()))
+}
+
+/// Puts `new`, a program or an app of macOS, in place of `old`.
+pub(crate) fn swap_in(old: &Path, new: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if new.is_dir() {
+        sync_tree(new)?;
+        swap_bundles(new, old)?;
+        return sync_bundle_parents(new, old);
+    }
+    swap(old, new)
 }
 
 #[cfg(not(windows))]
@@ -445,7 +474,7 @@ pub(crate) fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Target `.app` path for a macOS self-update. Legacy `TPUI.app` installs migrate in place to
 /// `TurboPaseo.app` in the same folder; other bundle names stay unchanged.
 #[cfg(any(target_os = "macos", test))]
-fn mac_app_target(bundle: &Path) -> PathBuf {
+pub(crate) fn mac_app_target(bundle: &Path) -> PathBuf {
     if bundle.file_name() == Some(std::ffi::OsStr::new(LEGACY_MAC_APP_NAME)) {
         bundle.with_file_name(MAC_APP_NAME)
     } else {
@@ -581,7 +610,14 @@ pub(crate) fn sync_bundle_parents(staged: &Path, target: &Path) -> std::io::Resu
 /// Takes the app out of the disk image of the release `tag` and installs it at `target`,
 /// migrating legacy `TPUI.app` bundles to `TurboPaseo.app`.
 #[cfg(target_os = "macos")]
-fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path) -> Result<()> {
+fn install_app(
+    base: &str,
+    tag: &str,
+    bundle: &Path,
+    target: &Path,
+    stage: &Path,
+    keep: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let work = std::env::temp_dir().join("tpui-update");
     let (image, disk, app) = (work.join("tpui.dmg"), work.join("disk"), stage.join(MAC_APP_NAME));
     let eject = || run(Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&disk));
@@ -600,6 +636,7 @@ fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path
     let _ = std::fs::remove_dir_all(&work);
     let sha256 = done?;
     crate::update::probe(&app.join(MAC_APP_EXE_REL)).map_err(failed("the download does not start"))?;
+    keep()?;
     install_staged_mac_bundle(&app, bundle, target, swap_bundles)?;
     if let Some(prefix) = mac_tp_prefix() {
         sync_mac_record(&prefix, bundle, target, tag, &sha256);
@@ -828,6 +865,31 @@ pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<
     Ok(found)
 }
 
+/// The first 12 digits of the SHA-256 sum of `bytes`.
+pub(crate) fn short_sum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().take(6).map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Notes that `version` took the place of the release that was installed last for `program`.
+pub(crate) fn note_return(program: &Path, version: &str) {
+    #[cfg(target_os = "macos")]
+    if let Some(prefix) = mac_tp_prefix() {
+        // The sum is that of a disk image, which this app no longer has.
+        sync_mac_record(&prefix, program, program, version, "");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = version;
+    let Some(state) = state_dir().filter(|_| !cfg!(test)) else { return };
+    let Ok(text) = std::fs::read(state.join(INSTALLED)) else { return };
+    let mut installed: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
+    if installed.remove(program.to_string_lossy().as_ref()).is_some()
+        && let Ok(text) = serde_json::to_vec(&installed)
+        && let Err(error) = write_private(&state, INSTALLED, &text)
+    {
+        log::warn!("{INSTALLED}: {error}");
+    }
+}
+
 /// Outcome of checking for a newer release of this tpui package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CheckOutcome {
@@ -838,7 +900,7 @@ enum CheckOutcome {
 }
 
 /// Current state of standalone TPUI release checks, shown in Settings → Updates.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ReleaseStatus {
     #[default]
     Idle,
@@ -856,12 +918,15 @@ impl ReleaseStatus {
     }
 }
 
-/// Checks for a new release and, when `install` is true, downloads and installs it.
+/// Checks for a new release and, when `install` is true, downloads and installs it. One that did not
+/// start here stays available.
+#[allow(clippy::too_many_arguments)]
 fn check_with(
     package: &Package,
     base: &str,
     own: &str,
     state: &Path,
+    versions: Option<&Versions>,
     install: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> Result<CheckOutcome> {
@@ -875,7 +940,8 @@ fn check_with(
     if installed.get(&package.key()) == Some(&tag) {
         return Ok(CheckOutcome::UpToDate { tag });
     }
-    if !install {
+    let is_skipped = versions.and_then(Versions::skipped).is_some_and(|skipped| skipped.tag == tag);
+    if !install || is_skipped {
         return Ok(CheckOutcome::Available { tag });
     }
     std::fs::create_dir_all(state).map_err(failed(state.display()))?;
@@ -895,8 +961,17 @@ fn check_with(
         return Ok(CheckOutcome::UpToDate { tag });
     }
     tell(ReleaseStatus::Downloading(tag.clone()));
-    let done = package.install(base, &tag);
+    let is_expected = std::cell::Cell::new(false);
+    let keep = || {
+        let Some(versions) = versions else { return Ok(()) };
+        is_expected.set(true);
+        versions.expect(&tag, release_tag().unwrap_or(own)).map_err(failed("the present version could not be kept"))
+    };
+    let done = package.install(base, &tag, keep);
     if let Err(error) = done {
+        if let Some(versions) = versions.filter(|_| is_expected.get()) {
+            versions.forget();
+        }
         let message = format!("{tag} is available, but was not installed: {error}");
         tell(ReleaseStatus::Failed(message.clone()));
         return Err(message);
@@ -915,7 +990,7 @@ enum Wake {
     ManualInstall,
 }
 
-/// Looks for new releases in the background.
+/// Looks for new releases in the background, also when they are not to be installed.
 pub struct Releases {
     is_on: Arc<AtomicBool>,
     wake: Sender<Wake>,
@@ -925,9 +1000,9 @@ pub struct Releases {
 }
 
 impl Releases {
-    /// Returns `None` for a build that does not update itself. `ready` is told of each installed
+    /// Returns `None` for a build that does not update itself. `found` is told of each installed
     /// release.
-    pub fn watch(is_on: bool, ready: Sender<()>, ctx: &egui::Context) -> Option<Self> {
+    pub fn watch(is_on: bool, found: Sender<Found>, ctx: &egui::Context) -> Option<Self> {
         let stand_in = std::env::var(STAND_IN).ok();
         let own = TAG.filter(|tag| !tag.is_empty() && stand_in.is_none());
         let own = own.or_else(|| stand_in.is_some().then_some("v0"))?;
@@ -961,12 +1036,16 @@ impl Releases {
                     }
                 }
                 wait = INTERVAL;
-                let auto_download = on.load(Ordering::Relaxed);
-                if trigger == Wake::Auto && !auto_download {
-                    continue;
-                }
                 let manual = trigger != Wake::Auto;
-                let install = trigger == Wake::ManualInstall || auto_download;
+                let install = trigger == Wake::ManualInstall || on.load(Ordering::Relaxed);
+                let versions = Versions::of_this_process();
+                if trigger == Wake::ManualInstall
+                    && let Some(versions) = &versions
+                    && versions.skipped().is_some()
+                {
+                    versions.unskip();
+                    let _ = found.send(Found::Skipped(None));
+                }
                 let tell = |status: ReleaseStatus| {
                     let _ = tx.send(status);
                     ctx.request_repaint();
@@ -974,10 +1053,10 @@ impl Releases {
                 if manual {
                     tell(ReleaseStatus::Checking);
                 }
-                match check_with(&package, &base, own, &state, install, &tell) {
+                match check_with(&package, &base, own, &state, versions.as_ref(), install, &tell) {
                     Ok(CheckOutcome::Installed { tag }) => {
+                        let _ = found.send(Found::Ready(Some(tag.clone())));
                         tell(ReleaseStatus::Installed { latest: tag });
-                        let _ = ready.try_send(());
                         ctx.request_repaint();
                     }
                     Ok(CheckOutcome::Available { tag }) => {
@@ -1061,7 +1140,7 @@ mod windows_tests {
             running.push(start());
             assert!(std::fs::remove_file(&program).is_err(), "a running program cannot be deleted");
             std::fs::copy(&program, &new).expect("a new build");
-            replace(&program, &new).expect("replaced");
+            replace(&program, &new, || Ok(())).expect("replaced");
             assert!(program.exists() && !new.exists());
             assert_eq!(olds(), count);
             let prog_attrs = win_attrs::get(&program).expect("program attributes");
@@ -1091,7 +1170,7 @@ mod windows_tests {
             child.wait().expect("it ends");
         }
         std::fs::copy(&program, &new).expect("a new build");
-        replace(&program, &new).expect("replaced");
+        replace(&program, &new, || Ok(())).expect("replaced");
         assert_eq!(olds(), 2, "the names are used again");
         cleanup_old(&program);
         assert_eq!(olds(), 0, "cleanup removes old executables once exited");
@@ -1214,7 +1293,7 @@ pub(crate) mod tests {
         let state = folder.0.join("state");
         let notes = Mutex::new(Vec::new());
         let run_check = |own, install| {
-            check_with(&package, &base, own, &state, install, |status| {
+            check_with(&package, &base, own, &state, None, install, |status| {
                 notes.lock().expect("notes").push(status);
             })
         };
@@ -1247,7 +1326,7 @@ pub(crate) mod tests {
             let (base, _) = serve("v9", files);
             let notes = Mutex::new(Vec::new());
             let state = folder.0.join("state");
-            let done = check_with(&package, &base, "v1", &state, true, |status| {
+            let done = check_with(&package, &base, "v1", &state, None, true, |status| {
                 notes.lock().expect("notes").push(status);
             });
             assert!(done.as_ref().is_err_and(|error| error.contains(why)), "{name}: {done:?}");
@@ -1260,6 +1339,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_release_that_did_not_start_here_stays_available() {
+        let (folder, package) = Folder::new("skipped");
+        let files = vec![("tpui".into(), NEW.into()), ("tpui.sha256".into(), sum(NEW))];
+        let (base, seen) = serve("tpui-v1.1.0", files);
+        let state = folder.0.join("state");
+        let versions = Versions::for_test(state.join("versions"), folder.0.join("app"));
+        let check = || check_with(&package, &base, "tpui-v1.0.0", &state, Some(&versions), true, |_| {});
+        let tag = || "tpui-v1.1.0".to_owned();
+        versions.skip_for_test("tpui-v1.1.0");
+        assert_eq!(check(), Ok(CheckOutcome::Available { tag: tag() }));
+        assert_eq!(folder.program(), "old");
+        assert!(!seen.lock().expect("the list").iter().any(|path| path.ends_with("/tpui")), "no download");
+
+        // Asked for by hand it is installed, and the version before it is there to go back to.
+        versions.unskip();
+        assert_eq!(check(), Ok(CheckOutcome::Installed { tag: tag() }));
+        assert_eq!(folder.program().as_bytes(), NEW);
+        assert_eq!(versions.pending_tag(), Some(tag()));
+        assert!(state.join("versions/tpui-v1.0.0/app").is_file());
+    }
+
+    #[test]
+    fn an_update_that_was_not_installed_is_not_pending() {
+        let (folder, package) = Folder::new("not-pending");
+        let broken = b"#!/bin/sh\nexit 1\n";
+        let (base, _) = serve("tpui-v1.1.0", vec![("tpui".into(), broken.into()), ("tpui.sha256".into(), sum(broken))]);
+        let state = folder.0.join("state");
+        let versions = Versions::for_test(state.join("versions"), folder.0.join("app"));
+        check_with(&package, &base, "tpui-v1.0.0", &state, Some(&versions), true, |_| {}).expect_err("a bad download");
+        assert_eq!((folder.program().as_str(), versions.pending_tag()), ("old", None));
+    }
+
+    #[test]
     fn another_window_that_updates_is_left_alone() {
         let (folder, package) = Folder::new("lock");
         let (base, seen) = serve("v9", Vec::new());
@@ -1267,7 +1379,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&state).expect("the state");
         let lock = File::create(state.join(LOCK)).expect("the lock");
         lock.lock().expect("locked");
-        assert_eq!(check_with(&package, &base, "v1", &state, true, |_| panic!("no note")), Ok(CheckOutcome::Busy));
+        assert_eq!(check_with(&package, &base, "v1", &state, None, true, |_| panic!("no note")), Ok(CheckOutcome::Busy));
         assert_eq!(seen.lock().expect("the list").len(), 1);
     }
 
@@ -1351,7 +1463,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base, "v0.23.0-tp-9", &state, true, |_| {}),
+            check_with(&package, &base, "v0.23.0-tp-9", &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "v0.23.0-tp-10".into() })
         );
         assert_eq!(std::fs::read(&renamed).expect("updated exe"), NEW);
@@ -1652,7 +1764,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base_v100, "v0.23.0-tp-12", &state, true, |_| {}),
+            check_with(&package, &base_v100, "v0.23.0-tp-12", &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "tpui-v1.0.0".into() })
         );
         assert_eq!(folder.program().as_bytes(), v100);
@@ -1683,7 +1795,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base_v101, "tpui-v1.0.0", &state, true, |_| {}),
+            check_with(&package, &base_v101, "tpui-v1.0.0", &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "tpui-v1.0.1".into() })
         );
         assert_eq!(folder.program().as_bytes(), v101);
@@ -1693,7 +1805,7 @@ pub(crate) mod tests {
         let (base_fallback, seen) = serve_custom("v0.23.0-tp-12", None, Vec::new());
         assert_eq!(latest_tag_for_asset(&base_fallback, "tpui"), Ok("v0.23.0-tp-12".into()));
         assert_eq!(
-            check_with(&package, &base_fallback, "tpui-v1.0.1", &state, true, |_| {}),
+            check_with(&package, &base_fallback, "tpui-v1.0.1", &state, None, true, |_| {}),
             Ok(CheckOutcome::UpToDate { tag: "v0.23.0-tp-12".into() })
         );
         assert!(
