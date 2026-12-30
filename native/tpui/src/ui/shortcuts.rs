@@ -580,6 +580,12 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     };
 
+    let mut focused_reply = if !overlay_open && !search_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        explorer::board::focused_reply_workspace(ctx, state)
+    } else {
+        None
+    };
+    let mut close_reply = None;
     let mut triggered_actions = Vec::new();
     let mut armed_prefix = false;
 
@@ -675,8 +681,8 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
                 cancel_dictation = true;
-            } else if explorer::board::close_focused_reply(ctx, state) {
-                // Only the reply closed.
+            } else if focused_reply.is_some() {
+                close_reply = focused_reply.take();
             } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
@@ -762,6 +768,9 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_secs_f64(
             crate::keybindings::CHORD_TIMEOUT_SECS,
         ));
+    }
+    if let Some(workspace) = close_reply {
+        explorer::board::close_reply(ctx, state, workspace);
     }
     for action in triggered_actions {
         execute_shortcut_action(ctx, state, action, &mut palette_toggle);

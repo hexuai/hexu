@@ -52,24 +52,27 @@ enum PostAction {
     OpenOwnerAvatarPicker,
 }
 
-pub(in crate::ui) fn close_focused_reply(ctx: &egui::Context, state: &mut AppState) -> bool {
+pub(in crate::ui) fn focused_reply_workspace(ctx: &egui::Context, state: &AppState) -> Option<String> {
     if !state.show_right_explorer || state.focus_mode || state.explorer.active_tab != state::ExplorerTab::Board {
-        return false;
+        return None;
     }
     let target = ctx.data(|data| data.get_temp::<ComposerTarget>(board::composer_target_key()));
-    let Some(target) = target else { return false };
+    let target = target?;
     if target.thread.is_none()
         || target.thread != state.board.detail
         || state.board.workspace.as_deref() != Some(target.workspace.as_str())
         || state.explorer_workspace_id() != Some(target.workspace.as_str())
         || !ctx.memory(|m| m.had_focus_last_frame(target.field) || m.has_focus(target.field))
     {
-        return false;
+        return None;
     }
+    Some(target.workspace)
+}
+
+pub(in crate::ui) fn close_reply(ctx: &egui::Context, state: &mut AppState, workspace: String) {
     state.board.detail = None;
     state.changes.pane(crate::pane::Pane::Explorer);
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("board focus search", target.workspace)), true));
-    true
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("board focus search", workspace)), true));
 }
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
