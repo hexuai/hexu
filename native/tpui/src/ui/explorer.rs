@@ -1,5 +1,6 @@
 mod board;
 mod files;
+mod memory;
 mod processes;
 mod sortie;
 mod subagents;
@@ -166,6 +167,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Subagents => subagents::show(ui, state, p),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
+        ExplorerTab::Memory => memory::show(ui, state, p),
         ExplorerTab::Cua => {
             if state.active_view == ActiveView::Conversation
                 && let Some(pane_id) = state
@@ -177,8 +179,8 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     ui,
                     p,
                     Icon::Monitor,
-                    "CUA is open in a split pane",
-                    "Use the split pane to view and control CUA, or bring it back here.",
+                    "Computer Use is open in a split pane",
+                    "Focus that pane, or bring it back here.",
                     Some(TextButton::new(ButtonKind::Primary, "Focus split pane")),
                 );
                 let move_here = ui
@@ -244,10 +246,12 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         };
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
+        let memory = state.is_manager_chat_selected() || state.explorer.active_tab == ExplorerTab::Memory;
         let extra = usize::from(show_subagents)
             + usize::from(board)
             + usize::from(sortie)
-            + usize::from(cua);
+            + usize::from(cua)
+            + usize::from(memory);
         let width = ui.available_width();
         let tasks_tip = if total_tasks > 0 && open_tasks > 0 {
             format!("Tasks ({open_tasks} open, {done_tasks}/{total_tasks} done)")
@@ -257,6 +261,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             "Tasks".to_owned()
         };
         let all_tabs = [
+            (ExplorerTab::Memory, "Memory", state.manager.memory_count, Icon::Brain),
             (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
             (ExplorerTab::Tasks, "Tasks", open_tasks, Icon::ListChecks),
@@ -265,12 +270,13 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
-            (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
+            (ExplorerTab::Cua, "Computer Use", 0, Icon::Monitor),
         ];
         let visible_tabs: Vec<(ExplorerTab, &'static str, usize, Icon, usize)> = all_tabs
             .into_iter()
             .filter(|&(tab, _, _, _)| {
-                !(tab == ExplorerTab::Subagents && !show_subagents
+                !(tab == ExplorerTab::Memory && !memory
+                    || tab == ExplorerTab::Subagents && !show_subagents
                     || tab == ExplorerTab::Board && !board
                     || tab == ExplorerTab::Sortie && !sortie
                     || tab == ExplorerTab::Cua && !cua)
@@ -313,6 +319,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             let active = state.explorer.active_tab == tab;
             let tip_owned: String;
             let tip: &str = match tab {
+                ExplorerTab::Memory => "Manager memory facts",
                 ExplorerTab::Tasks => &tasks_tip,
                 ExplorerTab::Subagents => "Subagents & swarm workers",
                 ExplorerTab::Board if unread > 0 => {
@@ -321,7 +328,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                     tip_owned.as_str()
                 }
                 ExplorerTab::Board => "Messaging board",
-                ExplorerTab::Cua => "CUA computer use",
+                ExplorerTab::Cua => "Screen, mouse and keyboard for agents",
                 _ => label,
             };
             let draggable = tab == ExplorerTab::Cua && state.cua_available();
@@ -473,7 +480,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             if state.explorer.active_tab == ExplorerTab::Cua
                 && state.cua_available()
                 && !cua_in_split
-                && IconButton::new(Icon::Columns2, "Open CUA in split pane")
+                && IconButton::new(Icon::Columns2, "Open Computer Use in split pane")
                     .show(ui, p)
                     .clicked()
             {

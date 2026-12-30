@@ -76,6 +76,12 @@ pub struct ServerFeatures {
     /// Daemon supports `daemon.database.compact.request` maintenance RPC.
     #[serde(default)]
     pub database_compaction: bool,
+    /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
+    #[serde(default)]
+    pub network_tunnel: bool,
+    /// Daemon supports reverse loopback listeners (`ReverseListen`) over network tunnels.
+    #[serde(default)]
+    pub reverse_network_tunnel: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }

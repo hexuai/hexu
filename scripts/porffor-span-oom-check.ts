@@ -31,24 +31,49 @@ function compileWithCap(name: string, source: string, capMb: number) {
   return binary;
 }
 
+function expectFailure(binary: string) {
+  const result = spawnSync(binary, { encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  return result.stderr;
+}
+
 try {
-  // 1. Live exhaustion still aborts and prints span allocation details.
   const oomBin = compileWithCap("span-oom", `
     const retained = [];
     for (let i = 0; i < 32; i++) retained.push(new ArrayBuffer(1531904));
     console.log(retained.length);
   `, 32);
-  const oomResult = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", oomBin], { encoding: "utf8" });
-  assert.equal(oomResult.signal, "SIGABRT", oomResult.stderr);
-  assert.match(oomResult.stderr, /^porffor: out of memory \(span 188 pages; heap_top=\d+\)$/m);
-  const details = /^porffor: span allocation details \(req=(\d+) type=(\d+) live_bytes=(\d+) free_pages=(\d+) largest_free_run=(\d+)\)$/m.exec(oomResult.stderr);
-  assert.ok(details, oomResult.stderr);
+  const stderr = expectFailure(oomBin);
+  assert.match(stderr, /^Uncaught RangeError$/m);
+  assert.match(stderr, /^porffor: out of memory \(span 188 pages; heap_top=\d+\)$/m);
+  const details = /^porffor: span allocation details \(req=(\d+) type=(\d+) live_bytes=(\d+) free_pages=(\d+) largest_free_run=(\d+)\)$/m.exec(stderr);
+  assert.ok(details, stderr);
   const [, request, type, live, free, largest] = details.map(Number);
   assert.equal(Math.ceil(request / 8192), 188);
   assert.ok(type >= 0 && live > 0);
   assert.ok(largest <= free && largest < 188);
 
-  // 2. A contiguous free run straddling porf_gc_run_cursor must be found instead of aborting.
+  const recoverBin = compileWithCap("span-recover", `
+    const retained = [];
+    try {
+      for (let i = 0; i < 32; i++) retained.push(new ArrayBuffer(1531904));
+    } catch (error) {
+      console.log(error instanceof RangeError, retained[0].byteLength);
+      retained.length = 0;
+    }
+    console.log(new ArrayBuffer(1531904).byteLength);
+  `, 32);
+  assert.match(run(recoverBin), /^true 1531904\n1531904$/m);
+
+  const smallBin = compileWithCap("small-oom", `
+    const retained = new Array(4096);
+    for (let i = 0; i < retained.length; i++) retained[i] = new ArrayBuffer(8184);
+    console.log(retained.length);
+  `, 32);
+  assert.match(expectFailure(smallBin), /gc heap limit; req=8192 /);
+
+  // A contiguous free run straddling porf_gc_run_cursor must be found instead of aborting.
   const wrapBin = compileWithCap("span-wrap", `
     const bufs = [];
     // Fill ~30.5 MiB of the 32 MiB cap with 100-page (800 KiB) buffers.

@@ -11,8 +11,11 @@ import {
   type TakeoverState,
   type TargetScope,
 } from "../shared/contracts";
+import { DESKTOP_IMAGE } from "../shared/setup";
 
-export const DEFAULT_PRIVATE_DESKTOP_IMAGE = "ghcr.io/trycua/cua-ubuntu:latest";
+export const DEFAULT_PRIVATE_DESKTOP_IMAGE = DESKTOP_IMAGE;
+/** Earlier default, saved by older versions. Its registry refuses downloads. */
+const REFUSED_IMAGE = "ghcr.io/trycua/cua-ubuntu:latest";
 
 export function defaultConfig(): CuaConfig {
   return {
@@ -176,6 +179,9 @@ export class CuaStore {
         error,
       );
       return defaultPersistedState();
+    }
+    if (parsed.config.privateDesktopImage === REFUSED_IMAGE) {
+      delete parsed.config.privateDesktopImage;
     }
     return {
       version: 1,
