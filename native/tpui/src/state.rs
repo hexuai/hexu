@@ -5679,6 +5679,18 @@ impl AppState {
                     log::warn!("no file dialog: {reason}");
                     self.show_toast("This desktop has no file dialog. Drop files here instead.");
                 }
+                DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
+                    self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
+                    self.config.save();
+                    self.board.owner_avatar_rev = self.board.owner_avatar_rev.wrapping_add(1);
+                    self.board.avatar_error = None;
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::BoardAvatarPicked(Ok(None)) => {}
+                DaemonEvent::BoardAvatarPicked(Err(reason)) => {
+                    self.board.avatar_error = Some(reason);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
@@ -5736,7 +5748,10 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
-                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::BoardFeed { watch, result } => {
+                    self.board.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::CuaStatus { watch, result } => {
                     self.cua.receive(watch, result);
                     self.changes.pane(crate::pane::Pane::Explorer);
@@ -5753,6 +5768,10 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::board::PLUGIN && method == "pin" {
+                        self.board.pin_answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
