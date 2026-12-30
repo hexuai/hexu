@@ -1,0 +1,335 @@
+use crate::flow;
+use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
+use crate::motion;
+use crate::pane::{self, Pane};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
+use crate::theme::{Palette, ui_row};
+use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
+use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
+use crate::ui::{
+    CARD_MARGIN, across, arena, browser, overview, palette_keys, tabs, terminal, vibe, widgets,
+};
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+/// Paints a fade over `rect`, from `left` to `right`.
+pub(super) fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paint-order index where tabs start (after buttons).
+pub(super) fn show_tab_rail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    tabs_on_left: bool,
+) -> egui::layers::ShapeIdx {
+    let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
+    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
+    let cy = bar_center(ui, bar);
+    let id = ui.scope_id();
+    let mut left = bar.left() + 8.0;
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;
+    if sidebar_hidden {
+        let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
+        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
+        let center = Pos2::new(bar.left() + ICON_COLUMN_X, cy);
+        if show
+            .show_at(ui, p, center, id.with("show_sidebar"))
+            .clicked()
+        {
+            state.focus_mode = false;
+            state.show_left_sidebar = true;
+        }
+        left += 36.0;
+    }
+    if !state.show_left_sidebar && !state.focus_mode {
+        let (icon, label) = if tabs_on_left {
+            (Icon::Rows2, "Move tabs to top")
+        } else {
+            (Icon::Columns2, "Move tabs to left sidebar")
+        };
+        if IconButton::new(icon, label)
+            .active(tabs_on_left)
+            .show_at(ui, p, Pos2::new(left + 14.0, cy), id.with("tab_placement"))
+            .clicked()
+        {
+            state.config.tabs_on_left = !tabs_on_left;
+            state.config.save();
+            ui.ctx().request_discard("tab placement changed");
+        }
+        left += 30.0;
+    }
+
+    let mut right = bar.right() - 8.0 - 14.0;
+    let explorer_open = state.show_right_explorer && !state.focus_mode;
+    let explorer_tip = if explorer_open {
+        "Hide explorer"
+    } else {
+        "Show explorer"
+    };
+    let explorer_key = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
+    let explorer = IconButton::new(Icon::PanelRight, explorer_tip)
+        .shortcut(&explorer_key)
+        .active(explorer_open);
+    if explorer
+        .show_at(ui, p, Pos2::new(right, cy), id.with("explorer"))
+        .clicked()
+    {
+        state.focus_mode = false;
+        state.show_right_explorer = !explorer_open;
+        if state.show_right_explorer {
+            state.sync_explorer_for_selected();
+        }
+    }
+    right -= 30.0;
+    let focus = if state.focus_mode {
+        IconButton::new(Icon::Minimize2, "Leave focus mode").active(true)
+    } else {
+        IconButton::new(Icon::Maximize2, "Focus mode")
+    };
+    let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
+    if focus
+        .shortcut(&focus_key)
+        .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
+        .clicked()
+    {
+        state.focus_mode = !state.focus_mode;
+    }
+    if sidebar_hidden {
+        right -= 30.0;
+        if state.vibe.shows_dock_orb() {
+            vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
+        } else {
+            let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
+            let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+                .shortcut(&vibe_key)
+                .active(state.vibe.is_running())
+                .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"));
+            state.vibe.set_dock_rect(vibe_resp.rect);
+            if vibe_resp.clicked() {
+                let ctx = ui.ctx().clone();
+                state.toggle_vibe_mode(&ctx);
+            }
+        }
+        right -= 30.0;
+        let zen = if state.config.zen_mode {
+            IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
+        } else {
+            IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
+        };
+        let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
+        if zen
+            .shortcut(&zen_key)
+            .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            state.toggle_zen_mode(&ctx);
+        }
+        right -= 30.0;
+        let pal_key = palette_keys(state);
+        let palette_btn = IconButton::new(Icon::Search, "Command palette")
+            .shortcut(&pal_key)
+            .active(state.command_center.open);
+        if palette_btn
+            .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
+            .clicked()
+        {
+            state.command_center.open_with_scope(CommandScope::All);
+        }
+    }
+
+    let in_conversation =
+        state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
+    let can_split = (state.active_view == ActiveView::Conversation
+        && (state.selected_agent_id.is_some() || state.is_split()))
+        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
+    // A narrow bar has room for these or for the tabs of terminals.
+    if can_split && bar.width() >= ui_row(470.0) {
+        right -= 30.0;
+        let split_v_key = state.config.keybindings.display_for(ShortcutAction::SplitDown);
+        let split_v = IconButton::new(Icon::Rows2, "Split down")
+            .shortcut(&split_v_key);
+        if split_v
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        right -= 30.0;
+        let split_h_key = state.config.keybindings.display_for(ShortcutAction::SplitRight);
+        let split_h = IconButton::new(Icon::Columns2, "Split right")
+            .shortcut(&split_h_key);
+        if split_h
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+    }
+    let overview_view_width =
+        bar.width() - if sidebar_hidden && !tabs_on_left { 2.0 * CARD_MARGIN } else { CARD_MARGIN };
+    if in_conversation
+        && !state.is_split()
+        && state.block_details.is_none()
+        && overview::fits(overview_view_width)
+    {
+        right -= 30.0;
+        let shown = overview::is_open(state);
+        let tip = if shown { "Hide overview" } else { "Show overview" };
+        let button = IconButton::new(Icon::Summary, tip).active(shown);
+        if button.show_at(ui, p, Pos2::new(right, cy), id.with("overview")).clicked() {
+            overview::set_open(state, !shown);
+        }
+    }
+
+    right -= 14.0 + 8.0;
+    if state.active_view == ActiveView::Conversation && state.is_split() {
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
+        let resp = button.show(&mut child, p);
+        right -= resp.rect.width() + 8.0;
+        let unsplit_key = state.config.keybindings.display_for(ShortcutAction::UnsplitAll);
+        let tip_key = (!unsplit_key.is_empty()).then_some(unsplit_key.as_str());
+        if tooltip(resp, p, "Return to a single pane", tip_key).clicked() {
+            state.unsplit_all(None);
+        }
+    }
+    // The sidebar has a button for it too.
+    if state.update_ready && sidebar_hidden {
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Primary, "Restart to update");
+        let resp = button.icon(Icon::CircleArrowUp).show(&mut child, p);
+        right -= resp.rect.width() + 8.0;
+        let tip = "A new build is installed. You come back to this view.";
+        state.restart_requested |= tooltip(resp, p, tip, None).clicked();
+    }
+    if state.yolo_mode && sidebar_hidden {
+        crate::render_cache::mark_dynamic_animation();
+        let phase = pulse_phase(ui.input(|i| i.time));
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Danger, "YOLO");
+        let resp = button.icon(Icon::Zap).show(&mut child, p);
+        child.painter().rect_filled(
+            resp.rect,
+            CornerRadius::same(6),
+            p.dot_warning.gamma_multiply(0.08 + 0.22 * phase),
+        );
+        child.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.dot_warning.gamma_multiply(0.15 + 0.45 * phase)),
+            StrokeKind::Inside,
+        );
+        right -= resp.rect.width() + 8.0;
+        let tip = "YOLO mode is on. Auto-approves agent approval requests. Click to turn off.";
+        if tooltip(resp, p, tip, None).clicked() {
+            state.disable_yolo_mode();
+        }
+    }
+
+    let tabs_from = motion::mark(ui);
+    const NEW_TAB_WIDTH: f32 = 32.0;
+    let room = (right - left - NEW_TAB_WIDTH).max(0.0);
+    let arenas = arena::rail(ui, state, room);
+    let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
+    let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
+    let browsers = browser::rail(ui, state, room - arenas.width, agents_and_terminals);
+    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width, agents);
+    let reserve = terminals.width + browsers.width;
+    let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
+    let agent_right = if tabs_on_left {
+        arena_right
+    } else {
+        let span = arena_right..=right - NEW_TAB_WIDTH - reserve;
+        let place = Rect::from_x_y_ranges(span.clone(), bar.y_range());
+        pane::show(ui, Pane::Tabs, place, |ui| tabs::show_tabs(ui, state, p, bar, span, cy))
+    };
+    let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
+    let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
+    let (agent_icon, agent_label, agent_shortcut) = if state.selected_workspace_id.is_some() {
+        (Icon::Bot, "New agent", "Ctrl+T")
+    } else {
+        (Icon::FolderPlus, "New workspace", "Ctrl+N")
+    };
+    let new_x = tabs_right + 18.0;
+    let from = motion::mark(ui);
+    let menu_id = id.with("new_tab_menu");
+    let menu = IconButton::new(Icon::Plus, "New tab")
+        .active(egui::Popup::is_id_open(ui.ctx(), menu_id))
+        .show_at(ui, p, Pos2::new(new_x, cy), id.with("new"));
+    let glide = id.with(("new", &state.selected_workspace_id));
+    let by = flow::toward(glide, new_x - left, 0.3) - (new_x - left);
+    if by != 0.0 {
+        motion::shift(ui, from, across(by), ui.clip_rect());
+    }
+    let can_create_terminal = cfg!(tpui_ghostty)
+        && matches!(state.connection, ConnectionState::Connected(_))
+        && state.selected_directory().is_some()
+        && !state.terminal_tabs.creating;
+    egui::Popup::menu(&menu)
+        .id(menu_id)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_width(192.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let agent = widgets::menu_row(
+                ui,
+                p,
+                widgets::MenuRow {
+                    icon: Some(agent_icon),
+                    label: agent_label,
+                    shortcut: agent_shortcut,
+                    ..Default::default()
+                },
+            );
+            let browser = ui.add_enabled_ui(state.browser.handle.is_some(), |ui| {
+                widgets::menu_row(
+                    ui,
+                    p,
+                    widgets::MenuRow {
+                        icon: Some(Icon::Globe),
+                        label: "New browser tab",
+                        ..Default::default()
+                    },
+                )
+            });
+            let terminal = ui.add_enabled_ui(can_create_terminal, |ui| {
+                widgets::menu_row(
+                    ui,
+                    p,
+                    widgets::MenuRow {
+                        icon: Some(Icon::SquareTerminal),
+                        label: "New terminal",
+                        ..Default::default()
+                    },
+                )
+            });
+            if agent.clicked() {
+                ui.close();
+                let ws = state.selected_workspace_id.clone();
+                state.open_new_agent_in_workspace(ws);
+            } else if browser.inner.clicked() {
+                ui.close();
+                browser::open_blank_tab(state);
+            } else if terminal.inner.clicked() {
+                ui.close();
+                state.create_terminal_tab();
+            }
+        });
+    tabs_from
+}

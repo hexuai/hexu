@@ -1,0 +1,175 @@
+use crate::client::requests::{Requests, ScheduleRequest};
+use crate::client::{DaemonEvent, next_req_id, receive};
+use serde_json::json;
+
+#[test]
+fn a_plugin_hears_when_its_agent_has_reloaded() {
+    let mut requests = Requests::default();
+    requests.plugin_calls.insert("preload-1".into(), ("p".into(), "agents.reload".into(), 7));
+    let reloaded = |id: &str| {
+        json!({ "type": "status", "payload": { "status": "agent_refreshed", "agentId": "a", "requestId": id } })
+    };
+    assert!(receive(&mut requests, &reloaded("other")).0.is_empty());
+    let (events, _) = receive(&mut requests, &reloaded("preload-1"));
+    assert!(matches!(events.as_slice(), [DaemonEvent::PluginCallAnswered { call: 7, output: Ok(_), .. }]));
+    assert!(requests.plugin_calls.is_empty());
+}
+
+#[test]
+fn the_settings_of_the_daemon_arrive_whoever_changed_them() {
+    let config = json!({
+        "git": { "maxProcessConcurrency": 8 },
+        "tools": { "enabled": true, "groups": { "browser": false } },
+        "resumeOnStartup": true,
+    });
+    for message in [
+        json!({ "type": "get_daemon_config_response", "payload": { "config": config } }),
+        json!({ "type": "set_daemon_config_response", "payload": { "config": config } }),
+        json!({ "type": "status", "payload": { "status": "daemon_config_changed", "config": config } }),
+    ] {
+        let (events, _) = receive(&mut Requests::default(), &message);
+        let [DaemonEvent::DaemonConfigLoaded(loaded)] = events.as_slice() else {
+            panic!("expected the settings, got {events:?}");
+        };
+        assert_eq!(loaded.git.unwrap().use_ugit, None);
+        assert_eq!(loaded.tools.unwrap().groups.browser, Some(false));
+        assert_eq!((loaded.resume_on_startup, loaded.idle_runtime_cleanup), (Some(true), None));
+    }
+}
+
+#[test]
+fn a_refused_setting_is_read_again() {
+    let refused = |id: &str| json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
+    let (events, replies) = receive(&mut Requests::default(), &refused(&next_req_id("dcfgset")));
+    assert!(matches!(events.as_slice(), [DaemonEvent::ErrorBanner(_)]));
+    assert!(matches!(
+        replies.as_slice(),
+        [config, providers]
+            if config.contains("get_daemon_config_request") && providers.contains("get_providers_snapshot_request")
+    ));
+    let (_, replies) = receive(&mut Requests::default(), &refused(&next_req_id("dcfg")));
+    assert!(replies.is_empty(), "a failed read is not repeated");
+}
+
+#[test]
+fn schedule_responses_and_errors_route_by_request_id() {
+    let mut requests = Requests::default();
+    requests.schedules.insert("sl-1".into(), ScheduleRequest::List);
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "schedule/list/response",
+            "payload": {
+                "requestId": "sl-1",
+                "error": null,
+                "schedules": [{
+                    "id": "s1",
+                    "name": "Watch PR",
+                    "prompt": "Check CI",
+                    "cadence": { "type": "every", "everyMs": 60000 },
+                    "target": { "type": "agent", "agentId": "a1" },
+                    "status": "active",
+                    "createdAt": "2026-12-28T00:00:00Z",
+                    "updatedAt": "2026-12-28T00:00:00Z",
+                    "nextRunAt": "2026-12-28T00:01:00Z",
+                    "lastRunAt": null,
+                    "pausedAt": null,
+                    "expiresAt": null,
+                    "maxRuns": null
+                }]
+            }
+        }),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [DaemonEvent::SchedulesListed(list)] if list.len() == 1 && list[0].id == "s1"
+    ));
+
+    requests
+        .schedules
+        .insert("logs-1".into(), ScheduleRequest::Logs("s1".into()));
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "schedule/logs/response",
+            "payload": {
+                "requestId": "logs-1",
+                "error": null,
+                "runs": [{
+                    "id": "r1",
+                    "scheduledFor": "2026-12-28T00:01:00Z",
+                    "startedAt": "2026-12-28T00:01:00Z",
+                    "endedAt": "2026-12-28T00:01:05Z",
+                    "status": "succeeded",
+                    "agentId": "a1",
+                    "output": "All green",
+                    "error": null
+                }]
+            }
+        }),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [DaemonEvent::ScheduleLogsLoaded { schedule_id, runs }]
+            if schedule_id == "s1" && runs.len() == 1 && runs[0].id == "r1"
+    ));
+
+    requests
+        .schedules
+        .insert("act-1".into(), ScheduleRequest::Action("s1".into()));
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "rpc_error",
+            "payload": { "requestId": "act-1", "error": "Schedule s1 is already running" }
+        }),
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [DaemonEvent::ScheduleActionFailed { schedule_id, reason }]
+            if schedule_id == "s1" && reason.contains("already running")
+    ));
+}
+
+#[test]
+fn a_refused_request_ends_what_waits_for_it() {
+    let mut requests = Requests::default();
+    requests.dir_queries.insert("dirsug-1".into(), "ap".into());
+    requests.branch_queries.insert("branches-1".into(), ("/w".into(), "ma".into()));
+    let mut refuse = |id: &str| {
+        let message = json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
+        receive(&mut requests, &message).0.remove(0)
+    };
+    for prefix in ["create", "wscreate"] {
+        assert!(matches!(refuse(&next_req_id(prefix)), DaemonEvent::CreateFailed(reason) if reason == "no"));
+    }
+    for prefix in ["prjadd", "prjmkdir", "prjclone"] {
+        assert!(matches!(refuse(&next_req_id(prefix)), DaemonEvent::ProjectAddFailed(reason) if reason == "no"));
+    }
+    assert!(matches!(refuse("dirsug-1"),
+        DaemonEvent::DirectorySuggestionsLoaded { query, found: Err(_) } if query == "ap"));
+    assert!(matches!(refuse("branches-1"),
+        DaemonEvent::BranchSuggestionsLoaded { cwd, query, found: Err(_) } if cwd == "/w" && query == "ma"));
+    assert!(matches!(refuse("status-1"), DaemonEvent::ErrorBanner(_)));
+}
+
+#[test]
+fn a_permission_answered_elsewhere_shows_no_error() {
+    let mut requests = Requests::default();
+    let mut refuse = |error: &str| {
+        let payload = json!({ "requestId": "permission-1", "error": error });
+        receive(&mut requests, &json!({ "type": "rpc_error", "payload": payload })).0
+    };
+    for error in [
+        "Request failed: No pending permission request with id 'permission-1'",
+        "Request failed: No pending Codex app-server permission request with id 'permission-1'",
+    ] {
+        assert!(refuse(error).is_empty(), "{error}");
+    }
+    for error in [
+        "Request failed: Unknown agent 'a'",
+        "Request failed: No pending permission request with id 'permission-2'",
+    ] {
+        assert!(matches!(refuse(error).as_slice(), [DaemonEvent::ErrorBanner(_)]), "{error}");
+    }
+}
