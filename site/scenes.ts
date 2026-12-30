@@ -44,7 +44,21 @@ const meters = [
 ].map(([metric, project, agent]) =>
   `<div>${metric}<span>${project}</span><span>${agent}</span><i></i></div>`).join("");
 
-// Scripted close-ups between full workspace screenshots.
+export const demos = {
+  manager: "Ask Manager by voice, follow the radar ping to Terminal font size and edit a saved preference in Memory",
+  vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
+  cua: "Watch two desktop previews, take control of the agent’s desktop and hand it back",
+  split: "Drag a terminal tab to split an agent chat, then swap it with the browser beside Computer Use",
+  ports: "An exit code appears on the terminal tab, a forwarded site opens in Browser and the tunnels reconnect",
+  upload: "Drop a CSV file into a remote terminal, see the quoted remote path and enable clipboard sync",
+  roam: "Connect with tp ssh using an SSH alias, switch networks and resume the test run after sleep",
+  graph: "Message pulses travel between agents in an orbiting galaxy",
+  arena: "Two agents duel over checkout performance as a third judges their answers",
+  themes: "The same workspace switches between Windows Vista Aero, macOS Liquid Glass and Windows XP Luna",
+};
+
+export type Demo = keyof typeof demos;
+
 export const scenes = {
   crash: `<div class="panel sequence"><b>Crash detected · Find the cause</b>
     <p>TurboPaseo Bug Triage</p><p>One workspace per bug<br><code>~/turbopaseo-bugs</code></p>
@@ -64,17 +78,8 @@ export const scenes = {
     <p>paseo.db <span>640 MiB</span></p><p>Free pages <span>128 MiB</span></p>
     <small>Checkpoint the write-ahead log or confirm a full VACUUM when idle to reclaim free pages.</small>
     <button type="button" data-compact>Preview compaction</button></div>`,
-  luna: `<div class="xp"><b>TurboPaseo · Checkout review <span>×</span></b>
-    <div>File　 Edit　 View　 Tools　 Help</div>
-    <div class="xp-body"><div>Workspace<strong>Checkout</strong>Tests<br>Tasks<br>Board</div>
-    <div>${agent}<strong>Send</strong></div></div><div>Connected</div></div>`,
   split: panes,
   reorder: panes,
-  prompt: `<div class="ask"><kbd>Alt+Space</kbd> or <kbd>Cmd+Space</kbd>
-    <div><b>Manager Assistant</b>${wave}<p>Show me where to configure terminal font size</p></div></div>`,
-  ping: `<div class="panel"><b>Settings / Text and layout</b>
-    <p>Interface size <code>16 px</code></p><p>Terminal font <code>JetBrains Mono</code></p>
-    <p class="target">Terminal font size <code>14 px</code></p><p>Line height <code>1.4</code></p></div>`,
   history: `<div class="panel"><b>Find my chat about checkout</b>
     <p class="target">Checkout review <span>Yesterday</span></p><p>Store launch <span>Monday</span></p></div>`,
   plugin: `<div class="panel"><b>Enable the subscriptions plugin</b><p>Settings / Plugins</p>
@@ -83,7 +88,7 @@ export const scenes = {
     <div>${portrait("#e7905c", "#4d8feb")}<div><strong>Rune</strong> · Antigravity Swarm<br>Check <code>qty</code> in <strong>checkout.ts</strong>.</div></div>
     <div>${portrait("#98b8ff", "#9a65f5")}<div><strong>Nova</strong> · Threads / Tests<br>All <strong>18 tests</strong> pass.</div></div>
     <small>Write a post in Markdown</small></div>`,
-  desktop: `<div class="desktop"><div>Isolated desktop <button type="button" data-takeover aria-pressed="false">Take over</button></div>
+  desktop: `<div class="desktop"><div>Isolated desktop <button type="button" data-takeover aria-pressed="false">Take control</button></div>
     <div>${receipt}${pointer}</div></div>`,
   stats: `<div class="panel"><b>Sortie · build-vm</b> <small>Sample session</small><div class="stats">${stats}</div></div>`,
   voice: `<div class="ask"><kbd>Space</kbd> Hold to dictate
@@ -97,7 +102,6 @@ export const scenes = {
 
 cart.ts
 tax.ts</pre></div></div></div>`,
-  remote: `<div class="panel"><b>Remote shell preview</b><div class="shell"><code>$ tp term<br>$ tp ssh<br><span>Remote port forwarding<br>localhost:8080 → dev:8080</span></code></div></div>`,
 };
 
 const stars = Array.from({ length: 230 }, (_, i) =>

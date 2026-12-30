@@ -13,6 +13,7 @@ import {
   validateTour,
   type Release,
 } from "./build.ts";
+import { demos } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -23,6 +24,23 @@ test("every tour stop has a valid duration and every screenshot and guide headin
     for (const step of chapter.steps) {
       if ("shot" in step) expect(step.alt.trim()).not.toBe("");
     }
+  }
+});
+
+test("the showcase and tour share lightweight video and poster pairs", async () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const cards = [...html.matchAll(/\{\{demo (\w+)\}\}/g)].map(match => match[1]);
+  const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
+  const names = Object.keys(demos).sort();
+  expect(cards.sort()).toEqual(names);
+  expect(clips.sort()).toEqual(names);
+  for (const name of names) {
+    const path = join(import.meta.dir, "demos", name);
+    const video = Bun.file(path + ".webm");
+    expect(video.size, name).toBeLessThanOrEqual(500 * 1024);
+    expect(await video.slice(0, 4).bytes(), name).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
+    const poster = await new Bun.Image(await Bun.file(path + ".webp").arrayBuffer()).metadata();
+    expect(poster.width / poster.height, name).toBeCloseTo(1152 / 752, 2);
   }
 });
 
