@@ -190,6 +190,12 @@ pub(super) fn scene(name: &str) -> App {
             state.timelines.insert("ag-1".into(), history(203));
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("ag-1".into()));
         }
+        "Spydr.Loaded" => {
+            state.open_view(ActiveView::Spydr);
+            assert_eq!(state.active_view, ActiveView::Spydr);
+            state.spydr.populate_bench(&state.daemon_url);
+            state.graph.view.prepare_bench_texture(&app.ctx);
+        }
         "Vibe" => state.vibe.active = true,
         "Diff" => {
             state.show_right_explorer = true;
@@ -268,6 +274,7 @@ pub fn run() {
         "GraphNear",
         "Arena",
         "Spydr",
+        "Spydr.Loaded",
         "Schedules",
         "Vibe",
         "BetterPaseoTasks",
@@ -711,6 +718,9 @@ pub fn run() {
                     ]);
                 }
                 i += 1;
+            }
+            if name == "Spydr.Loaded" {
+                assert_eq!((app.state.spydr.tasks().len(), app.state.spydr.all_calls().len()), (341, 256));
             }
             let of = |i: usize| percentiles(samples.iter().map(|s| s[i]));
             let snapshots = samples.iter().filter(|s| s[10] > 0.0).count();

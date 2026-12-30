@@ -12,16 +12,27 @@ on:
       - 'native/ghostty/**'
       - 'scripts/ci-source-times.sh'
       - '.github/actions/cargo-cache/**'
+      - '.github/actions/macos-cross/**'
+      - 'Makefile'
       - '.github/workflows/tpui-check-macos.yml'
   pull_request:
     paths: *paths
   workflow_dispatch:
+    inputs:
+      sdk_free_product:
+        description: Cross-build a candidate on Linux and launch it on macOS
+        type: choice
+        default: native
+        options:
+          - native
+          - tp
+          - tpui
 
 permissions:
   contents: read
 
 concurrency:
-  group: tpui-check-macos-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  group: tpui-check-macos-${{ github.ref_type == 'tag' && github.run_id || github.ref }}-${{ inputs.sdk_free_product || 'native' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -30,6 +41,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product == 'native'
     name: check (macos)
     runs-on: macos-15
     timeout-minutes: 30
@@ -79,3 +91,109 @@ jobs:
         with:
           path: *cached
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  sdk-free-build:
+    name: Check ${{ inputs.sdk_free_product != 'native' && inputs.sdk_free_product || 'tpui' }} on Linux for macOS (${{ matrix.cpu }})
+    if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product != 'native'
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [aarch64, x86_64]
+    env:
+      PRODUCT: ${{ inputs.sdk_free_product || 'tpui' }}
+      TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/macos-cross
+        with:
+          target: ${{ env.TARGET }}
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: ${{ env.PRODUCT }}
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock', 'src/tp/Cargo.lock') }}
+      - uses: ./.github/actions/zig-cache
+        if: env.PRODUCT == 'tpui'
+        with:
+          workload: tpui-macos-${{ matrix.cpu }}
+      - name: Compile the macOS tests
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: bash native/tpui/macos/cross-build.sh tpui "$TARGET" check
+      - name: Link and stage the release candidate
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          bash native/tpui/macos/cross-build.sh "$PRODUCT" "$TARGET"
+          mkdir -p candidate
+          cp "$CARGO_TARGET_DIR/tools/$TARGET/apple_stubs.py" candidate/
+          if [[ "$PRODUCT" == tpui ]]; then
+            bash native/tpui/macos/package-cross.sh candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui"
+          else
+            cp "$CARGO_TARGET_DIR/$TARGET/release/tp" candidate/
+          fi
+          tar -C candidate -czf candidate.tar.gz .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: sdk-free-${{ inputs.sdk_free_product }}-${{ matrix.cpu }}
+          path: candidate.tar.gz
+          if-no-files-found: error
+
+  sdk-free-launch:
+    name: Launch ${{ inputs.sdk_free_product }} on macOS (${{ matrix.arch }})
+    needs: sdk-free-build
+    if: github.event_name == 'workflow_dispatch' && inputs.sdk_free_product != 'native'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: aarch64
+            arch: arm64
+            runner: macos-15
+          - cpu: x86_64
+            arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-free-${{ inputs.sdk_free_product }}-${{ matrix.cpu }}
+      - name: Verify the native launch
+        shell: bash
+        env:
+          PRODUCT: ${{ inputs.sdk_free_product }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          mkdir candidate
+          tar -xzf candidate.tar.gz -C candidate
+          if [[ "$PRODUCT" == tp ]]; then
+            test "$(lipo -archs candidate/tp)" = "$ARCH"
+            python3 candidate/apple_stubs.py probe candidate/tp
+            test "$(candidate/tp --version)" = "$(tr -d '\r\n' < tp/VERSION)"
+            candidate/tp schema | jq -e '.commands | length > 0'
+          else
+            app="$PWD/candidate/TurboPaseo.app"
+            exe="$app/Contents/MacOS/TPUI"
+            test "$(lipo -archs "$exe")" = "$ARCH"
+            codesign --verify --strict --deep "$app"
+            python3 candidate/apple_stubs.py probe "$exe"
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+            test "$("$exe" --version)" = "tpui $version"
+            trap 'pkill -f "$exe" || true' EXIT
+            open -n "$app" --args --url ws://127.0.0.1:1/ws
+            sleep 15
+            pgrep -f "$exe"
+            swift native/tpui/macos/window-check.swift
+          fi

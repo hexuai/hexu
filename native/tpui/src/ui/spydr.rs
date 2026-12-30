@@ -3,6 +3,7 @@
 
 mod benchmarks;
 mod look;
+mod replay;
 mod role_style;
 mod task_menu;
 mod timeline;
@@ -15,7 +16,7 @@ use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry, WorkspaceDescriptor};
 use crate::session::{recall, remember};
 use crate::spydr::{
-    AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
+    AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, ReplayFrame, ReplayHistory, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -126,6 +127,8 @@ pub struct View {
     run: Option<TaskId>,
     selected: Option<TaskId>,
     timeline: bool,
+    replay: Option<replay::Playback>,
+    legacy_replay: Option<(TaskId, u64, bool)>,
     timeline_projection: timeline::Projection,
     folded: HashSet<TaskId>,
     stage: Stage,
@@ -155,8 +158,18 @@ impl View {
         }
         self.asking.take().is_some()
             || std::mem::take(&mut self.screen) != Screen::Run
+            || self.exit_replay()
             || self.selected.take().is_some()
             || std::mem::take(&mut self.timeline)
+    }
+
+    fn exit_replay(&mut self) -> bool {
+        if self.replay.take().is_none() {
+            return false;
+        }
+        self.select(None);
+        self.stage.reset();
+        true
     }
 
     fn select(&mut self, id: Option<TaskId>) {
@@ -182,6 +195,7 @@ impl View {
     }
 
     fn open_run(&mut self, run: Option<TaskId>) {
+        self.exit_replay();
         self.run = run;
         self.select(None);
         self.stage.reset();
@@ -218,6 +232,7 @@ impl View {
     }
 
     pub(crate) fn open_new_screen(&mut self) {
+        self.exit_replay();
         self.clear_workspace();
         self.asking = None;
         self.screen = Screen::New;
@@ -612,7 +627,11 @@ impl Page<'_> {
         }
         let tasks = spydr.tasks();
         self.view.selected = self.view.selected.filter(|id| tasks.contains_key(id));
+        let before = self.view.run;
         self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().next_back());
+        if before != self.view.run {
+            self.view.exit_replay();
+        }
         if self.view.screen == Screen::Settings {
             return self.show_settings(ui);
         }
@@ -643,40 +662,67 @@ impl Page<'_> {
         let is_narrow = view.width() < SPLIT_WIDTH;
         let activity = recall::<bool>(ACTIVITY_KEY).unwrap_or(view.width() >= ROOMY_WIDTH);
         let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
-        if self.view.timeline {
-            let icon = self.progress(run, &spydr.tasks()[&run]).icon;
-            self.show_bar(ui, bar, run, icon, false);
-            if self.view.timeline && self.view.screen == Screen::Run {
-                let bounds = view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0);
-                plate(ui.painter(), &self.p, bounds, self.p.border_accent);
-                let content = bounds.shrink(12.0);
-                let (picked, action) = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(content));
-                    timeline::show(ui, self.state, &self.look, run, &mut self.view.timeline_projection)
-                }).inner;
-                if let Some(id) = picked {
-                    self.view.go_to(id, spydr.tasks());
+        let controls = Rect::from_min_size(
+            Pos2::new(bar.left(), bar.bottom() + 6.0),
+            Vec2::new(bar.width(), ui_row(CONTROL_HEIGHT + 18.0) + 12.0),
+        );
+        let mut header_bottom = bar.bottom();
+        if let Some(play) = &mut self.view.replay {
+            let visible = ui.is_rect_visible(controls) && !ui.input(|i| i.viewport().minimized.unwrap_or(false));
+            let ended = play.tick(ui.ctx().cumulative_frame_nr(), ui.input(|i| i.time), crate::motion::is_on(), visible);
+            if ended || play.show(ui, &self.look, controls, visible) {
+                self.view.exit_replay();
+                if !ended {
                     ui.ctx().request_repaint();
                 }
-                return action;
+            } else {
+                header_bottom = controls.bottom();
             }
-            return None;
+        }
+        let replay_frame = self.view.replay.as_mut().map(replay::Playback::frame);
+        let replay = replay_frame.as_ref().map(|(_, frame)| frame.as_ref());
+        let tasks = replay.map_or_else(|| spydr.tasks(), |frame| &frame.tasks);
+        let cursor = self.view.replay.as_ref().map(replay::Playback::timestamp);
+        self.view.selected = self.view.selected.filter(|id| tasks.contains_key(id));
+        if self.view.timeline {
+            let icon = self.card_progress(run, &tasks[&run], replay).icon;
+            let bounds = view.shrink(MARGIN).with_min_y(header_bottom + 10.0);
+            let result = if bounds.is_positive() {
+                plate(ui.painter(), &self.p, bounds, self.p.border_accent);
+                let content = bounds.shrink(12.0);
+                ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(content));
+                    if let (Some(play), Some((at, frame))) = (&mut self.view.replay, &replay_frame) {
+                        timeline::show_replay(ui, self.state, &self.look, run, play, *at, frame)
+                    } else {
+                        timeline::show(ui, self.state, &self.look, run, &mut self.view.timeline_projection)
+                    }
+                }).inner
+            } else {
+                (None, None)
+            };
+            self.show_bar(ui, bar, run, icon, false);
+            if let Some(id) = result.0 {
+                self.view.go_to(id, tasks);
+                ui.ctx().request_repaint();
+            }
+            return result.1;
         }
         let has_panel = self.view.selected.is_some() || activity;
         let panel = if is_narrow {
-            view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0)
+            view.shrink(MARGIN).with_min_y(header_bottom + 10.0)
         } else {
             let width = (view.width() * 0.34).clamp(330.0, 460.0).round();
-            view.shrink(MARGIN).with_min_x(view.right() - MARGIN - width).with_min_y(bar.bottom() + 10.0)
+            view.shrink(MARGIN).with_min_x(view.right() - MARGIN - width).with_min_y(header_bottom + 10.0)
         };
         // The web makes room for the panel.
         let right = if has_panel && !is_narrow { panel.left() } else { view.right() };
-        let right = flow::toward(ui.scope_id().with("free"), right, 0.5);
-        let cards = self.cards(run);
-        let banner = self.banner(run, &cards);
+        let right = if replay.is_some() { right } else { flow::toward(ui.scope_id().with("free"), right, 0.5) };
+        let cards = self.cards(run, tasks, replay, cursor);
+        let banner = if replay.is_none() { self.banner(run, &cards) } else { None };
         let low = if banner.is_some() { 74.0 + BANNER_HEIGHT } else { 74.0 };
         let free = Rect::from_min_max(
-            Pos2::new(view.left() + 30.0, bar.bottom() + ui_row(58.0)),
+            Pos2::new(view.left() + 30.0, header_bottom + ui_row(58.0)),
             Pos2::new(right - 30.0, view.bottom() - low),
         );
         let free = Rect::from_min_size(free.min, free.size().max(Vec2::splat(40.0)));
@@ -686,7 +732,7 @@ impl Page<'_> {
         let mut stage = std::mem::take(&mut self.view.stage);
         let look = self.look;
         let scene = Scene {
-            tasks: spydr.tasks(),
+            tasks,
             root: run,
             cards: &cards,
             selected: self.view.selected,
@@ -694,13 +740,14 @@ impl Page<'_> {
             stretch,
             look: &look,
             texture: self.texture,
-            view,
+            view: if replay.is_some() { view.with_min_y(header_bottom) } else { view },
             free,
+            replay_time: self.view.replay.as_ref().map(replay::Playback::animation_time),
         };
         let (clicked, mut action) = stage.show(ui, &scene, &self.view.folded, self.state);
         if let Some(clicked) = clicked {
             match clicked.task {
-                Some(id) if clicked.is_double && !spydr.tasks()[&id].children.is_empty() => self.fold(id),
+                Some(id) if clicked.is_double && !tasks[&id].children.is_empty() => self.fold(id),
                 task => self.view.select(task),
             }
         }
@@ -714,14 +761,14 @@ impl Page<'_> {
         if self.view.timeline {
             return None;
         }
-        self.show_chips(ui, bar, run, &cards, right);
+        self.show_chips(ui, bar.with_max_y(header_bottom), run, &cards, right, replay, cursor);
         if !(is_narrow && has_panel) {
-            action = self.show_controls(ui, view, free, mode).or(action);
+            action = self.show_controls(ui, view, free, mode, replay.is_none()).or(action);
             if let Some(banner) = banner {
                 action = self.show_banner(ui, free, &banner).or(action);
             }
         }
-        self.steer(ui, run);
+        self.steer(ui, run, tasks, replay.is_none());
         if !has_panel {
             return action;
         }
@@ -732,8 +779,15 @@ impl Page<'_> {
         ui.scope_builder(inner, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(panel.shrink(1.0)));
             match self.view.selected {
-                Some(id) => self.show_details(ui, id),
-                None => self.show_activity(ui, run),
+                Some(id) => {
+                    if let Some(frame) = replay {
+                        self.show_replay_details(ui, id, frame);
+                        None
+                    } else {
+                        self.show_details(ui, id)
+                    }
+                }
+                None => self.show_activity(ui, run, replay),
             }
         })
         .inner
@@ -813,47 +867,69 @@ impl Page<'_> {
     }
 
     /// What the web says about each task in view.
-    fn cards(&self, run: TaskId) -> BTreeMap<TaskId, Card> {
+    fn cards(&self, run: TaskId, tasks: &BTreeMap<TaskId, Task>, replay: Option<&ReplayFrame>, cursor: Option<i64>) -> BTreeMap<TaskId, Card> {
         let spydr = self.spydr();
         let mut order = vec![run];
         let mut at = 0;
         while let Some(id) = order.get(at) {
             if !self.view.folded.contains(id) {
-                order.extend(&spydr.tasks()[id].children);
+                order.extend(&tasks[id].children);
             }
             at += 1;
         }
         let card = |id: TaskId| {
-            let task = &spydr.tasks()[&id];
-            let progress = self.progress(id, task);
+            let task = &tasks[&id];
+            let progress = self.card_progress(id, task, replay);
             let spider = |call: &Call| {
                 let (role, seat) = call.seat();
                 let is_new = call.since().is_some_and(|since| self.state.frame_now_secs - since < 3);
                 Spider { role, seat, asks: self.asks(call), is_new }
             };
-            let is_closed = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
+            let is_closed = |id: &&TaskId| tasks[id].status == Status::Closed;
             let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
             let mut queued_role = None;
-            let spiders: Vec<_> = spydr.calls(id).filter_map(|call| {
-                if call.is_queued() {
-                    queued_role.get_or_insert(call.role);
-                    None
-                } else {
-                    Some(spider(call))
-                }
-            }).collect();
+            let spiders: Vec<_> = if let Some(frame) = replay {
+                frame.agents.get(&id).into_iter().flatten().map(|agent| Spider {
+                    role: agent.role, seat: agent.seat, asks: false, is_new: false,
+                }).collect()
+            } else {
+                spydr.calls(id).filter_map(|call| {
+                    if call.is_queued() {
+                        queued_role.get_or_insert(call.role);
+                        None
+                    } else {
+                        Some(spider(call))
+                    }
+                }).collect()
+            };
             Card {
                 role: role_style::task_role(task, spiders.first().map(|spider| spider.role).or(queued_role)),
-                title: task.title.clone(),
                 icon: progress.icon,
                 group: progress.group,
                 tint: progress.tint,
                 text: progress.text,
-                time: self.time_of(id, task),
+                time: cursor.map_or_else(|| self.time_of(id, task), |at| {
+                    let since = replay.and_then(|frame| frame.agents.get(&id))
+                        .and_then(|agents| agents.iter().map(|agent| agent.began).min());
+                    let secs = since.map(|since| at - since).or_else(|| Some(task.ended? - task.began?));
+                    secs.map(format_duration_secs).unwrap_or_default()
+                }),
                 status: task.status,
                 done: (!task.children.is_empty()).then(share),
-                hidden: if self.view.folded.contains(&id) { spydr.subtree(id).len() - 1 } else { 0 },
-                is_paused: spydr.is_held(id),
+                hidden: if !self.view.folded.contains(&id) {
+                    0
+                } else if replay.is_some() {
+                    let mut pending = task.children.clone();
+                    let mut count = 0;
+                    while let Some(child) = pending.pop() {
+                        pending.extend(&tasks[&child].children);
+                        count += 1;
+                    }
+                    count
+                } else {
+                    task.descendants
+                },
+                is_paused: replay.is_none() && spydr.is_held(id),
                 spiders,
             }
         };
@@ -871,6 +947,14 @@ impl Page<'_> {
     fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, icon: Icon, activity: bool) {
         let p = self.p;
         let spydr = &self.state.spydr;
+        let task = &spydr.tasks()[&run];
+        let can_replay = task.created.is_some() || task.began.is_some() || task.ended.is_some() || {
+            let revision = spydr.timeline_revision();
+            if self.view.legacy_replay.is_none_or(|(id, old, _)| (id, old) != (run, revision)) {
+                self.view.legacy_replay = Some((run, revision, spydr.replay_bounds(run).is_some()));
+            }
+            self.view.legacy_replay.is_some_and(|(_, _, available)| available)
+        };
         let is_tight = bar.width() < 520.0;
         let layout = Layout::right_to_left(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(bar).layout(layout), |ui| {
@@ -892,6 +976,16 @@ impl Page<'_> {
                 remember(ACTIVITY_KEY, !is_open);
                 self.view.timeline = false;
                 self.view.select(None);
+                ui.ctx().request_repaint();
+            }
+            if TextButton::new(ButtonKind::Secondary, "Replay").enabled(can_replay).show(ui, &p).clicked()
+                && let Some(bounds) = spydr.replay_bounds(run)
+            {
+                let history = ReplayHistory::new(spydr, run, self.state.frame_now_secs, bounds);
+                let projection = timeline::Projection::for_run(spydr, run);
+                self.view.select(None);
+                self.view.stage.reset();
+                self.view.replay = Some(replay::Playback::new(history, projection, crate::motion::is_on()));
                 ui.ctx().request_repaint();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -934,7 +1028,7 @@ impl Page<'_> {
     }
 
     /// Counts of the tasks of the run. A click on one goes to the next task it counts.
-    fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32) {
+    fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32, replay: Option<&ReplayFrame>, cursor: Option<i64>) {
         let (p, look) = (self.p, self.look);
         let spydr = &self.state.spydr;
         let mut counts = [0_usize; Group::ALL.len()];
@@ -947,7 +1041,11 @@ impl Page<'_> {
                 *target = Some(id);
             }
         };
-        if self.view.folded.is_empty() {
+        if let Some(frame) = replay {
+            for (&id, task) in &frame.tasks {
+                count(id, cards.get(&id).map_or_else(|| self.card_progress(id, task, replay).group, |c| c.group));
+            }
+        } else if self.view.folded.is_empty() {
             for (&id, card) in cards {
                 count(id, card.group);
             }
@@ -988,9 +1086,9 @@ impl Page<'_> {
             at.x = rect.right() + 6.0;
         }
         let width = at.x - 6.0 - start;
-        let task = &spydr.tasks()[&run];
+        let task = &replay.map_or_else(|| spydr.tasks(), |frame| &frame.tasks)[&run];
         if let Some(began) = task.began {
-            let time = format_duration_secs(task.ended.unwrap_or(self.state.frame_now_secs) - began);
+            let time = format_duration_secs(task.ended.unwrap_or_else(|| cursor.unwrap_or(self.state.frame_now_secs)) - began);
             let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(12.0), p.foreground_muted);
             if at.x + 6.0 + galley.size().x < right - MARGIN {
                 let y = at.y + (ui_row(24.0) - galley.size().y) * 0.5;
@@ -1003,18 +1101,18 @@ impl Page<'_> {
         let mut from = line.left();
         for (group, count) in Group::ALL.into_iter().zip(counts) {
             let share = count as f32 / total as f32;
-            let share = flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002);
+            let share = if replay.is_some() { share } else { flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002) };
             let to = from + width * share;
             ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, line.y_range()), 1.5, group.tint(&look));
             from = to;
         }
         if let Some(id) = picked {
-            self.view.go_to(id, spydr.tasks());
+            self.view.go_to(id, replay.map_or_else(|| spydr.tasks(), |frame| &frame.tasks));
         }
     }
 
     /// Web display-mode toggles.
-    fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode) -> Option<Action> {
+    fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode, live: bool) -> Option<Action> {
         let p = self.p;
         let mut concurrency = self.spydr().settings().concurrency;
         let id = ui.scope_id().with("controls");
@@ -1045,7 +1143,7 @@ impl Page<'_> {
             if follow.small_icon().show(ui, &p).clicked() {
                 self.view.stage.follows = !follows;
             }
-            if view.width() >= 440.0 {
+            if live && view.width() >= 440.0 {
                 ui.add_space(4.0);
                 let (rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
                 ui.painter().vline(rule.center().x, rule.y_range(), Stroke::new(1.0, p.border));
@@ -1063,17 +1161,17 @@ impl Page<'_> {
     }
 
     /// Keys for the web: arrows go from task to task.
-    fn steer(&mut self, ui: &Ui, run: TaskId) {
+    fn steer(&mut self, ui: &Ui, run: TaskId, tasks: &BTreeMap<TaskId, Task>, live: bool) {
         if !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
             return;
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        if pressed(Key::N) {
+        if live && pressed(Key::N) {
             self.view.open_new_screen();
             return;
         }
         if pressed(Key::Enter) && self.view.selected.is_none() {
-            self.view.go_to(run, self.state.spydr.tasks());
+            self.view.go_to(run, tasks);
             return;
         }
         if pressed(Key::F) {
@@ -1088,7 +1186,6 @@ impl Page<'_> {
                 self.view.stage.zoom_by(middle, by);
             }
         }
-        let tasks = self.state.spydr.tasks();
         let selected = self.view.selected;
         let beside = |by: isize| {
             let id = selected?;
@@ -1134,30 +1231,54 @@ impl Page<'_> {
 
     fn progress(&self, id: TaskId, task: &Task) -> Progress {
         let spydr = self.spydr();
-        let say = |icon, group: Group, text: &str| Progress { icon, group, tint: group.tint(&self.look), text: text.to_owned() };
+        let say = |icon, group: Group, text: &'static str| Progress {
+            icon, group, tint: group.tint(&self.look), text: text.into(),
+        };
         if spydr.calls(id).any(|call| self.asks(call)) {
             return say(Icon::MessageCircleQuestionMark, Group::NeedsYou, "An agent asks you");
         }
-        let at_work = spydr.calls(id).find(|call| !call.is_queued());
+        let at_work = spydr.calls(id).find(|call| !call.is_queued()).map(|call| call.role);
+        self.progress_at(task, spydr.tasks(), at_work, || spydr.is_held(id))
+    }
+
+    fn card_progress(&self, id: TaskId, task: &Task, replay: Option<&ReplayFrame>) -> Progress {
+        let Some(frame) = replay else { return self.progress(id, task) };
+        let role = frame.agents.get(&id).and_then(|agents| agents.first()).map(|agent| agent.role);
+        if task.status == Status::Reviewing && role.is_none() {
+            return Progress {
+                icon: Icon::Eye,
+                group: Group::Waiting,
+                tint: self.look.role(Role::Reviewer),
+                text: "Waiting for review".into(),
+            };
+        }
+        self.progress_at(task, &frame.tasks, role, || false)
+    }
+
+    fn progress_at(&self, task: &Task, tasks: &BTreeMap<TaskId, Task>, at_work: Option<Role>, paused: impl Fn() -> bool) -> Progress {
+        let say = |icon, group: Group, text: &'static str| Progress { icon, group, tint: group.tint(&self.look), text: text.into() };
         match (task.status, at_work) {
             (Status::AwaitingApproval, _) => say(Icon::Star, Group::NeedsYou, "Needs your approval"),
             (Status::Closed, _) => say(Icon::CircleCheck, Group::Done, "Done"),
             (Status::Failed, _) => say(Icon::CircleX, Group::Failed, "Failed"),
-            (_, Some(call)) => {
-                let (icon, text) = match call.role {
+            (_, Some(role)) => {
+                let (icon, text) = match role {
                     Role::Decomposer => (Icon::GitFork, "Deciding on a split"),
                     Role::Worker => (Icon::Zap, "Working"),
                     Role::Synthesizer => (Icon::GitMerge, "Merging the results"),
                     Role::Reviewer => (Icon::Eye, "In review"),
                     Role::Aggregator => (Icon::ListFilter, "Choosing a result"),
                 };
-                Progress { tint: self.look.role(call.role), ..say(icon, Group::AtWork, text) }
+                Progress { tint: self.look.role(role), ..say(icon, Group::AtWork, text) }
             }
-            _ if spydr.is_held(id) => say(Icon::Pause, Group::Waiting, "Paused"),
+            _ if paused() => say(Icon::Pause, Group::Waiting, "Paused"),
             (Status::Blocked, _) => {
-                let is_done = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
+                let is_done = |id: &&TaskId| tasks[id].status == Status::Closed;
                 let done = task.children.iter().filter(is_done).count();
-                say(Icon::Hourglass, Group::Waiting, &format!("{done} of {} done", plural(task.children.len(), "subtask")))
+                Progress {
+                    text: format!("{done} of {} done", plural(task.children.len(), "subtask")).into(),
+                    ..say(Icon::Hourglass, Group::Waiting, "")
+                }
             }
             _ => say(Icon::Clock, Group::Waiting, "Waiting for its turn"),
         }
@@ -1165,10 +1286,11 @@ impl Page<'_> {
 
     // -- Activity --------------------------------------------------------------------------------
 
-    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) -> Option<Action> {
+    fn show_activity(&mut self, ui: &mut Ui, run: TaskId, replay: Option<&ReplayFrame>) -> Option<Action> {
         let p = self.p;
         let spydr = &self.state.spydr;
         let events = spydr.activity(run);
+        let len = replay.map_or(events.len(), |frame| frame.activity.len());
         let mut picked = None;
         let mut action = None;
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
@@ -1182,17 +1304,21 @@ impl Page<'_> {
                 });
             });
             ui.add_space(8.0);
-            if events.is_empty() {
+            if len == 0 {
                 ui.label(muted(&p, "No recent events in this run."));
                 return;
             }
             let row = ui_row(44.0);
             let area = egui::ScrollArea::vertical().id_salt(("spydr_activity", run)).auto_shrink([false, false]);
             ui.spacing_mut().item_spacing.y = 0.0;
-            area.show_rows(ui, row, events.len(), |ui, shown| {
-                for &index in &events[shown] {
-                    let event = &spydr.log()[index];
-                    let (clicked, menu) = self.show_event(ui, event, index, row);
+            area.show_rows(ui, row, len, |ui, shown| {
+                for at in shown {
+                    let (index, event) = if let Some(frame) = replay {
+                        (at, &frame.activity[at])
+                    } else {
+                        (events[at], &spydr.log()[events[at]])
+                    };
+                    let (clicked, menu) = self.show_event(ui, event, index, row, replay.is_none());
                     action = menu.or(action.take());
                     if clicked {
                         picked = Some(event.task);
@@ -1201,12 +1327,12 @@ impl Page<'_> {
             });
         });
         if let Some(id) = picked {
-            self.view.go_to(id, spydr.tasks());
+            self.view.go_to(id, replay.map_or_else(|| spydr.tasks(), |frame| &frame.tasks));
         }
         action
     }
 
-    fn show_event(&self, ui: &mut Ui, event: &Event, index: usize, height: f32) -> (bool, Option<Action>) {
+    fn show_event(&self, ui: &mut Ui, event: &Event, index: usize, height: f32, live: bool) -> (bool, Option<Action>) {
         let p = &self.p;
         let title = &self.spydr().tasks()[&event.task].title;
         let (icon, tint, text) = tell(&self.look, event);
@@ -1234,11 +1360,41 @@ impl Page<'_> {
         } else {
             resp
         };
-        let action = task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task);
+        let action = if live { task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task) } else { None };
         (resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked(), action)
     }
 
     // -- One task --------------------------------------------------------------------------------
+
+    fn show_replay_details(&mut self, ui: &mut Ui, id: TaskId, frame: &ReplayFrame) {
+        let task = &frame.tasks[&id];
+        let progress = self.card_progress(id, task, Some(frame));
+        egui::ScrollArea::vertical().id_salt(("spydr_replay_details", id)).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(heading_text(&self.p, &task.title));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if IconButton::new(Icon::X, "Close").small().show(ui, &self.p).clicked() {
+                            self.view.select(None);
+                        }
+                    });
+                });
+                pill(ui, &self.look, progress.tint, &progress.text);
+                for agent in frame.agents.get(&id).into_iter().flatten() {
+                    let label = if agent.role == Role::Worker {
+                        format!("{} {}", agent.role.label(), agent.seat + 1)
+                    } else {
+                        agent.role.label().to_owned()
+                    };
+                    ui.label(muted(&self.p, &label));
+                }
+                if !task.description.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(muted(&self.p, &task.description));
+                }
+            });
+        });
+    }
 
     fn show_details(&mut self, ui: &mut Ui, id: TaskId) -> Option<Action> {
         let mut action = None;
@@ -1403,7 +1559,7 @@ impl Page<'_> {
                 return answer.then_some(Action::Stop(id));
             }
             Some(Asking::Delete) => {
-                let below = self.spydr().subtree(id).len() - 1;
+                let below = task.descendants;
                 let text = match below {
                     0 => "This stops its agents and removes the task.".to_owned(),
                     _ => format!("This stops its agents and removes the task with {} below it.", plural(below, "task")),
@@ -2048,7 +2204,7 @@ struct Progress {
     icon: Icon,
     group: Group,
     tint: Color32,
-    text: String,
+    text: std::borrow::Cow<'static, str>,
 }
 
 /// What happened, for the activity.
@@ -2612,6 +2768,42 @@ mod tests {
 
     fn find(texts: &Texts, text: &str) -> Option<Rect> {
         texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    #[test]
+    fn spydr_replay_toolbar_scrubs_and_exits_in_web_tree_and_timeline() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        app.state.spydr.retime_test_run(root);
+        let replay = app.button_bounds("Replay", true);
+        let texts = app.click_at(replay.center());
+        assert!(find(&texts, "Step").is_some());
+        assert!(find(&texts, "Install").is_none());
+
+        let texts = app.click("Step");
+        assert!(find(&texts, "Install").is_some());
+        let texts = app.click("Tree");
+        assert!(find(&texts, "Install").is_some());
+        assert!(find(&app.click("Replay"), "Install").is_none());
+        let timeline = app.button_bounds("Timeline", true);
+        let texts = app.click_at(timeline.center());
+        assert!(find(&texts, "Execution Timeline").is_some());
+        assert!(find(&texts, "Install").is_none());
+
+        let mut output = app.render(Vec::new());
+        let tree = output.platform_output.accesskit_update.take().unwrap();
+        let (_, slider) = tree.nodes.iter().find(|(_, node)| node.label() == Some("Replay position (seconds)")).unwrap();
+        assert_eq!(slider.role(), egui::accesskit::Role::Slider);
+        let rect = slider.bounds().unwrap();
+        app.click_at(pos2((rect.x1 - 9.0) as f32, (rect.y0.midpoint(rect.y1)) as f32));
+        app.press(Key::End);
+        assert!(find(&app.settle(), "Install").is_some());
+        app.press(Key::Home);
+        assert!(find(&app.settle(), "Install").is_none());
+        let texts = app.click("Live");
+        assert!(find(&texts, "Install").is_some());
+        assert!(find(&texts, "Step").is_none());
+        assert!(app.state.spydr.view.replay.is_none());
     }
 
     #[test]

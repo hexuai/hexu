@@ -27,14 +27,15 @@ jobs:
             runner: ubuntu-24.04
           - host: windows-x64
             label: Windows x64
-    steps: &build_steps
+    steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
-      - name: Check release version
+      - &check_tp_tag
+        name: Check release version
         if: github.ref_type == 'tag'
         shell: bash
         run: |
@@ -101,26 +102,53 @@ jobs:
           $sum -c "$file.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tp-release-${{ runner.os == 'macOS' && 'optional' || 'required' }}-${{ matrix.host }}
+          name: tp-release-required-${{ matrix.host }}
           path: dist/tp-*
           if-no-files-found: error
 
   tp-macos:
-    name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
+    name: Cross-build TP for macOS (${{ matrix.label }})
+    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
     timeout-minutes: 60
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - host: darwin-arm64
-            label: macOS arm64
-            runner: macos-15
-          - host: darwin-x64
-            label: macOS x64
-            runner: macos-15-intel
-    steps: *build_steps
+          - label: arm64
+            target: aarch64-apple-darwin
+          - label: x64
+            target: x86_64-apple-darwin
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      TP_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - *check_tp_tag
+      - uses: ./.github/actions/macos-cross
+        with:
+          target: ${{ env.TARGET }}
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: tp
+          lock-hash: ${{ hashFiles('src/tp/Cargo.lock') }}
+      - name: Build the macOS release binary
+        shell: bash
+        env:
+          ASSET: tp-darwin-${{ matrix.label }}
+        run: |
+          bash native/tpui/macos/cross-build.sh tp "$TARGET"
+          mkdir -p dist
+          cp "$CARGO_TARGET_DIR/$TARGET/release/tp" "dist/$ASSET"
+          (cd dist && sha256sum "$ASSET" > "$ASSET.sha256" && sha256sum -c "$ASSET.sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tp-release-optional-darwin-${{ matrix.label }}
+          path: dist/tp-darwin-*
+          if-no-files-found: error
 
   publish:
     name: Publish TP GitHub release

@@ -22,7 +22,9 @@ mod schedules;
 mod split;
 mod subagents;
 mod tabs;
+mod sidebar_prefetch;
 mod tab_prefetch;
+pub(crate) use sidebar_prefetch::SidebarHoverTarget;
 mod terminal;
 mod timeline;
 mod voice;
@@ -43,7 +45,7 @@ pub(crate) use composer::{ComposerDraft, StagedProviderSwitch};
 #[cfg(test)]
 pub(crate) use explorer::MAX_EXPLORER_CACHED_DIRS;
 pub(crate) use explorer::{
-    ExplorerState, ExplorerTab, FileTreeStore, WorkspacePanel, normalize_explorer_dir_path,
+    ExplorerState, ExplorerTab, FileTreeStore, MAX_EXPLORER_WORKSPACE_CACHES, WorkspacePanel, normalize_explorer_dir_path,
     normalize_explorer_entry_path,
 };
 pub(crate) use index::{AgentEntry, WorkspaceIndex};
@@ -399,7 +401,7 @@ pub struct AppState {
     /// Lazily spawned background worker for local SQLite + persistent disk conversation caching.
     timeline_cache: Option<crate::timeline_cache::TimelineCacheWorker>,
     /// The agent under the pointer in the sidebar, and since when.
-    hovered_agent: Option<(String, Instant)>,
+    sidebar_prefetch: sidebar_prefetch::SidebarPrefetch,
     tab_prefetch: tab_prefetch::TabPrefetch,
     pub selected_agent_id: Option<String>,
     pub open_tabs: Vec<String>,
@@ -570,6 +572,7 @@ pub struct AppState {
     pub aot_viewport_width: f32,
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
+    prefetched_files_request: Option<(String, bool)>,
     /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
     sortie_confirmation: Option<(u64, serde_json::Value)>,
     aot_calls: BTreeSet<(String, u64)>,
@@ -794,7 +797,7 @@ impl AppState {
             pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
-            hovered_agent: None,
+            sidebar_prefetch: Default::default(),
             tab_prefetch: Default::default(),
             selected_agent_id: None,
             open_tabs: Vec::new(),
@@ -922,6 +925,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
+            prefetched_files_request: None,
             sortie_confirmation: None,
             aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
@@ -1342,7 +1346,7 @@ impl AppState {
                 self.arena.open_in_workspace(self.selected_workspace_id.as_deref());
                 return;
             }
-            ActiveView::Schedules => return self.refresh_schedules(),
+            ActiveView::Schedules => return self.refresh_schedules_if_due(),
             ActiveView::ImportSessions => return self.session_import.refresh(),
             ActiveView::Subscriptions => (
                 "paseo-subscriptions",
@@ -1366,13 +1370,13 @@ impl AppState {
     }
 
     /// Fetches archived agent metadata once per connection without triggering graph history reads.
-    pub fn ensure_archived_agents_listed(&mut self, ctx: &egui::Context) {
+    pub fn ensure_archived_agents_listed(&mut self, ctx: &egui::Context) -> bool {
         let ConnectionState::Connected(info) = &self.connection else {
-            return;
+            return false;
         };
         let before = self.graph.revision();
         if !self.graph.recall(&info.server_id, ctx) {
-            return;
+            return false;
         }
         self.graph.sync_archived(&self.agents);
         if self.graph.revision() != before {
@@ -1381,6 +1385,7 @@ impl AppState {
         if self.graph.wants_archive() {
             self.send_cmd(UiCommand::ListArchivedAgents { since: self.graph.archive_since() });
         }
+        true
     }
 
     /// Asks for what the agent graph does not know yet. Only while it is on screen.
@@ -1586,7 +1591,7 @@ impl AppState {
         self.provider_subagent_rate_limited.clear();
         self.viewing_provider_subagent = None;
         self.sync_timeline_cache_daemon(None);
-        self.hovered_agent = None;
+        self.reset_sidebar_prefetch();
         self.tab_prefetch = Default::default();
         self.projects.clear();
         self.project_by_root.clear();

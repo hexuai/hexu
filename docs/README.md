@@ -74,6 +74,8 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Porffor roadmap](research/porffor-roadmap.md): priorities, acceptance criteria
 - [Port history](research/porffor-history.md): patches, rebases, past tests
 - [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
+- [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
+- [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))
 - [Upstream projects](research/upstream.md): reported/verified issues, fixes
 - [Ideas](research/ideas.md): unscheduled proposals
 

@@ -17,7 +17,7 @@ use crate::keybindings::ShortcutAction;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::{AgentStatus, HostStatus};
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, SidebarHoverTarget};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
@@ -94,7 +94,7 @@ struct ListActions {
     toggle_focus: Option<(String, String)>,
     /// The name of a new focus set and its first member.
     new_focus: Option<(String, String)>,
-    hovered: Option<String>,
+    hovered: Option<(egui::Id, SidebarHoverTarget)>,
 }
 
 /// Renders the left sidebar from the caller's cached `tree`.
@@ -238,7 +238,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             }
         });
         pill.paint_styled(ui, &p, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
-        state.load_hovered(ui.ctx(), actions.hovered.take());
+        let hovered = actions.hovered.take().filter(|_| !ui.input(|input| input.pointer.any_down()));
+        state.prefetch_hovered_sidebar(ui.ctx(), hovered);
         let open = actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
         apply_actions(ui.ctx(), state, tree, actions);
 
@@ -1118,6 +1119,9 @@ fn attention_row(
         }
     }
     if resp.hovered() {
+        if state.active_view != ActiveView::Conversation || !state.shows_conversation(id) {
+            actions.hovered = Some((resp.id, SidebarHoverTarget::Agent(id.to_owned())));
+        }
         let quiet_hint = quiet_secs
             .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS)
             .map(|secs| {
@@ -1180,7 +1184,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
         }
         let finished = items.iter().all(|(_, status)| *status == AgentStatus::Unread);
         let title = if finished { "Finished" } else { label };
-        if NavRow::fold(title, *expanded, items.len()).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
+        if NavRow::fold(title, *expanded, items.len()).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card).clicked {
             *expanded = !*expanded;
         }
         if *expanded {
@@ -1200,7 +1204,8 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
                 }
                 for (id, status) in &items[first..last] {
                     // The selected row carries the pill.
-                    let live = state.selected_agent_id.as_deref() == Some(id);
+                    let slot = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), attention_row_height(density)));
+                    let live = state.selected_agent_id.as_deref() == Some(id) || ui.rect_contains_pointer(slot);
                     let part = Part { live, ..Part::new(Pane::Sidebar, ui.scope_id().with(id)) };
                     pane::row(ui, part, |ui| {
                         attention_row(ui, state, pill, actions, id, *status);
@@ -1215,11 +1220,11 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
+    if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card).clicked {
         state.tools_open = !state.tools_open;
     }
     if state.tools_open {
-        show_nav(ui, state, p, pill);
+        show_nav(ui, state, p, pill, actions);
     } else if state.config.builtin_plugin_uis.use_bug_reports() && state.bug_reports.waiting() > 0 {
         let row = NavRow {
             icon: Icon::Bug,
@@ -1229,7 +1234,11 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             hint: "Review bug reports · Pending reports",
             indent: 0.0,
         };
-        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
+        let interaction = row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card);
+        if let Some(id) = interaction.hovered {
+            actions.hovered = Some((id, SidebarHoverTarget::Tool(ActiveView::BugReports)));
+        }
+        if interaction.clicked {
             state.open_view(ActiveView::BugReports);
         }
     }
@@ -1272,7 +1281,7 @@ impl ToolGroups {
     }
 }
 
-fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
+fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
     let density = state.config.density;
     let tasks_card = tasks_card_menu_state(state);
     let mut toggle_tasks_card = false;
@@ -1361,7 +1370,13 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             state.active_view == page.view()
         };
         let row = NavRow { icon: page.icon(), label: page.label(), figure, active, hint, indent: TOOL_INDENT };
-        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
+        let interaction = row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card);
+        if let Some(id) = interaction.hovered
+            && matches!(page, Page::Tasks | Page::Schedules | Page::Spydr | Page::Skills | Page::BugReports | Page::Processes | Page::AgentGraph)
+        {
+            actions.hovered = Some((id, SidebarHoverTarget::Tool(page.view())));
+        }
+        if interaction.clicked {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));
             } else {
@@ -1409,7 +1424,13 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
                 break;
             }
             let row = NavRow { icon, label: &label, figure: count(trailing), active, hint: "", indent: TOOL_INDENT };
-            if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
+            let interaction = row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card);
+            if let Some(id) = interaction.hovered
+                && plugin_id == "sortie"
+            {
+                actions.hovered = Some((id, SidebarHoverTarget::Sortie));
+            }
+            if interaction.clicked {
                 open_aot = Some((plugin_id, screen_id));
             }
         }
@@ -1443,6 +1464,11 @@ struct NavRow<'a> {
     indent: f32,
 }
 
+struct NavInteraction {
+    clicked: bool,
+    hovered: Option<egui::Id>,
+}
+
 impl<'a> NavRow<'a> {
     /// The title of the rows below it.
     fn fold(label: &'a str, open: bool, count: usize) -> Self {
@@ -1458,13 +1484,18 @@ impl<'a> NavRow<'a> {
         density: DensityPreset,
         tasks_card: Option<bool>,
         toggle_tasks_card: &mut bool,
-    ) -> bool {
+    ) -> NavInteraction {
         // The active row carries the pill.
         let id = ui.scope_id().with(("nav", self.label));
-        let part = Part { live: self.active, ..Part::new(Pane::Sidebar, id) };
-        pane::row(ui, part, |ui| {
-            f32::from(self.paint(ui, p, pill, density, tasks_card, toggle_tasks_card))
-        }) != 0.0
+        let slot = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height())));
+        let part = Part { live: self.active || ui.rect_contains_pointer(slot), ..Part::new(Pane::Sidebar, id) };
+        let mut hovered = false;
+        let clicked = pane::row(ui, part, |ui| {
+            let response = self.paint(ui, p, pill, density, tasks_card, toggle_tasks_card);
+            hovered = response.hovered() && !self.active;
+            f32::from(response.clicked())
+        }) != 0.0;
+        NavInteraction { clicked, hovered: hovered.then_some(id) }
     }
 
     fn paint(
@@ -1475,7 +1506,7 @@ impl<'a> NavRow<'a> {
         density: DensityPreset,
         tasks_card: Option<bool>,
         toggle_tasks_card: &mut bool,
-    ) -> bool {
+    ) -> egui::Response {
         let Self { icon, label, figure, active, hint, indent } = self;
         let compact = density == DensityPreset::Compact;
         let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
@@ -1534,7 +1565,7 @@ impl<'a> NavRow<'a> {
         } else {
             hint
         };
-        super::widgets::side_tooltip(resp, p, hint).clicked()
+        super::widgets::side_tooltip(resp, p, hint)
     }
 }
 
@@ -2650,16 +2681,6 @@ fn draw_workspace_row(
     }
     crate::render_cache::record_widget(&resp);
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
-    if resp.hovered()
-        && let Some(agent) = state
-            .active_agent_by_workspace
-            .get(workspace_id)
-            .filter(|id| state.agents.contains_key(*id))
-            .cloned()
-            .or_else(|| state.latest_agent_in(workspace_id))
-    {
-        actions.hovered = Some(agent);
-    }
     let starts_agent = state.starts_agent_in() == Some(workspace_id.as_str());
     let is_open = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str());
     let shows_agent = is_open && state.active_view == ActiveView::Conversation;
@@ -2667,6 +2688,9 @@ fn draw_workspace_row(
     let shows_tab =
         is_open && matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
     let is_active_ws = starts_agent || shows_agent || shows_tab;
+    if !is_active_ws && ui.rect_contains_pointer(slot) {
+        actions.hovered = Some((id, SidebarHoverTarget::Workspace(workspace_id.clone())));
+    }
     // With agents below, highlight the workspace only if no agent row is visible.
     let agents_listed = *expandable && !*collapsed;
     let agent_selected = agents_listed
@@ -3023,9 +3047,7 @@ fn draw_agent_row(
     crate::render_cache::record_widget(&resp);
     // The row's own buttons cover it while hovered, so test the pointer as well.
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
-    if resp.hovered() {
-        actions.hovered = Some(agent_id.clone());
-    }
+
     let selected = current.is_some_and(|id| {
         if state.config.sidebar_show_agents {
             id == agent_id
@@ -3033,6 +3055,9 @@ fn draw_agent_row(
             state.listed_agent(id) == agent_id
         }
     }) && state.active_view == ActiveView::Conversation;
+    if !selected && ui.rect_contains_pointer(slot) {
+        actions.hovered = Some((id, SidebarHoverTarget::Agent(agent_id.clone())));
+    }
     let p = &p.in_row(selected);
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;

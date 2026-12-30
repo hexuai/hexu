@@ -310,7 +310,6 @@ mod imp {
     use crate::client::DaemonEvent;
     use crossbeam_channel::Sender;
     use std::collections::HashMap;
-    use std::ffi::{CStr, CString, c_char};
     use std::process::{Command, Stdio};
     use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -329,16 +328,6 @@ mod imp {
         "end run",
     );
 
-    unsafe extern "C" {
-        fn tpui_macos_notify_native(
-            alert_id: *const c_char,
-            title: *const c_char,
-            body: *const c_char,
-            play_sound: bool,
-        ) -> bool;
-        fn tpui_macos_dismiss_native(alert_id: *const c_char);
-    }
-
     #[derive(Default)]
     struct MacAlertRouter {
         tx: Option<Sender<DaemonEvent>>,
@@ -352,15 +341,7 @@ mod imp {
         ROUTER.get_or_init(Mutex::default)
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn tpui_macos_alert_clicked(alert_id: *const c_char) {
-        if alert_id.is_null() {
-            return;
-        }
-        // SAFETY: Objective-C passes a valid NUL-terminated UTF-8 string for the duration of this call.
-        let Ok(id) = unsafe { CStr::from_ptr(alert_id) }.to_str() else {
-            return;
-        };
+    pub(crate) fn macos_alert_clicked(id: &str) {
         let mut guard = router().lock().unwrap_or_else(PoisonError::into_inner);
         let Some(target) = guard.shown.remove(id) else {
             return;
@@ -390,17 +371,7 @@ mod imp {
             let id = sanitize_notification_text(&alert.id, 128);
             let title = sanitize_notification_text(&alert.title, MAX_TITLE_CHARS);
             let body = sanitize_notification_text(&alert.body, MAX_BODY_CHARS);
-            let native_sent = match (CString::new(id), CString::new(title), CString::new(body)) {
-                (Ok(id_c), Ok(title_c), Ok(body_c)) => unsafe {
-                    tpui_macos_notify_native(
-                        id_c.as_ptr(),
-                        title_c.as_ptr(),
-                        body_c.as_ptr(),
-                        alert.sound,
-                    )
-                },
-                _ => false,
-            };
+            let native_sent = crate::alerts_macos::notify(&id, &title, &body, alert.sound);
             if !native_sent {
                 let args = macos_osascript_args(&alert);
                 let status = Command::new("osascript")
@@ -426,11 +397,7 @@ mod imp {
                 .remove(&alert_id);
         }
         in_background(move || {
-            if let Ok(id_c) = CString::new(sanitize_notification_text(&alert_id, 128)) {
-                unsafe {
-                    tpui_macos_dismiss_native(id_c.as_ptr());
-                }
-            }
+            crate::alerts_macos::dismiss(&sanitize_notification_text(&alert_id, 128));
         });
     }
 
@@ -441,6 +408,9 @@ mod imp {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use imp::macos_alert_clicked;
 
 #[cfg(target_os = "windows")]
 mod imp {

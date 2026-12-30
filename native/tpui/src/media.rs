@@ -1768,7 +1768,7 @@ pub(crate) fn tab_preview_natural(ctx: &egui::Context, uri: &str, attachment_cou
 
 pub(crate) fn wake_tab_prefetch(ctx: &egui::Context) {
     use crate::pane::Pane;
-    crate::pane::wake_panes(ctx, &[Pane::Chrome, Pane::Tabs]);
+    crate::pane::wake_panes(ctx, &[Pane::Chrome, Pane::Tabs, Pane::Sidebar]);
 }
 
 pub(crate) fn prepare_tab_images(
