@@ -2226,6 +2226,297 @@ pub struct AddProjectState {
     pub error: Option<String>,
 }
 
+/// Maximum cached directory listings retained per workspace in the Explorer Files tree.
+pub const MAX_EXPLORER_CACHED_DIRS: usize = 512;
+/// Maximum number of workspaces whose directory listings are retained in the Explorer LRU.
+pub const MAX_EXPLORER_WORKSPACE_CACHES: usize = 8;
+/// Maximum expanded directories re-fetched at once on a manual refresh.
+const MAX_REFRESH_EXPANDED_DIRS: usize = 64;
+
+/// Normalizes a relative directory path from the daemon or UI (`""` for workspace root).
+pub fn normalize_explorer_dir_path(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        String::new()
+    } else if let Some(rest) = trimmed.strip_prefix("./") {
+        rest.trim_matches('/').to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Normalizes a file or directory entry path relative to the workspace root.
+pub fn normalize_explorer_entry_path(parent_dir: &str, entry_path: &str, entry_name: &str) -> String {
+    let normalized = normalize_explorer_dir_path(entry_path);
+    if !normalized.is_empty() {
+        normalized
+    } else if parent_dir.is_empty() {
+        entry_name.to_owned()
+    } else {
+        format!("{parent_dir}/{entry_name}")
+    }
+}
+
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedDirectory {
+    /// Pre-sorted entries (directories first, then ASCII case-insensitive name).
+    pub entries: Vec<FileEntry>,
+    pub error: Option<String>,
+    pub last_access: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileTreeStore {
+    /// Cached directory listings keyed by normalized relative path (`""` = workspace root).
+    pub dirs: HashMap<String, CachedDirectory>,
+    /// Normalized directory paths currently expanded in Tree view.
+    pub expanded: BTreeSet<String>,
+    /// Normalized directory paths currently awaiting a `ListFiles` response.
+    pub loading: HashSet<String>,
+    /// Monotonic revision bumped on every mutation to `dirs`, `expanded`, or `loading`.
+    pub version: u64,
+    /// Monotonic access counter for LRU eviction when `dirs.len() > MAX_EXPLORER_CACHED_DIRS`.
+    access_clock: u64,
+}
+
+impl FileTreeStore {
+    fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn next_access(&mut self) -> u64 {
+        self.access_clock = self.access_clock.wrapping_add(1);
+        self.access_clock
+    }
+
+    pub fn get_dir(&self, dir: &str) -> Option<&CachedDirectory> {
+        self.dirs.get(dir)
+    }
+
+    pub fn is_expanded(&self, dir: &str) -> bool {
+        self.expanded.contains(dir)
+    }
+
+    pub fn is_loading(&self, dir: &str) -> bool {
+        self.loading.contains(dir)
+    }
+
+    /// Marks `dir` as in-flight and returns `true` only when a new RPC should be sent.
+    pub fn begin_loading(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.loading.insert(key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stores a directory listing response, sorting entries once and enforcing the cache bound.
+    pub fn apply_loaded(&mut self, raw_path: &str, mut entries: Vec<FileEntry>, error: Option<String>) {
+        let key = normalize_explorer_dir_path(raw_path);
+        self.loading.remove(&key);
+        for entry in &mut entries {
+            entry.path = normalize_explorer_entry_path(&key, &entry.path, &entry.name);
+        }
+        entries.sort_by(|a, b| {
+            let da = a.kind == "directory";
+            let db = b.kind == "directory";
+            db.cmp(&da).then_with(|| cmp_ascii_case_insensitive(&a.name, &b.name))
+        });
+        let stamp = self.next_access();
+        self.dirs.insert(
+            key,
+            CachedDirectory {
+                entries,
+                error,
+                last_access: stamp,
+            },
+        );
+        self.evict_if_needed();
+        self.bump();
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.dirs.len() > MAX_EXPLORER_CACHED_DIRS {
+            // Prefer evicting the least recently accessed collapsed non-root directory.
+            let victim = self
+                .dirs
+                .iter()
+                .filter(|(k, _)| !k.is_empty() && !self.expanded.contains(k.as_str()))
+                .min_by_key(|(_, v)| v.last_access)
+                .map(|(k, _)| k.clone())
+                .or_else(|| {
+                    self.dirs
+                        .iter()
+                        .filter(|(k, _)| !k.is_empty())
+                        .min_by_key(|(_, v)| v.last_access)
+                        .map(|(k, _)| k.clone())
+                });
+            match victim {
+                Some(key) => {
+                    self.dirs.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Expands `dir` and returns `true` if its children must be fetched from the daemon.
+    pub fn expand(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return false;
+        }
+        let inserted = self.expanded.insert(key.clone());
+        if self.dirs.contains_key(&key) {
+            let stamp = self.next_access();
+            if let Some(dir) = self.dirs.get_mut(&key) {
+                dir.last_access = stamp;
+            }
+            if inserted {
+                self.bump();
+            }
+            return false;
+        }
+        if inserted {
+            self.bump();
+        }
+        self.begin_loading(&key)
+    }
+
+    /// Collapses `dir` and returns whether state changed.
+    pub fn collapse(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.expanded.remove(&key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggles `dir` and returns `(now_expanded, needs_fetch)`.
+    pub fn toggle_expand(&mut self, raw_dir: &str) -> (bool, bool) {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return (false, false);
+        }
+        if self.expanded.contains(&key) {
+            self.collapse(&key);
+            (false, false)
+        } else {
+            let needs_fetch = self.expand(&key);
+            (true, needs_fetch)
+        }
+    }
+
+    /// Collapses every expanded directory.
+    pub fn collapse_all(&mut self) -> bool {
+        if self.expanded.is_empty() {
+            false
+        } else {
+            self.expanded.clear();
+            self.bump();
+            true
+        }
+    }
+
+    /// Collapses `dir` and any expanded descendants underneath it.
+    pub fn collapse_subtree(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return self.collapse_all();
+        }
+        let before = self.expanded.len();
+        self.expanded.retain(|p| {
+            p != &key
+                && !p
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        if self.expanded.len() != before {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Expands `dir` and each of its ancestor directories, returning any directories that need loading.
+    pub fn expand_path_and_ancestors(&mut self, raw_dir: &str) -> Vec<String> {
+        let key = normalize_explorer_dir_path(raw_dir);
+        let mut to_fetch = Vec::new();
+        if !self.dirs.contains_key("") && self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        if key.is_empty() {
+            return to_fetch;
+        }
+        let mut acc = String::new();
+        for segment in key.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(segment);
+            if self.expand(&acc) {
+                to_fetch.push(acc.clone());
+            }
+        }
+        to_fetch
+    }
+
+    /// Invalidates a single cached directory and marks it loading for a fresh fetch.
+    pub fn invalidate_dir(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        self.dirs.remove(&key);
+        self.loading.remove(&key);
+        self.bump();
+        self.begin_loading(&key)
+    }
+
+    /// Invalidates all cached listings for this workspace while keeping `expanded`,
+    /// returning the normalized directories to re-fetch (always including root `""`).
+    pub fn invalidate_all_keep_expanded(&mut self) -> Vec<String> {
+        self.dirs.clear();
+        self.loading.clear();
+        self.bump();
+        let mut to_fetch = Vec::new();
+        if self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        let expanded_dirs: Vec<String> = self
+            .expanded
+            .iter()
+            .take(MAX_REFRESH_EXPANDED_DIRS)
+            .cloned()
+            .collect();
+        for dir in expanded_dirs {
+            if self.begin_loading(&dir) {
+                to_fetch.push(dir);
+            }
+        }
+        to_fetch
+    }
+
+    pub fn clear_loading(&mut self) {
+        if !self.loading.is_empty() {
+            self.loading.clear();
+            self.bump();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExplorerState {
     pub active_tab: ExplorerTab,
@@ -2235,6 +2526,10 @@ pub struct ExplorerState {
     pub file_error: Option<String>,
     /// Answers the last `ListFiles` request. Until then an empty list is still loading.
     pub files_loaded: bool,
+    /// Per-workspace cached directory listings, expanded paths, and in-flight requests for Tree view.
+    pub file_tree: FileTreeStore,
+    /// Bounded LRU of recent workspace file tree caches keyed by `cwd`.
+    pub file_tree_lru: Vec<(String, FileTreeStore)>,
     pub preview_path: Option<String>,
     pub preview_content: String,
     pub preview_error: Option<String>,
@@ -2312,6 +2607,19 @@ impl ExplorerState {
             self.diff_index.insert(file.path.clone(), idx);
         }
         self.diff_version = self.diff_version.wrapping_add(1);
+    }
+
+    fn save_file_tree_lru(&mut self) {
+        if self.current_cwd.is_empty()
+            || (self.file_tree.dirs.is_empty() && self.file_tree.expanded.is_empty())
+        {
+            return;
+        }
+        let mut snapshot = self.file_tree.clone();
+        snapshot.clear_loading();
+        self.file_tree_lru.retain(|(c, _)| c != &self.current_cwd);
+        self.file_tree_lru.insert(0, (self.current_cwd.clone(), snapshot));
+        self.file_tree_lru.truncate(MAX_EXPLORER_WORKSPACE_CACHES);
     }
 
     fn save_diff_lru(&mut self, ignore_whitespace: bool) {
@@ -5725,6 +6033,7 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
+                    self.explorer.file_tree.clear_loading();
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
                     self.cua.disconnect();
@@ -6711,10 +7020,28 @@ impl AppState {
                         continue;
                     }
                     self.explorer.current_cwd = cwd;
-                    self.explorer.current_path = path;
-                    self.explorer.files = entries;
-                    self.explorer.file_error = error;
-                    self.explorer.files_loaded = true;
+                    let dir_key = normalize_explorer_dir_path(&path);
+                    self.explorer
+                        .file_tree
+                        .apply_loaded(&dir_key, entries.clone(), error.clone());
+                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                    let matches_active_folder = dir_key == active_folder;
+                    if matches_active_folder
+                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
+                            && dir_key.is_empty()
+                            && active_folder.is_empty())
+                    {
+                        self.explorer.current_path = dir_key.clone();
+                        self.explorer.files = self
+                            .explorer
+                            .file_tree
+                            .get_dir(&dir_key)
+                            .map(|d| d.entries.clone())
+                            .unwrap_or(entries);
+                        self.explorer.file_error = error;
+                        self.explorer.files_loaded = true;
+                    }
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::FileContentLoaded {
                     cwd,
@@ -6728,6 +7055,7 @@ impl AppState {
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
@@ -11570,6 +11898,147 @@ impl AppState {
         }
     }
 
+    /// Requests a directory listing for `dir` in the current workspace, deduplicating in-flight RPCs.
+    pub fn request_explorer_dir(&mut self, dir: &str) {
+        let Some(cwd) = (!self.explorer.current_cwd.is_empty())
+            .then(|| self.explorer.current_cwd.clone())
+            .or_else(|| self.selected_directory().map(ToOwned::to_owned))
+        else {
+            return;
+        };
+        if self.explorer.current_cwd.is_empty() {
+            self.explorer.current_cwd = cwd.clone();
+        }
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.begin_loading(&key) {
+            let path = (!key.is_empty()).then_some(key);
+            self.send_cmd(UiCommand::ListFiles { cwd, path });
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Toggles expand/collapse for `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn toggle_explorer_tree_dir(&mut self, dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(dir);
+        let (now_expanded, needs_fetch) = self.explorer.file_tree.toggle_expand(&key);
+        if needs_fetch && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+        now_expanded
+    }
+
+    /// Expands `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn expand_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.expand(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Collapses `dir` in the Files tree.
+    pub fn collapse_explorer_tree_dir(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses `dir` and all expanded descendants in the Files tree.
+    pub fn collapse_explorer_tree_subtree(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse_subtree(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses all expanded directories in the Files tree.
+    pub fn collapse_all_explorer_tree_dirs(&mut self) {
+        if self.explorer.file_tree.collapse_all() {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Invalidates cached children of `dir` and re-fetches it from the daemon.
+    pub fn refresh_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.invalidate_dir(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Navigates Folder view to `dir` (`None` or `""` for workspace root), reusing cached entries if present.
+    pub fn open_explorer_folder(&mut self, dir: Option<String>) {
+        let key = dir
+            .as_deref()
+            .map(normalize_explorer_dir_path)
+            .unwrap_or_default();
+        self.explorer.preview_path = None;
+        self.explorer.preview_error = None;
+        self.explorer.current_path = key.clone();
+        if let Some(cached) = self.explorer.file_tree.get_dir(&key).cloned() {
+            self.explorer.files = cached.entries;
+            self.explorer.file_error = cached.error;
+            self.explorer.files_loaded = true;
+        } else {
+            self.explorer.files.clear();
+            self.explorer.file_error = None;
+            self.explorer.files_loaded = false;
+            self.request_explorer_dir(&key);
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Switches between Tree and Folder views in the Files tab, persisting the preference and
+    /// preserving cached directory listings.
+    pub fn set_explorer_files_view(
+        &mut self,
+        mode: crate::config::FilesViewMode,
+        focus_dir: Option<String>,
+    ) {
+        let changed_mode = self.config.explorer_files_view != mode;
+        if changed_mode {
+            self.config.explorer_files_view = mode;
+            self.config.save();
+        }
+        match mode {
+            crate::config::FilesViewMode::Folder => {
+                let target = focus_dir.or_else(|| {
+                    let cur = normalize_explorer_dir_path(&self.explorer.current_path);
+                    (!cur.is_empty()).then_some(cur)
+                });
+                self.open_explorer_folder(target);
+            }
+            crate::config::FilesViewMode::Tree => {
+                self.explorer.preview_path = None;
+                self.explorer.preview_error = None;
+                let target = focus_dir.unwrap_or_else(|| {
+                    normalize_explorer_dir_path(&self.explorer.current_path)
+                });
+                let to_fetch = self.explorer.file_tree.expand_path_and_ancestors(&target);
+                if !self.explorer.current_cwd.is_empty() {
+                    let cwd = self.explorer.current_cwd.clone();
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
+        }
+    }
+
     /// Switches Changes comparison scope and refreshes the diff subscription.
     pub fn set_diff_scope(&mut self, scope: DiffScope) {
         if self.explorer.diff_scope == scope {
@@ -11597,9 +12066,12 @@ impl AppState {
                 });
             }
             self.explorer.save_diff_lru(ignore_whitespace);
+            self.explorer.save_file_tree_lru();
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
+            let mut file_tree_lru = std::mem::take(&mut self.explorer.file_tree_lru);
             let diff_version = self.explorer.diff_version.wrapping_add(1);
             let diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+            let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
             let saved = self.workspace_panels.remove(&cwd);
             let next_tab = saved.as_ref().map_or(self.explorer.active_tab, |s| s.tab);
             let next_scope = saved.as_ref().map_or(
@@ -11619,9 +12091,18 @@ impl AppState {
                     })
                     .map(|pos| lru.remove(pos).3)
             });
+            let mut next_file_tree = file_tree_lru
+                .iter()
+                .position(|(c, _)| c == &cwd)
+                .map(|pos| file_tree_lru.remove(pos).1)
+                .unwrap_or_default();
+            next_file_tree.clear_loading();
+            next_file_tree.version = next_file_tree.version.max(next_tree_version).wrapping_add(1);
             self.explorer = ExplorerState {
                 active_tab: next_tab,
                 current_cwd: cwd.clone(),
+                file_tree: next_file_tree,
+                file_tree_lru,
                 diff_version,
                 diff_epoch,
                 diff_scope: next_scope,
@@ -11632,6 +12113,12 @@ impl AppState {
                 self.explorer.current_path = saved.path;
                 self.explorer.preview_path = saved.preview;
             }
+            let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+            if let Some(cached_dir) = self.explorer.file_tree.get_dir(&active_folder).cloned() {
+                self.explorer.files = cached_dir.entries;
+                self.explorer.file_error = cached_dir.error;
+                self.explorer.files_loaded = true;
+            }
             if let Some(files) = cached {
                 self.explorer.diff_compare = expected_compare;
                 self.explorer.diff_files = files;
@@ -11641,15 +12128,53 @@ impl AppState {
         }
         match self.explorer.active_tab {
             ExplorerTab::Files => {
-                let path = Some(self.explorer.current_path.clone()).filter(|p| !p.is_empty());
                 if let Some(path) = self.explorer.preview_path.clone()
                     && !explorer::is_raster_image_path(&path)
                 {
                     let cwd = cwd.clone();
                     self.send_cmd(UiCommand::ReadFile { cwd, path });
                 }
-                self.explorer.files_loaded = false;
-                self.send_cmd(UiCommand::ListFiles { cwd, path });
+                let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                if force {
+                    self.explorer.files_loaded = false;
+                    self.explorer.file_error = None;
+                    let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                        && self.explorer.file_tree.begin_loading(&active_folder)
+                    {
+                        to_fetch.push(active_folder);
+                    }
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                } else {
+                    if self.explorer.file_tree.get_dir("").is_none() {
+                        self.explorer.files_loaded = false;
+                    }
+                    if self.explorer.file_tree.begin_loading("") {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: None,
+                        });
+                    }
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                    {
+                        if self.explorer.file_tree.get_dir(&active_folder).is_none() {
+                            self.explorer.files_loaded = false;
+                        }
+                        if self.explorer.file_tree.begin_loading(&active_folder) {
+                            self.send_cmd(UiCommand::ListFiles {
+                                cwd,
+                                path: Some(active_folder),
+                            });
+                        }
+                    }
+                }
             }
             ExplorerTab::Changes => {
                 let scope = self.explorer.diff_scope;
