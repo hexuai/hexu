@@ -118,8 +118,9 @@ impl AppState {
             return had_local;
         };
         let Ok(first) = rx.try_recv() else {
-            return had_local;
+            return self.poll_manager_bundle() || had_local;
         };
+        let pending_manager = self.manager.bundle.is_some();
         had_local = true;
         let _ = had_local;
         self.expire_yolo_mode(jiff::Timestamp::now().as_second());
@@ -249,6 +250,7 @@ impl AppState {
                         self.remote_resources.in_flight = false;
                     }
                     self.plugins_listed = false;
+                    self.manager.bundle = None;
                     // Remote process snapshots have no dedicated capability flag.
                     self.remote_resources.unsupported = (!info.is_turbopaseo_daemon())
                         .then(|| super::resources::STANDARD_RESOURCES.into());
@@ -2174,6 +2176,7 @@ impl AppState {
                         self.aliases.aliases.clear();
                         self.aliases.revision.clear();
                     }
+                    self.check_manager_bundle(ctx);
                     self.plugins_listed = true;
                     self.plugin_view_ready();
                     if !self.has_plugin("paseo-cleanup") {
@@ -2630,6 +2633,10 @@ impl AppState {
         }
         if warm {
             self.queue_timelines();
+        }
+        // Apply disconnects and newer inventories before a completed install.
+        if pending_manager && rx.is_empty() {
+            self.poll_manager_bundle();
         }
         true
     }

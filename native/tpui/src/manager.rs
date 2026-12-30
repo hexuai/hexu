@@ -1,3 +1,4 @@
+mod bundle;
 mod surface;
 
 use crate::arena::ModelChoice;
@@ -453,6 +454,9 @@ pub struct ManagerDictationState {
 
 #[derive(Default)]
 pub struct ManagerState {
+    pub(crate) bundle: Option<crossbeam_channel::Receiver<std::io::Result<bundle::Action>>>,
+    #[cfg(test)]
+    bundle_home: Option<std::path::PathBuf>,
     pub agent_id: Option<String>,
     pub workspace_id: Option<String>,
     pub provider: Option<String>,
@@ -485,6 +489,7 @@ impl ManagerState {
     }
 
     pub fn disconnect(&mut self) {
+        self.bundle = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
