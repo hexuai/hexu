@@ -645,7 +645,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         if state.schedules.items.is_empty() {
             let detail = "Create one, or ask an agent to do something on a timer.";
             let create = (connected && state.schedules.editor.is_none())
-                .then(|| TextButton::new(ButtonKind::Primary, "Create schedule").icon(Icon::Plus));
+                .then(|| TextButton::new(ButtonKind::Secondary, "New schedule").icon(Icon::Plus));
             if empty_state(ui, &p, Icon::Clock, "No schedules yet", detail, create) {
                 state.schedules.editor = Some(ScheduleDraft { wants_focus: true, ..new_draft(state) });
                 ui.ctx().request_repaint();
@@ -2538,7 +2538,7 @@ mod tests {
         state.schedules.items.clear();
         let action = texts(&mut state, &ctx, 640.0)
             .into_iter()
-            .find(|(text, _)| text == "Create schedule")
+            .rfind(|(text, _)| text == "New schedule")
             .expect("empty-state action").1.center();
         for pressed in [true, false] {
             let events = vec![
