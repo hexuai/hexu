@@ -480,7 +480,7 @@ impl AppState {
                             self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
                         }
                     } else if self.manager_surface_call(&plugin_id, call) {
-                        self.answer_manager_surface(&method, call, output);
+                        self.answer_manager_surface(ctx, &method, call, output);
                     } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);

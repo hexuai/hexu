@@ -651,7 +651,10 @@ fn show_next_row(
             let active = end.is_none() && ctx.live;
             let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
             let above = ui.cursor().top();
-            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons) {
+            match execution_timeline::show(
+                ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons,
+                ctx.execution_jump.get() == Some(rows[i].id),
+            ) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);
                     ctx.execution_selection.set(Some(row));

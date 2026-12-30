@@ -82,6 +82,6 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "board_post"].includes(action),
+    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open"].includes(action),
   );
 }

@@ -14,7 +14,7 @@ mod forwarding;
 mod history;
 mod index;
 mod permissions;
-mod plugins;
+pub(crate) mod plugins;
 mod profiles;
 mod resources;
 mod schedules;

@@ -44,6 +44,12 @@ export async function system(
   bridge: UiBridge,
   input: z.infer<typeof systemAction.input>,
 ): Promise<SurfaceResult> {
+  if (input.action === "hosts") return bridge.request("system", input);
+  if (input.action === "switch_host") {
+    if (!input.hostId) return { ok: false, message: "Specify hostId from hosts." };
+    return preview(input, true, "switch to saved host " + input.hostId)
+      ?? bridge.request("system", input);
+  }
   if (input.action === "skills") return bridge.request("system", input);
   if (input.action === "plugins") {
     const live = await bridge.request("system", input);

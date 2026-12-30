@@ -619,9 +619,12 @@ export function buildManagerAgentTools(deps: {
     defineAgentTool({
       name: "manager_sortie_sessions",
       title: "List Sortie Sessions",
-      description: "List Sortie VMs and sessions on this host, optionally scoped to a workspaceId.",
+      description: "List live Sortie sessions and fleet counts. Filter by exact branch or workspaceId, and page with offset and limit.",
       input: z.object({
         workspaceId: z.string().optional(),
+        branch: z.string().min(1).max(120).optional(),
+        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(50).default(20),
       }),
       async execute(input, context) {
         let workspace:
@@ -639,7 +642,21 @@ export function buildManagerAgentTools(deps: {
           signal: context.signal,
           workspace,
         });
-        return jsonResult(res, Boolean(res.error));
+        const sessions = res.sessions.filter((session) => !input.branch || session.branch === input.branch);
+        const counts = (key: "machine" | "backend" | "profile") =>
+          Object.fromEntries(Object.entries(Object.groupBy(sessions, (s) => s[key] || "unknown"))
+            .map(([name, group]) => [name, group?.length ?? 0])
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .slice(0, 12));
+        const offset = input.offset ?? 0;
+        return jsonResult({
+          ...res,
+          total: sessions.length,
+          states: counts("machine"),
+          backends: counts("backend"),
+          profiles: counts("profile"),
+          sessions: sessions.slice(offset, offset + (input.limit ?? 20)),
+        }, Boolean(res.error));
       },
     }),
 

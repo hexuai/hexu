@@ -6380,7 +6380,7 @@ mod tests {
         assert_eq!(input["text"], "hello");
         assert!(rx.try_recv().is_err());
         assert!(state.manager_surface_call(&plugin_id, call));
-        state.answer_manager_surface(&method, call, Ok(json!({"post":{"id":12},"failed":[]})));
+        state.answer_manager_surface(&ctx, &method, call, Ok(json!({"post":{"id":12},"failed":[]})));
         assert_eq!(response(&mut rx)["data"]["postId"], 12);
         assert!(!state.manager_surface_call(&plugin_id, call));
         assert_eq!(state.board.drafts["ws"].text, "unsent");
