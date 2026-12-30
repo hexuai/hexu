@@ -1,8 +1,25 @@
 # Porting Paseo to Porffor
 
-Build the native CLI and daemon from the [pinned Paseo sources](../../README.md#porffor-port), then compare their behavior with Node.js. Run the checks below from the repository root.
+Build the native CLI and daemon from pinned sources and compare their behavior with Node.js. Run these commands from the repository root.
 
 [All documentation](../README.md) · [Porffor patches](porffor-patches.md) · [Record and replay](#record-and-replay) · [Upstream tests](#upstream-paseo-test-suite) · [Other checks](#verification-targets) · [Plugins](#external-plugins-without-nodejs) · [Linux builds](#static-linux-builds) · [Port history](../research/porffor-history.md)
+
+## Build from source
+
+Use a C/C++ toolchain, `pkg-config`, Node.js 24 or newer and the libuv and OpenSSL development headers. Packaging also needs Zig and zstd. For packages with TPUI, install the [desktop build prerequisites](tpui.md#install-or-build).
+
+```sh
+git submodule sync
+git submodule update --init
+make porffor-deps
+make porffor-cli
+make daemon
+make dist
+```
+
+Find the release files in `dist/`. Use `make dist UI=` to omit TPUI.
+
+The first build applies [compiler patches](../../patches/porffor/) to the pinned compiler in `.scratch/porffor/`. Set `PORF` to use another compiler, `PORFFOR_OPT` for compiler flags or `PORFFOR_JOBS` for parallelism (default 4). `make porffor-latest` updates the pin and runs the same smoke checks as the [daily workflow](../../.github/workflows/porffor-latest.yml).
 
 ## Record and replay
 

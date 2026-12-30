@@ -60,6 +60,146 @@ struct SyncMemory {
 }
 
 const SYNC_MEM_KEY: &str = "tpui_window_chrome_sync";
+const DRAG_HANDOFF_KEY: &str = "tpui_window_drag_handoff";
+/// Off-screen position used to guarantee a synthetic primary release after an OS drag/resize
+/// cannot register as a click or double-click.
+const SYNTHETIC_RELEASE_POS: Pos2 = Pos2::new(-1_000_000.0, -1_000_000.0);
+
+/// Persisted per-context state for OS-handled window drag/resize handoffs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DragHandoffState {
+    /// Set when `StartDrag` or `BeginResize` was handed off to the OS/compositor, which
+    /// commonly grabs the pointer and never sends a matching primary button release back to egui.
+    os_drag_pending_release: bool,
+    /// Titlebar grip whose primary drag began while the window was unfocused (`egui-winit`
+    /// drops `StartDrag` when `!window.has_focus()`), retried once focus arrives.
+    deferred_drag_id: Option<Id>,
+}
+
+fn load_drag_handoff(ctx: &Context) -> DragHandoffState {
+    ctx.data(|d| d.get_temp::<DragHandoffState>(Id::unique(DRAG_HANDOFF_KEY)))
+        .unwrap_or_default()
+}
+
+fn store_drag_handoff(ctx: &Context, state: DragHandoffState) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique(DRAG_HANDOFF_KEY), state));
+}
+
+/// Hands off an interactive window drag to the OS/compositor and clears egui's active drag state
+/// so the next titlebar click starts a drag immediately even if the compositor consumes mouse-up.
+pub fn start_window_drag(ctx: &Context) {
+    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    ctx.stop_dragging();
+    store_drag_handoff(
+        ctx,
+        DragHandoffState {
+            os_drag_pending_release: true,
+            deferred_drag_id: None,
+        },
+    );
+}
+
+/// Hands off an interactive edge resize to the OS/compositor and clears egui's active drag state
+/// so subsequent window drags or resizes start on the first click even if mouse-up is consumed.
+pub fn begin_window_resize(ctx: &Context, direction: ResizeDirection) {
+    ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+    ctx.stop_dragging();
+    let mut handoff = load_drag_handoff(ctx);
+    handoff.os_drag_pending_release = true;
+    handoff.deferred_drag_id = None;
+    store_drag_handoff(ctx, handoff);
+}
+
+/// Handles primary drag and double-click maximize/restore on a custom titlebar grip widget.
+///
+/// Covers three cases that otherwise force a second click before dragging works:
+/// 1. Clears egui's active drag state and marks primary release reconciliation on `StartDrag`,
+///    so compositor pointer grabs (Wayland/X11/Windows/macOS) that consume mouse-up cannot leave
+///    egui stuck thinking the titlebar is still dragged.
+/// 2. Starts dragging immediately when press and motion past `max_click_dist` arrive in the same
+///    frame (where egui's `is_decidedly_dragging()` is still false due to `any_pressed()`).
+/// 3. Defers `StartDrag` if the drag begins before `window.has_focus()` becomes true (which
+///    `egui-winit` would otherwise drop) and retries as soon as focus arrives while primary is held.
+pub fn handle_titlebar_grip(ctx: &Context, grip: &Response, look: WindowLook) {
+    let mut handoff = load_drag_handoff(ctx);
+    let (primary_down, could_be_click, has_focus) = ctx.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.could_any_button_be_click(),
+            i.viewport().focused.unwrap_or(i.focused),
+        )
+    });
+
+    let same_frame_drag = grip.is_pointer_button_down_on() && primary_down && !could_be_click;
+    let started_drag = grip.drag_started_by(egui::PointerButton::Primary) || same_frame_drag;
+    let resuming_deferred = handoff.deferred_drag_id == Some(grip.id)
+        && primary_down
+        && (grip.dragged_by(egui::PointerButton::Primary) || grip.is_pointer_button_down_on());
+
+    if started_drag || resuming_deferred {
+        if has_focus {
+            start_window_drag(ctx);
+            return;
+        }
+        if handoff.deferred_drag_id != Some(grip.id) {
+            handoff.deferred_drag_id = Some(grip.id);
+            store_drag_handoff(ctx, handoff);
+        }
+        return;
+    }
+
+    if handoff.deferred_drag_id == Some(grip.id) {
+        handoff.deferred_drag_id = None;
+        store_drag_handoff(ctx, handoff);
+    }
+
+    if grip.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!look.maximized));
+    }
+}
+
+/// Reconciles stuck primary-button state in `RawInput` after an OS-handled window drag or resize.
+///
+/// Called from `eframe::App::raw_input_hook` before `egui::Context::begin_pass`. When the OS or
+/// compositor grabs the pointer during `drag_window()` / `drag_resize_window()` and consumes the
+/// mouse-up event, prepending a synthetic non-click primary release clears `pointer.primary_down()`
+/// without recording a click (avoiding false double-clicks) and restores hover and pane retention.
+pub fn reconcile_os_drag_input(ctx: &Context, input: &mut egui::RawInput) {
+    let mut handoff = load_drag_handoff(ctx);
+    if !handoff.os_drag_pending_release {
+        return;
+    }
+    handoff.os_drag_pending_release = false;
+    store_drag_handoff(ctx, handoff);
+
+    if !ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+        return;
+    }
+
+    let has_leading_release = input.events.iter().find_map(|ev| match ev {
+        egui::Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pressed,
+            ..
+        } => Some(!*pressed),
+        _ => None,
+    }) == Some(true);
+    if has_leading_release {
+        return;
+    }
+
+    let mut synthetic = Vec::with_capacity(input.events.len() + 3);
+    synthetic.push(egui::Event::PointerMoved(SYNTHETIC_RELEASE_POS));
+    synthetic.push(egui::Event::PointerButton {
+        pos: SYNTHETIC_RELEASE_POS,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    synthetic.push(egui::Event::PointerGone);
+    synthetic.append(&mut input.events);
+    input.events = synthetic;
+}
 
 thread_local! {
     static LOOK: Cell<WindowLook> = const {
@@ -182,7 +322,7 @@ pub fn sync(ctx: &Context, state: &AppState) -> bool {
         let viewport = i.viewport();
         WindowLook {
             bare,
-            focused: viewport.focused.unwrap_or(true),
+            focused: viewport.focused.unwrap_or(i.focused),
             maximized: viewport.maximized.unwrap_or(false),
             fullscreen: viewport.fullscreen.unwrap_or(false),
             window_theme,
@@ -622,13 +762,9 @@ fn show_drag_and_menu(ui: &Ui, p: &Palette, drag_rect: Rect, look: WindowLook) {
     let grip = ui.interact(drag_rect, id, Sense::click_and_drag());
     crate::render_cache::record_widget(&grip);
 
-    let toggle_max = ViewportCommand::Maximized(!look.maximized);
-    if grip.drag_started_by(egui::PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    } else if grip.double_clicked() {
-        ctx.send_viewport_cmd(toggle_max.clone());
-    }
+    handle_titlebar_grip(ctx, &grip, look);
 
+    let toggle_max = ViewportCommand::Maximized(!look.maximized);
     let close_shortcut = if cfg!(target_os = "macos") { "Cmd+Q" } else { "Alt+F4" };
     context_menu(&grip, |ui| {
         for (label, shortcut, usable, command) in [
@@ -674,7 +810,7 @@ fn show_resize_edges(ui: &Ui, window: Rect) {
         };
         ui.ctx().set_cursor_icon(cursor_for_resize(direction));
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            begin_window_resize(ui.ctx(), direction);
         }
     }
 }

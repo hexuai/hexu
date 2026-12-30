@@ -11,14 +11,14 @@ use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::state::ActiveView;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::plugins::list_card;
+use crate::ui::plugins::{list_card, progress_icon, progress_label};
 use crate::ui::processes::format_memory;
 use crate::ui::settings::{
     PluginAction, PluginsView, STACK_ROW_WIDTH, SettingsAction, group_heading, row_rule, section_gap,
     section_heading, setting_row,
 };
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, busy_button, card, confirm_removal, copy_button, hairline, muted,
     notice, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text, pointer_in,
     search_field, segmented_control, titled_block, toggle_switch, tool_chip, tooltip,
     wrapped_galley,
@@ -499,7 +499,23 @@ pub(super) fn show(
     let count = format!("{} installed, {} enabled", index.installed, index.enabled);
     let count = if index.updates > 0 { format!("{count}, {}", plural(index.updates, "update")) } else { count };
     group_heading(ui, p, Icon::Puzzle, "Plugins", &count);
-    let wide = ui.available_width() >= ui_row(430.0);
+    let updating = (!gallery.updates.is_empty())
+        .then(|| format!("Updating {} of {}", gallery.update_total - gallery.updates.len() + 1, gallery.update_total));
+    let compiling = Some(view.aot.compiling()).filter(|count| *count > 0);
+    let compiling = compiling.map(|count| format!("Compiling {}", plural(count, "plugin")));
+    if updating.is_some() || compiling.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            for text in [updating, compiling].into_iter().flatten() {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                progress_label(ui, p, &text);
+                ui.add_space(10.0);
+            }
+        });
+        ui.add_space(8.0);
+    }
+    let update_all = (gallery.updates.is_empty() && view.features.plugin_source_updates && index.actionable > 0)
+        .then(|| format!("Update all ({})", index.actionable));
+    let wide = ui.available_width() >= ui_row(if update_all.is_some() { 560.0 } else { 430.0 });
     let mut search = |ui: &mut Ui, width| {
         search_field(
             ui,
@@ -510,35 +526,36 @@ pub(super) fn show(
             width,
         )
     };
-    let mut refresh = |ui: &mut Ui| {
-        ui.add_enabled_ui(!gallery.busy(), |ui| {
-            let label = if gallery.checking || gallery.loading {
-                "Checking"
-            } else if check {
-                "Check for updates"
-            } else {
-                "Refresh"
-            };
-            if TextButton::new(ButtonKind::Secondary, label)
-                .icon(Icon::RefreshCw)
-                .show(ui, p)
-                .clicked()
-            {
-                action.plugin_action = Some(PluginAction::CheckUpdates);
+    let mut buttons = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        if let Some(label) = &update_all {
+            let button = TextButton::new(ButtonKind::Primary, label).icon(Icon::CircleArrowUp);
+            if button.enabled(!gallery.busy()).show(ui, p).clicked() {
+                action.plugin_action = Some(PluginAction::UpdateAll);
             }
-        });
+        }
+        let checking = gallery.checking || gallery.loading;
+        let label = match (checking, check) {
+            (true, _) => "Checking",
+            (false, true) => "Check for updates",
+            (false, false) => "Refresh",
+        };
+        let button = TextButton::new(ButtonKind::Secondary, label).icon(Icon::RefreshCw);
+        if busy_button(button, checking).enabled(!gallery.busy()).show(ui, p).clicked() {
+            action.plugin_action = Some(PluginAction::CheckUpdates);
+        }
     };
     if wide {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                refresh(ui);
+                buttons(ui);
                 search(ui, ui.available_width());
             });
         });
     } else {
         search(ui, ui.available_width());
         ui.add_space(6.0);
-        refresh(ui);
+        ui.horizontal_wrapped(buttons);
     }
     ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
@@ -672,7 +689,7 @@ pub(super) fn show(
     ui.data_mut(|data| data.insert_temp(key, browse));
     if config.settings_level >= crate::config::SettingsLevel::Experimental {
         section_gap(ui);
-        show_compiler(ui, config, p, index.with_code, view.catalog, action);
+        show_compiler(ui, config, p, index.with_code, view, action);
     }
 }
 
@@ -702,6 +719,15 @@ fn show_row(
     let discover = matches!(row.item, Item::Discover(_));
     let failed = entry.plugin.and_then(failure).is_some();
     let shown = Shown::of(entry, config, view);
+    let progress = if entry.plugin.is_some() && *view.aot.status(entry.id) == AotLoadStatus::Compiling {
+        Some("Compiling")
+    } else if discover && view.gallery.installing.as_deref() == Some(entry.id) {
+        Some("Installing")
+    } else if entry.plugin.is_some() && view.gallery.updates.front().is_some_and(|id| id == entry.id) {
+        Some("Updating")
+    } else {
+        None
+    };
     let (icon, status, tint) = if discover {
         (Icon::Globe, "Registry", p.foreground_muted)
     } else if failed || shown.problem.as_ref().is_some_and(|problem| problem.failed) {
@@ -713,6 +739,7 @@ fn show_row(
     } else {
         (Icon::CirclePause, "Disabled", p.foreground_muted)
     };
+    let (status, tint) = progress.map_or((status, tint), |text| (text, p.accent_text()));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(90.0)), Sense::click());
     super::ping::mark(ui, &format!("settings.plugin.{}", entry.id), rect);
     if resp.clicked() {
@@ -759,9 +786,7 @@ fn show_row(
     if discover {
         if view.features.plugin_source_installation {
             controls.add_enabled_ui(!view.gallery.busy(), |ui| {
-                let installing = view.gallery.installing.as_deref() == Some(entry.id);
-                let label = if installing { "Installing" } else { "Install" };
-                if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
+                if TextButton::new(ButtonKind::Secondary, "Install").show(ui, p).clicked() {
                     browse.confirm = Some(entry.id.to_owned());
                 }
             });
@@ -783,7 +808,6 @@ fn show_row(
     }
     let cy = rect.center().y;
     let status_at = Pos2::new(rect.right() - 32.0, cy + ui_row(19.0));
-    let right = controls.min_rect().left().min(status_at.x - ui_row(82.0)) - 8.0;
     let tint = p.status_text(tint, p.surface1);
     let label = paint_cached_text(
         ui.painter(),
@@ -793,7 +817,14 @@ fn show_row(
         ui_font(Weight::Medium, 12.0),
         tint,
     );
-    paint_icon(ui, icon, label.left_center() - Vec2::new(11.0, 0.0), 13.0, tint);
+    let mark = label.left_center() - Vec2::new(11.0, 0.0);
+    if progress.is_some() {
+        progress_icon(ui, mark, tint);
+    } else {
+        paint_icon(ui, icon, mark, 13.0, tint);
+    }
+    let status_left = (mark.x - 8.0).min(status_at.x - ui_row(82.0));
+    let right = controls.min_rect().left().min(status_left) - 8.0;
     let info = ui.interact(label, resp.id.with("status"), Sense::hover());
     info.widget_info(|| WidgetInfo::labeled(Role::Label, true, status));
     let size = if wide { 42.0 } else { 30.0 };
@@ -894,21 +925,16 @@ fn update_button(
     row: &Row,
     action: &mut SettingsAction,
 ) {
-    if row.update && view.features.plugin_source_updates && view.gallery.proposal(entry.id).is_some() {
-        ui.add_enabled_ui(!view.gallery.busy(), |ui| {
-            let label = if view.gallery.updating.as_deref() == Some(entry.id) {
-                "Updating"
-            } else {
-                "Update"
-            };
-            if TextButton::new(ButtonKind::Primary, label)
-                .icon(Icon::CircleArrowUp)
-                .show(ui, p)
-                .clicked()
-            {
-                action.plugin_action = Some(PluginAction::Update(entry.id.to_owned()));
-            }
-        });
+    if row.update
+        && view.features.plugin_source_updates
+        && entry.plugin.is_some_and(|plugin| view.gallery.proposal(plugin).is_some())
+        && TextButton::new(ButtonKind::Primary, "Update")
+            .icon(Icon::CircleArrowUp)
+            .enabled(!view.gallery.busy())
+            .show(ui, p)
+            .clicked()
+    {
+        action.plugin_action = Some(PluginAction::Update(entry.id.to_owned()));
     }
 }
 
@@ -1032,7 +1058,10 @@ fn show_drawer(
         });
         ui.add_space(12.0);
     }
-    if let Some(problem) = &shown.problem {
+    if entry.plugin.is_some() && *view.aot.status(entry.id) == AotLoadStatus::Compiling {
+        ui.horizontal(|ui| progress_label(ui, p, "Compiling the plugin’s UI"));
+        ui.add_space(10.0);
+    } else if let Some(problem) = &shown.problem {
         let tone = if problem.failed { Tone::Danger } else { Tone::Info };
         notice(ui, p, Icon::Info, tone, &problem.text);
         if problem.compile {
@@ -1534,7 +1563,7 @@ fn show_compiler(
     config: &mut AppConfig,
     p: &Palette,
     with_code: usize,
-    catalog: &[PluginCatalogEntry],
+    view: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
     section_heading(
@@ -1558,7 +1587,7 @@ fn show_compiler(
                 format!("{} with client code.", plural(with_code, "plugin"))
             };
             setting_row(ui, p, "Build from source", &summary, |ui| {
-                ui.add_enabled_ui(with_code > 0, |ui| {
+                ui.add_enabled_ui(with_code > 0 && view.aot.compiling() == 0, |ui| {
                     if TextButton::new(ButtonKind::Secondary, "Compile all").show(ui, p).clicked() {
                         action.plugin_action = Some(PluginAction::CompileAllAot);
                     }
@@ -1566,7 +1595,7 @@ fn show_compiler(
             });
         }
         row_rule(ui, p);
-        show_plugin_catalog(ui, config, p, catalog, action);
+        show_plugin_catalog(ui, config, p, view.catalog, action);
         row_rule(ui, p);
         setting_row(
             ui,
@@ -1757,6 +1786,7 @@ mod tests {
     /// The Plugins section, clicked by the names of its controls.
     struct Section {
         ctx: egui::Context,
+        aot: crate::plugin_aot::AotPluginHost,
         gallery: crate::plugins::Gallery,
         plugins: Vec<PluginListItem>,
         config: AppConfig,
@@ -1804,8 +1834,10 @@ mod tests {
         section.updates = false;
         section.pass(vec![]);
         assert!(!section.has("Update"));
+        assert!(!section.has("Update all (1)"));
         section.updates = true;
         section.pass(vec![]);
+        assert!(section.has("Update all (1)"));
         assert!(section.has("Update available (v1.2.0 → v2.0.0)"));
         section.click("Updates");
         section.click("Update");
@@ -1813,6 +1845,75 @@ mod tests {
         section.gallery.previews.get_mut(id).unwrap()["proposal"]["id"] = serde_json::json!("other");
         section.pass(vec![]);
         assert!(!section.has("Update"));
+        assert!(!section.has("Update all (1)"));
+    }
+
+    #[test]
+    fn update_all_counts_installed_proposals_across_filters_and_blocks_repeat_clicks() {
+        use serde_json::json;
+        let second = PluginListItem { id: "other".into(), name: None, ..alias() };
+        let mut section = Section::with_settings(AppConfig::default(), vec![alias(), second], 330.0);
+        assert!(!section.controls.iter().any(|(name, _)| name.starts_with("Update all")));
+        for id in ["paseo-alias", "other", "removed"] {
+            let target = json!({"kind":"npm","version":"2.0.0"});
+            section.gallery.previews.insert(id.into(), json!({
+                "id":id,"outcome":"update","target":target,
+                "proposal":{"id":id,"expected":{"revision":"1.0.0"},"target":target}
+            }));
+        }
+        section.pass(vec![]);
+        section.click("Built-in");
+        assert!(section.has("Update all (2)"));
+        assert!(!section.has("other details"));
+        section.gallery.checking = true;
+        section.click("Update all (2)");
+        assert!(section.actions.is_empty());
+        section.gallery.checking = false;
+        section.click("Update all (2)");
+        assert!(matches!(section.actions.as_slice(), [PluginAction::UpdateAll]));
+        section.gallery.updates = ["paseo-alias".into(), "other".into()].into();
+        section.gallery.update_total = 2;
+        section.pass(vec![]);
+        assert!(section.has("Updating 1 of 2"));
+        assert!(section.has("Updating"));
+        assert!(!section.has("Update all (2)"));
+        section.gallery.updates.pop_front();
+        section.pass(vec![]);
+        assert!(section.has("Updating 2 of 2"));
+        assert!(!section.has("Updating"));
+        assert!(section.right <= 330.5);
+    }
+
+    #[test]
+    fn compiling_plugin_respects_motion_and_stops_animating_on_completion() {
+        use crate::{motion, ui::widgets::take_animated};
+        let mut section = Section::with_settings(AppConfig::default(), vec![alias()], 330.0);
+        let id = "paseo-alias";
+        let missing = Path::new(file!()).join("no-client");
+        section.aot.start_compile(id.into(), missing.clone(), section.ctx.clone()).unwrap();
+        assert!(section.aot.start_compile(id.into(), missing, section.ctx.clone()).is_err());
+        assert_eq!(section.aot.compiling(), 1);
+        section.click("Alias details");
+        for on in [true, false, true] {
+            motion::tick(section.time, on);
+            take_animated();
+            section.pass(vec![]);
+            assert!(section.has("Compiling"));
+            assert!(section.has("Compiling 1 plugin"));
+            assert!(section.has("Compiling the plugin’s UI"));
+            assert_eq!(take_animated(), on);
+            assert!(section.right <= 330.5, "{}", section.right);
+        }
+        let start = std::time::Instant::now();
+        while section.aot.poll_compiles(true).is_empty() {
+            assert!(start.elapsed().as_secs() < 5, "missing client check did not finish");
+            std::thread::yield_now();
+        }
+        assert_eq!(section.aot.compiling(), 0);
+        assert!(matches!(section.aot.status(id), AotLoadStatus::Failed(_)));
+        section.pass(vec![]);
+        assert!(!section.controls.iter().any(|(name, _)| name.starts_with("Compiling")));
+        assert!(!take_animated());
     }
 
     #[test]
@@ -1858,6 +1959,10 @@ mod tests {
         section.click("Install");
         section.click("Trust and install");
         assert!(matches!(section.actions.as_slice(), [PluginAction::Install(id)] if id == "studio/tool"));
+        section.gallery.installing = Some("studio/tool".into());
+        section.pass(vec![]);
+        assert!(section.has("Installing"));
+        assert!(!section.has("Compiling"));
     }
 
     impl Section {
@@ -1870,6 +1975,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut section = Self {
                 ctx,
+                aot: Default::default(),
                 gallery: Default::default(),
                 plugins,
                 config,
@@ -1911,7 +2017,7 @@ mod tests {
                 plugins: &self.plugins,
                 catalog: &[],
                 logs: &logs,
-                aot: &Default::default(),
+                aot: &self.aot,
             };
             let mut action = SettingsAction::default();
             let mut output = self.ctx.run_ui(input, |ui| {

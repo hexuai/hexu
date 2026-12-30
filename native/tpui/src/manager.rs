@@ -1,3 +1,4 @@
+mod bundle;
 mod surface;
 
 use crate::arena::ModelChoice;
@@ -453,6 +454,9 @@ pub struct ManagerDictationState {
 
 #[derive(Default)]
 pub struct ManagerState {
+    pub(crate) bundle: Option<crossbeam_channel::Receiver<std::io::Result<bundle::Action>>>,
+    #[cfg(test)]
+    bundle_home: Option<std::path::PathBuf>,
     pub agent_id: Option<String>,
     pub workspace_id: Option<String>,
     pub provider: Option<String>,
@@ -485,6 +489,7 @@ impl ManagerState {
     }
 
     pub fn disconnect(&mut self) {
+        self.bundle = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
@@ -3354,11 +3359,11 @@ impl AppState {
         match action.as_str() {
             "open_spydr" => {
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
+                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id.as_ref() {
                     self.selected_workspace_id = Some(ws.clone());
                     self.spydr.view.pending_workspace = Some(ws.clone());
                 }
-                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {
@@ -3384,11 +3389,7 @@ impl AppState {
                     self.selected_workspace_id = Some(ws.clone());
                 }
                 let mut draft = self.spydr.view.draft().cloned().unwrap_or_default();
-                if let Some(ws) = ws_id {
-                    draft.workspace = Some(ws);
-                } else if draft.workspace.is_none() {
-                    draft.workspace.clone_from(&self.selected_workspace_id);
-                }
+                draft.workspace = ws_id;
                 if let Some(title) = payload.get("title").and_then(Value::as_str) {
                     draft.title = title.trim().to_owned();
                 }
@@ -3407,9 +3408,9 @@ impl AppState {
                 if let Some(force) = payload.get("forceSplit").and_then(Value::as_bool) {
                     draft.force_split = force;
                 }
-                self.spydr.view.set_draft(draft);
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_new_screen();
+                self.spydr.view.set_draft(draft);
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3450,10 +3451,7 @@ impl AppState {
                     .unwrap_or(prompt)
                     .to_owned();
 
-                let ws_id = self
-                    .resolve_workspace_id_from_payload(payload)
-                    .or_else(|| self.selected_workspace_id.clone())
-                    .or_else(|| self.spydr.view.draft().and_then(|d| d.workspace.clone()));
+                let ws_id = self.resolve_workspace_id_from_payload(payload);
                 let Some(ws_id) = ws_id else {
                     self.show_toast("Choose a workspace before starting a Spydr run.");
                     return false;

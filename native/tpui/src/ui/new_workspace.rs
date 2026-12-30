@@ -42,6 +42,9 @@ const FALLBACK_PROVIDERS: [&str; 4] = ["claude", "codex", "opencode", "antigravi
 /// project, worktree/local isolation, branch, provider, model, thinking, and account.
 /// Returns the top of the message box.
 pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
+    if let Some(top) = super::microvm::show_panel(ui, state) {
+        return top;
+    }
     let p = state.palette;
     let mut create = false;
     let composer = egui::Panel::bottom("paseo_new_composer_panel")
@@ -202,6 +205,9 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             ui.add_space(6.0);
         }
         show_workspace_destination(ui, p, state);
+        if state.config.microvm.enabled {
+            super::microvm::entrance(ui, state);
+        }
         if let Some(preview) = alias_preview {
             let row = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {

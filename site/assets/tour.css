@@ -11,6 +11,24 @@
   padding-top: clamp(3rem, 6vw, 5rem);
   scroll-margin-top: -2.5rem;
 }
+#tour:fullscreen {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--ground);
+  padding: 0;
+}
+#tour:fullscreen .transport { padding: .5rem }
+#tour:fullscreen :is(.chapters, .story, .demo-note) { display: none }
+#tour:fullscreen .player {
+  container-type: size;
+  display: grid;
+  place-items: center;
+  background: #0a1120;
+  border: 0;
+  border-radius: 0;
+}
+#tour:fullscreen .chapter:not([hidden]) { display: contents }
+#tour:fullscreen .stage { width: min(100cqw, 153cqh); min-height: 0; aspect-ratio: 1.53 }
 #tour [hidden] { display: none }
 #tour button {
   font: inherit;
@@ -23,7 +41,7 @@
 #tour button:focus-visible { outline-offset: -3px }
 .transport, .chapters, .steps { display: flex; align-items: center; gap: .4rem }
 .transport h2 { margin-right: clamp(1rem, 5vw, 4rem) }
-#tour .transport button {
+#tour .transport button:not([hidden]) {
   display: grid;
   place-items: center;
   border-radius: 50%;

@@ -57,7 +57,7 @@
       <h2 id="manager-title">Pinned Manager</h2>
       <p>“Where can I change the terminal font size?”</p>
       <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
-      <p><a href="doc:plugins/paseo-manager/README.md#features">Manager guide</a></p>
+      <p><a href="doc:tpui.md#manager">Manager guide</a></p>
     </div>
     {{demo manager}}
     <div class="details">
@@ -79,6 +79,9 @@
     </button>
     <button type="button" data-next aria-label="Next chapter" title="Next chapter (Right)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg>
+    </button>
+    <button type="button" data-fullscreen aria-label="View tour full screen" title="View tour full screen" hidden>
+      {{fullscreen-icon}}
     </button>
     <div class="track" aria-hidden="true"><div></div></div>
     <span class="clock"></span>
@@ -123,6 +126,16 @@
         {{demo split}}
         <figcaption><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
       </figure>
+    </div>
+
+    <div class="group wide-first" id="quick-terminal">
+      <div class="say">
+        <h3>Quake-style Quick Terminal</h3>
+        <p>Press <kbd>Ctrl+`</kbd> to slide a shell down over your chats. Run <code>bun test</code> and search the output with <kbd>Ctrl+F</kbd>. Press <kbd>Ctrl+`</kbd> again to hide the shell. It keeps running while you pick up your draft.</p>
+        <p>On macOS, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.</p>
+        <p><a href="doc:tpui.md#terminals-and-browser-tabs">About Quick Terminal</a></p>
+      </div>
+      {{demo quick-terminal}}
     </div>
 
     <div class="group wide-first flip" id="timeline">
@@ -283,11 +296,11 @@
       <div>
         <h3>With the installer, on Linux x64 and macOS</h3>
         <ol>
-          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. The installer includes TPUI on Linux x64 and macOS 13 or newer. An existing <code>paseo</code> command stays as it is.</p>
+          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. The installer includes TPUI on Linux x64 and macOS 13 or newer. If you already run Paseo, use <a href="doc:daemon.md#side-by-side-trial">a separate home and port</a> for a trial.</p>
             <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div></li>
-          <li><p>If you already use Paseo, check for conflicts first. <code>tp migrate</code> asks before it fixes anything and backs up the files it changes. <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Migration guide</a></p>
-            <div class="command"><pre><code>tp migrate</code></pre></div></li>
-          <li><p>Start the daemon.</p>
+          <li><p>To switch an existing installation, preview changes first. <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Migration guide</a></p>
+            <div class="command"><pre><code>tp migrate --dry-run</code></pre></div></li>
+          <li><p>Start the daemon on a fresh home or after migration.</p>
             <div class="command"><pre><code>tp start</code></pre></div></li>
           <li><p>On macOS, open <strong>TurboPaseo</strong> from Applications. On Linux x64, run the command below.</p>
             <div class="command"><pre><code>tpui</code></pre></div></li>

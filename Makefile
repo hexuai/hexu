@@ -188,9 +188,15 @@ FORCE:
 # tp is compiled directly by Porffor from its TypeScript entry point.
 tp: $(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)
 
-$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts porffor-compiler FORCE
+tp/version.ts: tp/VERSION FORCE
+	version=$$(tr -d '\r\n' < "$<"); \
+	tag=$$(git -C "$(ROOT)" describe --tags --exact-match --match 'tp-v*' 2>/dev/null || true); \
+	if [ "$$GITHUB_REF_TYPE" = tag ]; then tag=$$GITHUB_REF_NAME; fi; \
+	if printf '%s\n' "$$tag" | grep -Eq '^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$$'; then version=$$tag; fi; \
+	printf 'export const VERSION = "%s";\n' "$$version" > "$@"
+
+$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts tp/version.ts porffor-compiler FORCE
 	mkdir -p "$(BUILD_DIR)"
-	printf 'export const VERSION = "%s";\n' "$$(git -C "$(ROOT)" describe --tags --always 2>/dev/null || echo unknown)" > "$(ROOT)/tp/version.ts"
 	$(PORF) native $(PORFFOR_OPT) "$<" -o "$@"
 
 tp-check: tp
@@ -214,8 +220,9 @@ endef
 
 porffor-patches: $(PASEO)/package.json patches
 
+# A make inside another one sets PASEO_IS_BUILT, as the packages are built once.
 porffor-build: porffor-compiler porffor-patches
-	$(MAKE) paseo-build
+	$(if $(PASEO_IS_BUILT),,$(MAKE) paseo-build)
 
 porffor-cli: porffor-build
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -270,6 +277,7 @@ libghostty-xterm-replay-check: libghostty-replay-check
 porffor-xterm:
 	$(NODE) "$(PASEO)/node_modules/typescript/bin/tsc" -p "$(ROOT)/native/xterm/tsconfig.json" --noEmit false --outDir "$(BUILD_DIR)/porffor/xterm"
 porffor-pty-check: porffor-compiler $(PORFFOR_PTY_FILE)
+	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/pty-smoke.mjs" -o "$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 
@@ -368,7 +376,7 @@ endef
 $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
 	@set -eu; tmp=$$(mktemp "$(@D)/c-api.h.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
-	  curl -fsSL https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
+	  curl -fsSL --retry 5 https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
 	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c -; \
 	  mv "$$tmp" "$@"
 
@@ -414,8 +422,8 @@ TRANSCRIBE_CHECK_SAMPLE := https://raw.githubusercontent.com/handy-computer/tran
 porffor-transcribe-check: porffor-compiler
 	@test -n "$(PORFFOR_TEST_RELEASE)" || { echo "set PORFFOR_TEST_RELEASE to an installed release's folder" >&2; exit 1; }
 	mkdir -p "$(TRANSCRIBE_CHECK_DIR)"
-	curl -fsSL "$(TRANSCRIBE_CHECK_MODEL)" -o "$(TRANSCRIBE_CHECK_DIR)/model.gguf"
-	curl -fsSL "$(TRANSCRIBE_CHECK_SAMPLE)" -o "$(TRANSCRIBE_CHECK_DIR)/jfk.wav"
+	curl -fsSL --retry 5 "$(TRANSCRIBE_CHECK_MODEL)" -o "$(TRANSCRIBE_CHECK_DIR)/model.gguf"
+	curl -fsSL --retry 5 "$(TRANSCRIBE_CHECK_SAMPLE)" -o "$(TRANSCRIBE_CHECK_DIR)/jfk.wav"
 	cd "$(TRANSCRIBE_CHECK_DIR)" && printf '%s  %s\n' \
 	  3bfa6200aa12a21409445401f7871b5c733546dc45a29eb4871fcb3c7954e08b model.gguf \
 	  59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e jfk.wav | $(SHA256SUM) -c -
@@ -429,7 +437,7 @@ porffor-speech-check: porffor-compiler
 porffor-worker: porffor-build porffor-terminal-worker $(PORFFOR_SPEECH_TARGET)
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/paseo-worker$(EXE)"
 	@set -eu; $(call copy_porffor_assets,$(BUILD_DIR)/porffor)
-	$(MAKE) porffor-plugin-runtime
+	$(MAKE) porffor-plugin-runtime PASEO_IS_BUILT=1
 	@if [ -n "$(EXE)" ]; then \
 	  for dll in "$$(dirname "$$(command -v clang || command -v gcc)")/libsqlite3-0.dll" /clang64/bin/libsqlite3-0.dll /ucrt64/bin/libsqlite3-0.dll /mingw64/bin/libsqlite3-0.dll; do \
 	    if [ -f "$$dll" ]; then cp "$$dll" "$(BUILD_DIR)/porffor/libsqlite3-0.dll"; break; fi; \
@@ -541,9 +549,8 @@ porffor-cli-suite:
 # Stage Porffor artifacts and assets together, as the supervisor and native
 # extensions resolve siblings from their executable directory.
 .PHONY: porffor-dist porffor-package
-.NOTPARALLEL: porffor-dist
 # UI= leaves out the desktop client.
-UI ?= $(if $(filter linux-x64,$(HOST_NAME)),tpui)
+UI ?= $(if $(filter linux-x64,$(HOST_NAME)),tpui-dist)
 CARGO ?= cargo
 TPUI_TARGET ?= $(BUILD_DIR)/tpui-target
 TPUI_GHOSTTY_REVISION := 83fb95624b0439ee660c2679b43b38c8b63769cd
@@ -567,7 +574,7 @@ else ifneq ($(EXE),)
   TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
 endif
 
-.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg tpui-exe
+.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe
 # Named by what it was built from, so that another revision or target replaces it.
 TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
 tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/$(if $(EXE),ghostty-vt-static.lib,libghostty-vt.a))
@@ -579,7 +586,9 @@ $(TPUI_GHOSTTY_SOURCE)/.ready:
 	git -C "$(TPUI_GHOSTTY_SOURCE)" checkout --detach FETCH_HEAD
 	touch "$@"
 
-$(TPUI_GHOSTTY_BUILT): | $(TPUI_GHOSTTY_SOURCE)/.ready
+# The source is fetched only for a build.
+$(TPUI_GHOSTTY_BUILT):
+	$(MAKE) "$(TPUI_GHOSTTY_SOURCE)/.ready"
 	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast \
 	  $(addprefix -Dtarget=,$(TPUI_ZIG_TARGET)) --prefix "$(TPUI_GHOSTTY_PREFIX)"
 	rm -f "$(TPUI_GHOSTTY_PREFIX)"/.built-*
@@ -686,6 +695,12 @@ tpui-dmg:
 	  done
 	$(call sha256_beside,$(TPUI_PACKAGE).dmg)
 
+# The program alone, which tp installs on Linux.
+tpui-dist: tpui
+	@mkdir -p "$(DIST_DIR)"
+	cp "$(BUILD_DIR)/tpui/tpui" "$(TPUI_PACKAGE)"
+	$(call sha256_beside,$(TPUI_PACKAGE))
+
 tpui-exe: tpui
 	@test -n "$(EXE)" || { echo "the .exe is made on Windows only"; exit 1; }
 	@mkdir -p "$(DIST_DIR)"
@@ -700,19 +715,24 @@ porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)" "$(DIST_DIR)/"
 	$(call sha256_beside,tp-$(HOST_NAME)$(EXE))
 	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
-	$(if $(UI),cp "$(BUILD_DIR)/tpui/tpui" "$(DIST_DIR)/tpui-$(HOST_NAME)")
-	$(if $(UI),$(call sha256_beside,tpui-$(HOST_NAME)))
 
-PORFFOR_WEB_UI_DIR ?= $(PASEO)/packages/server/dist/server/web-ui
+# Another folder has a bundle that is built already.
+PORFFOR_WEB_UI_BUILT := $(PASEO)/packages/server/dist/server/web-ui
+PORFFOR_WEB_UI_DIR ?= $(PORFFOR_WEB_UI_BUILT)
 
 .PHONY: porffor-web-ui
 porffor-web-ui: $(PASEO)/package.json
+ifeq ($(PORFFOR_WEB_UI_DIR),$(PORFFOR_WEB_UI_BUILT))
 	cd "$(PASEO)" && $(NPM) run postinstall
 	cd "$(PASEO)" && $(NPM) run build:daemon-web-ui
+endif
 	test -f "$(PORFFOR_WEB_UI_DIR)/index.html"
 
 # Zig names the systems its own way.
 SINGLE_TARGET := $(or $(MUSL_TARGET),$(if $(EXE),x86_64-windows-gnu,$(patsubst %-apple-darwin,%-macos.13.0,$(HOST_TARGET))))
+
+# A lower level is for builds that only get tested.
+PACKAGE_LEVEL ?= 19
 
 # paseo-tp carries the programs and files as a compressed archive. The window has to stay within the
 # 8 MB that native/single/paseo-tp.zig keeps.
@@ -730,7 +750,7 @@ porffor-package: porffor-web-ui
 	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
 	  cp "$(ROOT)/native/single/paseo-tp.zig" "$$stage/"; \
-	  tar -C "$$dest" -cf - . | zstd -q -19 --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
+	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \
 	  $(ZIG) build-exe paseo-tp.zig -target $(SINGLE_TARGET) -O ReleaseFast -fstrip -fsingle-threaded \

@@ -3,7 +3,6 @@
 import { ERRORS, fail, TpError } from "./errors.ts";
 import type { ErrorKind } from "./errors.ts";
 import { DAEMON_SETTINGS, SETTINGS } from "./settings.ts";
-import { VERSION } from "./version.ts";
 
 export const REPO = "maci0/turbopaseo";
 const DOCS = `https://github.com/${REPO}#install`;
@@ -65,6 +64,11 @@ const ONLY: Arg = {
   enum: ["tp", "paseo-tp", "tpui", "daemon", "ui"],
   description: "update only one component (daemon aliases paseo-tp; ui aliases tpui)",
 };
+const ONLY_FLAGS: Arg[] = [
+  { name: "--only-tp", type: "boolean", description: "update only tp" },
+  { name: "--only-ui", type: "boolean", description: "update only tpui" },
+  { name: "--only-daemon", type: "boolean", description: "update only paseo-tp" },
+];
 const APPIMAGE: Arg = {
   name: "--appimage",
   type: "boolean",
@@ -294,16 +298,22 @@ export const COMMANDS: Command[] = [
     name: "update",
     aliases: ["upgrade"],
     description: "Update tp, paseo-tp and tpui to the latest releases",
-    notes: "Resolves the latest daemon release (v*-tp-*) and latest TPUI release (tpui-v* or v*-tp-*) independently. Pass --check to inspect available updates without installing, --only to update one component (ui, daemon, tp, paseo-tp, or tpui), --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
-    examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only ui", "tp update --only daemon", "tp update --only tpui", "tp update --appimage"],
+    notes: "Resolves tp (tp-v*), paseo-tp (v*-tp-*) and tpui (tpui-v*) independently. Pass --check to inspect available updates without installing, --only to update one component (ui, daemon, tp, paseo-tp, or tpui), --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
+    examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only-tp", "tp update --only ui", "tp update --only daemon", "tp update --only tpui", "tp update --appimage"],
     effects: "idempotent",
-    args: [CHECK, ONLY, APPIMAGE, UPDATE_APPLY, HOME],
+    args: [CHECK, ONLY, ...ONLY_FLAGS, APPIMAGE, UPDATE_APPLY, HOME],
     errors: [...INSTALL, "unsupported", "daemon"],
     output: {
       cardinality: "single",
       fields: [
         { name: "tag", type: "string" },
-        { name: "tpui_tag", type: "string", description: "latest resolved release tag for tpui" },
+        { name: "tp_tag", type: "string", nullable: true, description: "latest standalone tp release for this host" },
+        { name: "tpui_tag", type: "string", nullable: true, description: "latest resolved release tag for tpui" },
+        { name: "tp_version", type: "string", description: "installed CLI version with --check" },
+        { name: "tp_update_available", type: "boolean", description: "CLI update available with --check" },
+        { name: "paseo_update_available", type: "boolean", description: "daemon update available with --check" },
+        { name: "tpui_update_available", type: "boolean", description: "desktop update available with --check" },
+        { name: "update_available", type: "boolean", description: "any requested update available with --check" },
         { name: "tp_changed", type: "boolean" },
         { name: "paseo_changed", type: "boolean" },
         { name: "tpui_changed", type: "boolean" },
@@ -339,6 +349,7 @@ export const COMMANDS: Command[] = [
         { name: "path", type: "string", nullable: true },
         { name: "link", type: "string", description: "command that tp manages" },
         { name: "link_target", type: "string", nullable: true },
+        { name: "tpui_tag", type: "string", nullable: true, description: "installed tpui release" },
         { name: "tpui", type: "string", nullable: true, description: "installed desktop client" },
         { name: "home", type: "string", description: "selected Paseo home directory" },
         { name: "configured_endpoint", type: "string", description: "configured daemon listen address" },
@@ -801,7 +812,7 @@ export const COMMANDS: Command[] = [
 ];
 
 /** A clispec v0.2 document. It also carries the keys that v0.3, not final yet, adds. */
-export function schema(path: string[]): unknown {
+export function schema(path: string[], version?: string): unknown {
   const wanted = path.join(" ");
   const commands = COMMANDS.filter(
     ({ name }) => wanted === "" || name === wanted || name.startsWith(`${wanted} `) || name === find(path)?.command.name,
@@ -810,7 +821,7 @@ export function schema(path: string[]): unknown {
   return {
     clispec: "0.2",
     name: "tp",
-    version: VERSION,
+    version,
     description: "Installs the native Paseo of turbopaseo and runs its daemon.",
     output: { tty: "text", piped: "json" },
     command_layout: "flat",
@@ -961,6 +972,7 @@ export function parse(argv: string[]): Invocation {
     DRY_RUN,
     CHECK,
     ONLY,
+    ...ONLY_FLAGS,
     APPIMAGE,
     FIX,
     APPLY,
@@ -1093,6 +1105,13 @@ export function parse(argv: string[]): Invocation {
     }
     const key = option.name.slice(2);
     if (value !== undefined || !(key in args)) args[key] = value;
+  }
+  if (command.name === "update") {
+    for (const target of ["tp", "ui", "daemon"]) {
+      if (args["only-" + target] !== "true") continue;
+      if (args.only !== undefined) fail("usage", "choose only one update target");
+      args.only = target;
+    }
   }
   return { command: command.name, args, words: extraWords };
 }

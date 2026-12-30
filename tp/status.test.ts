@@ -356,7 +356,8 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
     expect(detail.relay_state).toBe("connected");
 
     const report: StatusReport = {
-      tp_version: "v0.23.0-tp-12",
+      tp_version: "tp-v1.0.0",
+      tpui_tag: "tpui-v1.0.1",
       tag: "v0.23.0-tp-12",
       version: "0.23.0",
       path: "/home/me/.local/opt/turbopaseo/paseo-0.23.0-porffor-linux-x64",
@@ -369,6 +370,9 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
       daemon: detail,
     };
     const text = formatStatusText(report, { prefix: "/home/me/.local", uiDisplay: "/home/me/.local/bin/tpui" });
+    expect(text).toContain("tp: tp-v1.0.0");
+    expect(text).toContain("tpui: tpui-v1.0.1 in /home/me/.local/bin/tpui");
+    expect(text).toContain("paseo-tp: v0.23.0-tp-12");
     expect(text).toContain("daemon: running (healthy, 4ms), PID 100 (worker 200), listening on 127.0.0.1:6767");
     expect(text).toContain("version: 0.23.0 (srv_test123, devbox)");
     expect(text).toContain("uptime: 3h 42m 10s (since ");
@@ -504,6 +508,7 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
     expect(statusCmd).toBeDefined();
     const topFields = statusCmd!.output_fields.map((f) => f.name);
     expect(topFields).toContain("tp_version");
+    expect(topFields).toContain("tpui_tag");
     expect(topFields).toContain("home");
     expect(topFields).toContain("configured_endpoint");
     expect(topFields).toContain("service");

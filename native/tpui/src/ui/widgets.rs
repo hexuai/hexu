@@ -4566,6 +4566,11 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// The size of a stepper whose number has a room of `width`: 40 px in [`stepper`].
+pub fn stepper_size(width: f32) -> Vec2 {
+    Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0))
+}
+
 /// A number that can be typed or dragged, between two buttons.
 pub fn stepper(ui: &mut Ui, p: &Palette, name: &str, value: &mut usize, range: RangeInclusive<usize>, step: usize) {
     stepper_in_words(ui, p, name, value, range, step, 40.0, |number| number.to_string());
@@ -4589,8 +4594,7 @@ pub fn stepper_in_words(
         let button = IconButton::new(icon, &tooltip).small();
         ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
     };
-    let size = Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0));
-    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(stepper_size(width), egui::Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
             *value = (now.saturating_sub(1) / step * step).max(least);

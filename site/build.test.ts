@@ -30,11 +30,12 @@ test("every tour stop has a valid duration and every screenshot and guide headin
 
 test("the showcase and tour share lightweight video and poster pairs", async () => {
   const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
-  const cards = [...html.matchAll(/\{\{demo (\w+)\}\}/g)].map(match => match[1]);
+  const cards = [...html.matchAll(/\{\{demo ([\w-]+)\}\}/g)].map(match => match[1]);
   const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
   const names = Object.keys(demos).sort();
   expect(names).toContain("spydr");
   expect(names).toContain("triage");
+  expect(names).toContain("quick-terminal");
   expect(html).not.toContain("{{shot tpui-spydr");
   expect(cards.sort()).toEqual(names);
   expect(clips.sort()).toEqual(names);
@@ -46,9 +47,10 @@ test("the showcase and tour share lightweight video and poster pairs", async () 
     expect(demo(name)).toContain(clip);
     expect(demo(name)).toContain(`href="demos/${name}.webm"`);
     const video = Bun.file(path + ".webm");
-    expect(video.size, name).toBeLessThanOrEqual(500 * 1024);
+    expect(video.size, name).toBeLessThan(500 * 1024);
     expect(await video.slice(0, 4).bytes(), name).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
     const poster = await new Bun.Image(await Bun.file(path + ".webp").arrayBuffer()).metadata();
+    expect(poster.format, name).toBe("webp");
     expect(poster.width / poster.height, name).toBeCloseTo(1152 / 752, 2);
   }
 });
@@ -125,6 +127,23 @@ test("selects decoupled tpui-v* and v*-tp-* releases independently and links eac
   const legacy = selectLatestReleases([list[4]]);
   expect(legacy.daemon.tag_name).toBe("v0.23.0-tp-12");
   expect(legacy.ui.tag_name).toBe("v0.23.0-tp-12");
+});
+
+test("CLI links use the newest standalone release for each host without changing the daemon or UI", () => {
+  const { daemon, ui, tp, cliReleases } = selectLatestReleases([
+    releaseWithTag("tp-v1.0.0", ["tp-darwin-arm64", "tp-linux-x64"]),
+    releaseWithTag("tp-v1.0.1", ["tp-linux-x64", "tp-windows-x64.exe"]),
+    releaseWithTag("tp-v1.0.2", ["tp-linux-x64"], { draft: true }),
+    releaseWithTag("tpui-v1.0.0", ["tpui-linux-x64"]),
+  ], releaseWithTag("v0.23.2-tp-1", ["paseo-tp-linux-x64", "tp-linux-x64", "tp-darwin-x64"]));
+  expect(tp.tag_name).toBe("tp-v1.0.1");
+  const html = downloads(daemon, ui, cliReleases);
+  expect(html).toContain("tp-v1.0.1/tp-linux-x64");
+  expect(html).toContain("tp-v1.0.1/tp-windows-x64.exe");
+  expect(html).toContain("tp-v1.0.0/tp-darwin-arm64");
+  expect(html).toContain("v0.23.2-tp-1/tp-darwin-x64");
+  expect(html).toContain("tpui-v1.0.0/tpui-linux-x64");
+  expect(daemon.tag_name).toBe("v0.23.2-tp-1");
 });
 
 test("an address outside the repository is refused", () => {

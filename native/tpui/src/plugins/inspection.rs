@@ -21,19 +21,42 @@ impl Default for Revision {
     }
 }
 
+impl PluginListItem {
+    pub fn revision<'a>(&'a self, local: Option<&'a Local>) -> Option<&'a str> {
+        self.installation.as_ref()
+            .and_then(|i| i.current_revision.as_deref())
+            .or(self.npm["version"].as_str())
+            .or(self.commit.as_deref())
+            .or(self.metadata.version.as_deref())
+            .or_else(|| local?.manifest.version.as_deref())
+    }
+}
+
 impl Gallery {
-    pub fn busy(&self) -> bool {
-        self.loading || self.installing.is_some() || self.checking || self.updating.is_some()
+    pub fn update_failed(&mut self, id: &str, reason: &str) {
+        let errors = self.error.get_or_insert_default();
+        if !errors.is_empty() {
+            errors.push('\n');
+        }
+        errors.push_str(&format!("Could not update {id}. {reason}"));
     }
 
-    pub fn proposal(&self, id: &str) -> Option<&Value> {
+    pub fn busy(&self) -> bool {
+        self.loading || self.installing.is_some() || self.checking || !self.updates.is_empty()
+    }
+
+    pub fn proposal(&self, plugin: &PluginListItem) -> Option<&Value> {
+        let id = plugin.id.as_str();
         let item = self.previews.get(id)?;
         let proposal = &item["proposal"];
+        let expected = proposal["expected"]["revision"].as_str()?;
+        let target = &proposal["target"];
         (item["outcome"] == "update"
+            && item["id"] == id
             && proposal["id"] == id
-            && proposal["target"] == item["target"]
-            && proposal["target"].is_object()
-            && proposal["expected"].is_object())
+            && target == &item["target"]
+            && target["version"].as_str().or(target["commit"].as_str()).is_some()
+            && plugin.revision(self.files.entries.get(id)).is_none_or(|current| current == expected))
         .then_some(proposal)
     }
 

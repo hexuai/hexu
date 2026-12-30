@@ -5250,7 +5250,9 @@ mod tests {
     #[test]
     fn the_network_tile_has_room_for_its_detail_in_a_row_of_four() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        // The included font, as the one of the system differs between machines.
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
         let mut room = 0.0;
         let output = ctx.run_ui(Default::default(), |ui| {
             let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, Color32::WHITE).size().x;

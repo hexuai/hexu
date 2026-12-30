@@ -192,6 +192,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             settings::PluginAction::Install(source) => {
                 state.gallery.installing = Some(source.clone());
                 state.gallery.error = None;
+                state.changes.pane(crate::pane::Pane::Conversation);
                 state.ask(crate::ask::Ask::InstallPlugin(source));
             }
             settings::PluginAction::CheckUpdates => {
@@ -206,15 +207,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     state.ask(crate::ask::Ask::CheckPluginUpdates);
                 }
             }
-            settings::PluginAction::Update(id) => {
-                if features.plugin_source_updates && !state.gallery.busy()
-                    && let Some(proposal) = state.gallery.proposal(&id).cloned()
-                {
-                    state.gallery.updating = Some(id.clone());
-                    state.gallery.error = None;
-                    state.ask(crate::ask::Ask::UpdatePlugin { id, proposal });
-                }
-            }
+            settings::PluginAction::Update(id) => state.update_plugins(Some(&id)),
+            settings::PluginAction::UpdateAll => state.update_plugins(None),
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {
                     state.send_cmd(UiCommand::PluginEnable { plugin_id });

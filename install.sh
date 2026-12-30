@@ -83,7 +83,7 @@ api_release_with() {
     curl -fsSL \
       -H 'Accept: application/vnd.github+json' \
       -H 'User-Agent: turbopaseo-install' \
-      "$api_base/repos/$REPO/releases?per_page=20" \
+      "$api_base/repos/$REPO/releases?per_page=100" \
       -o "$tmp_dir/releases.json" 2>/dev/null || rm -f "$tmp_dir/releases.json"
     : >"$tmp_dir/releases.api.done"
   fi
@@ -91,6 +91,10 @@ api_release_with() {
     return 0
   fi
   awk -v target="$1" '
+    function matches_track(tag) {
+      if (target ~ /^tp-/) return tag ~ /^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
+      return tag ~ /^(tpui-v|v)[0-9]/
+    }
     function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn) {
       ta = (substr(a, 1, 6) == "tpui-v") ? 1 : 0
       tb = (substr(b, 1, 6) == "tpui-v") ? 1 : 0
@@ -154,7 +158,7 @@ api_release_with() {
           expect_val = 0
         } else if (c == "}") {
           if (depth == 1) {
-            if (!draft && !prerelease && has_asset && tag ~ /^[A-Za-z0-9._-]+$/) {
+            if (!draft && !prerelease && has_asset && matches_track(tag) && tag ~ /^[A-Za-z0-9._-]+$/) {
               if (best == "" || cmp_tag(tag, best) > 0) best = tag
             }
           }
@@ -196,9 +200,8 @@ tag_is_newer() {
   '
 }
 
-# Prints the latest UI release that has file $1 (preferring decoupled tpui-v* releases via the API,
-# falling back cleanly to the daemon release tag and atom feed when the API is unavailable).
-ui_release_with() {
+# Prefer dedicated releases and fall back to bundled assets.
+component_release_with() {
   api_tag="$(api_release_with "$1")"
   if [ -n "$api_tag" ] && has_file "$api_tag" "$1"; then
     printf '%s\n' "$api_tag"
@@ -219,6 +222,7 @@ release_with() {
   seen=""
   for tag in $(sed -n 's|.*href="[^"]*/releases/tag/\([A-Za-z0-9._-]*\)".*|\1|p' "$tmp_dir/releases.atom"); do
     if [ "$tag" = "$latest" ]; then seen=1; continue; fi
+    case "$tag" in v*) ;; *) continue ;; esac
     if [ -n "$seen" ] && has_file "$tag" "$1"; then
       printf '%s\n' "$tag"
       return
@@ -238,7 +242,7 @@ fetch() {
 # migrating any existing TPUI.app install.
 install_app() {
   image=tpui-macos.dmg
-  app_tag="$(ui_release_with "$image")" || return 1
+  app_tag="$(component_release_with "$image")" || return 1
   if [ -z "$app_tag" ]; then
     printf 'No release has TPUI for macOS yet. Run this script again later.\n' >&2
     return 1
@@ -332,7 +336,7 @@ case "$latest" in
 esac
 
 asset="tp-$host"
-tp_tag="$(release_with "$asset")"
+tp_tag="$(component_release_with "$asset")"
 if [ -z "$tp_tag" ]; then
   printf 'No release has %s yet\n' "$asset" >&2
   exit 1
@@ -389,12 +393,16 @@ install_newer_linux_ui() {
   printf 'Installed TPUI %s\n' "$ui_tag"
 }
 
-if [ "$tp_tag" = "$latest" ]; then
-  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install </dev/null
-else
-  # tp itself takes only the latest release or a file.
-  fetch "$tp_tag" "paseo-$asset"
+# On macOS a daemon build can arrive later than the CLI.
+daemon_tag="$latest"
+if [ "$os" = Darwin ]; then
+  daemon_tag="$(release_with "paseo-$asset")"
+fi
+if [ -n "$daemon_tag" ] && [ "$daemon_tag" != "$latest" ]; then
+  fetch "$daemon_tag" "paseo-$asset"
   TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install "$tmp_dir/paseo-$asset" </dev/null
+else
+  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install </dev/null
 fi
 
 if [ "$host" = "linux-x64" ]; then

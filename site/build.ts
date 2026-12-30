@@ -2,9 +2,10 @@
 //
 // Pictures and guides are found by file name anywhere below docs/, so they can move between folders.
 // The build fails when a guide, heading or picture is missing. Benchmark numbers come from README.md
-// and downloads from the latest GitHub release.
+// and downloads from GitHub releases.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
 import { tour, type Chapter } from "./tour.ts";
 import { demos, vibe, type Demo } from "./scenes.ts";
 
@@ -20,51 +21,23 @@ export type Release = {
   assets: { name: string; size: number; browser_download_url: string }[];
 };
 
-const isTpuiTag = (tag: string) => tag.startsWith("tpui-v");
 const isUiAsset = (name: string) => /^tpui-(linux|macos|windows)/.test(name) && !name.endsWith(".sha256");
 const isDaemonAsset = (name: string) => /^(paseo-tp|tp)-(linux|darwin|windows)/.test(name) && !name.endsWith(".sha256");
 
-function compareReleaseTags(a: string, b: string): number {
-  const trackA = isTpuiTag(a) ? 1 : 0;
-  const trackB = isTpuiTag(b) ? 1 : 0;
-  if (trackA !== trackB) return trackA - trackB;
-  const nums = (tag: string) =>
-    tag
-      .split(/[^0-9]+/)
-      .filter((part) => part.length > 0)
-      .map(Number);
-  const na = nums(a);
-  const nb = nums(b);
-  const len = Math.min(na.length, nb.length);
-  for (let i = 0; i < len; i++) {
-    if (na[i] !== nb[i]) return na[i] - nb[i];
-  }
-  return na.length - nb.length;
-}
+type Releases = { daemon: Release; ui: Release; tp: Release; cliReleases: Release[] };
 
-/** Picks the newest non-draft, non-prerelease daemon release (`v*-tp-*`) and UI release
- * (`tpui-v*` or `v*-tp-*`) independently from a GitHub releases list. */
-export function selectLatestReleases(
-  releases: Release[],
-  fallbackLatest?: Release,
-): { daemon: Release; ui: Release } {
+export function selectLatestReleases(releases: Release[], fallbackLatest?: Release): Releases {
   const published = releases.filter((rel) => !rel.draft && !rel.prerelease);
-  let daemon: Release | undefined;
-  let ui: Release | undefined;
-
-  for (const rel of published) {
-    if (!isTpuiTag(rel.tag_name) && rel.assets.some((a) => isDaemonAsset(a.name))) {
-      if (!daemon || compareReleaseTags(rel.tag_name, daemon.tag_name) > 0) daemon = rel;
-    }
-    if (rel.assets.some((a) => isUiAsset(a.name))) {
-      if (!ui || compareReleaseTags(rel.tag_name, ui.tag_name) > 0) ui = rel;
-    }
-  }
-
-  const resolvedDaemon = daemon ?? fallbackLatest ?? published[0];
-  if (!resolvedDaemon) throw new Error("No published GitHub release found");
-  const resolvedUi = ui ?? resolvedDaemon;
-  return { daemon: resolvedDaemon, ui: resolvedUi };
+  if (fallbackLatest && !fallbackLatest.draft && !fallbackLatest.prerelease) published.push(fallbackLatest);
+  published.sort((a, b) => compareReleaseTags(b.tag_name, a.tag_name));
+  const daemon = published.find((rel) => isDaemonTag(rel.tag_name) && rel.assets.some((a) => isDaemonAsset(a.name)));
+  if (!daemon) throw new Error("No published daemon release found");
+  const ui = published.find((rel) => (isTpuiTag(rel.tag_name) || isDaemonTag(rel.tag_name)) &&
+    rel.assets.some((a) => isUiAsset(a.name))) ?? daemon;
+  // The latest CLI tag may still be waiting for its macOS assets.
+  const cliReleases = published.filter((rel) => isTpTag(rel.tag_name) &&
+    rel.assets.some((a) => /^tp-(linux|darwin|windows)/.test(a.name) && !a.name.endsWith(".sha256")));
+  return { daemon, ui, tp: cliReleases[0] ?? daemon, cliReleases };
 }
 
 const escapeHtml = (text: string) =>
@@ -142,6 +115,8 @@ function checkDemo(name: string): asserts name is Demo {
   }
 }
 
+const fullscreenIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>`;
+
 export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
@@ -152,7 +127,7 @@ export function demo(name: string, inTour = false) {
     <div class="controls">
       <button type="button" aria-label="Play demo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg></button>
       <progress value="0" max="1" aria-hidden="true"></progress>
-      <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg></a>
+      <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video">${fullscreenIcon}</a>
     </div>
   </div>`;
 }
@@ -269,14 +244,15 @@ const DOWNLOADS = [
   },
 ];
 
-/** Links for the files in the latest daemon and TPUI releases. Missing files are named without a link. */
-export function downloads(daemonRelease: Release, uiRelease: Release = daemonRelease): string {
-  const daemonTag = escapeHtml(daemonRelease.tag_name);
+/** Link each file to its own release and list missing files without a link. */
+export function downloads(daemonRelease: Release, uiRelease: Release = daemonRelease, cliReleases: Release[] = []): string {
   const uiTag = escapeHtml(uiRelease.tag_name);
   const columns = DOWNLOADS.map(({ system, files, note }) => {
     const items = files.map(([name, label]) => {
-      const source = name.startsWith("tpui-") ? uiRelease : daemonRelease;
-      const sourceTag = name.startsWith("tpui-") ? uiTag : daemonTag;
+      const source = name.startsWith("tpui-") ? uiRelease
+        : name.startsWith("tp-") ? cliReleases.find((rel) => rel.assets.some((a) => a.name === name)) ?? daemonRelease
+        : daemonRelease;
+      const sourceTag = escapeHtml(source.tag_name);
       const asset = source.assets.find((a) => a.name === name);
       if (!asset) return `<li class="missing"><span>${name}</span><small>${label}. Not in ${sourceTag}.</small></li>`;
       if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
@@ -320,11 +296,11 @@ const QUOTED: [string, string][] = [
   ["performance-tpui.md", "98.2 MB / 379.7 MB"],
 ];
 
-async function latestReleases(): Promise<{ daemon: Release; ui: Release }> {
+async function latestReleases(): Promise<Releases> {
   const token = process.env.GITHUB_TOKEN;
   const headers = { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   const [listResponse, latestResponse] = await Promise.all([
-    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, {
+    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`, {
       headers,
       signal: AbortSignal.timeout(20_000),
     }).catch(() => undefined),
@@ -371,7 +347,7 @@ export function copyBadges(outDir: string = OUT, badgesDir: string = join(ROOT, 
   return files;
 }
 
-export async function build(daemonRelease: Release, uiRelease: Release = daemonRelease): Promise<void> {
+export async function build(daemonRelease: Release, uiRelease: Release = daemonRelease, cliReleases: Release[] = []): Promise<void> {
   const readme = readFileSync(join(ROOT, "README.md"), "utf8");
   for (const [name, text] of QUOTED) {
     const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
@@ -387,8 +363,9 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
   copyBadges(OUT);
 
-  const releaseHeading =
-    uiRelease.tag_name === daemonRelease.tag_name
+  const releaseHeading = cliReleases.length > 0
+    ? `tp ${cliReleases[0].tag_name}, TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`
+    : uiRelease.tag_name === daemonRelease.tag_name
       ? daemonRelease.tag_name
       : `TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`;
 
@@ -401,8 +378,9 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
+    .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
-    .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease))
+    .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease, cliReleases))
     .replace("{{theme-note}}", () => themeNote(uiRelease))
     .replaceAll("{{release}}", escapeHtml(releaseHeading))
     .replaceAll("{{measured-paseo}}", versions[1])
@@ -433,8 +411,8 @@ if (import.meta.main) {
     });
     console.log(`http://127.0.0.1:${server.port}/turbopaseo/`);
   } else {
-    const { daemon, ui } = await latestReleases();
-    await build(daemon, ui);
+    const { daemon, ui, cliReleases } = await latestReleases();
+    await build(daemon, ui, cliReleases);
     console.log(`Built ${relative(process.cwd(), OUT)}`);
   }
 }

@@ -1,0 +1,237 @@
+name: TP release
+
+on:
+  push:
+    tags:
+      - 'tp-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tp-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  tp:
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            label: Linux x64
+            runner: ubuntu-24.04
+            zig: x86_64-linux-0.17.1.tar.xz
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - host: windows-x64
+            label: Windows x64
+            runner: windows-2022
+            zig: x86_64-windows-0.17.1.zip
+            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+    steps: &build_steps
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(tr -d '\r\n' < tp/VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^"tp-v$version"(-[1-9][0-9]*)?$ ]]
+      - name: Install Zig
+        shell: bash
+        env:
+          ZIG_ARCHIVE: zig-${{ matrix.zig }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
+          sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
+          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
+          case "$ZIG_ARCHIVE" in
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ZIG_ARCHIVE" ;; # bash has no unzip here
+            *) tar -xf "$ZIG_ARCHIVE" ;;
+          esac
+          folder=${ZIG_ARCHIVE%.zip}
+          printf '%s\n' "$RUNNER_TEMP/${folder%.tar.xz}" >> "$GITHUB_PATH"
+      - name: Install native build dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake pkg-config zstd libsqlite3-0
+      - name: Install native build dependencies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          pkgs=()
+          for pkg in libuv openssl@3 brotli zstd pkg-config; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || pkgs+=("$pkg")
+          done
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            brew install "${pkgs[@]}"
+          fi
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          cat > "$RUNNER_TEMP/pkgconfig/zlib.pc" <<'EOF'
+          Name: zlib
+          Description: macOS system zlib
+          Version: 1.2.12
+          Libs: -lz
+          EOF
+          printf 'PKG_CONFIG_PATH=%s\n' \
+            "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" \
+            >> "$GITHUB_ENV"
+      - name: Setup MSYS2 (Windows)
+        id: msys2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: CLANG64
+          update: false
+          path-type: inherit
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libuv
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-brotli
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-sqlite3
+            make
+            unzip
+      - name: Configure Windows toolchain environment
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          clang64=$(cygpath -m /clang64)
+          usrbin=$(cygpath -w /usr/bin)
+          clang64w=$(cygpath -w /clang64/bin)
+          printf '%s\n%s\n' "$clang64w" "$usrbin" >> "$GITHUB_PATH"
+          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64" >> "$GITHUB_ENV"
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" >> "$GITHUB_ENV"
+          printf 'PYTHON=python\n' >> "$GITHUB_ENV"
+          "$clang64/bin/clang" --version
+      # Porffor recompiles only the C units whose content changed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/porffor
+          key: tp-porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
+          restore-keys: tp-porffor-units-${{ matrix.host }}-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Linux'
+        with:
+          path: builds/static
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+      - name: Build and verify portable tp
+        shell: bash
+        env:
+          HOST_NAME: ${{ matrix.host }}
+        run: |
+          # Zig uses the musl baseline. Clang defaults to the platform target on Windows and macOS.
+          if [ "$RUNNER_OS" = Linux ]; then
+            make tp-check PORFFOR_OPT="-Oz -s -j=4 --march=baseline"
+          else
+            make tp-check
+          fi
+          file="tp-$HOST_NAME"
+          if [ "$RUNNER_OS" = Windows ]; then file="$file.exe"; fi
+          expected=$(tr -d '\r\n' < tp/VERSION)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then expected="$GITHUB_REF_NAME"; fi
+          test "$("builds/$file" --version | tr -d '\r')" = "$expected"
+          mkdir -p dist
+          cp "builds/$file" dist/
+          cd dist
+          sum=$(command -v sha256sum || echo shasum -a 256)
+          $sum "$file" > "$file.sha256"
+          $sum -c "$file.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tp-release-${{ runner.os == 'macOS' && 'optional' || 'required' }}-${{ matrix.host }}
+          path: dist/tp-*
+          if-no-files-found: error
+
+  tp-macos:
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: darwin-arm64
+            label: macOS arm64
+            runner: macos-15
+            zig: aarch64-macos-0.17.1.tar.xz
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+          - host: darwin-x64
+            label: macOS x64
+            runner: macos-15-intel
+            zig: x86_64-macos-0.17.1.tar.xz
+            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
+    steps: *build_steps
+
+  publish:
+    name: Publish TP GitHub release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [tp]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tp-release-required-*
+          merge-multiple: true
+          path: release
+      - name: Publish verified TP assets
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LC_ALL=C sort -k2 tp-linux-x64.sha256 tp-windows-x64.exe.sha256 > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest=false --generate-notes -- *
+
+  publish-macos:
+    name: Add the macOS files to the TP release
+    # `always`, as a job without a runner counts as cancelled.
+    if: ${{ always() && needs.publish.result == 'success' }}
+    needs: [publish, tp-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tp-release-*
+          merge-multiple: true
+          path: release
+      - name: Add verified macOS assets
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! compgen -G 'tp-darwin-*.sha256' > /dev/null; then
+            echo '::warning::No macOS assets available.'
+            exit 0
+          fi
+          LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- tp-darwin-* SHA256SUMS

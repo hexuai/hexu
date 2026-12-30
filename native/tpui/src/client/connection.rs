@@ -1355,6 +1355,8 @@ pub(super) async fn run_client_loop(
                             | Ask::CheckPluginUpdates
                             | Ask::UpdatePlugin { .. }
                             | Ask::InstallPlugin(_)
+                            | Ask::EnablePluginsForManager(_)
+                            | Ask::InstallManager(_)
                             | Ask::Rename { .. }
                             | Ask::Daybreak { .. }
                             | Ask::CompactDaemonDatabase { .. }
@@ -1367,6 +1369,7 @@ pub(super) async fn run_client_loop(
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
                             | Ask::ImportSession { .. }
+                            | Ask::SpydrWorktree { .. }
                             | Ask::BugTriageAddProject { .. }
                             | Ask::BugTriageRenameProject { .. }
                             | Ask::BugTriageCreateWorkspace { .. }

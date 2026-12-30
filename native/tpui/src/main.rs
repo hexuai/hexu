@@ -58,6 +58,7 @@ mod manager;
 mod markdown;
 mod media;
 mod mermaid;
+mod microvm;
 mod mono_font;
 mod motion;
 mod navigate;
@@ -485,6 +486,7 @@ fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
 impl eframe::App for PaseoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.state.frame_pacer.begin_frame();
+        ui::titlebar::reconcile_os_drag_input(ctx, input);
         if self.state.palette.win2k || self.state.palette.winxp {
             win2k::steer_scroll_bars(ctx, input);
         }

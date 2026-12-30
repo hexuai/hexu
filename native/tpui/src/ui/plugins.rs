@@ -38,6 +38,30 @@ use serde_json::json;
 
 pub const PAGE_WIDTH: f32 = 860.0;
 
+pub(super) fn progress_icon(ui: &Ui, at: Pos2, tint: Color32) {
+    if motion::is_on() {
+        super::widgets::paint_spinner(ui.painter(), at, 5.5, tint, motion::now());
+    } else {
+        super::widgets::paint_waiting_ring(ui.painter(), at, 5.5, tint);
+    }
+}
+
+pub(super) fn progress_label(ui: &mut Ui, p: &Palette, text: &str) {
+    let (slot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    progress_icon(ui, slot.center(), p.accent_text());
+    ui.label(text);
+}
+
+pub(super) fn compiling_page(ui: &mut Ui, p: &Palette, name: &str) {
+    ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
+    ui.vertical_centered(|ui| {
+        let (slot, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        progress_icon(ui, slot.center(), p.accent_text());
+        ui.add_space(8.0);
+        ui.label(format!("Compiling {name}"));
+    });
+}
+
 pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
     crate::ui::yolo::show_yolo_screen(ui, state);
 }
@@ -1746,7 +1770,8 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
                     return;
                 }
                 AotLoadStatus::Compiling => {
-                    ("Compiling", "The screen opens once the plugin is built.")
+                    compiling_page(ui, &p, &plugin_name);
+                    return;
                 }
                 AotLoadStatus::Loaded => ("Loading", "The plugin is starting."),
                 AotLoadStatus::Idle => ("Not loaded", "The plugin loads once the daemon has listed it."),
