@@ -15,7 +15,7 @@ Manager cannot archive/cancel itself or archive its own workspace. Confirmation 
 
 ## Action reference
 
-Schemas: [action inputs](shared/surface.ts), [contracts](shared/contracts.ts). Last column lists actions needing confirmation.
+See [website coverage](../../docs/reference/manager-website-parity.md) for action examples and explicit exclusions. The [action inputs](shared/surface.ts) and [contracts](shared/contracts.ts) define the accepted parameters. The last column lists actions needing confirmation.
 
 | RPC / tool | Actions and targets | Confirm |
 | --- | --- | --- |
@@ -27,14 +27,20 @@ Schemas: [action inputs](shared/surface.ts), [contracts](shared/contracts.ts). L
 | `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete` (`scheduleId` or unique `query`). | `create`, `update`, `run_once`, `delete` |
 | `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch` (`accountId` = family default, or add agent to route one chat; excludes creds/raw responses). | `switch` |
 | `manager.microvm.action` / `manager_microvm_action` | `inspect` (smolvm support, settings, workspace machine); `configure` (partial `settings`); `suspend`/`resume`/`destroy` (workspace). | `destroy` |
-| `manager.system.action` / `manager_system_action` | `diagnostics` (host resources, hosts, daemon version/runtime); `plugins`/`skills` (`query`; plugins fall back to config; retry skills while `loading`). | |
-| `manager.resources.action` / `manager_resource_action` | `summary`/`inspect` (50/page; step `offset` by 50); `refresh`; [QoS](../../docs/guides/tpui.md#resources-and-cleanup): `set_auto_optimize` (`enabled`), `set_agent_priority` (`agentId`, `priority`). | |
-| (same) | `set_cpu_limit` (`percent` 1–100/`null`), `set_disk_limit` (`diskMode`: `off`/`auto`/`gentle`/`heavy`/`strict`); local Linux daemon group only. | |
+| `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `tp_*` diagnostics. | `switch_host` |
+| `manager.resources.action` / `manager_resource_action` | `summary`/`inspect` (50/page; step `offset` by 50); `refresh`; [QoS](../../docs/guides/tpui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
+| (same) | `set_cpu_limit` (`percent` 1–100/`null`), `set_disk_limit` (`diskMode`: `off`/`auto`/`gentle`/`heavy`/`strict`); local Linux daemon group only. | Both |
 | (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in TPUI; Manager/TPUI/daemon protected. | All three |
 | `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive` (quiet workspaces; native archive confirm). | `archive` |
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
-| (same) | `vibe`, `minimize_vibe` (keeps orb playing), `zen`, `bug_triage`, `cases` (`caseId`?). | |
+| (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. | |
+| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `spydr_timeline` for the focused Spydr run. | |
+| (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
+| (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
+| (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
+| `manager_set_setting` | Live TPUI settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
+| `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
 MicroVM defaults: `enabled`, `persistent`, `image`, `mount` (`read-only`/`read-write`), `network` (`offline`/`allow`), `cpus`, `memoryMiB`, `diskGiB` (see [limits/lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits)). Requires local TPUI; enable MicroVMs before changing state.
 

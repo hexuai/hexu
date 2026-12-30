@@ -5851,7 +5851,7 @@ mod tests {
             };
             state.confirmed_daemon_config = Some(config);
             assert!(state.apply_manager_action(&ctx, &request(json!({
-                "domain":"settings","action":"set","key":"ugit","value":value
+                "domain":"settings","action":"set","key":"ugit","value":value,"confirm":true
             }))));
             assert!(matches!(rx.try_recv(), Ok(UiCommand::SetDaemonConfig(patch))
                 if patch == crate::ui::settings::use_ugit_patch(value)));
@@ -5938,6 +5938,70 @@ mod tests {
     }
 
     #[test]
+    fn manager_lists_saved_host_presence_without_credentials() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.config.hosts = vec![
+            crate::config::SavedHost {
+                id: "local".into(), label: "Local".into(), ws_url: state.daemon_url.clone(),
+                password: Some("hidden".into()), ..Default::default()
+            },
+            crate::config::SavedHost {
+                id: "remote".into(), label: "Remote".into(), ws_url: "wss://remote.test".into(),
+                server_id: Some("remote-server".into()), ..Default::default()
+            }
+        ];
+        state.host_presence.insert("remote-server".into(), crate::protocol::HostStatus::Connecting);
+        assert!(state.apply_manager_action(&ctx, &request(json!({"domain":"system","action":"hosts"}))));
+        let hosts = response(&mut rx);
+        assert_eq!(hosts["data"]["hosts"], json!([
+            {"id":"local","label":"Local","current":true,"status":"Online"},
+            {"id":"remote","label":"Remote","current":false,"status":"Connecting"}
+        ]));
+        for (confirm, dry_run) in [(false, false), (true, true)] {
+            assert!(!state.apply_manager_action(&ctx, &request(json!({
+                "domain":"system","action":"switch_host","hostId":"remote","confirm":confirm,"dryRun":dry_run
+            }))));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn manager_qos_log_filters_before_limiting_and_restore_raises_priority() {
+        use crate::processes::qos::{DecisionKind, QosEvent};
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().into(), ..Default::default()
+        });
+        state.agents.insert("a".into(), crate::state::AgentEntry::from_snapshot(
+            AgentSnapshot { id: "a".into(), ..Default::default() }, None));
+        state.config.experimental_resource_qos = true;
+        state.config.auto_optimize = true;
+        state.processes.qos.headroom = Some("pressure sample".into());
+        state.processes.qos.throttled.insert("a".into());
+        for (timestamp, kind) in [
+            (3, DecisionKind::Skipped), (2, DecisionKind::Throttled), (1, DecisionKind::Throttled)
+        ] {
+            state.processes.qos.recent.push_back(QosEvent {
+                timestamp, kind, agent: Some("a".into()), trigger: "pressure".into(),
+                action: "set priority".into(), measurement: None, detail: None,
+            });
+        }
+        let log = request(json!({"domain":"resources","action":"qos_log","outcome":"throttled","limit":1}));
+        assert!(state.apply_manager_action(&ctx, &log));
+        let result = response(&mut rx);
+        assert_eq!(result["data"]["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(result["data"]["decisions"][0]["timestamp"], 2);
+        assert_eq!(result["data"]["pressure"], "pressure sample");
+        let restore = request(json!({"domain":"resources","action":"qos_restore","agentId":"a","confirm":true}));
+        assert!(state.apply_manager_action(&ctx, &restore));
+        assert_eq!(response(&mut rx)["data"]["priority"], "high");
+        assert_eq!(state.config.agent_priorities["a"], crate::processes::qos::Priority::High);
+    }
+
+    #[test]
     fn manager_resources_watch_replies_with_live_values_and_gates_only_qos() {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
@@ -5960,8 +6024,8 @@ mod tests {
         assert_eq!(summary["data"]["disk"]["used"], 70);
         assert_eq!(summary["data"]["experimentalResourceQos"], false);
         assert_eq!(summary["data"]["agents"][0]["priority"], "normal");
-        let change = json!({"action":"set_agent_priority","agentId":"a","priority":"low"});
-        for input in [change.clone(), json!({"action":"set_auto_optimize","enabled":true})] {
+        let change = json!({"action":"set_agent_priority","agentId":"a","priority":"low","confirm":true});
+        for input in [change.clone(), json!({"action":"set_auto_optimize","enabled":true,"confirm":true})] {
             let reply = send(&mut state, &mut rx, input);
             assert_eq!(reply["ok"], false);
             assert!(reply["message"].as_str().unwrap().contains("Experimental"));
@@ -5971,7 +6035,7 @@ mod tests {
         state.config.experimental_resource_qos = true;
         assert_eq!(send(&mut state, &mut rx, change)["ok"], true);
         assert_eq!(send(&mut state, &mut rx, json!({"action":"inspect"}))["data"]["agents"][0]["priority"], "low");
-        assert_eq!(send(&mut state, &mut rx, json!({"action":"set_auto_optimize","enabled":true}))["ok"], true);
+        assert_eq!(send(&mut state, &mut rx, json!({"action":"set_auto_optimize","enabled":true,"confirm":true}))["ok"], true);
         assert!(state.processes.qos_key.is_some());
         assert!(!state.processes.qos_restore_requested());
         state.config.experimental_resource_qos = false;

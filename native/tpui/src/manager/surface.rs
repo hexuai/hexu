@@ -72,7 +72,8 @@ impl AppState {
         let guarded = matches!(
             (domain, action),
             ("microvm", "destroy")
-                | ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore")
+                | ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
+                    | "set_auto_optimize" | "set_agent_priority" | "set_cpu_limit" | "set_disk_limit")
                 | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
@@ -454,7 +455,10 @@ impl AppState {
     fn manager_system(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
             "hosts" => {
-                let hosts: Vec<_> = self.config.hosts.iter().take(50).map(|host| {
+                let query = p["query"].as_str().unwrap_or_default().to_lowercase();
+                let hosts: Vec<_> = self.config.hosts.iter().filter(|host| {
+                    host.id == query || host.label.to_lowercase().contains(&query)
+                }).take(50).map(|host| {
                     let (current, status) = crate::ui::sidebar::saved_host_status(self, host);
                     json!({"id":host.id,"label":host.label,"current":current,"status":status})
                 }).collect();
@@ -1036,7 +1040,7 @@ impl AppState {
             Ok(value) if method == "manager.open" => {
                 if value["pending"] == true {
                     Ok(json!({"pending":true}))
-                } else if let Some(url) = value["url"].as_str().filter(|url| crate::state::plugins::sortie_manager_link(url)) {
+                } else if let Some(url) = value["url"].as_str().filter(|url| crate::state::sortie_manager_link(url)) {
                     browser::open_link_in_built_in_browser(ctx, url)
                         .map(|()| json!({"opened":true}))
                         .map_err(|_| "Could not open Sortie Manager.")

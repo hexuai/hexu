@@ -138,7 +138,7 @@ export const resourceAction = defineRpc({
       "set_cpu_limit", "set_disk_limit", "compact_database", "clean_scratch", "stop_process",
     ]),
     offset: index.optional(),
-    outcome: z.enum(["Throttled", "Restored", "Skipped", "Refused", "Error", "PolicyChanged"]).optional(),
+    outcome: z.enum(["throttled", "restored", "skipped", "refused", "error", "policy_changed"]).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     enabled: z.boolean().optional(),
     agentId: id.optional(),

@@ -81,10 +81,6 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
       path.split(/[\\/]/).some((p) => !p || p === ".." || p === "."))
   )
     throw new Error("Specify a workspace-relative file path.");
-  if (action === "review_send") {
-    const check = preview(input, true, "send review draft to " + input.agentId);
-    if (check) return check;
-  }
   return dispatch(
     paseo,
     bridge,

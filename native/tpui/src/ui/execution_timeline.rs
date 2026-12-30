@@ -1674,6 +1674,24 @@ mod tests {
     }
 
     #[test]
+    fn manager_timeline_reads_spans_and_rejects_a_jump_to_another_prompt() {
+        let mut timeline = AgentTimeline::new("manager");
+        let prompt = || serde_json::from_value(json!({"type":"user_message","text":"test the change"})).unwrap();
+        timeline.push_item(prompt(), "2026-01-01T00:00:00Z", None);
+        push_tool(&mut timeline, "first", "running", "2026-01-01T00:00:01Z");
+        push_tool(&mut timeline, "first", "completed", "2026-01-01T00:00:03Z");
+        timeline.push_item(prompt(), "2026-01-01T00:00:04Z", None);
+        push_tool(&mut timeline, "next", "running", "2026-01-01T00:00:05Z");
+        let rows = &timeline.rows;
+        let prompt_id = rows[0].id;
+        let reply = manager_turn(rows, Some(prompt_id), Some(rows[1].id), 0, true).unwrap();
+        assert_eq!(reply["promptRowId"], prompt_id.to_string());
+        assert_eq!(reply["spans"][0]["durationMs"], 2000);
+        assert_eq!(reply["spanCount"], 1);
+        assert!(manager_turn(rows, Some(prompt_id), Some(rows[3].id), 0, true).is_err());
+    }
+
+    #[test]
     fn summary_counts_categories_and_span_without_allocating_events() {
         let mut timeline = AgentTimeline::new("summary");
         timeline.push_item(

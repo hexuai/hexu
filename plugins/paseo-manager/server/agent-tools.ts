@@ -1,4 +1,5 @@
 import { dispatchUi, forgetMemory } from "./guards";
+import { preview } from "./targets";
 import { surfaceTools } from "./surface";
 import { scheduleActionHandler } from "./schedules";
 import {
@@ -132,16 +133,20 @@ export function buildManagerAgentTools(deps: {
     defineAgentTool({
       name: "manager_set_setting",
       title: "Change a Setting",
-      description: "Change a setting listed by manager_list_settings. Supply its key and JSON value, or unset: true to restore the default. Reports the old and new values and whether the daemon requires a restart.",
+      description: "Change a setting listed by manager_list_settings. Supply its key and JSON value, or unset: true to restore the default. Preview changes with dryRun. Daemon settings require confirm: true. Reports old and new values and restart requirements.",
       input: z.object({
         key: z.string().trim().min(1).max(160),
         value: z.unknown().optional(),
         unset: z.literal(true).optional(),
+        dryRun: z.boolean().optional(),
+        confirm: z.boolean().optional(),
         scope: z.enum(["tpui", "daemon"]).optional(),
       }).refine((input) => (input.value !== undefined) !== (input.unset === true), {
         message: "Provide either value or unset: true.",
       }),
       async execute(input) {
+        const check = preview(input, input.scope === "daemon", "change " + input.key);
+        if (check) return jsonResult(check);
         const result = await deps.bridge.setSetting(input);
         return jsonResult(redactSnapshot(result), !result.ok);
       },
@@ -678,7 +683,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_sortie_action",
       title: "Run Sortie Session Action",
       description:
-        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Launch requires confirm: true. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
+        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Launch, attach and resume require confirm: true. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
       input: z.object({
         action: sortieActionKindSchema,
         workspaceId: z.string().min(1),

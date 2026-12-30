@@ -250,11 +250,12 @@ impl AppState {
             if !self.resource_qos_available() {
                 return Err("QoS needs a supported local host.");
             }
-            let outcome = p["outcome"].as_str();
+            let outcome = p.get("outcome").map(|value| serde_json::from_value::<qos::DecisionKind>(value.clone()))
+                .transpose().map_err(|_| "Unknown QoS outcome.")?;
             let limit = p["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
             let report = &self.processes.qos;
             let recent: Vec<_> = report.recent.iter()
-                .filter(|event| outcome.is_none_or(|kind| json!(event.kind) == kind))
+                .filter(|event| outcome.is_none_or(|kind| event.kind == kind))
                 .take(limit)
                 .collect();
             return Ok(json!({
@@ -444,7 +445,12 @@ impl AppState {
             "cpuLimitCores":limits.and_then(|l| l.cores),"cpuLimitPending":self.processes.limiter.pending().is_some(),
             "canSetLimits":local && limits.is_some_and(|l| l.group.is_some()),"diskLimit":disk_limit,
             "experimentalResourceQos":self.config.experimental_resource_qos,"autoOptimize":self.config.auto_optimize,
-            "qosAvailable":self.resource_qos_available(),"qos":self.processes.qos,
+            "qosAvailable":self.resource_qos_available(),"qos":{
+                "throttledCount":self.processes.qos.throttled.len(),
+                "decisionCount":self.processes.qos.recent.len(),
+                "headroom":self.processes.qos.headroom,
+                "error":self.processes.qos.error
+            },
             "scratch":scratch,"scratchCount":listing.map(|l| l.entries.len()),
             "suggestions":crate::ui::suggestions::manager_suggestions(self),
             "awaitingWindowConfirmation":self.manager.resources.confirming(),"outcome":self.manager.resources.outcome,

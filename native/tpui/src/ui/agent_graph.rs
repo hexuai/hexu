@@ -2557,7 +2557,7 @@ mod tests {
     #[test]
     fn distant_context_rings_and_faces_share_one_draw() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.frame(Vec::new());
         let mut graph = std::mem::take(&mut app.state.graph);
         let body = &mut graph.galaxy.bodies[0];
@@ -2769,7 +2769,7 @@ mod tests {
     #[test]
     fn graph_menu_keeps_selection_and_returns_to_classic() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.state.graph.view.selected = Some("b".into());
         app.settle();
         for (label, mode) in [
@@ -2794,7 +2794,7 @@ mod tests {
             let mut app = App::new();
             app.state.config.agent_graph_mode = mode;
             app.state.show_left_sidebar = false;
-            app.state.open_view(crate::state::ActiveView::AgentGraph);
+            app.state.open_view(ActiveView::AgentGraph);
             let texts = app.settle();
             assert!(texts.iter().any(|(s, _)| s.contains("From Agent a")), "{mode:?}: {texts:?}");
             app.click(find(&texts, "Agent b").unwrap());
@@ -2813,7 +2813,7 @@ mod tests {
             app.state.show_left_sidebar = false;
             app.size = Vec2::new(390.0, 420.0);
             app.state.config.agent_graph_mode = mode;
-            app.state.open_view(crate::state::ActiveView::AgentGraph);
+            app.state.open_view(ActiveView::AgentGraph);
             app.settle();
             let page = app.key(Key::PageDown);
             assert!(matches!(app.state.graph.view.selected.as_deref(), Some("b" | "c")), "{mode:?}: {page:?}");
@@ -2832,7 +2832,7 @@ mod tests {
     fn roster_reuses_unchanged_families_and_tracks_new_history() {
         let mut app = App::new();
         app.state.config.agent_graph_mode = GraphMode::Guild;
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.settle();
         let version = app.state.graph.view.roster.version;
         for _ in 0..3 {
@@ -2883,7 +2883,7 @@ mod tests {
     #[test]
     fn rotating_tracks_the_pointer_in_the_same_frame() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.settle();
         let pos = app.state.graph.view.rect.center();
         app.frame(vec![egui::Event::PointerMoved(pos)]);
@@ -2903,7 +2903,7 @@ mod tests {
     #[test]
     fn the_switch_turns_the_picture_flat_and_back() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         let texts = app.settle();
         app.click(find(&texts, "2D").expect("the switch"));
         assert!(app.state.graph.view.is_flat);
@@ -2918,7 +2918,7 @@ mod tests {
     #[test]
     fn the_card_opens_the_chat() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.settle();
         app.state.graph.view.selected = Some("c".into());
         app.frame(Vec::new());
@@ -2946,7 +2946,7 @@ mod tests {
         // Two in one second, and one older than its agent.
         let talks = vec![talk(1_767_250_000), talk(1_767_250_000), talk(5)];
         app.state.graph.learn("b".into(), Some(HistoryRead { entries: 55, talks, ..Default::default() }));
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
 
         let all = "4 agents · 4 messages · 12.4k history entries";
         let has = |app: &mut App, text: &str| {
@@ -2982,7 +2982,7 @@ mod tests {
     #[test]
     fn the_replay_clock_returns_to_live() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         let texts = app.settle();
         assert!(find(&texts, "Live").is_some());
         let start = app.state.graph.galaxy.span.0;
@@ -2999,7 +2999,7 @@ mod tests {
     #[test]
     fn rewinding_hides_the_selected_agents_card_immediately() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.settle();
         app.click(app.place("a"));
         let start = app.state.graph.galaxy.span.0;
@@ -3016,7 +3016,7 @@ mod tests {
     #[test]
     fn the_replay_ends_in_the_present() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.frame(Vec::new());
         app.key(Key::Space);
         let start = app.state.graph.view.time.expect("a past moment");
@@ -3036,12 +3036,12 @@ mod tests {
         app.state.agents.clear();
         app.state.rebuild_sorted_agents();
         app.state.graph = AgentGraph::default();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         assert!(find(&app.settle(), "Waiting for the daemon").is_some());
 
         let mut app = App::new();
         app.size = Vec2::new(640.0, 440.0);
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.state.graph.view.selected = Some("a".into());
         app.settle();
         let view = &app.state.graph.view;
@@ -3072,7 +3072,7 @@ mod tests {
             app.state.graph.learn(id, Some(read));
         }
         app.state.rebuild_sorted_agents();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.wait_for_atlas();
         app.settle();
         app
@@ -3113,7 +3113,7 @@ mod tests {
     #[test]
     fn only_an_agent_the_pointer_rests_on_lights_up() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.key(Key::Num2);
         app.settle();
         let (a, away) = (app.place("a"), app.state.graph.view.rect.left_bottom() + Vec2::new(20.0, -150.0));
@@ -3162,7 +3162,7 @@ mod tests {
     #[test]
     fn the_filter_shows_one_project_and_all_of_them_again() {
         let mut app = App::new();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.wait_for_atlas();
         app.key(Key::Num2);
         app.settle();
@@ -3228,7 +3228,7 @@ mod tests {
         };
         app.state.agents.insert("late".into(), AgentEntry::from_snapshot(late, None));
         app.state.rebuild_sorted_agents();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         app.settle();
         let galaxy = &app.state.graph.galaxy;
         let created = galaxy.bodies[galaxy.find("late").unwrap()].created;
@@ -3248,7 +3248,7 @@ mod tests {
             let mut app = App::new();
             app.size = Vec2::new(width, 800.0);
             app.state.show_left_sidebar = false;
-            app.state.open_view(crate::state::ActiveView::AgentGraph);
+            app.state.open_view(ActiveView::AgentGraph);
             app.settle();
             app.state.graph.galaxy.show_only(Some(0));
             app.frame(Vec::new());
@@ -3316,7 +3316,7 @@ mod tests {
             app.state.graph.learn(id.clone(), Some(read));
         }
         app.state.rebuild_sorted_agents();
-        app.state.open_view(crate::state::ActiveView::AgentGraph);
+        app.state.open_view(ActiveView::AgentGraph);
         let began = Instant::now();
         while app.state.graph.view.press.is_none() {
             assert!(began.elapsed() < Duration::from_secs(120), "no shader");

@@ -488,10 +488,10 @@ describe("Resources", () => {
     const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;
     for (const args of [
       { action: "summary" }, { action: "inspect", offset: 50 }, { action: "refresh" },
-      { action: "set_auto_optimize", enabled: false },
-      { action: "set_agent_priority", priority: "background", agentId: "a" },
-      { action: "set_cpu_limit", percent: null }, { action: "set_cpu_limit", percent: 80 },
-      { action: "set_disk_limit", diskMode: "auto" },
+      { action: "set_auto_optimize", enabled: false, confirm: true },
+      { action: "set_agent_priority", priority: "background", agentId: "a", confirm: true },
+      { action: "set_cpu_limit", percent: null, confirm: true }, { action: "set_cpu_limit", percent: 80, confirm: true },
+      { action: "set_disk_limit", diskMode: "auto", confirm: true },
     ]) {
       const input = resourceAction.input.parse(args);
       expect((await resources(api, bridge, input)).data).toEqual({ ...args, domain: "resources" });
@@ -522,4 +522,50 @@ describe("Resources", () => {
     }
     expect(bridge.pendingCount()).toBe(0);
   });
+});
+
+test("website controls preview consequential actions without dispatching", async () => {
+  const { api, bridge, events } = setup();
+  const switchHost = { action: "switch_host", hostId: "saved" } as const;
+  expect((await system(api, bridge, switchHost)).requiresConfirmation).toBe(true);
+  expect((await system(api, bridge, { ...switchHost, confirm: true, dryRun: true })).dryRun).toBe(true);
+
+  for (const args of [
+    { action: "sortie_open" },
+    { action: "sortie_stats", sessionIds: ["20261230-123456"] },
+    { action: "memory_compress" },
+    { action: "dictation_start" },
+    { action: "review_send", agentId: "a", text: "Review notes" },
+    { action: "bug_triage_start", caseId: "case" },
+  ] as const) {
+    const parsed = viewsAction.input.parse(args);
+    expect((await views(api, bridge, parsed)).requiresConfirmation).toBe(true);
+    expect((await views(api, bridge, { ...parsed, confirm: true, dryRun: true })).dryRun).toBe(true);
+  }
+  const restore = { action: "qos_restore", agentId: "a" } as const;
+  expect((await resources(api, bridge, restore)).requiresConfirmation).toBe(true);
+  expect((await resources(api, bridge, { ...restore, confirm: true, dryRun: true })).dryRun).toBe(true);
+  expect(events).toEqual([]);
+
+  await system(api, bridge, { ...switchHost, confirm: true });
+  await resources(api, bridge, { action: "qos_log", outcome: "restored", limit: 3 });
+  expect(events).toEqual([
+    { ...switchHost, confirm: true, domain: "system" },
+    { action: "qos_log", outcome: "restored", limit: 3, domain: "resources" },
+  ]);
+  expect(resourceAction.input.safeParse({ action: "qos_log", limit: 51 }).success).toBe(false);
+});
+
+test("Sortie launch, attach and resume require confirmation", async () => {
+  const calls: unknown[] = [];
+  const deps = { createTerminal: async (value: unknown) => { calls.push(value); } };
+  for (const action of ["launch", "attach", "resume"] as const) {
+    const input = {
+      action, workspaceId: "w", sessionId: "20261230-123456",
+      backend: "grok", profile: "shell", confirm: false, confirmation: "",
+    };
+    expect((await runSortieAction(input, deps)).requiresConfirmation).toBe(true);
+    expect((await runSortieAction({ ...input, confirm: true, dryRun: true }, deps)).ok).toBe(true);
+  }
+  expect(calls).toEqual([]);
 });

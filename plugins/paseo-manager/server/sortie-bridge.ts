@@ -319,6 +319,11 @@ export async function runSortieAction(
   const matchedSession = deps.knownSessions?.find((s) => s.id === sessionId);
   const expectedConfirm = matchedSession?.name || sessionId;
 
+  const canWakeMachine = input.action === "resume" || input.action === "attach";
+  if (canWakeMachine && !input.dryRun && !input.confirm) {
+    return { ok: false, title: "", command: "", requiresConfirmation: true,
+      message: "Confirm before connecting to or resuming a Sortie machine." };
+  }
   if (DESTRUCTIVE_ACTIONS.has(input.action)) {
     const confirmed =
       input.confirm &&
@@ -354,7 +359,7 @@ export async function runSortieAction(
   const label = matchedSession?.name || sessionId;
   const title = `Sortie - ${spec.title} - ${label}`;
   const command = `sortie ${args.join(" ")}`;
-  if (input.dryRun) return { ok: true, title, command, requiresConfirmation: DESTRUCTIVE_ACTIONS.has(input.action), message: "Would run " + command };
+  if (input.dryRun) return { ok: true, title, command, requiresConfirmation: canWakeMachine || DESTRUCTIVE_ACTIONS.has(input.action), message: "Would run " + command };
   await deps.createTerminal({ name: title, command: "sortie", args });
   return {
     ok: true,

@@ -73,7 +73,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_resource_action",
-      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Set enabled for Auto-optimize or agentId and priority under Experimental Automatic resource QoS. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
+      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes. Set enabled for Auto-optimize or agentId and priority under Experimental Automatic resource QoS. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
       resourceAction.input,
       resources,
     ),

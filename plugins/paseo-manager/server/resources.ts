@@ -23,7 +23,7 @@ export async function resources(
   for (const key of required[action] ?? []) {
     if (input[key] === undefined) return { ok: false, message: action + " requires " + key };
   }
-  const guarded = ["compact_database", "clean_scratch", "stop_process", "qos_restore"].includes(action);
+  const guarded = !["summary", "inspect", "refresh", "qos_log"].includes(action);
   const target = input.path ?? input.pid ?? input.agentId ?? input.mode ?? "";
   const check = preview(input, guarded, (action.replaceAll("_", " ") + " " + target).trim());
   if (check) return { ...check, data: { ...input } };
