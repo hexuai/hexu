@@ -1073,11 +1073,13 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             menu_separator(ui, p);
             for (account, detail) in rows {
                 let gauge = super::composer::current_usage(account).map(|pct| quota_gauge(p, pct));
+                let summary = super::composer::picker_summary(account);
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(Icon::CircleUserRound),
                     gauge,
                     label: &account.label,
-                    detail,
+                    detail: summary.as_deref().unwrap_or(detail),
+                    usage_note: if summary.is_some() { detail } else { "" },
                     selected: draft.subscription_account_id.as_deref() == Some(account.id.as_str()),
                     ..Default::default()
                 };

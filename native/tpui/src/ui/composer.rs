@@ -2819,11 +2819,13 @@ fn show_agent_settings(
                     a.label.clone()
                 };
                 let gauge = (!a.is_api()).then(|| account_gauge(p, a)).flatten();
+                let summary = picker_summary(a);
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(if a.is_api() { Icon::KeyRound } else { Icon::CircleUserRound }),
                     gauge,
                     label: &label,
-                    detail,
+                    detail: summary.as_deref().unwrap_or(detail),
+                    usage_note: if summary.is_some() { detail } else { "" },
                     selected: !agent.follows_default && current,
                     ..Default::default()
                 };
@@ -3854,7 +3856,11 @@ fn show_usage_panel(
             let (frac, ring_color) = quota_gauge(p, used);
             let pct_color = usage_tone(used).map_or(p.foreground_muted, |tone| tone.color(p));
             let pct_color = p.status_text(pct_color, p.surface1);
-            let pct_text = format!("{used:.0}% used · {:.0}% left", (account.ceiling(window) - used).max(0.0));
+            let max = account.ceiling(window);
+            let mut pct_text = format!("{used:.0}% used · {:.0}% left", (max - used).max(0.0));
+            if max < 100.0 {
+                pct_text.push_str(&format!(" · Max {max:.0}%"));
+            }
             let ring_r = 6.5;
             let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);
             paint_quota_ring(ui, p, ring_center, ring_r, 2.0, frac, ring_color);
@@ -4034,6 +4040,33 @@ pub(crate) fn current_usage(account: &SubscriptionAccount) -> Option<f64> {
         return None;
     }
     account.summary_windows().map(current_percent).max_by(f64::total_cmp)
+}
+
+pub(crate) fn picker_summary(account: &SubscriptionAccount) -> Option<String> {
+    if account.paused() || account.is_api() || account.problem().is_some() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if account.ceiling_hit {
+        parts.push("Quota maximum".to_owned());
+    } else if account.status == "limited" {
+        parts.push("Limit reached".to_owned());
+    }
+    let mut windows: Vec<_> = account.summary_windows().collect();
+    windows.sort_by_key(|w| w.rank());
+    for w in windows {
+        let name = match w.label.as_str() {
+            "5-hour" | "5 hours" => "5h",
+            "Weekly" => "7d",
+            label => label,
+        };
+        let left = (account.ceiling(w) - current_percent(w)).max(0.0);
+        parts.push(format!("{name} {left:.0}% left"));
+    }
+    if account.usage.as_ref().is_some_and(|u| u.cached || u.error.is_some()) {
+        parts.push("Stale".to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Account details shared by the chat and new-workspace pickers.

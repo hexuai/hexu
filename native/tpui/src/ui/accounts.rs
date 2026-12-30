@@ -560,6 +560,7 @@ mod tests {
         let text = crate::ui::composer::account_detail(&account);
         assert!(text.contains("5-hour 100% left"));
         assert!(text.contains("Weekly 65% left"));
+        assert_eq!(crate::ui::composer::picker_summary(&account).as_deref(), Some("5h 100% left · 7d 65% left"));
         account.status = "signed_out".into();
         assert_eq!(crate::ui::composer::current_usage(&account), None);
     }
