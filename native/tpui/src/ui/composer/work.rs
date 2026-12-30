@@ -160,7 +160,7 @@ pub(super) fn show_foreground_wait_pill(
         paint_icon(ui, Icon::SquareTerminal, icon_at, 14.0, tint);
     } else if wait.warning {
         paint_icon(ui, Icon::TriangleAlert, icon_at, 14.0, Tone::Warning.color(p));
-    } else if motion::is_on() {
+    } else if motion::effect(motion::Effect::StatusMotion) {
         paint_spinner(ui.painter(), icon_at, 5.0, p.dot_running, state.anim_time());
     } else {
         paint_icon(ui, Icon::Clock, icon_at, 14.0, p.dot_running);

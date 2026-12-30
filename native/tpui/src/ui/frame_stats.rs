@@ -592,8 +592,8 @@ fn show_quick_settings(ui: &mut Ui, state: &mut AppState) {
         state.sync_max_fps(ui.ctx());
     }
     if motion_changed {
-        motion::set_zen_motion(state.config.animate_interface);
-        motion::tick(ui.input(|i| i.time), state.config.animates_interface() && !p.win2k);
+        motion::set_zen_motion(state.config.animate_interface && state.config.animation_effects.zen_transition);
+        motion::tick_effects(ui.input(|i| i.time), state.config.animates_interface() && !p.win2k, state.config.animation_effects);
         state.changes.everything();
         ui.ctx().request_repaint();
     }

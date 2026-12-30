@@ -147,7 +147,7 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool, now: i64) {
-    let pulse = if enabled && crate::motion::is_on() {
+    let pulse = if enabled && crate::motion::effect(crate::motion::Effect::StatusMotion) {
         crate::render_cache::mark_dynamic_animation();
         Some(pulse_phase(ui.input(|i| i.time)))
     } else {

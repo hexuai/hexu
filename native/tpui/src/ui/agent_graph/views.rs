@@ -179,7 +179,7 @@ impl Scene<'_> {
             &view.selected,
             self.state.config.zen_mode,
             self.state.config.ui_font_size.to_bits(),
-            motion::is_on(),
+            motion::effect(motion::Effect::GraphAndArena),
         )
             .hash(&mut key);
         let mut open = None;
@@ -543,7 +543,7 @@ struct Tile<'a> {
 impl Tile<'_> {
     fn signal(&self, x: f32, y: f32) {
         let pos = pos2(x, y);
-        if motion::is_on() && !self.b.archived && self.b.status == AgentStatus::Running {
+        if motion::effect(motion::Effect::GraphAndArena) && !self.b.archived && self.b.status == AgentStatus::Running {
             widgets::paint_spinner(self.p, pos, 11.0, self.tint, motion::now());
         }
         paint_icon(self.ui, self.icon, pos, 16.0, self.tint);

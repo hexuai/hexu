@@ -1,3 +1,4 @@
+mod animations;
 pub mod daemon_control;
 mod doctor;
 mod keybindings;
@@ -71,6 +72,7 @@ pub(super) const STACK_ROW_WIDTH: f32 = 460.0;
 enum SettingsSection {
     #[default]
     Appearance,
+    Animations,
     Typography,
     Chat,
     Notifications,
@@ -92,8 +94,9 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Appearance,
+        Self::Animations,
         Self::Typography,
         Self::Sidebar,
         Self::Keybindings,
@@ -117,7 +120,7 @@ impl SettingsSection {
     // Controls inherit their section's minimum unless a group requires a higher level.
     const fn minimum(self) -> SettingsLevel {
         match self {
-            Self::Appearance | Self::Typography | Self::Keybindings | Self::Chat | Self::Notifications
+            Self::Appearance | Self::Animations | Self::Typography | Self::Keybindings | Self::Chat | Self::Notifications
             | Self::Connection | Self::LocalDaemon | Self::Budgets
             | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
@@ -133,7 +136,7 @@ impl SettingsSection {
 
     const fn category(self) -> (&'static str, &'static str) {
         match self {
-            Self::Appearance | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
+            Self::Appearance | Self::Animations | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
             Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon
@@ -144,6 +147,7 @@ impl SettingsSection {
     const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Animations => "Animations & Effects",
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",
@@ -168,6 +172,7 @@ impl SettingsSection {
     const fn icon(self) -> Icon {
         match self {
             Self::Appearance => Icon::Palette,
+            Self::Animations => Icon::Play,
             Self::Typography => Icon::Type,
             Self::Chat => Icon::MessageSquare,
             Self::Notifications => Icon::Bell,
@@ -503,9 +508,9 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             | "settings.window_titlebar"
             | "settings.titlebar"
             | "settings.zen_mode"
-            | "settings.motion"
             | "settings.vsync"
             | "settings.max_fps" => SettingsSection::Appearance,
+            "settings.motion" => SettingsSection::Animations,
             "settings.ui_font_size"
             | "settings.content_font_size"
             | "settings.code_font_size"
@@ -560,6 +565,7 @@ fn ping_row<R>(ui: &mut Ui, target: &str, body: impl FnOnce(&mut Ui) -> R) -> R 
 pub fn open_section_by_name(name: &str, level: &mut SettingsLevel) -> bool {
     let section = match name.trim().to_ascii_lowercase().as_str() {
         "appearance" | "theme" => SettingsSection::Appearance,
+        "animations" | "animations & effects" | "motion" => SettingsSection::Animations,
         "typography" | "fonts" | "text" => SettingsSection::Typography,
         "chat" | "composer" => SettingsSection::Chat,
         "notifications" | "alerts" => SettingsSection::Notifications,
@@ -957,6 +963,7 @@ fn show_section_body(
             themes.retain(|(id, _)| config.uses_compiled_plugin_ui(id));
             show_appearance_section(ui, config, p, &themes, action)
         }
+        SettingsSection::Animations => action.config_changed |= animations::show(ui, config, p),
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => show_chat_section(ui, config, p, action),
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
@@ -1049,7 +1056,6 @@ fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(Setting
     use SettingsLevel::{Expert, Simple, Standard};
     use SettingsSection::*;
     match (section, level) {
-        (Appearance, Simple) => Some((Standard, "Show turbine motion in Standard")),
         (Typography, Simple) => Some((Standard, "Show fonts and widths in Standard")),
         (Chat, Simple) => Some((Standard, "Show conversation options in Standard")),
         (Notifications, Simple) => Some((Standard, "Show alert events in Standard")),
@@ -1216,33 +1222,6 @@ fn show_appearance_section(
             setting_row(ui, p, title, detail, |ui| {
                 action.config_changed |= toggle_switch(ui, p, &mut config.zen_mode, title);
             });
-        });
-    });
-    section_gap(ui);
-    group_heading(ui, p, Icon::Play, "Motion", "Choose whether transitions animate.");
-    card(ui, p, |ui| {
-        let (icon, summary) = if config.animate_interface {
-            (Icon::CirclePlay, "Transitions on")
-        } else {
-            (Icon::CirclePause, "Transitions off")
-        };
-        crate::ui::widgets::icon_line(ui, p, icon, p.foreground_muted, summary);
-        ui.add_space(10.0);
-        let title = "Animate the interface";
-        let detail = "Animate transitions and highlight the message box while an agent works.";
-        ping_row(ui, "settings.motion", |ui| {
-            setting_row(ui, p, title, detail, |ui| {
-                action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
-            });
-        });
-        if config.settings_level < SettingsLevel::Standard {
-            return;
-        }
-        row_rule(ui, p);
-        let title = "Animate the turbine";
-        let detail = "On the new conversation page, the turbine responds to pointer movement.";
-        setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
         });
     });
     section_gap(ui);
