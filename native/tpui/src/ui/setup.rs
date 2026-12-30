@@ -7,7 +7,7 @@ mod tools;
 use self::preview::{Feature, Scene};
 use super::settings::{row_rule, section_heading, setting_row, setting_row_with, theme_card};
 use super::widgets::{
-    ButtonKind, TextButton, busy_button, card, muted, neutral_fill, page_column, page_shifted,
+    ButtonKind, TextButton, busy_button, card, muted, neutral_fill, page_column, page_shifted, painted_fill,
     hairline, paint_focus_ring, paint_icon, paint_provider, paint_truncated_text, radio_row,
     segmented_control, toggle_switch, wrapped_galley,
 };
@@ -426,7 +426,7 @@ impl Wizard {
         ui.painter().rect_filled(area, 0, p.surface0);
         let footer = if area.width() < 480.0 { ui_row(94.0) } else { ui_row(66.0) };
         let body = area.with_max_y(area.bottom() - footer);
-        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).ui_stack_info(painted_fill(p.surface0)));
         content.set_clip_rect(body.intersect(ui.clip_rect()));
         let scene = match step {
             Step::Explore => Some(Scene::Feature(self.feature)),
@@ -439,7 +439,9 @@ impl Wizard {
         let column = place.map_or(COLUMN, |place| place.column);
         let mut top = area.top();
         page_shifted(&mut content, step.id(), column, shift, |ui| {
-            ui.add_space(12.0);
+            if ui.ctx().content_rect().height() >= 770.0 {
+                ui.add_space(12.0);
+            }
             if self.tour_only {
                 ui.label(muted(
                     p,
@@ -1402,6 +1404,29 @@ mod tests {
             }
         }
         assert_eq!(state.config, original);
+    }
+
+    #[test]
+    fn a_page_that_goes_on_below_fades_at_its_lower_edge() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Layout;
+        let mut faded = |height: f32| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                wizard.show(ui, &mut state);
+            });
+            out.textures_delta.clear();
+            let edge = height - ui_row(66.0);
+            out.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) => {
+                    mesh.vertices.iter().any(|v| v.color.a() > 0 && (v.pos.y - edge).abs() < 0.5)
+                }
+                _ => false,
+            })
+        };
+        assert!(faded(660.0), "the options go on below the edge");
+        assert!(!faded(1400.0), "every option is in view");
     }
 
     #[test]
