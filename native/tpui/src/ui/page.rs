@@ -1,0 +1,313 @@
+use crate::motion::{self, PageAt};
+use crate::pane::{self, Pane};
+use crate::sidebar_tree::SidebarRowKind;
+use crate::state::{ActiveView, AppState};
+use crate::theme::Palette;
+use crate::ui::settings_view::show_settings;
+use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::tab_rail::show_tab_rail;
+use crate::ui::timeline::TimelineOpts;
+use crate::ui::{
+    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer,
+    new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import, skills,
+    split, spydr, statistics, sweep, tab_drag, terminal, timeline, widgets, workspace_map,
+};
+use crate::win2k::{self, Edge};
+use crate::{flow, winxp};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+
+/// Draws the tabs and the page of a property sheet with the current view on it. Returns where a
+/// toast sits.
+pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool) -> Pos2 {
+    /// Space between the edge of the sheet and what is on it.
+    const PAD: f32 = 6.0;
+    let mut sheet = ui.available_rect_before_wrap();
+    sheet.min.y += BAR_HEIGHT;
+    sheet.max.x -= 2.0;
+    if !state.show_left_sidebar || state.focus_mode {
+        sheet.min.x += 2.0;
+    }
+    // The active tab covers the edge of the sheet.
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    } else if p.winxp {
+        let stops = [(0.0, winxp::WINDOW), (0.04, winxp::SURFACE_SOFT), (1.0, winxp::FACE)];
+        ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
+        ui.painter().rect_stroke(
+            sheet,
+            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
+            Stroke::new(1.0, winxp::BORDER),
+            StrokeKind::Inside,
+        );
+    }
+    let spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    show_tab_rail(ui, state, p, tabs_on_left);
+    ui.spacing_mut().item_spacing = spacing;
+
+    let page = sheet.shrink(PAD);
+    // A page of controls is grey. The conversation is white in a well of its own.
+    let on_page = if state.active_view == ActiveView::Conversation { *p } else { p.on_face() };
+    let stack = widgets::painted_fill(on_page.surface0);
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(page).ui_stack_info(stack));
+    content.set_clip_rect(page.intersect(ui.clip_rect()));
+    state.palette = on_page;
+    let toast_anchor = show_active_view(&mut content, state, &on_page, page);
+    // The settings can pick another theme meanwhile.
+    if state.palette == on_page {
+        state.palette = *p;
+    }
+    quick_terminal::show(ui.ctx(), state, page, page);
+    toast_anchor
+}
+
+/// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
+pub(super) fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Color32, border: Color32) {
+    type Key = ([u32; 4], Color32);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let key: Key = (
+        [
+            card.min.x.to_bits(),
+            card.min.y.to_bits(),
+            card.max.x.to_bits(),
+            card.max.y.to_bits(),
+        ],
+        outside,
+    );
+    let mesh = CACHE.with(|c| {
+        let mut guard = c.borrow_mut();
+        if let Some((k, m)) = guard.as_ref()
+            && *k == key
+        {
+            return std::sync::Arc::clone(m);
+        }
+        const STEPS: u32 = 8;
+        let mut mesh = egui::Mesh::default();
+        for (i, corner) in [card.right_bottom(), card.left_bottom(), card.left_top(), card.right_top()]
+            .into_iter()
+            .enumerate()
+        {
+            let center = corner
+                + Vec2::new(
+                    (card.center().x - corner.x).signum(),
+                    (card.center().y - corner.y).signum(),
+                ) * CARD_RADIUS;
+            let first = mesh.vertices.len() as u32;
+            mesh.colored_vertex(corner, outside);
+            for step in 0..=STEPS {
+                let quarter = i as f32 + step as f32 / STEPS as f32;
+                let on_arc = Vec2::angled(quarter * std::f32::consts::FRAC_PI_2) * CARD_RADIUS;
+                mesh.colored_vertex(center + on_arc, outside);
+            }
+            for step in 1..=STEPS {
+                mesh.add_triangle(first, first + step, first + step + 1);
+            }
+        }
+        let arc = std::sync::Arc::new(mesh);
+        *guard = Some((key, std::sync::Arc::clone(&arc)));
+        arc
+    });
+    painter.add(egui::Shape::Mesh(mesh));
+    let stroke = Stroke::new(1.0, border);
+    painter.rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+}
+
+/// From where the page now open slides in: from the side of its tab, else from the side of its row in
+/// the sidebar, else from below.
+fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
+    let below = Vec2::new(0.0, 1.0);
+    let conversation = ActiveView::Conversation;
+    if before.view != conversation || state.active_view != conversation {
+        return below;
+    }
+    let side = |from: Option<usize>, to: Option<usize>| {
+        let (from, to) = (from?, to?);
+        (from != to).then_some(if to > from { 1.0 } else { -1.0 })
+    };
+    let tabs = state.visual_workspace_tabs();
+    let tab = |id: Option<&str>| tabs.iter().position(|tab| Some(tab.as_str()) == id);
+    if let Some(x) = side(tab(before.agent.as_deref()), tab(state.selected_agent_id.as_deref())) {
+        return Vec2::new(x, 0.0);
+    }
+    let row = |workspace: Option<&str>, agent: Option<&str>| {
+        state.sidebar_tree.rows().iter().position(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id.as_str()) == workspace,
+            SidebarRowKind::Agent { agent_id, .. } => Some(agent_id.as_str()) == agent,
+            SidebarRowKind::ProviderSubagent { parent_agent_id, .. } => {
+                Some(parent_agent_id.as_str()) == agent
+            }
+            SidebarRowKind::GroupHeader { .. } => false,
+            SidebarRowKind::Bundle { members, collapsed, .. } => {
+                *collapsed && workspace.is_some_and(|id| members.iter().any(|member| member == id))
+            }
+        })
+    };
+    let from = row(before.workspace.as_deref(), before.agent.as_deref());
+    let to = row(state.selected_workspace_id.as_deref(), state.selected_agent_id.as_deref());
+    side(from, to).map_or(below, |y| Vec2::new(0.0, y))
+}
+
+/// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
+/// above the composer when there is one.
+pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
+    let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
+    state.enforce_active_view_enabled();
+    // Split panes stay put when focus switches between them.
+    let agent = state.selected_agent_id.as_deref().filter(|_| !state.is_split());
+    let slide = motion::page_offset(
+        state.active_view,
+        state.selected_workspace_id.as_deref(),
+        agent,
+        |before| page_direction(state, before),
+    );
+    let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
+    let page_from = motion::mark(ui);
+    let keeps_browser_screencast = state.active_view == ActiveView::Browser
+        || (state.active_view == ActiveView::Conversation && state.is_split_showing_browser());
+    if !keeps_browser_screencast {
+        state.sync_browser_screencast(false);
+    }
+    if state.active_view != ActiveView::Arena {
+        arena::release(ui.ctx());
+    }
+    match state.active_view {
+        ActiveView::Browser => browser::show_browser_tab(ui, state),
+        ActiveView::NewWorkspace => {
+            toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
+        }
+        ActiveView::BetterPaseoTasks => {
+            if state.config.use_better_paseo_kanban() {
+                better_paseo::show_kanban_tasks_board(ui, state);
+            } else {
+                plugins::show_better_paseo_tasks_board(ui, state);
+            }
+        }
+        ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
+        ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
+        ActiveView::Arena => arena::show(ui, state),
+        ActiveView::Spydr => spydr::show(ui, state),
+        ActiveView::Terminal => terminal::show(ui, state),
+        ActiveView::Processes => processes::show_processes_screen(ui, state),
+        ActiveView::Skills => skills::show(ui, state),
+        ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
+        ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
+        ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
+        ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
+        ActiveView::Statistics => statistics::show(ui, state),
+        ActiveView::Map => workspace_map::show(ui, state),
+        ActiveView::Sweep => sweep::show(ui, state),
+        ActiveView::ImportSessions => session_import::show(ui, state),
+        ActiveView::BugReports => bug_reports::show(ui, state),
+        ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
+        ActiveView::Settings => show_settings(ui, state, p),
+        ActiveView::Conversation => {
+            let (from, right) = (motion::mark(ui), ui.available_rect_before_wrap().right());
+            better_paseo::show_block_details_panel(ui, state);
+            let to = motion::mark(ui);
+            let details = (to.0 > from.0).then_some(from..to);
+            let page = ui.available_rect_before_wrap();
+            let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
+            let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
+            let show_composer = !state.is_split() || state.split_has_agent_pane();
+            if show_composer {
+                let composer_fill = if p.win2k {
+                    win2k::FACE
+                } else if p.winxp {
+                    winxp::FACE
+                } else {
+                    page_fill
+                };
+                let composer = egui::Panel::bottom("paseo_composer_panel")
+                    .frame(egui::Frame::new().fill(composer_fill))
+                    .show_separator_line(false)
+                    .show(ui, |ui| {
+                        pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
+                            composer::show_composer(ui, state);
+                            0.0
+                        })
+                    });
+                let rect = composer.response.rect;
+                // The panel was laid out with the previous height.
+                let id = egui::Id::unique("composer_height");
+                let height = rect.height();
+                if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
+                    ui.ctx().request_discard("the composer changed its height");
+                }
+                toast_anchor.y = rect.top() - 12.0;
+            }
+
+            let bp_builtin = state.use_builtin_better_paseo();
+            let bp = &state.config.better_paseo;
+            let opts = TimelineOpts {
+                content_width: state.config.content_width,
+                user_bubble_percent: state.config.user_bubble_percent,
+                content_font_size: state.config.content_font_size,
+                code_font_size: state.config.code_font_size,
+                auto_expand_reasoning: state.config.auto_expand_reasoning,
+                display: state.config.chat_display,
+                message_gap: state.config.density.message_gap(),
+                tool_gap: state.config.density.tool_gap(),
+                agent_steps: bp_builtin.then(|| bp.use_agent_steps()).flatten(),
+                tool_icons: bp_builtin && bp.use_tool_icons(),
+                open_failed_calls: bp_builtin && bp.use_open_failed(),
+                block_details_panel: bp_builtin && bp.use_block_details(),
+                rich_turn_footer: bp_builtin && bp.use_rich_footer(),
+                quote_actions: bp_builtin && bp.use_quote_actions(),
+            };
+            let mut well = egui::Frame::new().fill(page_fill);
+            if p.win2k || p.winxp {
+                well = well.stroke(Stroke::new(1.0, p.border)).inner_margin(1.0);
+            }
+            egui::CentralPanel::default()
+                .frame(well)
+                .show(ui, |ui| {
+                    let from = motion::mark(ui);
+                    if !state.is_split() {
+                        tab_drag::register_drop_zone(ui.ctx(), None, ui.max_rect());
+                    }
+                    pane::show(ui, Pane::Conversation, ui.max_rect(), |ui| {
+                        if state.is_split() {
+                            split::show_split_view(ui, state, opts);
+                            return 0.0;
+                        }
+                        let view = ui.max_rect();
+                        overview::fit(state, view.width());
+                        let overview = overview::is_shown(state, view.width());
+                        let wheel = if overview { overview::hold_wheel(ui, view) } else { Vec2::ZERO };
+                        timeline::show_timeline(ui, state, opts);
+                        let card_from = motion::mark(ui);
+                        if overview {
+                            ui.input_mut(|i| i.smooth_scroll_delta += wheel);
+                            overview::show_overview(ui, state, view);
+                        }
+                        let card = overview.then(|| card_from..motion::mark(ui));
+                        flow::drawer(ui, egui::Id::unique("overview_drawer"), card, Vec2::new(24.0, 0.0), true);
+                        0.0
+                    });
+                    if let Some(slide) = slide {
+                        motion::shift(ui, from, slide, ui.clip_rect());
+                    }
+                });
+            // The details panel slides in from the right, shifting the page.
+            let key = u64::from(details.is_some());
+            let shown = motion::settle(egui::Id::unique("conversation_column"), key, column);
+            let by = shown.left() - column.left();
+            if by != 0.0 {
+                motion::shift(ui, to, across(by), ui.clip_rect());
+            }
+            let travel = Vec2::new(right - page.right(), 0.0);
+            flow::drawer(ui, egui::Id::unique("details_drawer"), details, travel, false);
+        }
+    }
+    // Between conversations the message box stays where it is.
+    if state.active_view != ActiveView::Conversation {
+        tab_drag::register_drop_zone(ui.ctx(), None, bounds);
+        if let Some(slide) = slide {
+            motion::shift(ui, page_from, slide, ui.clip_rect());
+        }
+    }
+    toast_anchor
+}

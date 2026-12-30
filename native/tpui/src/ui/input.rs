@@ -1,0 +1,359 @@
+use crate::icons::Icon;
+use crate::state::{ActiveView, AppState};
+use crate::theme::ui_font;
+use crate::ui::widgets::paint_icon;
+use crate::ui::{bug_reports, composer, explorer, manager_dictation, new_workspace, stroll};
+use crate::{media, mermaid};
+use egui::{Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use fastframe_fonts::Weight;
+use std::time::Duration;
+
+/// Counts a press and release as a click however long they are apart. With egui's limit of 0.8 s, a
+/// slow frame between the two loses the click.
+pub fn accept_slow_clicks(ctx: &egui::Context) {
+    ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+}
+
+pub(crate) enum SpaceHold {
+    Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
+    Held { stream: Option<String> },
+    ManagerHeld { started_at: f64 },
+}
+
+pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    use egui::Event;
+
+    // 1. Global Manager dictation shortcut: Cmd+Space (macOS) / Alt+Space (Linux & Windows)
+    // works from anywhere in the app (including focused inputs/views) without touching bare Space.
+    if let Some(SpaceHold::ManagerHeld { started_at }) = state.space_hold {
+        let still_held = (ctx.current_pass_index() > 0 && now == started_at)
+            || ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space));
+        if !still_held {
+            state.space_hold = None;
+            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
+            state.release_manager_dictation_hold(ctx, held_to_talk);
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    let manager_shortcut_pressed = !state.vibe.active
+        && state.setup.is_none()
+        && state.manager_available()
+        && !state.manager.dictation.open
+        && ctx.input(|i| {
+            i.focused
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if manager_dictation::is_shortcut_modifiers(*modifiers)
+                    )
+                })
+        });
+    if manager_shortcut_pressed {
+        state.open_manager_dictation(ctx);
+        state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    // 2. Existing empty-composer bare Space hold-to-dictate behavior (unchanged).
+    if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
+        if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
+            && state.dictation.stream_id() == Some(&id)
+        {
+            state.finish_dictation(ctx);
+            state.changes.everything();
+        }
+        return;
+    }
+
+    if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
+        let pending = state.space_hold.take();
+        let Some(field) = chat_input_field(ctx, state) else { return };
+        if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
+            || state.dictation.is_active()
+            || ctx.input(|i| i.events.iter().any(|event| match event {
+                Event::Text(text) => text != " ",
+                Event::Paste(_) | Event::Cut => true,
+                Event::Key { key, pressed: true, .. } => *key != Key::Space,
+                _ => false,
+            }))
+        {
+            return;
+        }
+        let draft = if field == composer::composer_id() {
+            &mut state.composer_text
+        } else {
+            &mut state.new_workspace.prompt
+        };
+        let Some(SpaceHold::Waiting { deadline, field: original, ref agent }) = pending else {
+            if draft.is_empty() && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+                Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none()
+            ))) {
+                let delay = state.config.space_hold_dictation_delay();
+                state.space_hold = Some(SpaceHold::Waiting {
+                    deadline: now + delay.as_secs_f64(), field, agent: state.selected_agent_id.clone(),
+                });
+                ctx.request_repaint_after(delay);
+            }
+            return;
+        };
+        if original != field || agent != &state.selected_agent_id || !draft.bytes().all(|b| b == b' ') {
+            return;
+        }
+        if now < deadline {
+            state.space_hold = pending;
+            ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            return;
+        }
+        draft.clear();
+        state.toggle_dictation(ctx);
+        state.space_hold = Some(SpaceHold::Held {
+            stream: state.dictation.stream_id().map(str::to_owned),
+        });
+        state.changes.everything();
+    }
+
+    // Key repeat delivers separate key and text events.
+    ctx.input_mut(|i| i.events.retain(|event| match event {
+        Event::Key { key: Key::Space, .. } => false,
+        Event::Text(text) => text != " ",
+        _ => true,
+    }));
+}
+
+fn is_cut_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Cut
+        || (modifiers.command_only() && key == Key::X)
+        || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Delete)
+}
+
+fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Copy
+        || (modifiers.command_only() && key == Key::C)
+        || (cfg!(target_os = "windows") && modifiers.ctrl && key == Key::Insert)
+}
+
+fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Paste
+        || (modifiers.command_only() && key == Key::V)
+        || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Insert)
+}
+
+fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<egui::Id> {
+    let field = match state.active_view {
+        ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
+        ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
+        ActiveView::BugReports if state.bug_reports.form.open => bug_reports::report_field(),
+        _ => return None,
+    };
+    if state.command_center.open
+        || state.add_project.open
+        || state.yolo_confirm_open
+        || state.detach_confirm_agent.is_some()
+        || state.loss_question.is_some()
+        || state.account_dialog.is_some()
+        || bug_reports::is_question_open(state)
+        || explorer::is_diff_open(state)
+        || media::is_lightbox_open(ctx)
+        || mermaid::is_fullscreen_open(ctx)
+        || crate::markdown::is_file_preview_open(ctx)
+        || crate::plugin_aot::is_dialog_open(ctx)
+        || stroll::is_open(ctx)
+        || egui::Popup::is_any_open(ctx)
+    {
+        return None;
+    }
+    Some(field)
+}
+
+pub(super) fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
+    let Some(field) = chat_input_field(ctx, state) else { return false };
+    ctx.memory(|m| m.focused() == Some(field)) || !ctx.text_edit_focused()
+}
+
+/// Translates clipboard shortcuts (Cut/Copy/Paste) and `Event::PasteImage` before widgets run.
+///
+/// With `eframe::NativeOptions::clipboard_shortcuts = false` Ctrl+V/Cmd+V come here, so that images
+/// copied from browsers (`image/png` + `text/html`) or Spectacle (`image/png` + `text/uri-list`),
+/// non-PNG formats and copied image files attach to the chat instead of being swallowed or pasted
+/// as HTML/URIs.
+pub(super) fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
+    handle_clipboard_events_with(
+        ctx,
+        state,
+        crate::clipboard::read_clipboard_for_chat,
+        crate::clipboard::read_clipboard_text,
+    );
+}
+
+pub(super) fn handle_clipboard_events_with(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    mut read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    mut read_text: impl FnMut() -> Option<String>,
+) {
+    let has_relevant = ctx.input(|i| {
+        i.events.iter().any(|ev| match ev {
+            egui::Event::PasteImage(_) => true,
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                is_cut_command(*modifiers, *key)
+                    || is_copy_command(*modifiers, *key)
+                    || is_paste_command(*modifiers, *key)
+            }
+            _ => false,
+        })
+    });
+    if !has_relevant {
+        return;
+    }
+
+    let chat_image_target = !state.terminal_has_focus(ctx) && can_paste_image_to_chat(ctx, state);
+    let mut paste_count = 0usize;
+    let mut pasted_color_images = Vec::new();
+
+    ctx.input_mut(|i| {
+        let old = std::mem::take(&mut i.events);
+        i.events.reserve(old.len());
+        for ev in old {
+            match ev {
+                egui::Event::PasteImage(img) if chat_image_target => {
+                    pasted_color_images.push(img);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_cut_command(modifiers, key) => {
+                    i.events.push(egui::Event::Cut);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_copy_command(modifiers, key) => {
+                    i.events.push(egui::Event::Copy);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_paste_command(modifiers, key) => {
+                    paste_count += 1;
+                }
+                other => i.events.push(other),
+            }
+        }
+    });
+
+    for color_img in pasted_color_images {
+        let next_id = state.next_pasted_image_id;
+        if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
+            state.paste_images([img]);
+        }
+    }
+
+    let mut pasted_texts = Vec::new();
+    for _ in 0..paste_count {
+        if chat_image_target {
+            match read_chat(state.next_pasted_image_id) {
+                Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
+                    state.paste_images(imgs);
+                }
+                Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
+                    pasted_texts.push(text);
+                }
+                _ => {}
+            }
+        } else if let Some(text) = read_text()
+            && !text.is_empty()
+        {
+            pasted_texts.push(text);
+        }
+    }
+
+    if !pasted_texts.is_empty() {
+        ctx.input_mut(|i| {
+            for text in pasted_texts {
+                i.events.push(egui::Event::Paste(text));
+            }
+        });
+    }
+}
+
+pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
+    state.drain_wayland_dnd_events();
+    let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
+    if hovering {
+        let p = state.palette;
+        let screen = ctx.viewport_rect();
+        egui::Area::new(egui::Id::unique("paseo_drop_overlay"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(screen.min)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+                let center = screen.center().round();
+                let rect = Rect::from_center_size(center, Vec2::new(340.0, 132.0));
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(12),
+                    p.surface1,
+                    Stroke::new(1.0, p.border_accent),
+                    StrokeKind::Inside,
+                );
+                let icon_at = Pos2::new(center.x, rect.top() + 40.0);
+                paint_icon(ui, Icon::Image, icon_at, 24.0, p.accent_bright);
+                ui.painter().text(
+                    Pos2::new(center.x, rect.top() + 76.0),
+                    Align2::CENTER_CENTER,
+                    "Drop to attach",
+                    ui_font(Weight::Medium, 14.0),
+                    p.foreground,
+                );
+                ui.painter().text(
+                    Pos2::new(center.x, rect.top() + 98.0),
+                    Align2::CENTER_CENTER,
+                    "Images and files go to the message box",
+                    ui_font(Weight::Regular, 12.0),
+                    p.foreground_muted,
+                );
+            });
+    }
+
+    let dropped: Vec<_> = ctx.input(|i| {
+        let files = i.raw.dropped_files.iter();
+        files.map(|f| f.path().to_owned()).collect()
+    });
+    state.handle_dropped_paths(&dropped);
+}
