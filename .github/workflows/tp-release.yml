@@ -78,6 +78,12 @@ jobs:
           file="tp-$HOST_NAME$exe"
           mkdir -p builds
           cp "src/tp/target/${TP_RUST_TARGET:+$TP_RUST_TARGET/}release/tp$exe" "builds/$file"
+          if [ "$RUNNER_OS" = Windows ]; then
+            objdump -p "builds/$file" > "$RUNNER_TEMP/tp-imports.txt"
+            if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tp-imports.txt"; then
+              exit 1
+            fi
+          fi
           "$python" scripts/tp-check.py "builds/$file"
           if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
           expected=$(tr -d '\r\n' < tp/VERSION)
