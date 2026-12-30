@@ -348,7 +348,6 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
 mod macos_events {
     use super::{DeepLink, parse};
     use std::collections::VecDeque;
-    use std::ffi::{CStr, c_char};
     use std::sync::{Mutex, OnceLock, PoisonError};
 
     const MAX_QUEUED: usize = 32;
@@ -365,15 +364,7 @@ mod macos_events {
         INCOMING.get_or_init(Mutex::default)
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn tpui_open_url(url: *const c_char) {
-        if url.is_null() {
-            return;
-        }
-        // SAFETY: Swift/AppKit passes a NUL-terminated UTF-8 string for the duration of this call.
-        let Ok(raw) = unsafe { CStr::from_ptr(url) }.to_str() else {
-            return;
-        };
+    pub fn queue_macos_url(raw: &str) {
         match parse(raw) {
             Ok(link) => {
                 let mut guard = queue().lock().unwrap_or_else(PoisonError::into_inner);
@@ -397,6 +388,9 @@ mod macos_events {
         guard.pending.drain(..).collect()
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos_events::queue_macos_url;
 
 /// Drains platform-native incoming deep links (such as macOS Apple Events).
 pub fn drain_platform_incoming(ctx: &egui::Context) -> Vec<DeepLink> {

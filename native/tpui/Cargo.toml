@@ -14,11 +14,6 @@ path = "src/main.rs"
 bench = []
 
 [[example]]
-name = "tpui_appkit"
-path = "macos/bridge.rs"
-crate-type = ["staticlib"]
-
-[[example]]
 name = "tpui_ios"
 path = "mobile/ios/bridge.rs"
 crate-type = ["staticlib"]
@@ -67,6 +62,14 @@ url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 sysinfo = { version = "0.39.6", default-features = false, features = ["disk", "network", "system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.5.1"
+dispatch = "0.2.0"
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.2.2", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSBundle", "NSNotification", "NSOperation", "NSString", "NSThread", "block2"] }
+objc2-user-notifications = { version = "0.2.2", features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
