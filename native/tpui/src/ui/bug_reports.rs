@@ -6,7 +6,7 @@ use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
-use crate::state::{AppState, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
+use crate::state::{AppState, capitalize, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
@@ -270,14 +270,18 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
 fn case_facts(state: &AppState, case: &Case) -> String {
     let now = state.frame_now_secs;
     match state.bug_reports.crash(&case.id).filter(|_| case.is_crash) {
-        Some(log) => {
-            let page = if log.page.is_empty() { String::new() } else { format!(", on {}", page_name(&log.page)) };
-            let last = ago(log.last(), now);
-            if log.count < 2 { format!("Crash {last}{page}") } else { format!("Crash, {} times, last {last}{page}", log.count) }
-        }
+        Some(log) if log.count < 2 => format!("Crash {}", seen(log, now)),
+        Some(log) => format!("Crash, {}", seen(log, now)),
         None if case.is_crash => "Crash".into(),
         None => format!("Reported by you {}", ago(case.created, now)),
     }
+}
+
+/// How often and when, such as "3 times, last 2h ago, on Agent graph".
+fn seen(log: &crate::crash::CrashLog, now: i64) -> String {
+    let page = if log.page.is_empty() { String::new() } else { format!(", on {}", page_name(&log.page)) };
+    let last = ago(log.last(), now);
+    if log.count < 2 { format!("{last}{page}") } else { format!("{} times, last {last}{page}", log.count) }
 }
 
 /// Such as "2h ago", or "just now".
@@ -1586,7 +1590,9 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             (_, false) => "Something in TPUI crashed",
         };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
-        ui.label(muted(&p, case_facts(state, case)));
+        // The title says that it is a crash.
+        let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
+        ui.label(muted(&p, facts));
         ui.add_space(8.0);
         egui::Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());

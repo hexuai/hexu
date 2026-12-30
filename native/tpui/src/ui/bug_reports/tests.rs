@@ -114,7 +114,10 @@ fn the_question_offers_a_way_out_and_remembers_the_tick() {
     assert!(screen.actions().is_empty(), "a key that was meant for something else");
     // A window gets its size in a frame of its own.
     screen.question(Vec::new());
-    assert!(screen.texts.contains("TPUI crashed") && screen.texts.contains("Crash, 2 times"), "{}", screen.texts);
+    assert!(screen.texts.contains("TPUI crashed\n2 times, last just now\n"), "{}", screen.texts);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("Crash, 2 times, last just now"), "{}", screen.texts);
+    screen.question(Vec::new());
     screen.click("Don’t ask again for this crash", Screen::question);
     assert!(screen.actions().is_empty());
     screen.click("Not now", Screen::question);
