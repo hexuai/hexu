@@ -23,6 +23,7 @@ import {
   resolveTarget,
 } from "./server/resolve";
 import { CuaStore } from "./server/store";
+import { resolveWorkspaceCwd } from "./server/workspace";
 
 type Paseo = PluginServerContext["paseo"];
 
@@ -32,19 +33,6 @@ interface Watcher {
   paseo: Paseo;
   push: (event: CuaStatus) => Promise<void>;
   signal: AbortSignal;
-}
-
-async function resolveWorkspaceCwd(
-  paseo: Paseo,
-  workspaceId?: string,
-): Promise<string | null> {
-  if (!workspaceId) return null;
-  try {
-    const workspace = await paseo.workspaces.ref(workspaceId).refresh();
-    return workspace?.cwd ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function findPackageManager(): string | null {
