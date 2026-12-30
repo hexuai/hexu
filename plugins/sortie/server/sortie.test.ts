@@ -1,3 +1,4 @@
+import { libvirtSpecs } from "./libvirt";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -322,4 +323,20 @@ test("deduplicates retried launch requests by requestId and preserves Git worksp
     }
   );
   expect(nonGit.error?.summary).toBe("Launch requires a Git workspace.");
+});
+
+test("reads hardware from saved libvirt samples without inferring machine status", () => {
+  const raw = "x86_64\n100\n8\n1000\n16777216 512\n20 30\ndisk 42 33554432\nnic eth0 00:11:22:33:44:55\ninet 192.168.1.4/24";
+  expect(libvirtSpecs(raw)).toBe("Libvirt (saved) · 8 vCPU · 16.0 GiB RAM · 32.0 GiB disk · eth0 · 192.168.1.4/24");
+  expect(libvirtSpecs("broken")).toBe("");
+});
+
+test("lists libvirt machines alongside cloud sessions", async () => {
+  fakeList([
+    { id, machine: "running", backend: "libvirt", vcpus: 4, memory_mib: 8192, disk_gib: 32, ip: "10.0.0.1" },
+    { id: "0101-123456", machine: "running", backend: "grok" },
+  ]);
+  const { snapshot } = await list();
+  expect(snapshot!.sessions[0].specs).toBe("4 vCPU · 8192 MiB RAM · 32 GiB disk · 10.0.0.1");
+  expect(snapshot!.sessions[1].backend).toBe("grok");
 });

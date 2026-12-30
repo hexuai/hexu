@@ -5,7 +5,7 @@ import { machinesLoad, type Failure, type Load, type MachineLoad } from "../shar
 import { type Theme, small, Button, SectionTitle, Note } from "./controls";
 import { unreachable } from "./failure-notice";
 
-function bytes(value: number) {
+export function bytes(value: number) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let unit = 0;
   while (value >= 1000 && unit < units.length - 1) {
@@ -17,7 +17,34 @@ function bytes(value: number) {
   }`;
 }
 
-const chartHeight = 36;
+export function Sparkline({ theme, points, memory, limit = 100 }: {
+  theme: Theme;
+  points: (number | null)[];
+  memory: boolean;
+  limit?: number;
+}) {
+  const { colors } = theme;
+  const step = 100 / Math.max(1, points.length);
+  const ink = memory ? colors.statusSuccess : colors.accent;
+  return (
+    <View style={{ height: 36, backgroundColor: colors.surface2 }}>
+      {[9, 18, 27].map((top) => (
+        <View key={top} style={{
+          position: "absolute", top, left: 0, right: 0, height: 1,
+          backgroundColor: colors.border,
+        }} />
+      ))}
+      {points.map((point, index) => point === null ? null : (
+        <View key={"sample" + index} style={{
+          position: "absolute", bottom: 0,
+          left: `${index * step}%`, width: `${step * 0.85}%`,
+          height: Math.max(1, Math.round(Math.min(1, point / limit) * 36)),
+          backgroundColor: ink, opacity: index === points.length - 1 ? 1 : 0.65,
+        }} />
+      ))}
+    </View>
+  );
+}
 
 function LoadChart({
   theme,
@@ -36,7 +63,7 @@ function LoadChart({
   limit: number;
 }) {
   const { colors } = theme;
-  const slot = 100 / points.length;
+
   return (
     <View
       accessible
@@ -63,34 +90,7 @@ function LoadChart({
       >
         {value}
       </Text>
-      <View
-        style={{
-          height: chartHeight,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.border,
-        }}
-      >
-        {/* TurboPaseo's native client gives each flexible child of a row at least 60 px. */}
-        {points.map((point, index) => (
-          <View
-            key={index}
-            style={{
-              position: "absolute",
-              bottom: 0,
-              left: `${index * slot}%`,
-              width: `${slot * 0.7}%`,
-              height:
-                point === null
-                  ? 0
-                  : Math.max(
-                      1,
-                      Math.round((point / limit) * (chartHeight - 1))
-                    ),
-              backgroundColor: colors.accent,
-            }}
-          />
-        ))}
-      </View>
+      <Sparkline theme={theme} points={points} limit={limit} memory={title === "Memory"} />
       <Text
         numberOfLines={1}
         style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
