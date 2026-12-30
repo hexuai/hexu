@@ -3,6 +3,7 @@
 
 mod benchmarks;
 mod look;
+mod timeline;
 mod web;
 
 use crate::arena::{ModelChoice, available};
@@ -121,6 +122,8 @@ pub struct View {
     /// Selected run (defaults to newest).
     run: Option<TaskId>,
     selected: Option<TaskId>,
+    timeline: bool,
+    timeline_projection: timeline::Projection,
     folded: HashSet<TaskId>,
     stage: Stage,
     asking: Option<Asking>,
@@ -150,11 +153,15 @@ impl View {
         self.asking.take().is_some()
             || std::mem::take(&mut self.screen) != Screen::Run
             || self.selected.take().is_some()
+            || std::mem::take(&mut self.timeline)
     }
 
     fn select(&mut self, id: Option<TaskId>) {
         if self.selected != id {
             self.selected = id;
+            if id.is_some() {
+                self.timeline = false;
+            }
             self.asking = None;
             self.notes.clear();
         }
@@ -264,6 +271,7 @@ pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
 pub(crate) fn set_activity_open(view: &mut View, open: bool) {
     remember(ACTIVITY_KEY, open);
     if open {
+        view.timeline = false;
         view.select(None);
     }
 }
@@ -612,8 +620,26 @@ impl Page<'_> {
         let spydr = &self.state.spydr;
         let is_narrow = view.width() < SPLIT_WIDTH;
         let activity = recall::<bool>(ACTIVITY_KEY).unwrap_or(view.width() >= ROOMY_WIDTH);
-        let has_panel = self.view.selected.is_some() || activity;
         let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
+        if self.view.timeline {
+            let icon = self.progress(run, &spydr.tasks()[&run]).icon;
+            self.show_bar(ui, bar, run, icon, false);
+            if self.view.timeline && self.view.screen == Screen::Run {
+                let bounds = view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0);
+                plate(ui.painter(), &self.p, bounds, self.p.border_accent);
+                let content = bounds.shrink(12.0);
+                let picked = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(content));
+                    timeline::show(ui, &self.p, spydr, run, self.state.frame_now_secs, &mut self.view.timeline_projection)
+                }).inner;
+                if let Some(id) = picked {
+                    self.view.go_to(id, spydr.tasks());
+                    ui.ctx().request_repaint();
+                }
+            }
+            return None;
+        }
+        let has_panel = self.view.selected.is_some() || activity;
         let panel = if is_narrow {
             view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0)
         } else {
@@ -660,7 +686,10 @@ impl Page<'_> {
         }
         self.view.stage = stage;
 
-        self.show_bar(ui, bar, run, &cards, activity);
+        self.show_bar(ui, bar, run, cards[&run].icon, activity);
+        if self.view.timeline {
+            return None;
+        }
         self.show_chips(ui, bar, run, &cards, right);
         let mut action = None;
         if !(is_narrow && has_panel) {
@@ -809,7 +838,7 @@ impl Page<'_> {
         secs.map(format_duration_secs).unwrap_or_default()
     }
 
-    fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, activity: bool) {
+    fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, icon: Icon, activity: bool) {
         let p = self.p;
         let spydr = &self.state.spydr;
         let is_tight = bar.width() < 520.0;
@@ -823,15 +852,22 @@ impl Page<'_> {
             if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
                 self.view.open_settings();
             }
-            let is_open = activity && self.view.selected.is_none();
+            if IconButton::new(Icon::ChartColumn, "Timeline").active(self.view.timeline).show(ui, &p).clicked() {
+                self.view.timeline = !self.view.timeline;
+                self.view.select(None);
+                ui.ctx().request_repaint();
+            }
+            let is_open = activity && self.view.selected.is_none() && !self.view.timeline;
             if IconButton::new(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
                 remember(ACTIVITY_KEY, !is_open);
+                self.view.timeline = false;
                 self.view.select(None);
+                ui.ctx().request_repaint();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let title = &spydr.tasks()[&run].title;
                 let style = SelectStyle {
-                    icon: Some(cards[&run].icon),
+                    icon: Some(icon),
                     inner_scroll: true,
                     tooltip: "Runs",
                     max_text_width: (ui.available_width() - 60.0).max(40.0),
@@ -2516,6 +2552,41 @@ mod tests {
     }
 
     #[test]
+    fn spydr_timeline_toolbar_toggles_and_bar_opens_task_details() {
+        for size in [vec2(540.0, 720.0), vec2(1280.0, 820.0)] {
+            let (mut app, root) = App::with_run(size);
+            let child = app.state.spydr.tasks()[&root].children[0];
+            app.state.spydr.offer(child, "Installation instructions");
+            app.state.spydr.approve(child);
+
+            let toggle = app.reset_button("Timeline", true);
+            let texts = app.click_at(toggle);
+            assert!(app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_some());
+            let texts = app.click_at(toggle);
+            assert!(!app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_none());
+
+            app.click_at(toggle);
+            let task = &app.state.spydr.tasks()[&child];
+            let elapsed = (task.ended.unwrap() - task.created.unwrap()).max(0);
+            let timing = super::super::execution_timeline::duration(elapsed * 1000);
+            let bar_y = app.reset_button(&format!("Install, Completed, {timing}"), true).y;
+            let fill = app.state.palette.status_success;
+            let output = app.render(Vec::new());
+            let bar = output.shapes.iter().find_map(|shape| {
+                let bounds = match &shape.shape {
+                    Shape::Path(path) if path.fill == fill => path.visual_bounding_rect(),
+                    Shape::Rect(rect) if rect.fill == fill => rect.rect,
+                    _ => return None,
+                };
+                ((bounds.center().y - bar_y).abs() < 2.0).then_some(bounds.center())
+            }).expect("a completed span on the task row");
+            app.click_at(bar);
+            assert_eq!(app.state.spydr.view.selected, Some(child));
+            assert!(!app.state.spydr.view.timeline);
+        }
+    }
+
+    #[test]
     fn spydr_workspace_tab_appears_in_both_tab_placements() {
         for tabs_on_left in [false, true] {
             let mut app = App::new(vec2(1280.0, 820.0));
@@ -2934,6 +3005,26 @@ mod tests {
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
         assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Spydr").is_none(), "{texts:?}");
+    }
+
+    #[test]
+    fn spydr_timeline_renders_in_every_theme() {
+        use crate::theme::ThemeKind;
+
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let child = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.offer(child, "Installation instructions");
+        app.state.spydr.approve(child);
+        app.state.spydr.view.timeline = true;
+        for kind in ThemeKind::ALL {
+            app.state.theme = kind;
+            app.state.sync_theme(&app.ctx);
+            app.state.apply_next_look(&app.ctx);
+            let texts = app.settle();
+            assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
+            assert!(find(&texts, "Install").is_some(), "{kind:?}");
+            assert!(find(&texts, "Completed").is_some(), "{kind:?}");
+        }
     }
 
     #[test]
