@@ -254,9 +254,9 @@ fn ugit_git_failure_preserves_rpc_status_and_structured_diff_context() {
         "payload": {"requestId": "status-ugit", "error": "could not read the index"},
     }));
     assert!(matches!(events.as_slice(), [
-        DaemonEvent::DaemonGitFailure { git_operation: true, context, error, .. },
+        DaemonEvent::DaemonGitFailure { operation, git_operation: true, context, error },
         DaemonEvent::CheckoutStatus(_),
-    ] if context.contains("/checkout") && error == "could not read the index"));
+    ] if operation == "checkout_status_request" && context.contains("/checkout") && error == "could not read the index"));
 
     let (events, _) = receive(&mut requests, &json!({
         "type": "diff.subscribe.response",

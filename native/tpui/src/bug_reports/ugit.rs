@@ -62,6 +62,9 @@ impl BugReports {
     }
 
     pub(super) fn take_ugit_failures(&mut self, settings: &Settings, state: &AppState, ctx: &egui::Context) {
+        if self.ugit_failures.is_empty() {
+            return;
+        }
         let rules = self.rules_for(settings);
         for mut case in std::mem::take(&mut self.ugit_failures) {
             if self.case(&case.id).is_some() || !settings.daemon || settings.cause == super::Consent::Off {

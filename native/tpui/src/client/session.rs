@@ -93,10 +93,16 @@ fn observe_daemon_error(
     let error = payload.get("error").and_then(Value::as_str)
         .or_else(|| payload.pointer("/error/message").and_then(Value::as_str));
     let Some(error) = error.filter(|error| !error.is_empty()) else { return };
-    let operation = payload.get("requestType").and_then(Value::as_str).unwrap_or(msg_type);
     let checkout = request_id.and_then(|id| requests.checkout_status_requests.get(id));
     let branch = request_id.and_then(|id| requests.branch_queries.get(id));
     let diff = requests.diff.as_ref().filter(|_| requests.is_diff(request_id));
+    let fallback_operation = match (msg_type, checkout, diff, branch) {
+        ("rpc_error", Some(_), _, _) => "checkout_status_request",
+        ("rpc_error", _, Some(_), _) => "diff.subscribe.request",
+        ("rpc_error", _, _, Some(_)) => "branch_suggestions_request",
+        _ => msg_type,
+    };
+    let operation = payload.get("requestType").and_then(Value::as_str).unwrap_or(fallback_operation);
     let git_operation = checkout.is_some() || branch.is_some() || diff.is_some()
         || ["checkout.", "checkout_", "diff.", "paseo_worktree_", "create_paseo_worktree_", "branch_suggestions_"]
             .iter().any(|prefix| operation.starts_with(prefix))
