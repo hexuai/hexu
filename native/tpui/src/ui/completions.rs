@@ -9,7 +9,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{
     cached_no_wrap_galley, key_cap, key_cap_label, paint_file_icon, paint_hover, paint_icon,
-    paint_selection, paint_truncated_text, selected_fill, text_tooltip,
+    paint_selection, paint_truncated_text, scroll_into_view, selected_fill, text_tooltip,
 };
 use egui::{Align, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -463,7 +463,7 @@ fn show_list(
                     let size = Vec2::new(ui.available_width(), row_h);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     if i == selected && scroll {
-                        ui.scroll_to_rect(rect, None);
+                        scroll_into_view(ui, rect);
                     }
                     if !ui.is_rect_visible(rect) {
                         continue;

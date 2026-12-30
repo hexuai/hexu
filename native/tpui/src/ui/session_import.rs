@@ -12,7 +12,8 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, checkbox, empty_state,
     icon_line, key_hints, lines_tooltip, muted, notice, page, page_header,
     paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_provider, paint_spinner,
-    paint_path, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
+    paint_path, paint_truncated_text, row_galley_top, scroll_into_view, search_field, segmented_control, selected_fill,
+    truncated_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind,
@@ -427,7 +428,7 @@ fn show_rows(
             Rect::from_min_size(all.min + Vec2::new(0.0, height * at as f32), Vec2::new(all.width(), height))
         };
         if moved && let Some(at) = import.cursor {
-            ui.scroll_to_rect(place(at).expand(8.0), None);
+            scroll_into_view(ui, place(at));
         }
         let view = ui.clip_rect();
         let row_at = |y: f32| ((y - all.top()) / height).max(0.0) as usize;

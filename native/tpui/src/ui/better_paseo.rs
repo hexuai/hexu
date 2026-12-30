@@ -30,7 +30,7 @@ use crate::ui::timeline::{
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, elided_galley, first_baseline,
+    clear_of_fades, context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
@@ -2007,7 +2007,7 @@ fn show_lane_cards(
                     if wanted {
                         // Not past the top, where the area would show a fade for a moment.
                         let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
-                        ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
+                        ui.scroll_to_rect(clear_of_fades(ui, rect).with_min_y(top), None);
                     }
                     ui.add_space(CARD_GAP);
                     cur_y = ui.cursor().min.y;
@@ -2808,7 +2808,7 @@ fn show_token_meters(
             track,
             &[
                 (cached as f64, p.status_success),
-                (input as f64, p.accent_bright),
+                (input as f64, p.dot_running),
                 (output as f64, p.status_merged),
             ],
             2.0,

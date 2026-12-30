@@ -138,7 +138,7 @@ pub(super) fn show_foreground_wait_pill(
                 .fill(p)
                 .gamma_multiply(if hot { 0.85 } else { 0.65 }),
         )
-    } else if !p.win2k {
+    } else if !(p.win2k || p.winxp || p.macos9) {
         Stroke::new(
             1.0,
             p.dot_running.gamma_multiply(if hot { 0.85 } else { 0.55 }),

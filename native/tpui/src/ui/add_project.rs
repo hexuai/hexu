@@ -14,7 +14,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
     paint_hover, key_hints, notice, paint_icon,
     paint_project_icon, paint_selection, paint_spinner, paint_truncated_text, row_galley_top, search_field,
-    segmented_control, selected_fill, text_field, truncated_galley,
+    scroll_into_view, segmented_control, selected_fill, text_field, truncated_galley,
 };
 use egui::{
     Align, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2,
@@ -521,7 +521,7 @@ fn show_list(
             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
             let selected = active == Some(index);
             if selected && moved {
-                ui.scroll_to_rect(rect, None);
+                scroll_into_view(ui, rect);
             }
             if selected {
                 paint_selection(ui.painter(), p, rect, 6, selected_fill(p));

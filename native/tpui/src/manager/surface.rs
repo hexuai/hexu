@@ -11,6 +11,10 @@ fn field<'a>(p: &'a Value, key: &str) -> Result<&'a str, &'static str> {
         .ok_or("Missing action parameter.")
 }
 
+fn timeline_row(p: &Value, key: &str) -> Result<u64, &'static str> {
+    field(p, key)?.parse().map_err(|_| "Invalid timeline row ID.")
+}
+
 pub(super) fn web_url(p: &Value) -> Result<String, &'static str> {
     let raw = field(p, "url")?;
     let parsed = url::Url::parse(raw).map_err(|_| "Invalid web address.")?;
@@ -44,6 +48,10 @@ impl AppState {
             Ok(data) => json!({"ok":true,"message":"TPUI accepted the request.","data":data}),
             Err(message) => json!({"ok":false,"message":message}),
         };
+        self.send_surface_reply(id, result);
+    }
+
+    fn send_surface_reply(&self, id: &str, result: Value) {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: PLUGIN.into(),
             method: "manager.ui.reply".into(),
@@ -68,15 +76,19 @@ impl AppState {
         let guarded = matches!(
             (domain, action),
             ("microvm", "destroy")
-                | ("resources", "stop_process" | "clean_scratch" | "compact_database")
+                | ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
+                    | "set_auto_optimize" | "set_agent_priority" | "set_cpu_limit" | "set_disk_limit")
                 | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
-                | ("views", "archive" | "arena_launch" | "board_post")
+                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
                 | ("subscriptions", "switch")
+                | ("system", "switch_host")
         );
-        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true)
-            || (domain == "resources" && p.get("dryRun").is_some_and(|v| v != false))
+        let dry_run = p["dryRun"] == true;
+        let organize = domain == "layout" && organization::supports(action);
+        let result = if (dry_run && !organize) || (guarded && p["confirm"] != true)
+            || ((guarded || domain == "resources") && p.get("dryRun").is_some_and(|v| v != false))
         {
             Err("Execution requires confirmation and dryRun off.")
         } else if p["workspaceId"]
@@ -87,12 +99,13 @@ impl AppState {
         } else {
             match domain {
                 "resources" => self.manager_resources(ctx, action, p),
+                "layout" if organize => self.manager_organization(action, p),
                 "layout" => self.manager_layout(ctx, action, p, &request.id),
                 "browser" => self.manager_browser(ctx, action, p),
                 "terminal" => self.manager_terminal(ctx, action, p),
                 "ports" => self.manager_ports(ctx, action, p),
                 "views" => self.manager_views(ctx, action, p, &request.id),
-                "system" => self.manager_system(ctx, action, p),
+                "system" => self.manager_system(ctx, action, p, &request.id),
                 "settings" => self.manager_settings(ctx, action, p, &request.id),
                 "microvm" => self.manager_microvm(ctx, action, p, &request.id),
                 "subscriptions" => self.manager_accounts(action, p, &request.id),
@@ -100,7 +113,7 @@ impl AppState {
             }
         };
         let applied = result.is_ok();
-        if applied && domain != "settings"
+        if applied && !dry_run && domain != "settings"
             && !matches!(
                 action,
                 "list"
@@ -110,6 +123,16 @@ impl AppState {
                     | "skills"
                     | "plugins"
                     | "diagnostics"
+                    | "hosts"
+                    | "switch_host"
+                    | "qos_log"
+                    | "sortie_stats"
+                    | "sortie_open"
+                    | "review_turn"
+                    | "timeline_inspect"
+                    | "focus_sets"
+                    | "usage_summary"
+                    | "profiles"
                     | "sweep_list"
                     | "arena_inspect"
                     | "cases"
@@ -119,6 +142,12 @@ impl AppState {
         {
             self.changes.everything();
             self.ping_manager_action(ctx, domain, p);
+        }
+        if dry_run && organize && let Ok(data) = result {
+            self.send_surface_reply(&request.id, json!({
+                "ok":true,"dryRun":true,"message":"TPUI previewed the request.","data":data
+            }));
+            return true;
         }
         if !matches!(&result, Ok(Value::Null)) {
             self.surface_reply(&request.id, result);
@@ -168,6 +197,8 @@ impl AppState {
             "list" => {
                 return Ok(json!({
                     "tabs": tabs,
+                    "groupOrder": self.manager_group_order(),
+                    "pinnedWorkspaces": self.manager_pinned_workspaces(self.pinned_workspace_ids()),
                     "groups": self.tab_groups.groups,
                     "layout": self.split_layout,
                     "vertical": self.config.tabs_on_left,
@@ -438,8 +469,30 @@ impl AppState {
         Ok(json!({}))
     }
 
-    fn manager_system(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+    fn manager_system(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
+            "hosts" => {
+                let query = p["query"].as_str().unwrap_or_default().to_lowercase();
+                let hosts: Vec<_> = self.config.hosts.iter().filter(|host| {
+                    host.id == query || host.label.to_lowercase().contains(&query)
+                }).take(50).map(|host| {
+                    let (current, status) = crate::ui::sidebar::saved_host_status(self, host);
+                    json!({"id":host.id,"label":host.label,"current":current,"status":status})
+                }).collect();
+                Ok(json!({"hosts":hosts,"total":self.config.hosts.len()}))
+            }
+            "switch_host" => {
+                let host_id = field(p, "hostId")?;
+                let host = self.config.hosts.iter().find(|host| host.id == host_id)
+                    .ok_or("Saved host unavailable.")?;
+                if crate::ui::sidebar::saved_host_status(self, host).0 {
+                    return Ok(json!({"hostId":host_id,"current":true}));
+                }
+                let host = host.clone();
+                self.surface_reply(id, Ok(json!({"hostId":host_id,"switchRequested":true})));
+                self.connect_to_saved_host(&host);
+                Ok(Value::Null)
+            }
             "diagnostics" => {
                 let ConnectionState::Connected(info) = &self.connection else {
                     return Err("Disconnected.");
@@ -499,8 +552,224 @@ impl AppState {
         }
     }
 
+    fn manager_usage(&self, p: &Value) -> Reply {
+        use crate::statistics::{Amount, SLOT_SECS};
+        if !self.is_local_host() || !self.config.builtin_plugin_uis.use_statistics() {
+            return Err("Usage statistics need a local host with Statistics enabled.");
+        }
+        let days = p["days"].as_i64().unwrap_or(7).clamp(1, 30);
+        let since = jiff::Timestamp::now().as_second() - days * 86400;
+        let Some(data) = self.statistics.data() else {
+            return Ok(json!({"loading":true,"issue":self.statistics.issue}));
+        };
+        let rows = &data.rows[data.rows.partition_point(|row| row.slot < since.div_euclid(SLOT_SECS))..];
+        const MAX_ROWS: usize = 5000;
+        let mut usage = Amount::default();
+        for row in rows.iter().rev().take(MAX_ROWS) {
+            usage += row.amount;
+        }
+        Ok(json!({"days":days,"tokens":usage.tokens(),"requests":usage.requests,
+            "reportedUsd":usage.reported as f64 / 1_000_000.0,"truncated":rows.len() > MAX_ROWS,
+            "scanning":self.statistics.progress().is_some(),"issue":self.statistics.issue}))
+    }
+
     fn manager_views(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
+            "review_open" | "review_turn" | "review_stage" | "review_send" => {
+                let agent = field(p, "agentId")?;
+                let entry = self.agents.get(agent).ok_or("Unknown agent.")?;
+                match action {
+                    "review_turn" => {
+                        let prompt = p.get("promptRowId").map(|_| timeline_row(p, "promptRowId")).transpose()?;
+                        let Some(timeline) = self.timelines.get(agent).filter(|t| !t.rows.is_empty()) else {
+                            self.fetch_timeline(agent);
+                            return Ok(json!({"loading":true}));
+                        };
+                        return crate::ui::explorer::manager_turn_edits(&timeline.rows, prompt,
+                            p["offset"].as_u64().unwrap_or(0) as usize, &entry.snapshot.cwd);
+                    }
+                    "review_open" => {
+                        self.select_agent(agent.into());
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Changes;
+                        self.sync_explorer_for_selected();
+                    }
+                    "review_stage" | "review_send" => {
+                        if !matches!(self.connection, ConnectionState::Connected(_))
+                            || self.selected_agent_id.as_deref() != Some(agent)
+                            || self.active_view != ActiveView::Conversation
+                            || self.viewing_provider_subagent.is_some()
+                            || self.broadcast.active
+                        {
+                            return Err("Open the target conversation with review_open first.");
+                        }
+                        let text = field(p, "text")?;
+                        if action == "review_send" {
+                            if text.len() > 2048 || !text.starts_with("Review ") || self.composer_text.trim() != text {
+                                return Err("The current review draft differs from the confirmed text.");
+                            }
+                            if !self.pasted_images.is_empty() {
+                                return Err("Remove composer attachments before sending review comments.");
+                            }
+                            self.send_composer_message();
+                            return Ok(json!({"sendRequested":true}));
+                        }
+                        if self.explorer.current_cwd != entry.snapshot.cwd {
+                            return Err("The diff does not belong to the selected conversation.");
+                        }
+                        return crate::ui::explorer::manager_stage_review(
+                            self, field(p, "path")?,
+                            p["line"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+                                .ok_or("Specify a positive line number.")?,
+                            field(p, "side")?, text,
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            "sortie_open" | "sortie_stats" => {
+                if !matches!(self.connection, ConnectionState::Connected(_)) || !self.has_plugin("sortie") {
+                    return Err("Sortie plugin unavailable.");
+                }
+                if action == "sortie_open" {
+                    if !self.is_local_host() {
+                        return Err("Open Sortie Manager requires a local daemon.");
+                    }
+                    return self.surface_call(id, "sortie", "manager.open", json!({}));
+                }
+                let ids = p["sessionIds"].as_array().filter(|ids| {
+                    (1..=12).contains(&ids.len()) && ids.iter().all(|id| {
+                        id.as_str().is_some_and(|id| id.split_once('-').is_some_and(|(date, time)| {
+                            matches!(date.len(), 4 | 8) && time.len() == 6
+                                && date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
+                        }))
+                    })
+                }).ok_or("Specify 1 to 12 Sortie session IDs.")?;
+                return self.surface_call(id, "sortie", "sessions.load", json!({"ids":ids}));
+            }
+            "timeline_inspect" | "timeline_open" | "timeline_jump" => {
+                let agent = field(p, "agentId")?;
+                if !self.agents.contains_key(agent) {
+                    return Err("Unknown agent.");
+                }
+                let prompt = p.get("promptRowId").map(|_| timeline_row(p, "promptRowId")).transpose()?;
+                let span = (action == "timeline_jump").then(|| timeline_row(p, "spanRowId")).transpose()?;
+                let Some(timeline) = self.timelines.get(agent).filter(|t| !t.rows.is_empty()) else {
+                    self.fetch_timeline(agent);
+                    return Ok(json!({"loading":true}));
+                };
+                let data = crate::ui::execution_timeline::manager_turn(
+                    &timeline.rows, prompt, span, p["offset"].as_u64().unwrap_or(0) as usize,
+                    self.agent_status(agent) == AgentStatus::Running,
+                )?;
+                if action != "timeline_inspect" {
+                    if data["spanCount"] == 0 {
+                        return Err("Prompt has no execution spans.");
+                    }
+                    let row = span.or_else(|| data["promptRowId"].as_str()?.parse().ok())
+                        .ok_or("Prompt row unavailable.")?;
+                    self.select_agent(agent.into());
+                    self.jump_to_timeline_row(agent, row);
+                }
+                return Ok(data);
+            }
+            "usage_summary" => return self.manager_usage(p),
+            "profiles" => {
+                if !self.supports_profiles() {
+                    return Err("Agent profiles unavailable on this daemon.");
+                }
+                let profiles: Vec<_> = self.available_profiles().take(40).map(|(profile, _)| {
+                    json!({"id":profile.id,"name":profile.name,"provider":profile.provider,"model":profile.model,
+                        "mode":profile.mode_id,"thinking":profile.thinking_option_id})
+                }).collect();
+                return Ok(json!({"profiles":profiles}));
+            }
+            "profile_select" => {
+                if self.active_view != ActiveView::NewWorkspace {
+                    return Err("Open the new agent launch form first.");
+                }
+                let id = field(p, "profileId")?;
+                if !self.select_profile(id) {
+                    return Err("Could not select that profile.");
+                }
+                return Ok(json!({"profileId":id}));
+            }
+            "graph_classic" => {
+                let flat = match p["dimension"].as_str() {
+                    Some("2d") => Some(true),
+                    Some("3d") => Some(false),
+                    None => None,
+                    _ => return Err("Choose 2d or 3d."),
+                };
+                return crate::ui::agent_graph::manager_classic(self, ctx, flat, p["replay"].as_bool());
+            }
+            "vibe_options" => return crate::ui::vibe::manager_options(self, ctx, p),
+            "vibe_next_question" => return crate::ui::vibe::manager_next_question(self),
+            "arena_options" => {
+                if !self.config.builtin_plugin_uis.use_agent_arena() {
+                    return Err("Agent Arena is disabled.");
+                }
+                let scene = p.get("scene").map(|value| serde_json::from_value(value.clone()))
+                    .transpose().map_err(|_| "Unknown Arena scene.")?;
+                if let Some(scene) = scene {
+                    self.arena.set_theme(scene);
+                }
+                if let Some(show) = p["showDuel"].as_bool() {
+                    self.config.arena_visualizations = show;
+                    self.config.save();
+                }
+                let ws = self.selected_workspace_id.as_deref();
+                if let Some(sound) = p["sound"].as_bool() {
+                    self.arena.session_mut(ws).sound_enabled = sound;
+                }
+                let sound = self.arena.session(ws).sound_enabled;
+                return Ok(json!({"scene":self.arena.theme(),"sound":sound,
+                    "showDuel":self.config.show_arena_visualizations()}));
+            }
+            "stroll" => {
+                if self.config.zen_mode {
+                    return Err("Stroll is unavailable in Zen Mode.");
+                }
+                crate::ui::stroll::open(ctx);
+            }
+            "focus_sets" => return Ok(json!({
+                "active": self.active_focus_set().map(|set| &set.name),
+                "sets": self.config.focus_sets.iter().take(50).map(|set| &set.name).collect::<Vec<_>>()
+            })),
+            "focus_set" => {
+                let name = match p.get("focusSet") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(name)) if self.config.focus_sets.iter().any(|set| set.name == *name) => Some(name.clone()),
+                    _ => return Err("Specify a saved focus set or null."),
+                };
+                self.choose_focus_set(name);
+            }
+            "memory_compress" => {
+                if !self.manager_available() {
+                    return Err("Manager is unavailable.");
+                }
+                self.compress_manager_memories(ctx);
+            }
+            "dictation_start" => {
+                if self.vibe.active {
+                    return Err("Use the Vibe Mode microphone control.");
+                }
+                if !self.dictation.is_recording() {
+                    self.toggle_dictation(ctx);
+                }
+                if !self.dictation.is_recording() {
+                    return Err("Dictation could not start.");
+                }
+            }
+            "dictation_stop" => {
+                if self.vibe.active || self.manager.dictation.auto_send_on_final {
+                    return Err("Use the active microphone control to finish dictation.");
+                }
+                if self.dictation.is_recording() {
+                    self.finish_dictation(ctx);
+                }
+            }
             "spydr_timeline" => {
                 if !self.config.builtin_plugin_uis.use_spydr() || self.spydr.is_elsewhere() {
                     return Err("Spydr is unavailable in this window.");
@@ -612,6 +881,31 @@ impl AppState {
                 self.config.zen_mode = p["enabled"].as_bool().unwrap_or(!self.config.zen_mode);
                 self.commit_manager_config_change(ctx);
             }
+            "bug_triage_start" | "bug_triage_follow" => {
+                use crate::bug_reports::{Action, Step};
+                let id = field(p, "caseId")?;
+                let case = self.bug_reports.case(id).ok_or("Unknown bug report case.")?;
+                if action == "bug_triage_follow" {
+                    let agent = case.run.as_ref().map(|run| &run.agent)
+                        .filter(|agent| self.agents.contains_key(*agent))
+                        .ok_or("This case has no available triage chat.")?
+                        .clone();
+                    self.select_agent(agent.clone());
+                    return Ok(json!({"agentId":agent}));
+                }
+                if case.is_under_way() || self.bug_reports.is_elsewhere()
+                    || self.bug_reports.problem(Step::Cause, &self.config.bug_reports, self).is_some()
+                {
+                    return Err("Triage cannot start. Open Bug Reports for details.");
+                }
+                self.bug_reports.act(Action::Begin {
+                    id: id.into(), step: Step::Cause,
+                    wish: p["text"].as_str().unwrap_or_default().into(),
+                });
+                self.bug_reports.open_case = Some(id.into());
+                self.open_view(ActiveView::BugReports);
+                return Ok(json!({"caseId":id,"requested":true}));
+            }
             "bug_triage" => {
                 if let Some(id) = p["caseId"].as_str() {
                     if self.bug_reports.case(id).is_none() {
@@ -637,6 +931,7 @@ impl AppState {
                             "workspaceId": c.workspace_id
                         })
                     })
+                    .take(30)
                     .collect::<Vec<_>>();
                 return Ok(json!({"cases":cases}));
             }
@@ -791,16 +1086,38 @@ impl AppState {
     }
 
     pub(crate) fn manager_surface_call(&self, plugin: &str, call: u64) -> bool {
-        matches!(plugin, crate::board::PLUGIN | "paseo-subscriptions")
+        matches!(plugin, crate::board::PLUGIN | "paseo-subscriptions" | "sortie")
             && self.manager.pending_surface.contains_key(&call)
     }
 
-    pub(crate) fn answer_manager_surface(&mut self, method: &str, call: u64, output: Result<Value, String>) {
+    pub(crate) fn answer_manager_surface(&mut self, ctx: &egui::Context, method: &str, call: u64, output: Result<Value, String>) {
         let Some(id) = self.manager.pending_surface.remove(&call) else {
             return;
         };
         let reply = match output {
             Err(_) => Err("Plugin request failed."),
+            Ok(value) if method == "manager.open" => {
+                if value["pending"] == true {
+                    Ok(json!({"pending":true}))
+                } else if let Some(url) = value["url"].as_str().filter(|url| crate::state::sortie_manager_link(url)) {
+                    browser::open_link_in_built_in_browser(ctx, url)
+                        .map(|()| json!({"opened":true}))
+                        .map_err(|_| "Could not open Sortie Manager.")
+                } else {
+                    Err("Sortie Manager could not start.")
+                }
+            }
+            Ok(value) if method == "sessions.load" => {
+                let machines: Vec<_> = value["machines"].as_array().into_iter().flatten().take(12).map(|row| {
+                    json!({"id":row["id"],"cpu":row["cpu"],"memoryUsed":row["memoryUsed"],
+                        "memoryTotal":row["memoryTotal"],"diskUsed":row["diskUsed"],"diskTotal":row["diskTotal"],
+                        "received":row["received"],"sent":row["sent"]})
+                }).collect();
+                let latest = |key| value["series"][key].as_array().and_then(|series| series.last());
+                Ok(json!({"machines":machines,"cpu":latest("cpu"),"memory":latest("memory"),
+                    "disk":latest("disk"),"network":latest("network"),
+                    "errorCount":value["errors"].as_array().map(Vec::len)}))
+            }
             Ok(value) if method == "subscriptions.state" => account_summary(value),
             Ok(value) if method == "post" => Ok(json!({
                 "postId": value["post"]["id"],

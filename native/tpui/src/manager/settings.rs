@@ -570,6 +570,9 @@ impl AppState {
                 if scope == "tpui" {
                     return Err("Unknown TPUI setting.");
                 }
+                if input["confirm"] != true || input.get("dryRun").is_some_and(|value| value != false) {
+                    return Err("Daemon settings require confirm: true and dryRun off.");
+                }
                 Work::Set {
                     key: key.to_ascii_lowercase(),
                     value: value.clone(),

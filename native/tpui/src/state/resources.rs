@@ -463,7 +463,7 @@ impl AppState {
             } else if !matches!(self.connection, ConnectionState::Connected(_)) {
                 "Daemon disconnected"
             } else {
-                "Automatic resource QoS became unavailable"
+                "Auto-optimize became unavailable"
             };
             self.stop_resource_qos(ctx, reason);
             return;

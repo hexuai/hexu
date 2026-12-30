@@ -219,24 +219,33 @@ impl AppState {
     }
 
     pub(crate) fn workspace_tab_ids(&self) -> Vec<&String> {
-        let manager = self.pinned_manager_agent();
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-            let defaults = self.agents_in(ws_id).iter().filter(|id| !self.closed_tabs.contains(*id));
-            let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
-            let panes = self.split_visible_agents();
-            let panes = panes.iter().filter_map(|id| self.agents.get_key_value(id).map(|(id, _)| id));
-            let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(panes);
-            let open = |id: &String| manager != Some(id.as_str()) && !self.closed_tabs.contains(id);
-            let belongs = |id: &String| open(id) && self.agents.get(id)
-                .is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id));
-            let selected = self.selected_agent_id.as_ref().filter(|id| open(id) && self.agents.contains_key(*id));
-            let custom = self.tab_order.get(ws_id).map(Vec::as_slice).unwrap_or_default();
-            return merge_workspace_tabs(defaults, placed, belongs, selected, custom);
+            return self.tab_ids_for_workspace(ws_id, self.selected_agent_id.as_ref());
         }
+        let manager = self.pinned_manager_agent();
         self.open_tabs
             .iter()
             .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id))
             .collect()
+    }
+
+    pub(crate) fn tab_ids_for_workspace<'a>(
+        &'a self,
+        ws_id: &str,
+        selected: Option<&'a String>,
+    ) -> Vec<&'a String> {
+        let manager = self.pinned_manager_agent();
+        let defaults = self.agents_in(ws_id).iter().filter(|id| !self.closed_tabs.contains(*id));
+        let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
+        let panes = self.split_visible_agents();
+        let panes = panes.iter().filter_map(|id| self.agents.get_key_value(id).map(|(id, _)| id));
+        let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(panes);
+        let open = |id: &String| manager != Some(id.as_str()) && !self.closed_tabs.contains(id);
+        let belongs = |id: &String| open(id) && self.agents.get(id)
+            .is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id));
+        let selected = selected.filter(|id| open(id) && self.agents.contains_key(*id));
+        let custom = self.tab_order.get(ws_id).map(Vec::as_slice).unwrap_or_default();
+        merge_workspace_tabs(defaults, placed, belongs, selected, custom)
     }
 
     pub fn workspace_is_pinned(&self, workspace_id: &str) -> bool {
@@ -353,13 +362,28 @@ impl AppState {
             std::cmp::Ordering::Greater => pins[to..=from].rotate_right(1),
             std::cmp::Ordering::Equal => return false,
         }
-        self.pinned_workspace_order = pins.iter().enumerate()
+        self.update_pinned_workspace_order(pin_count);
+        true
+    }
+
+    pub(crate) fn pinned_workspace_ids(&self) -> &[String] {
+        let count = self.sorted_workspace_ids.partition_point(|id| self.workspace_is_pinned(id));
+        &self.sorted_workspace_ids[..count]
+    }
+
+    pub(crate) fn set_pinned_workspace_order(&mut self, order: Vec<String>) {
+        let count = self.pinned_workspace_ids().len();
+        self.sorted_workspace_ids[..count].clone_from_slice(&order);
+        self.update_pinned_workspace_order(count);
+    }
+
+    fn update_pinned_workspace_order(&mut self, count: usize) {
+        self.pinned_workspace_order = self.sorted_workspace_ids[..count].iter().enumerate()
             .map(|(rank, id)| (id.clone(), (rank, self.workspaces[id].pinned_at.clone())))
             .collect();
         self.workspaces_version = self.workspaces_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
         self.changes.pane(crate::pane::Pane::Sidebar);
-        true
     }
 
     pub fn toggle_workspace_pin(&mut self, workspace_id: String) {

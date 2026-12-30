@@ -493,7 +493,7 @@ pub(crate) fn picker_summary(account: &SubscriptionAccount) -> Option<String> {
     windows.sort_by_key(|w| w.rank());
     for w in windows {
         let name = match w.label.as_str() {
-            "5 hours" => "5-hour",
+            "5 hours" | "5-hour window" => "5-hour",
             "7d" | "7-day" => "Weekly",
             label => label,
         };

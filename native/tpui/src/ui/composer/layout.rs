@@ -53,7 +53,9 @@ pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
 }
 
 /// The corner radius of the message box.
-pub(super) const BOX_RADIUS: u8 = 18;
+pub(super) const fn box_radius(p: &Palette) -> u8 {
+    if p.macos9 { crate::macos9::RADIUS } else { 18 }
+}
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
@@ -93,7 +95,7 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(BOX_RADIUS))
+        .corner_radius(CornerRadius::same(box_radius(p)))
         .shadow(egui::Shadow {
             offset: [0, 0],
             blur: if focused { 6 } else { 0 },

@@ -91,7 +91,7 @@ const GROUPS: &[Destination] = &[
     group(BetterPaseo, "Tasks", "board kanban sidebar card fold empty lanes"),
     group(
         Voice,
-        "Shortcuts",
+        super::VOICE_INPUT,
         "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
     ),
     group(
@@ -219,8 +219,8 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         SettingsSection::Experimental,
-        "Automatic resource QoS",
-        "auto-optimize resources agent priority background scheduling cpu disk pressure",
+        "Auto-optimize",
+        "qos resources agent priority background scheduling cpu disk pressure",
     ),
     group(
         SettingsSection::Experimental,
@@ -479,7 +479,7 @@ mod tests {
         for (query, heading, level) in [
             ("bubble WIDTH", "Reading width", Standard),
             ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
-            ("mic delay", "Shortcuts", Standard),
+            ("mic delay", super::super::VOICE_INPUT, Standard),
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
             ("pairing qr", "Pair another device", SettingsLevel::Simple),
@@ -497,7 +497,7 @@ mod tests {
             ("profile thinking", "Agent profiles", Standard),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
-            ("auto-optimize", "Automatic resource QoS", SettingsLevel::Experimental),
+            ("qos", "Auto-optimize", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
             ("switch daemon", "Daemon runtime", SettingsLevel::Simple),

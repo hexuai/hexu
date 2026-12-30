@@ -523,6 +523,42 @@ fn fitting(view: Rect, radius: f32, is_flat: bool) -> f32 {
     }
 }
 
+fn set_replay(graph: &mut AgentGraph, playing: bool) {
+    graph.view.playing = playing;
+    if playing && graph.view.time.is_none() {
+        // Start just before the first timestamp so initial messages launch.
+        graph.view.time = Some((graph.galaxy.span.0 - 1) as f64);
+    }
+}
+
+pub(crate) fn manager_classic(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    flat: Option<bool>,
+    replay: Option<bool>,
+) -> Result<serde_json::Value, &'static str> {
+    if !state.config.builtin_plugin_uis.use_agent_graph() {
+        return Err("Agent Graph is disabled.");
+    }
+    if replay == Some(true) && state.graph.galaxy.span.0 >= state.graph.galaxy.span.1 {
+        return Err("Open Agent Graph and wait for its history to load.");
+    }
+    state.config.agent_graph_mode = GraphMode::Classic;
+    state.config.save();
+    state.open_view(crate::state::ActiveView::AgentGraph);
+    if let Some(flat) = flat {
+        state.graph.view.is_flat = flat;
+        state.graph.view.touched = ctx.input(|input| input.time);
+    }
+    if let Some(playing) = replay {
+        set_replay(&mut state.graph, playing);
+    }
+    Ok(serde_json::json!({
+        "dimension": if state.graph.view.is_flat { "2d" } else { "3d" },
+        "playing": state.graph.view.playing
+    }))
+}
+
 pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
     state.read_for_graph(ui.ctx());
     let mut graph = std::mem::take(&mut state.graph);
@@ -809,12 +845,8 @@ impl Scene<'_> {
     }
 
     fn start_replay(&mut self) {
-        let view = &mut self.graph.view;
-        view.playing = !view.playing;
-        if view.playing && view.time.is_none() {
-            // Start just before first timestamp so initial messages launch.
-            view.time = Some((self.graph.galaxy.span.0 - 1) as f64);
-        }
+        let playing = !self.graph.view.playing;
+        set_replay(self.graph, playing);
     }
 
     /// Turns pointer and keys into camera moves.

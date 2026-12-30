@@ -22,6 +22,16 @@ async function dispatch(
 
 export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
   const { action, agentId, agentIds, name, groupId } = input;
+  if (action === "order_pinned_workspaces") {
+    const { workspaceId, workspace, ...args } = input;
+    return bridge.request("layout", args);
+  }
+  if (["order_tabs", "order_groups", "set_group_color", "set_group_collapsed", "resize_split"].includes(action)) {
+    // TPUI plans these previews from the same live state used for execution.
+    return workspaceTarget(paseo, input).then((ws) =>
+      bridge.request("layout", { ...input, workspaceId: ws?.id }),
+    );
+  }
   if (["switch_tab", "rename_tab", "close_tab"].includes(action) && !agentId)
     throw new Error("Specify agentId.");
   if (["rename_tab", "rename_group"].includes(action) && !name) throw new Error("Specify name.");
@@ -68,6 +78,14 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     throw new Error("Specify workspace or workspaceId.");
   if (action === "arena_launch" && !input.prompt) throw new Error("Specify prompt.");
   if (action === "board_post" && !input.text) throw new Error("Specify text.");
+  if (action === "review_send") {
+    if (!input.agentId || !input.text || new TextEncoder().encode(input.text).length > 2048)
+      throw new Error("Specify agentId and the exact review draft (up to 2048 bytes).");
+    const check = preview(input, true, "send the review draft to " + input.agentId);
+    if (check) return { ...check, data: { agentId: input.agentId, text: input.text } };
+  }
+  if (action === "review_stage" && (!input.agentId || !input.path || !input.line || !input.side || !input.text))
+    throw new Error("Specify agentId, path, line, side and comment text.");
   if (action === "explorer" && !input.tab) throw new Error("Specify tab.");
   if (
     action === "open_file" &&
@@ -82,6 +100,6 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "board_post"].includes(action),
+    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "bug_triage_start"].includes(action),
   );
 }
