@@ -3842,9 +3842,19 @@ mod tests {
         };
 
         let (texts, _) = run(&mut state, Vec::new());
+        let top = crate::ui::titlebar::top_offset(&state);
+        let left_inset = if crate::ui::titlebar::is_active(&state) {
+            crate::ui::titlebar::RESIZE_BORDER
+        } else {
+            0.0
+        };
         let header_texts: Vec<&str> = texts
             .iter()
-            .filter(|(_, rect)| rect.center().y < BAR_HEIGHT && rect.left() < state.left_sidebar_width)
+            .filter(|(_, rect)| {
+                rect.center().y >= top
+                    && rect.center().y < top + BAR_HEIGHT
+                    && rect.left() < left_inset + state.left_sidebar_width
+            })
             .map(|(text, _)| text.as_str())
             .collect();
         assert!(header_texts.contains(&"turbopaseo"), "expected active project in header: {header_texts:?}");
@@ -3853,7 +3863,9 @@ mod tests {
         // Click the red failed item in Inbox.
         let red_pos = texts
             .iter()
-            .find_map(|(text, rect)| (text == "Broken build" && rect.center().y > BAR_HEIGHT).then(|| rect.center()))
+            .find_map(|(text, rect)| {
+                (text == "Broken build" && rect.center().y > top + BAR_HEIGHT).then(|| rect.center())
+            })
             .expect("Broken build row in Inbox");
         let click = [
             egui::Event::PointerMoved(red_pos),
@@ -3882,7 +3894,11 @@ mod tests {
         assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-wt"));
         let header_texts: Vec<&str> = last_texts
             .iter()
-            .filter(|(_, rect)| rect.center().y < BAR_HEIGHT && rect.left() < state.left_sidebar_width)
+            .filter(|(_, rect)| {
+                rect.center().y >= top
+                    && rect.center().y < top + BAR_HEIGHT
+                    && rect.left() < left_inset + state.left_sidebar_width
+            })
             .map(|(text, _)| text.as_str())
             .collect();
         assert!(
@@ -3928,14 +3944,21 @@ mod tests {
         out.textures_delta.clear();
 
         // Command palette button sits at `bar.right() - ROW_INSET_X - 14.0 - 30.0`, width `CONTROL_HEIGHT`.
-        let bar_right = state.left_sidebar_width - 1.0;
+        let top = crate::ui::titlebar::top_offset(&state);
+        let left_inset = if crate::ui::titlebar::is_active(&state) {
+            crate::ui::titlebar::RESIZE_BORDER
+        } else {
+            0.0
+        };
+        let bar_right = left_inset + state.left_sidebar_width - 1.0;
         let search_left = bar_right - ROW_INSET_X - 14.0 - 30.0 - CONTROL_HEIGHT * 0.5;
         let header_texts: Vec<(String, Rect)> = out
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text)
-                    if text.visual_bounding_rect().center().y < BAR_HEIGHT
+                    if text.visual_bounding_rect().center().y >= top
+                        && text.visual_bounding_rect().center().y < top + BAR_HEIGHT
                         && text.visual_bounding_rect().left() < bar_right =>
                 {
                     Some((text.galley.text().to_owned(), text.visual_bounding_rect()))

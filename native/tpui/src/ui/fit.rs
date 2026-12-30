@@ -165,12 +165,23 @@ mod tests {
         fn is_cut(&mut self, text: &str, x: std::ops::Range<f32>) -> Option<bool> {
             // Titles that are cut still know their whole text or start with the same words.
             let start: String = text.chars().take(8).collect();
+            let top = crate::ui::titlebar::top_offset(&self.state);
             self.frame(Vec::new()).iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if x.contains(&t.pos.x) && t.galley.text().starts_with(&start) => {
+                egui::Shape::Text(t)
+                    if t.pos.y >= top && x.contains(&t.pos.x) && t.galley.text().starts_with(&start) =>
+                {
                     Some(t.galley.elided || t.galley.text() != text)
                 }
                 _ => None,
             })
+        }
+
+        fn inset(&self) -> f32 {
+            if crate::ui::titlebar::is_active(&self.state) {
+                crate::ui::titlebar::RESIZE_BORDER
+            } else {
+                0.0
+            }
         }
     }
 
@@ -179,18 +190,19 @@ mod tests {
     #[test]
     fn a_double_click_on_its_edge_fits_the_sidebar_to_its_titles() {
         let mut window = Window::new([LONG, "Short"]);
+        let inset = window.inset();
         let before = window.state.left_sidebar_width;
-        assert_eq!(window.is_cut(LONG, 0.0..before), Some(true));
+        assert_eq!(window.is_cut(LONG, inset..inset + before), Some(true));
 
-        window.click(before, 1);
+        window.click(inset + before, 1);
         assert_eq!(window.state.left_sidebar_width, before, "one click changes nothing");
 
-        window.click(before, 2);
+        window.click(inset + before, 2);
         let fitted = window.state.left_sidebar_width;
         assert!(fitted > before && fitted < 600.0, "{fitted}");
-        assert_eq!(window.is_cut(LONG, 0.0..fitted), Some(false));
+        assert_eq!(window.is_cut(LONG, inset..inset + fitted), Some(false));
 
-        window.click(fitted, 2);
+        window.click(inset + fitted, 2);
         assert_eq!(window.state.left_sidebar_width, fitted, "it fits already");
 
         window.state.agents.get_mut("agent-0").unwrap().snapshot.title = Some("Brief".into());
@@ -198,24 +210,26 @@ mod tests {
         window.state.changes.everything();
         window.frames(3);
         assert_eq!(window.state.left_sidebar_width, fitted, "only a double-click fits it");
-        window.click(fitted, 2);
+        window.click(inset + fitted, 2);
         assert_eq!(window.state.left_sidebar_width, 220.0, "short titles need the least width");
     }
 
     #[test]
     fn a_double_click_on_their_edge_fits_the_tabs_on_the_left() {
         let mut window = Window::new([LONG, "Short"]);
+        let inset = window.inset();
         window.state.config.tabs_on_left = true;
         window.state.show_left_sidebar = false;
         window.frames(5);
-        assert_eq!(window.is_cut(LONG, 0.0..240.0), Some(true));
-        window.click(240.0, 2);
-        assert_eq!(window.is_cut(LONG, 0.0..240.0), Some(false));
+        assert_eq!(window.is_cut(LONG, inset..inset + 240.0), Some(true));
+        window.click(inset + 240.0, 2);
+        assert_eq!(window.is_cut(LONG, inset..inset + 240.0), Some(false));
     }
 
     #[test]
     fn a_double_click_on_its_edge_fits_the_explorer() {
         let mut window = Window::new(["One", "Two"]);
+        let inset = window.inset();
         let diff = |line: &str| {
             vec![
                 serde_json::from_value(serde_json::json!({
@@ -247,7 +261,7 @@ mod tests {
         };
         assert!(rows(&mut window).is_some_and(|rows| rows > 1), "the line is wrapped");
 
-        window.click(1600.0 - before, 2);
+        window.click(1600.0 - inset - before, 2);
         let fitted = window.state.right_explorer_width;
         assert!(fitted > before, "{fitted}");
         assert_eq!(rows(&mut window), Some(1));
@@ -256,8 +270,9 @@ mod tests {
         window.state.explorer.diff_version = 2;
         window.state.changes.everything();
         window.frames(3);
-        window.click(1600.0 - fitted, 2);
-        let page = 1600.0 - window.state.left_sidebar_width - window.state.right_explorer_width;
+        window.click(1600.0 - inset - fitted, 2);
+        let client_width = 1600.0 - 2.0 * inset;
+        let page = client_width - window.state.left_sidebar_width - window.state.right_explorer_width;
         assert!((page - super::BESIDE).abs() <= 1.0, "the page keeps its room: {page}");
     }
 }

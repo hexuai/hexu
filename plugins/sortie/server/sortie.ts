@@ -32,7 +32,7 @@ class SortieError extends Error {
   }
 }
 
-const stopping = new AbortController();
+export const stopping = new AbortController();
 const currentSessions = new Map<string, Session>();
 const listedIds = new Set<string>();
 let activeLogs = 0;
@@ -93,6 +93,16 @@ function errorText(stderr: string) {
   return stderr;
 }
 
+/** What Sortie wrote to stderr, safe to show. */
+export function errorSummary(stderr: string) {
+  return hideHome(plainText(errorText(stderr)).trim()).slice(-maxDetailsLength);
+}
+
+/** Whether the last list had this session, with a running machine. */
+export function runningSession(id: string) {
+  return currentSessions.get(id)?.machine === "running";
+}
+
 function describe(error: unknown): Failure {
   if (error instanceof SortieError)
     return { summary: error.message, details: error.details };
@@ -134,9 +144,7 @@ async function run(args: string[], timeout: number, failed: string) {
         : failure.signal
         ? `Ended by ${failure.signal}`
         : "";
-    const message = hideHome(
-      plainText(errorText(failure.stderr ?? "")).trim()
-    ).slice(-maxDetailsLength);
+    const message = errorSummary(failure.stderr ?? "");
     throw new SortieError(failed, [status, message].filter(Boolean).join("\n"));
   }
 }

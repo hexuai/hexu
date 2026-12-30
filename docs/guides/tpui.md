@@ -219,6 +219,8 @@ Sidebar palette icon previews themes on hover (click saves, Esc cancels); also *
 
 **Windows Vista Aero** (`tpui --theme vista-aero`): dark sapphire, teal/emerald Aurora ribbons, glass streaks, glossy chrome. **macOS Liquid Glass** (`tpui --theme liquid-glass`): frosted crystal, bokeh, iridescent rims, capsule controls.
 
+**Settings → Appearance → Window titlebar** (`tpui --titlebar custom|system`) defaults to **Custom**, drawing a theme-matched titlebar (Vista Aero glass, macOS Liquid Glass traffic lights, or standard light/dark) with drag, double-click maximize, edge resize, and right-click window menu. **System** uses the native OS titlebar synced to the active light or dark theme (Windows 2000 and Windows XP always use their classic titlebars).
+
 | Windows Vista Aero | macOS Liquid Glass |
 | --- | --- |
 | ![A conversation and its changes in the Windows Vista Aero theme](../images/screenshots/tpui-vista-aero.png) | ![A conversation and its changes in the macOS Liquid Glass theme](../images/screenshots/tpui-liquid-glass.png) |

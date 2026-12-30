@@ -1100,11 +1100,11 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.bug_reports.revision);
-    if state.palette.win2k {
-        h = hash_u64(h, crate::ui::win2k_window::look_key());
-    }
-    if state.palette.winxp {
-        h = hash_u64(h, 0x7870 ^ crate::ui::winxp_window::look_key());
+    h = hash_u64(h, state.config.titlebar_style as u64);
+    if state.palette.win2k || state.palette.winxp || crate::ui::titlebar::is_active(state) {
+        let tag = if state.palette.winxp { 0x7870 } else { 0 };
+        h = hash_u64(h, tag ^ crate::ui::titlebar::look_key());
+        h = fnv_bytes(h, state.last_window_title.as_bytes());
     }
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
