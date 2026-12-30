@@ -95,6 +95,20 @@ fn systemd_status() -> Json {
 }
 
 #[cfg(any(windows, test))]
+fn scheduled_task_enabled(xml: &str) -> Option<bool> {
+    let settings = xml.split_once("<Settings>")?.1.split_once("</Settings>")?.0;
+    // Task Scheduler omits Enabled when it has its default value of true.
+    let Some((_, value)) = settings.split_once("<Enabled>") else {
+        return Some(true);
+    };
+    match value.split_once("</Enabled>")?.0.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(any(windows, test))]
 fn scheduled_task_status(enabled: Option<bool>, daemon_running: Option<bool>) -> Json {
     json!({
         "manager": "schtasks",
@@ -140,37 +154,15 @@ pub fn status(_daemon_running: impl FnOnce() -> Option<bool>) -> Json {
                 "active": if s.contains("RUNNING"){"active"}else{"inactive"},
             });
         }
-        if query("schtasks.exe", &["/Query", "/TN", "TurboPaseo"]).is_none() {
-            return Json::Null;
+        let enabled = query("schtasks.exe", &["/Query", "/TN", "TurboPaseo", "/XML"])
+            .as_deref()
+            .and_then(scheduled_task_enabled);
+        if enabled.is_some() || query("schtasks.exe", &["/Query", "/TN", "TurboPaseo"]).is_some() {
+            // The logon task launches the daemon and exits, so use the daemon's own status.
+            scheduled_task_status(enabled, _daemon_running())
+        } else {
+            Json::Null
         }
-        use std::os::windows::process::CommandExt;
-        let mut shell = Command::new("powershell.exe");
-        shell.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        let enabled = files::run(
-            shell.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                concat!(
-                    "$ErrorActionPreference='Stop'; ",
-                    "$scheduler=New-Object -ComObject Schedule.Service; ",
-                    "$scheduler.Connect(); ",
-                    "$scheduler.GetFolder('\\').GetTask('TurboPaseo').Enabled",
-                ),
-            ]),
-            5,
-        )
-        .ok()
-        .filter(|result| result.status.success())
-        .and_then(
-            |result| match String::from_utf8_lossy(&result.stdout).trim() {
-                "True" => Some(true),
-                "False" => Some(false),
-                _ => None,
-            },
-        );
-        // The logon task launches the daemon and exits, so use the daemon's own status.
-        scheduled_task_status(enabled, _daemon_running())
     }
 }
 #[cfg(target_os = "linux")]
@@ -534,10 +526,15 @@ mod tests {
 
     #[test]
     fn scheduled_task_reports_boot_and_daemon_state_independently() {
-        let service = scheduled_task_status(Some(false), Some(true));
+        let enabled =
+            scheduled_task_enabled("<Task><Settings><Enabled>false</Enabled></Settings></Task>");
+        let service = scheduled_task_status(enabled, Some(true));
         assert_eq!(service["enabled"], "disabled");
         assert_eq!(service["active"], "active");
-        let service = scheduled_task_status(Some(true), Some(false));
+        let enabled = scheduled_task_enabled(
+            "<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings></Settings></Task>",
+        );
+        let service = scheduled_task_status(enabled, Some(false));
         assert_eq!(service["enabled"], "enabled");
         assert_eq!(service["active"], "inactive");
         let service = scheduled_task_status(None, None);
