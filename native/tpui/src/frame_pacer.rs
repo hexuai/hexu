@@ -316,7 +316,7 @@ mod tests {
         }
 
         // Frame starts at 15 FPS and requests an immediate repaint (~66.7ms paced delay).
-        pacer.begin_frame();
+        assert_eq!(pacer.try_begin_frame(Instant::now()), Duration::ZERO);
         ctx.request_repaint();
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert!(
@@ -353,7 +353,7 @@ mod tests {
         }
 
         // Idle frame starts uncapped, then user lowers cap to 20 FPS mid-frame.
-        pacer.begin_frame();
+        assert_eq!(pacer.try_begin_frame(Instant::now()), Duration::ZERO);
         assert!(pacer.set_max_fps_and_reschedule(Some(20), &ctx));
         let delays = seen.lock().unwrap().clone();
         assert_eq!(delays.len(), 1);
