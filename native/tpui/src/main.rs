@@ -323,6 +323,7 @@ impl PaseoApp {
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
         pane::use_gpu(cc.wgpu_render_state.clone());
+        state.panes = pane::Panes::for_renderer();
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
             ui::glass::set_target_format(&cc.egui_ctx, render.target_format);
@@ -692,6 +693,11 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
             "--bench" => bench = true,
             "--bench-scale" => {
                 bench_scale = Some(args.next_if(|v| !v.starts_with("--")).unwrap_or_default());
+            }
+            #[cfg(feature = "bench")]
+            "--bench-render" => {
+                bench::render::run();
+                std::process::exit(0);
             }
             #[cfg(feature = "bench")]
             "--bench-digest" => {

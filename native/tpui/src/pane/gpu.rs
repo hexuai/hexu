@@ -290,6 +290,10 @@ impl Batches {
 /// Puts what `groups` draw within `clip` into one group, which takes fewer draws. `None` when they
 /// take few already.
 pub fn fold(ctx: &egui::Context, groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
+    // A single upload has already batched its draws against this clip.
+    if let [group] = groups && group.by == Vec2::ZERO && group.clip == clip {
+        return None;
+    }
     let count: usize = groups.iter().map(|group| group.draws.len()).sum();
     if count <= FEW {
         return None;
@@ -917,6 +921,56 @@ mod tests {
         tint: Color32,
         rows: usize,
         cover: Option<Pos2>,
+    }
+
+    #[test]
+    fn the_first_atlas_upload_allows_a_kept_mesh_to_leave_the_frame_upload() {
+        use crate::pane::{Picture, Piece, fold_shapes};
+        let Some(render) = gpu_of_test() else {
+            assert!(std::env::var_os("CI").is_none(), "no graphics driver");
+            eprintln!("not run: this computer has no graphics driver");
+            return;
+        };
+        use_gpu(Some(render.clone()));
+        let ctx = egui::Context::default();
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0] as f32, SIZE[1] as f32));
+        let input = egui::RawInput { screen_rect: Some(page), ..Default::default() };
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            let painter = ui.painter_at(page.shrink(12.0));
+            painter.rect_filled(page.shrink(6.0), 10.0, Color32::BLUE);
+            painter.text(pos2(8.0, 18.0), Align2::LEFT_TOP, "Label", FontId::default(), Color32::WHITE);
+            for i in 0..=FEW {
+                let stripe = Rect::from_min_size(pos2(20.0 + 22.0 * i as f32, 72.0), vec2(16.0, 80.0));
+                painter.with_clip_rect(stripe).rect_filled(page, 0.0, Color32::GREEN);
+            }
+        });
+        let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), 1.0);
+        let pieces = crate::render_cache::mesh_shapes(jobs.clone()).map(|s| Piece::Shape(s, None)).collect();
+        let picture = Picture { pieces, folded: Default::default() };
+        let mut folded = Vec::new();
+        assert!(!fold_shapes(&ctx, &picture.pieces, page, 1.0, &mut folded));
+        for (id, deltas) in out.textures_delta.set.drain() {
+            for delta in deltas {
+                render.renderer.write().update_texture(&render.device, &render.queue, id, &delta);
+            }
+        }
+        out.textures_delta.clear();
+        assert!(fold_shapes(&ctx, &picture.pieces, page, 1.0, &mut folded));
+        let kept = picture.folded.get_or_init(|| folded);
+        let [Piece::Gpu(groups)] = kept.as_slice() else { panic!("expected one upload") };
+        assert!(groups[0].draws.len() > FEW);
+        assert!(fold(&ctx, groups, page, 1.0).is_none(), "the same triangles would be uploaded twice");
+        assert!(picture.uses(&[egui::TextureId::default()]));
+        let reference = draw(&render, &target(&render), &jobs, 1.0, None);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| crate::pane::paint(ui, kept, Vec2::ZERO, page));
+            out.textures_delta.clear();
+            let replay = ctx.tessellate(std::mem::take(&mut out.shapes), 1.0);
+            assert_eq!(replay.len(), 1);
+            assert!(matches!(replay[0].primitive, Primitive::Callback(_)));
+            assert!(draw(&render, &target(&render), &replay, 1.0, None) == reference);
+        }
+        use_gpu(None);
     }
 
     #[test]

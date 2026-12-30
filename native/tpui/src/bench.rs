@@ -2,6 +2,8 @@
 //! and allocations on its fresh thread alone. Counts are more repeatable than timings on a busy host.
 //! Compare paint across builds with per-frame hashes from `--bench-digest` for selected scenes.
 
+pub mod render;
+
 use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
 use crate::icons::{FileIcon, Icon};
@@ -671,23 +673,28 @@ impl App {
         config.show_fps_hud &= !NONE_RUNS.load(Relaxed);
         config.show_cpu_use &= !NONE_RUNS.load(Relaxed);
         let client = Some(DaemonClientHandle { cmd_tx, event_rx });
-        let state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text_rendering, client, config);
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text_rendering, client, config);
+        state.panes = crate::pane::Panes::for_renderer();
         Self { ctx, state, daemon, time: 1.0 }
     }
 
     /// `n` workspaces in 16 projects with one agent each.
     fn with_workspaces(n: usize) -> Self {
         let mut app = Self::new();
-        for i in 0..n {
-            let ws: WorkspaceDescriptor = serde_json::from_value(workspace(i, i)).expect("workspace");
-            app.state().workspaces.insert(ws.id.clone(), ws);
-            let snap: AgentSnapshot = serde_json::from_value(agent(i, i)).expect("agent");
-            app.state().agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
-        }
-        app.state().rebuild_sorted_agents();
-        app.state().rebuild_sorted_workspaces();
+        app.add_workspaces(n);
         app.settle();
         app
+    }
+
+    fn add_workspaces(&mut self, n: usize) {
+        for i in 0..n {
+            let ws: WorkspaceDescriptor = serde_json::from_value(workspace(i, i)).expect("workspace");
+            self.state().workspaces.insert(ws.id.clone(), ws);
+            let snap: AgentSnapshot = serde_json::from_value(agent(i, i)).expect("agent");
+            self.state().agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        self.state().rebuild_sorted_agents();
+        self.state().rebuild_sorted_workspaces();
     }
 
     /// The graph of `n` agents that have found their places, half of them written to by others.
