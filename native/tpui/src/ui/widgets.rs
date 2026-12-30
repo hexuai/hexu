@@ -1258,13 +1258,22 @@ impl<'a> TextButton<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
+        let size = Vec2::new(self.width(ui), ui_row(CONTROL_HEIGHT));
         if !self.enabled {
-            return ui.add_enabled_ui(false, |ui| self.enabled(true).show(ui, p)).inner;
+            // `add_enabled_ui` would not go to the next line of a wrapped row.
+            let (_, rect) = ui.allocate_space(size);
+            let slot = egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Min)).disabled();
+            return self.enabled(true).paint(&mut ui.new_child(slot), p, size);
         }
+        // Widgets after it keep their IDs when it is disabled, which takes one more for the child.
+        ui.skip_ahead_auto_ids(1);
+        self.paint(ui, p, size)
+    }
+
+    fn paint(self, ui: &mut Ui, p: &Palette, size: Vec2) -> Response {
         let galley = self.galley(ui);
         let icon_w = self.icon_width();
         let pad = self.kind.padding();
-        let size = Vec2::new(self.width(ui), ui_row(CONTROL_HEIGHT));
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
         if p.win2k {
@@ -4983,6 +4992,31 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_button_wraps_like_an_enabled_one() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        for width in [150.0, 180.0, 330.0, 600.0] {
+            let mut places = Vec::new();
+            for enabled in [true, false] {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_max_width(width);
+                    ui.horizontal_wrapped(|ui| {
+                        for label in ["Check for updates", "Update all (2)", "Restart"] {
+                            let button = TextButton::new(ButtonKind::Secondary, label).enabled(enabled);
+                            places.push((button.show(ui, &p).rect, None));
+                        }
+                    });
+                    let next = ui.button("Next");
+                    places.push((next.rect, Some(next.id)));
+                });
+                output.drop_without_applying_deltas();
+            }
+            let (enabled, disabled) = places.split_at(places.len() / 2);
+            assert_eq!(enabled, disabled, "{width}");
+        }
+    }
 
     #[test]
     fn a_disabled_main_action_keeps_a_readable_label() {
