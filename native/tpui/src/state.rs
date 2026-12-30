@@ -463,6 +463,7 @@ pub struct AppState {
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
+    pub frame_pacer: crate::frame_pacer::SharedFramePacer,
     pub render_cache: crate::render_cache::RetainedFrameCache,
     pub panes: crate::pane::Panes,
     /// Cached wall-clock Unix seconds for the current frame.
@@ -651,6 +652,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -801,6 +803,7 @@ impl AppState {
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
+            frame_pacer: crate::frame_pacer::SharedFramePacer::new(max_fps),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
             panes: crate::pane::Panes::default(),
             frame_now_secs: jiff::Timestamp::now().as_second(),

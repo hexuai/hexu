@@ -1036,7 +1036,32 @@ fn show_appearance_section(
         });
         row_rule(ui, p);
         action.config_changed |= ping_row(ui, "settings.max_fps", |ui| show_max_fps_rows(ui, p, config));
+        let refresh_hz = ui
+            .input(|i| i.viewport().monitor_refresh_rate)
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .map(|rate| rate.round() as u32);
+        if let Some(hint) = vsync_cap_hint(config.vsync, config.effective_max_fps(), refresh_hz) {
+            ui.add_space(10.0);
+            notice(ui, p, Icon::Info, Tone::Neutral, &hint);
+        }
     });
+}
+
+fn vsync_cap_hint(vsync: bool, max_fps: Option<u32>, refresh_hz: Option<u32>) -> Option<String> {
+    if !vsync {
+        return None;
+    }
+    match (max_fps, refresh_hz) {
+        (Some(fps), Some(hz)) if fps <= hz => None,
+        (None, Some(hz)) | (Some(_), Some(hz)) => Some(format!(
+            "VSync limits output to the display refresh rate ({hz} Hz). Turn off VSync to exceed it."
+        )),
+        (Some(fps), None) if fps <= 60 => None,
+        (None, None) | (Some(_), None) => Some(
+            "VSync limits output to the display refresh rate. Turn off VSync to exceed it."
+                .to_owned(),
+        ),
+    }
 }
 
 /// How many frames a second are drawn at most: one of the usual rates, or any other by the slider.
@@ -3405,5 +3430,175 @@ mod tests {
                 preset.label()
             );
         }
+    }
+
+    #[test]
+    fn vsync_cap_hint_explains_display_limit_when_applicable() {
+        // Off: never show hint.
+        assert_eq!(vsync_cap_hint(false, None, Some(120)), None);
+        assert_eq!(vsync_cap_hint(false, Some(1000), None), None);
+
+        // On with known refresh rate: show only when cap exceeds refresh or is Uncapped.
+        assert_eq!(vsync_cap_hint(true, Some(60), Some(120)), None);
+        assert_eq!(vsync_cap_hint(true, Some(120), Some(120)), None);
+        let hint_high = vsync_cap_hint(true, Some(1000), Some(120)).expect("hint for 1000 > 120");
+        assert!(hint_high.contains("120 Hz"));
+        assert!(hint_high.contains("Turn off VSync"));
+        let hint_uncapped = vsync_cap_hint(true, None, Some(120)).expect("hint for uncapped");
+        assert!(hint_uncapped.contains("120 Hz"));
+
+        // On with unknown refresh rate: show for Uncapped or caps above 60.
+        assert_eq!(vsync_cap_hint(true, Some(30), None), None);
+        assert_eq!(vsync_cap_hint(true, Some(60), None), None);
+        let hint_unknown = vsync_cap_hint(true, Some(240), None).expect("hint for 240");
+        assert!(hint_unknown.contains("display refresh rate"));
+        assert!(vsync_cap_hint(true, None, None).is_some());
+    }
+
+    #[test]
+    fn max_fps_controls_update_config_immediately() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.max_fps = None;
+        config.vsync = true;
+
+        let run = |config: &mut AppConfig, mut events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut action = SettingsAction::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 3600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_appearance_section(ui, config, &p, &[], &mut action);
+                });
+            });
+            out.textures_delta.clear();
+            (out.shapes, action)
+        };
+
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Rect> {
+            fn walk(shape: &egui::Shape, needle: &str) -> Option<Rect> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == needle => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        };
+        let has_text_containing = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> bool {
+            fn walk(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.text().contains(needle),
+                    egui::Shape::Vec(items) => items.iter().any(|s| walk(s, needle)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|c| walk(&c.shape, needle))
+        };
+        let find_slider_track = |shapes: &[egui::epaint::ClippedShape], y_near: f32| -> Option<Rect> {
+            fn walk(shape: &egui::Shape, y_near: f32) -> Option<Rect> {
+                match shape {
+                    egui::Shape::Rect(rect)
+                        if (rect.rect.width() - 128.0).abs() < 1.0
+                            && (rect.rect.center().y - y_near).abs() < 16.0 =>
+                    {
+                        Some(rect.rect)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| walk(s, y_near)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, y_near))
+        };
+        let click = |config: &mut AppConfig, pos: Pos2, modifiers: egui::Modifiers| -> (Vec<egui::epaint::ClippedShape>, bool) {
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            };
+            let release = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            };
+            let (_, a1) = run(config, vec![egui::Event::PointerMoved(pos), press], modifiers);
+            let (shapes, a2) = run(config, vec![egui::Event::PointerMoved(pos), release], modifiers);
+            (shapes, a1.config_changed || a2.config_changed)
+        };
+
+        // Initial render shows VSync hint for Uncapped + VSync ON.
+        let (shapes, _) = run(&mut config, Vec::new(), egui::Modifiers::NONE);
+        assert!(has_text_containing(&shapes, "VSync limits output"));
+
+        // 1. Click preset "120": updates config.max_fps immediately.
+        let preset_120 = find_text(&shapes, "120").expect("120 preset").center();
+        let (_, changed) = click(&mut config, preset_120, egui::Modifiers::NONE);
+        assert!(changed);
+        assert_eq!(config.max_fps, Some(120));
+
+        // Re-render to settle Custom limit row layout.
+        let (shapes, _) = run(&mut config, Vec::new(), egui::Modifiers::NONE);
+        let readout = find_text(&shapes, "120 FPS").expect("120 FPS readout");
+        let track = find_slider_track(&shapes, readout.center().y).expect("slider track");
+
+        // 2. Click '-' button (immediately left of readout, right of slider track).
+        let minus_pos = Pos2::new(track.right() + 8.0 + 12.0, readout.center().y);
+        let (_, changed) = click(&mut config, minus_pos, egui::Modifiers::NONE);
+        assert!(changed);
+        assert_eq!(config.max_fps, Some(119));
+
+        // 3. Shift-click '+' button (immediately right of readout) increments by 10.
+        let (shapes, _) = run(&mut config, Vec::new(), egui::Modifiers::NONE);
+        let readout = find_text(&shapes, "119 FPS").expect("119 FPS readout");
+        // Readout box width is at least 48px and fits "1000 FPS"; '+' sits right of readout,
+        // and Reset sits right of '+' at the right edge of the card.
+        let plus_pos = Pos2::new(readout.right() + 18.0, readout.center().y);
+        let (_, changed) = click(&mut config, plus_pos, egui::Modifiers::SHIFT);
+        assert!(changed);
+        assert_eq!(config.max_fps, Some(129));
+
+        // 4. Drag Custom limit slider toward the left end updates config.max_fps on the drag frame.
+        let drag_target = Pos2::new(track.left() + 7.0, track.center().y);
+        let press = egui::Event::PointerButton {
+            pos: track.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, a_press) = run(&mut config, vec![egui::Event::PointerMoved(track.center()), press], egui::Modifiers::NONE);
+        assert!(a_press.config_changed);
+        let (_, a_drag) = run(&mut config, vec![egui::Event::PointerMoved(drag_target)], egui::Modifiers::NONE);
+        assert!(a_drag.config_changed);
+        assert_eq!(config.max_fps, Some(15));
+        let release = egui::Event::PointerButton {
+            pos: drag_target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (shapes, _) = run(&mut config, vec![release], egui::Modifiers::NONE);
+        // At 15 FPS (<= 60), VSync hint is hidden.
+        assert!(!has_text_containing(&shapes, "VSync limits output"));
+
+        // 5. Click Reset button (right of '+' button) resets Custom limit to 60 FPS immediately.
+        let reset_pos = Pos2::new(plus_pos.x + 28.0, readout.center().y);
+        let (shapes, changed) = click(&mut config, reset_pos, egui::Modifiers::NONE);
+        assert!(changed);
+        assert_eq!(config.max_fps, Some(60));
+
+        // 6. Click "Uncapped" preset clears config.max_fps back to None immediately.
+        let uncapped_pos = find_text(&shapes, "Uncapped").expect("Uncapped preset").center();
+        let (_, changed) = click(&mut config, uncapped_pos, egui::Modifiers::NONE);
+        assert!(changed);
+        assert_eq!(config.max_fps, None);
     }
 }
