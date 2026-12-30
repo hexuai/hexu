@@ -395,6 +395,7 @@ impl Profiles {
             }
             if let Some((i, profiles)) = order.filter(|(_, entries)| entries.len() > 1) {
                 let style = SelectStyle {
+                    max_text_width: 80.0,
                     menu_width: 180.0,
                     ..Default::default()
                 };
