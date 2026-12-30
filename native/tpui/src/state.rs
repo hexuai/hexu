@@ -263,6 +263,7 @@ pub enum ExplorerTab {
     #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
+    Tasks,
     Disk,
     Processes,
     Subagents,
@@ -787,6 +788,8 @@ pub struct AgentTimeline {
     call_id_index: HashMap<String, usize>,
     /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
     latest_todo_row: Option<usize>,
+    /// Incrementally extracted tasks from task-mutating tool calls (`TodoWrite`, `update_steps`, etc.).
+    extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState,
     /// Index of the newest `User` row for O(1) `last_user` lookup.
     last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
@@ -822,6 +825,7 @@ impl AgentTimeline {
             unconfirmed_sent: 0,
             call_id_index: HashMap::new(),
             latest_todo_row: None,
+            extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
             last_ts_secs: None,
@@ -835,6 +839,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         let mut latest_secs = self.last_activity_secs;
         for (idx, row) in self.rows.iter().enumerate() {
@@ -848,8 +853,17 @@ impl AgentTimeline {
                     }
                     self.last_user_row = Some(idx);
                 }
-                TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                    self.call_id_index.insert(call_id.clone(), idx);
+                TimelineRowKind::ToolCall {
+                    call_id,
+                    name,
+                    detail,
+                    ..
+                } => {
+                    if !call_id.is_empty() {
+                        self.call_id_index.insert(call_id.clone(), idx);
+                    }
+                    self.extracted_tasks
+                        .observe_tool_call(idx, call_id, name, detail.as_ref());
                 }
                 TimelineRowKind::Todo { items } if !items.is_empty() => {
                     self.latest_todo_row = Some(idx);
@@ -866,6 +880,23 @@ impl AgentTimeline {
         match &self.rows.get(idx)?.kind {
             TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
             _ => None,
+        }
+    }
+
+    /// Newest non-empty task list from either canonical `Todo` rows or task-mutating tool calls,
+    /// in O(1).
+    pub fn task_items(&self) -> &[TodoItem] {
+        let todo = self.latest_todo_row.and_then(|idx| match &self.rows.get(idx)?.kind {
+            TimelineRowKind::Todo { items } if !items.is_empty() => Some((idx, items.as_slice())),
+            _ => None,
+        });
+        let extracted = self.extracted_tasks.latest();
+        match (todo, extracted) {
+            (Some((t_idx, t_items)), Some((e_idx, e_items))) => {
+                if e_idx > t_idx { e_items } else { t_items }
+            }
+            (Some((_, items)), None) | (None, Some((_, items))) => items,
+            (None, None) => &[],
         }
     }
 
@@ -1004,6 +1035,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = prepared.unconfirmed_sent;
         self.call_id_index = prepared.call_id_index;
         self.latest_todo_row = prepared.latest_todo_row;
+        self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
         self.last_ts_raw = prepared.last_ts_raw;
         self.last_ts_secs = prepared.last_ts_secs;
@@ -1075,6 +1107,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
@@ -1395,8 +1428,17 @@ impl AgentTimeline {
                 }
                 self.last_user_row = Some(idx);
             }
-            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                self.call_id_index.insert(call_id.clone(), idx);
+            TimelineRowKind::ToolCall {
+                call_id,
+                name,
+                detail,
+                ..
+            } => {
+                if !call_id.is_empty() {
+                    self.call_id_index.insert(call_id.clone(), idx);
+                }
+                self.extracted_tasks
+                    .observe_tool_call(idx, call_id, name, detail.as_ref());
             }
             TimelineRowKind::Todo { items } if !items.is_empty() => {
                 self.latest_todo_row = Some(idx);
@@ -1591,7 +1633,15 @@ impl AgentTimeline {
                     if error.is_some() {
                         *err = error;
                     }
+                    let updated_name = shown.clone();
+                    let updated_detail = det.clone();
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
+                    self.extracted_tasks.observe_tool_call(
+                        existing_idx,
+                        &call_id,
+                        &updated_name,
+                        updated_detail.as_ref(),
+                    );
                     return;
                 }
                 let mut timing = ToolTiming::default();
@@ -6490,14 +6540,31 @@ impl AppState {
                         self.refresh_subscriptions();
                     }
                     self.arena.on_live(&agent_id, &live.item);
+                    let in_selected_ws = self.explorer_workspace_id().is_some_and(|ws| {
+                        self.agents
+                            .get(&agent_id)
+                            .and_then(|a| a.snapshot.workspace_id.as_deref())
+                            == Some(ws)
+                    });
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         match tl.first_changed_by(&live) {
                             Some(first) => self.changes.rows(&agent_id, first),
                             None => self.changes.everything(),
                         }
-                        // The changes panel lists what the turn edited.
-                        if matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                        // The changes panel lists what the turn edited, and the tasks panel tracks
+                        // live todo snapshots and task-mutating tool calls in the workspace.
+                        let affects_explorer_tasks = match &live.item {
+                            TimelineItem::Todo { .. } => true,
+                            TimelineItem::ToolCall { name, .. } => {
+                                crate::ui::explorer::tasks::is_task_tool_name(name)
+                            }
+                            _ => false,
+                        };
+                        if (matches!(live.item, TimelineItem::ToolCall { .. })
+                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
+                            || (affects_explorer_tasks
+                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                                    || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
@@ -6629,12 +6696,17 @@ impl AppState {
                         self.set_provider_subagent_rate_limited(&key, rate_limited, true);
                     }
                     let tl_id = format!("{}:{}", key.0, key.1);
+                    let mut has_tasks = false;
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.load(&tl_id, page);
                         tl.current = true;
+                        has_tasks = !tl.task_items().is_empty();
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if has_tasks && self.selected_agent_id.as_deref() == Some(key.0.as_str()) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::ProviderSubagentTimelineFailed {
@@ -6661,11 +6733,25 @@ impl AppState {
                     } else if timeline_item_clears_quota_stop(&live.item) {
                         self.set_provider_subagent_rate_limited(&key, false, false);
                     }
+                    let affects_tasks = match &live.item {
+                        TimelineItem::Todo { .. } => true,
+                        TimelineItem::ToolCall { name, .. } => {
+                            crate::ui::explorer::tasks::is_task_tool_name(name)
+                        }
+                        _ => false,
+                    };
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.push_live(live);
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        if affects_tasks {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
+                    } else if affects_tasks
+                        && self.selected_agent_id.as_deref() == Some(key.0.as_str())
+                    {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
@@ -10224,6 +10310,17 @@ impl AppState {
         self.changes.rows(agent, 0);
         if self.shows_conversation(agent) {
             [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
+        } else if self.explorer_workspace_id().is_some_and(|ws| {
+            self.agents
+                .get(agent)
+                .and_then(|a| a.snapshot.workspace_id.as_deref())
+                == Some(ws)
+        }) && self
+            .timelines
+            .get(agent)
+            .is_some_and(|tl| !tl.task_items().is_empty())
+        {
+            self.changes.pane(Pane::Explorer);
         }
     }
 
@@ -10274,6 +10371,12 @@ impl AppState {
                 return;
             }
             self.changes.pane(crate::pane::Pane::Tabs);
+            if self.explorer.active_tab == ExplorerTab::Tasks
+                && self.explorer_workspace_id().is_some()
+                && entry.snapshot.workspace_id.as_deref() == self.explorer_workspace_id()
+            {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
         }
         let entry = &self.agents[id];
         self.changes.listed(id, entry.snapshot.workspace_id.as_deref());
@@ -11833,6 +11936,37 @@ impl AppState {
                         .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
                         .request_list(epoch, cwd, compare, ignore_whitespace, None);
                 }
+            }
+            ExplorerTab::Tasks => {
+                if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
+                    if force
+                        || self
+                            .provider_subagent_timelines
+                            .get(&(parent_id.clone(), sub_id.clone()))
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
+                    }
+                } else if let Some(agent_id) = self.selected_agent_id.clone() {
+                    if force
+                        || self
+                            .timelines
+                            .get(&agent_id)
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_timeline(&agent_id);
+                    }
+                    if force
+                        && self.features().agent_background_work
+                        && self
+                            .agents
+                            .get(&agent_id)
+                            .is_some_and(|a| a.snapshot.background_tasks() > 0)
+                    {
+                        self.list_background_work(&agent_id);
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
             }
             ExplorerTab::Subagents => {
                 if let Some(agent_id) = self.selected_agent_id.clone() {

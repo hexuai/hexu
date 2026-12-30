@@ -2,6 +2,7 @@ mod board;
 mod processes;
 mod sortie;
 mod subagents;
+pub(crate) mod tasks;
 
 use crate::flow;
 use crate::client::UiCommand;
@@ -151,6 +152,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     match state.explorer.active_tab {
         ExplorerTab::Files => show_files_tab(ui, state),
         ExplorerTab::Changes => show_changes_tab(ui, state),
+        ExplorerTab::Tasks => tasks::show(ui, state, p),
         ExplorerTab::Disk => show_disk_tab(ui, state),
         ExplorerTab::Processes => processes::show(ui, state),
         ExplorerTab::Subagents => subagents::show(ui, state, p),
@@ -222,6 +224,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let (open_tasks, done_tasks, total_tasks) = tasks::explorer_task_totals(state);
         let processes = state.workspace_spawned_processes().len();
         let subagent_count = state.selected_subagent_count();
         let show_subagents = subagent_count > 0 || state.explorer.active_tab == ExplorerTab::Subagents;
@@ -239,20 +242,28 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             + usize::from(cua);
         let width = ui.available_width();
         let compact = width < match extra {
-            0 => 380.0,
-            1 if board => ui_row(445.0),
-            1 => ui_row(500.0),
-            _ => ui_row(540.0),
+            0 => ui_row(440.0),
+            1 if board => ui_row(505.0),
+            1 => ui_row(560.0),
+            _ => ui_row(600.0),
         };
         // Where not all names fit, no tab has one.
-        let icons = width < [0.0, 300.0, 390.0, 440.0, 490.0].map(ui_row)[extra.min(4)];
+        let icons = width < [260.0, 310.0, 400.0, 450.0, 500.0].map(ui_row)[extra.min(4)];
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
+        let tasks_tip = if total_tasks > 0 && open_tasks > 0 {
+            format!("Tasks ({open_tasks} open, {done_tasks}/{total_tasks} done)")
+        } else if total_tasks > 0 {
+            format!("Tasks ({done_tasks}/{total_tasks} done)")
+        } else {
+            "Tasks".to_owned()
+        };
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count, icon) in [
             (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
+            (ExplorerTab::Tasks, "Tasks", open_tasks, Icon::ListChecks),
             (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
             (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
@@ -270,7 +281,8 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             let active = state.explorer.active_tab == tab;
             let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
             let tip_owned: String;
-            let tip = match tab {
+            let tip: &str = match tab {
+                ExplorerTab::Tasks => &tasks_tip,
                 ExplorerTab::Subagents => "Subagents & swarm workers",
                 ExplorerTab::Board if unread > 0 => {
                     let noun = if unread == 1 { "message" } else { "messages" };
@@ -290,7 +302,10 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
                 let button = tab_button(ui, p, &pill, label, count, unread, active, compact);
-                if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
+                if matches!(
+                    tab,
+                    ExplorerTab::Tasks | ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua
+                ) {
                     tooltip(button, p, tip, None)
                 } else {
                     button
@@ -469,7 +484,7 @@ fn tab_button(
             p.foreground_extra_muted,
         )
     });
-    let pad = if compact { 6.0 } else { 10.0 };
+    let pad = if compact { 4.5 } else { 10.0 };
     let gap = if compact { 4.0 } else { 6.0 };
     let label_w = label_galley.size().x;
     let badge_h = 16.0_f32;
