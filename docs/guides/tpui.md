@@ -164,7 +164,7 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Bug reports
 
-Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
+Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 

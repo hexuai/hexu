@@ -4,7 +4,10 @@ use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{Ask, CommandTarget, RenameTarget};
 use crate::client::{Presence, UiCommand};
 use crate::config::{AlertMode, SendBehavior};
-use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
+use crate::protocol::{
+    AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget,
+    ProjectDescriptor, WorkspaceDescriptor,
+};
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
 use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind, home_relative};
@@ -248,6 +251,100 @@ impl AppState {
                     Err(err) => Err(err),
                 });
             }
+            Ask::BugTriageAddProject { .. } => {
+                let parsed = output.and_then(|reply| {
+                    let value = reply
+                        .get("project")
+                        .filter(|value| !value.is_null())
+                        .ok_or_else(|| "The daemon returned no project".to_owned())?;
+                    ProjectDescriptor::deserialize(value)
+                        .map_err(|error| format!("Invalid project response: {error}"))
+                });
+                if let Ok(project) = &parsed {
+                    let id = project.project_id.clone();
+                    let root = project.project_root_path.trim_end_matches('/').to_owned();
+                    if !root.is_empty() {
+                        self.project_by_root.insert(root, id.clone());
+                    }
+                    self.projects.insert(id, project.clone());
+                    self.sidebar_tree.mark_dirty();
+                }
+                let catalog = crate::bug_reports::WorkspaceCatalog::new(
+                    &self.projects,
+                    &self.empty_projects,
+                    &self.workspaces,
+                );
+                self.bug_reports.on_project_added(parsed, &catalog);
+            }
+            Ask::BugTriageRenameProject { project_id, name } => {
+                let result = match output {
+                    Ok(reply) if reply.get("accepted") == Some(&Value::Bool(true)) => {
+                        if let Some(project) = self.projects.get_mut(&project_id) {
+                            project.project_custom_name = Some(name.clone());
+                        }
+                        if let Some(project) = self
+                            .empty_projects
+                            .iter_mut()
+                            .find(|project| project.project_id == project_id)
+                        {
+                            project.project_custom_name = Some(name.clone());
+                        }
+                        for workspace in self
+                            .workspaces
+                            .values_mut()
+                            .filter(|ws| ws.project_id.as_deref() == Some(project_id.as_str()))
+                        {
+                            workspace.project_custom_name = Some(name.clone());
+                        }
+                        self.sidebar_tree.mark_dirty();
+                        Ok(())
+                    }
+                    Ok(reply) => Err(reply
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("The daemon declined the rename")
+                        .to_owned()),
+                    Err(reason) => Err(reason),
+                };
+                let catalog = crate::bug_reports::WorkspaceCatalog::new(
+                    &self.projects,
+                    &self.empty_projects,
+                    &self.workspaces,
+                );
+                self.bug_reports.on_project_renamed(&project_id, result, &catalog);
+            }
+            Ask::BugTriageCreateWorkspace { case_id, project_id, .. } => {
+                let parsed = output.and_then(|reply| {
+                    let value = reply
+                        .get("workspace")
+                        .filter(|value| !value.is_null())
+                        .ok_or_else(|| "The daemon returned no workspace".to_owned())?;
+                    WorkspaceDescriptor::deserialize(value)
+                        .map_err(|error| format!("Invalid workspace response: {error}"))
+                });
+                let result = match parsed {
+                    Ok(workspace) => {
+                        let ws_id = workspace.id.clone();
+                        self.empty_projects.retain(|project| project.project_id != project_id);
+                        self.workspaces.insert(ws_id.clone(), workspace);
+                        self.rebuild_sorted_workspaces();
+                        self.sidebar_tree.mark_dirty();
+                        Ok(ws_id)
+                    }
+                    Err(error) => Err(error),
+                };
+                self.bug_reports.on_workspace_created(&case_id, result);
+            }
+            Ask::BugTriageRenameWorkspace { workspace_id, title } => match output {
+                Ok(reply) if reply.get("accepted") == Some(&Value::Bool(true)) => {
+                    if let Some(workspace) = self.workspaces.get_mut(&workspace_id) {
+                        workspace.title = Some(title);
+                        self.sidebar_tree.mark_dirty();
+                    }
+                }
+                Ok(_) => log::warn!("bug triage workspace rename declined for {workspace_id}"),
+                Err(reason) => log::warn!("bug triage workspace rename failed for {workspace_id}: {reason}"),
+            },
         }
     }
 
@@ -988,5 +1085,85 @@ mod tests {
         assert!(!state.daemon_db_compact.in_flight);
         assert_eq!(state.daemon_db_compact.seq, 3);
         assert!(matches!(state.daemon_db_compact.last_result, Some(Err(_))));
+    }
+
+    #[test]
+    fn bug_triage_project_and_workspace_answers_update_state_without_hijacking_ui() {
+        use serde_json::json;
+        let (mut state, _sent, _events) = state();
+        state.active_view = ActiveView::BugReports;
+        state.add_project.open = false;
+
+        state.take_answer(
+            Ask::BugTriageAddProject { cwd: "/home/user/turbopaseo-bugs".into() },
+            Ok(json!({
+                "project": {
+                    "projectId": "prj_bugs",
+                    "projectDisplayName": "turbopaseo-bugs",
+                    "projectRootPath": "/home/user/turbopaseo-bugs",
+                    "projectKind": "non_git",
+                },
+                "error": null,
+            })),
+        );
+        assert_eq!(state.active_view, ActiveView::BugReports, "must not switch view");
+        assert!(state.toast.is_none(), "must not show interactive add-project toast");
+        assert_eq!(
+            state.projects.get("prj_bugs").map(|p| p.effective_name()),
+            Some("turbopaseo-bugs")
+        );
+
+        state.take_answer(
+            Ask::BugTriageRenameProject {
+                project_id: "prj_bugs".into(),
+                name: crate::bug_reports::TRIAGE_PROJECT_NAME.into(),
+            },
+            Ok(json!({
+                "projectId": "prj_bugs",
+                "accepted": true,
+                "customName": "TurboPaseo Bug Triage",
+                "error": null,
+            })),
+        );
+        assert_eq!(
+            state.projects.get("prj_bugs").map(|p| p.effective_name()),
+            Some("TurboPaseo Bug Triage")
+        );
+
+        state.take_answer(
+            Ask::BugTriageCreateWorkspace {
+                case_id: "tpui-1".into(),
+                project_id: "prj_bugs".into(),
+                path: "/home/user/turbopaseo-bugs/tpui-1".into(),
+                title: "Tab strip jumps".into(),
+            },
+            Ok(json!({
+                "workspace": {
+                    "id": "wks_bug1",
+                    "projectId": "prj_bugs",
+                    "projectDisplayName": "turbopaseo-bugs",
+                    "projectCustomName": "TurboPaseo Bug Triage",
+                    "workspaceDirectory": "/home/user/turbopaseo-bugs/tpui-1",
+                    "workspaceKind": "directory",
+                    "name": "Tab strip jumps",
+                    "title": "Tab strip jumps",
+                },
+                "error": null,
+            })),
+        );
+        assert_eq!(state.active_view, ActiveView::BugReports, "must not hijack active view");
+        assert_eq!(state.workspaces.get("wks_bug1").and_then(|w| w.title.as_deref()), Some("Tab strip jumps"));
+
+        state.take_answer(
+            Ask::BugTriageRenameWorkspace {
+                workspace_id: "wks_bug1".into(),
+                title: "#42 Tab strip jumps".into(),
+            },
+            Ok(json!({ "accepted": true })),
+        );
+        assert_eq!(
+            state.workspaces.get("wks_bug1").and_then(|w| w.title.as_deref()),
+            Some("#42 Tab strip jumps")
+        );
     }
 }
