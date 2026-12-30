@@ -9,7 +9,7 @@ use crate::display::{home_relative, relative_time};
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
-use crate::motion::{self, Pill};
+use crate::motion::{self, Pill, ZenControl};
 use crate::pane::{self, Pane, Part};
 use crate::plugin_aot;
 use crate::icons::Icon;
@@ -104,7 +104,10 @@ pub fn show_left_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTr
 pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, full_width: bool) {
     let p = state.palette;
     let width = state.left_sidebar_width;
+    let visibility = if full_width { 1.0 } else { state.zen_panels.visibility() };
+    let normal_left = ui.available_rect_before_wrap().left();
     let mut body = |ui: &mut Ui| {
+        let home_dx = normal_left - ui.max_rect().left();
         if !full_width {
             state.left_sidebar_width = ui.max_rect().width() + 1.0;
         }
@@ -120,7 +123,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         if !full_width {
             let key = header_part_key(state);
             pane::row(ui, Part { key, ..part("header") }, |ui| {
-                show_header(ui, state, &p);
+                show_header(ui, state, &p, home_dx, visibility);
                 0.0
             });
         }
@@ -239,7 +242,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             let key = u64::from(super::vibe::orb_listening(state));
             pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
-                show_footer(ui, state, &p, separate_status);
+                show_footer(ui, state, &p, separate_status, home_dx, visibility);
             });
         });
         if full_width && (open || state.active_view != initial_view) {
@@ -251,23 +254,15 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         body(ui);
     } else {
         let id = "paseo_left_sidebar";
+        let frame = egui::Frame::new()
+            .fill(if p.glass.is_some() { egui::Color32::TRANSPARENT } else { p.surface_sidebar })
+            .inner_margin(egui::Margin { right: 1, ..egui::Margin::ZERO });
         let panel = egui::Panel::left(id)
             .default_size(width)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(if p.glass.is_some() {
-                        egui::Color32::TRANSPARENT
-                    } else {
-                        p.surface_sidebar
-                    })
-                    .inner_margin(egui::Margin {
-                        right: 1,
-                        ..egui::Margin::ZERO
-                    }),
-            );
+            .frame(frame);
         FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
-            .show(ui, |ui| {
+            .show_dock(ui, fit::DockEdge::Left, width, frame, visibility, |ui| {
                 pane::show(ui, Pane::Sidebar, ui.max_rect(), |ui| {
                     body(ui);
                     0.0
@@ -765,7 +760,7 @@ fn header_part_key(state: &AppState) -> u64 {
     hasher.finish()
 }
 
-fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, visibility: f32) {
     let tasks_card = tasks_card_menu_state(state);
     let sense = if tasks_card.is_some() { Sense::CLICK } else { Sense::hover() };
     let (bar, bar_resp) = ui.allocate_exact_size(
@@ -937,7 +932,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let search = IconButton::new(Icon::Search, "Command palette")
         .shortcut(&palette_key)
         .active(state.command_center.open);
-    if search
+    state.zen_panels.record_home(ZenControl::Search, Pos2::new(search_center_x + home_dx, cy));
+    if visibility == 1.0
+        && search
         .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
         .clicked()
     {
@@ -3246,7 +3243,7 @@ fn draw_provider_subagent_row(
     }
 }
 
-fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool) {
+fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool, home_dx: f32, visibility: f32) {
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
@@ -3348,9 +3345,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
     x -= button_step + extra_gap;
-    if state.vibe.shows_dock_orb() {
+    state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(x + home_dx, cy));
+    if visibility == 1.0 && state.vibe.shows_dock_orb() {
         super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
-    } else {
+    } else if visibility == 1.0 {
         let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
         let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
             .small()
@@ -3371,7 +3369,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         IconButton::new(Icon::Leaf, "Zen mode. Shades of grey and gentle transitions.").small()
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
-    if zen
+    state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));
+    if visibility == 1.0
+        && zen
         .shortcut(&zen_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
         .clicked()

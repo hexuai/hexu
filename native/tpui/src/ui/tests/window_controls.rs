@@ -1,5 +1,5 @@
 use super::{
-    click_at, press_with, quiet, raw_input, run_pass, shapes_and_page, test_ctx_and_state,
+    click_at, frames_until_rest, press_with, quiet, raw_input, run_pass, shapes_and_page, test_ctx_and_state,
 };
 use crate::motion;
 use crate::state::{ActiveView, AppState};
@@ -74,10 +74,13 @@ fn a_key_and_a_button_turn_zen_mode_on_and_off() {
     let on = button(&mut state, "Zen mode");
     click_at(&ctx, &mut state, on);
     assert!(state.config.zen_mode);
+    frames_until_rest(&ctx, &mut state);
     let off = button(&mut state, "Leave Zen mode");
-    assert_eq!(on, off, "the button stays in its place");
+    assert!(off.x > on.x && off.y < on.y, "the button moves from the footer to the top-right bar");
     click_at(&ctx, &mut state, off);
     assert!(!state.config.zen_mode);
+    frames_until_rest(&ctx, &mut state);
+    assert_eq!(button(&mut state, "Zen mode"), on, "the button returns to the footer");
 
     let keys = || press_with(Key::H, Modifiers::COMMAND | Modifiers::SHIFT);
     run_pass(&ctx, &mut state, keys());

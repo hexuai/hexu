@@ -1,7 +1,7 @@
 use crate::flow;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
-use crate::motion;
+use crate::motion::{self, ZenControl};
 use crate::pane::{self, Pane};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_row};
@@ -30,8 +30,10 @@ pub(super) fn show_tab_rail(
     state: &mut AppState,
     p: &Palette,
     tabs_on_left: bool,
-    chrome: f32,
+    shell_right: f32,
 ) -> egui::layers::ShapeIdx {
+    let chrome = state.zen_panels.visibility();
+    let flying = chrome > 0.0 && chrome < 1.0;
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
@@ -96,20 +98,40 @@ pub(super) fn show_tab_rail(
         flow::fade_since(ui, from, chrome);
     }
     right -= 30.0;
+    let zen_right = shell_right - 8.0 - 14.0 - 30.0;
+    let zen_bar = Rect::from_center_size(
+        Pos2::new(zen_right - 45.0, cy),
+        Vec2::new(120.0, 28.0),
+    );
+    if chrome == 0.0 {
+        ui.painter().rect_filled(zen_bar, 8.0, p.surface1);
+    }
+    if chrome == 1.0 {
+        state.zen_panels.record_home(ZenControl::Focus, Pos2::new(right, cy));
+        if sidebar_hidden {
+            state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
+            state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
+            state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
+        }
+    }
+    if chrome == 0.0 {
+        right = zen_right;
+    }
     let focus = if state.focus_mode {
         IconButton::new(Icon::Minimize2, "Leave focus mode").active(true)
     } else {
         IconButton::new(Icon::Maximize2, "Focus mode")
     };
     let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
-    if focus
+    if !flying
+        && focus
         .shortcut(&focus_key)
         .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
         .clicked()
     {
         state.focus_mode = !state.focus_mode;
     }
-    if sidebar_hidden {
+    if !flying && sidebar_hidden {
         right -= 30.0;
         if state.vibe.shows_dock_orb() {
             vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
@@ -152,6 +174,43 @@ pub(super) fn show_tab_rail(
         {
             state.command_center.open_with_scope(CommandScope::All);
         }
+    }
+
+    if flying {
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zen_control_flight"));
+        let painter = ui.ctx().layer_painter(layer);
+        painter.rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(1.0 - chrome));
+        let normal_focus = if state.show_right_explorer && !state.focus_mode {
+            zen_right - state.right_explorer_width
+        } else {
+            zen_right
+        };
+        for (index, (control, icon)) in [
+            (ZenControl::Focus, if state.focus_mode { Icon::Minimize2 } else { Icon::Maximize2 }),
+            (ZenControl::Vibe, Icon::Disc3),
+            (ZenControl::Zen, Icon::Leaf),
+            (ZenControl::Search, Icon::Search),
+        ].into_iter().enumerate() {
+            let slot = Pos2::new(zen_right - index as f32 * 30.0, cy);
+            let fallback = Pos2::new(normal_focus - index as f32 * 30.0, cy);
+            let home = state.zen_panels.home(control, fallback);
+            let center = motion::zen_control_position(home, slot, chrome);
+            let small_home = matches!(control, ZenControl::Vibe | ZenControl::Zen)
+                && state.show_left_sidebar && !state.focus_mode;
+            let size = if small_home { 16.0 - 2.0 * chrome } else { 16.0 };
+            if matches!(control, ZenControl::Vibe) && state.vibe.is_minimized() {
+                vibe::paint_dock_orb_in_zen_flight(&painter, state, p, center);
+            } else {
+                let tint = match control {
+                    ZenControl::Focus if state.focus_mode => p.foreground,
+                    ZenControl::Search if state.command_center.open => p.foreground,
+                    ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, chrome),
+                    _ => p.foreground_muted,
+                };
+                widgets::paint_icon_at(ui.ctx(), &painter, icon, center, size, tint);
+            }
+        }
+        right = right.min(zen_right - 90.0);
     }
 
     let in_conversation =
