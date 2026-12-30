@@ -59,6 +59,7 @@ pub(super) fn parse_remote_resources_payload(
 
     let mut processes = Vec::new();
     let mut has_net_io = false;
+    let mut has_disk_io = false;
     if let Some(arr) = v.get("processes").and_then(serde_json::Value::as_array) {
         for item in arr {
             let pid = item.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
@@ -118,8 +119,9 @@ pub(super) fn parse_remote_resources_payload(
             };
             let cpu = item.get("cpu").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
             let memory = item.get("memory").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64);
+            let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64);
+            has_disk_io |= disk_read.is_some() || disk_write.is_some();
             let net_rx = item.get("netRx").and_then(serde_json::Value::as_u64);
             let net_tx = item.get("netTx").and_then(serde_json::Value::as_u64);
             has_net_io |= net_rx.is_some() || net_tx.is_some();
@@ -161,7 +163,10 @@ pub(super) fn parse_remote_resources_payload(
                 owner,
                 cpu,
                 memory,
-                disk: DiskUse { read: disk_read, written: disk_write },
+                disk: DiskUse {
+                    read: disk_read.unwrap_or(0),
+                    written: disk_write.unwrap_or(0),
+                },
                 net: NetUse {
                     rx: net_rx.unwrap_or(0),
                     tx: net_tx.unwrap_or(0),
@@ -415,6 +420,7 @@ pub(super) fn parse_remote_resources_payload(
         })
         .unwrap_or_default();
 
+    let has_disk_io = (!processes.is_empty()).then_some(has_disk_io);
     Some((
         ProcessSnapshot {
             processes,
@@ -423,6 +429,7 @@ pub(super) fn parse_remote_resources_payload(
             space,
             gpus,
             has_net_io,
+            has_disk_io,
             inotify_instances,
             inotify_watches,
             cpu_limits: Vec::new(),

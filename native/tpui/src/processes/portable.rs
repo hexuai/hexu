@@ -193,6 +193,7 @@ impl Sampler {
             space,
             gpus: gpu_snapshot.gpus,
             has_net_io,
+            has_disk_io: Some(true),
             ..ProcessSnapshot::default()
         }
     }
