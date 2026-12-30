@@ -18,8 +18,9 @@ Follow the [installation steps for your platform](../../README.md#try-the-experi
 The script installs `tp`, which installs the latest available [release](https://github.com/maci0/turbopaseo/releases). Both verify `.sha256` assets. The installation prefix defaults to `~/.local`. Set `TP_PREFIX` to change it.
 
 - The daemon lives in `opt/turbopaseo/paseo-<version>-porffor-<host>/` under the prefix.
-- The launcher creates `bin/paseo-tp` and, when available, `bin/paseo`. Windows uses `bin/paseo-tp.cmd` and `bin/paseo.cmd`.
-- Linux x64 adds `bin/tpui` and a desktop entry. Windows x64 adds `bin/tpui.cmd`. For the Linux AppImage option, see [installation and update flags](#updates-and-rollback).
+- The launcher creates `bin/paseo-tp` and, on fresh or migrated homes when available, `bin/paseo`. Windows uses `bin/paseo-tp.cmd` and `bin/paseo.cmd`.
+- Linux x64 adds `bin/tpui` and a desktop entry (`turbopaseo.desktop`). Windows x64 adds `bin/tpui.cmd`. For the Linux AppImage option, see [installation and update flags](#updates-and-rollback).
+- When `~/.paseo` already belongs to an unmigrated Paseo installation, `install.sh` and `tp install` install side by side and leave existing `bin/paseo`, `config.json`, `plugins/`, daemons, and service units untouched until you run `tp migrate` or `tp plugins sync`.
 
 macOS 13+: `install.sh` installs or updates `TurboPaseo.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable), migrating any existing `TPUI.app` (falling back to newest release with macOS assets, or erroring after installing `tp`+daemon if none exist). `tp update` updates installed `TurboPaseo.app` or migrates `TPUI.app` (`tp update --only tpui` installs/updates from `tpui-macos.dmg`); `tp remove` keeps it.
 
@@ -33,6 +34,7 @@ Without `tp`, run `./paseo-tp-linux-x64 daemon start` (unpacks to `~/.local/shar
 `paseo-tp` bundles server-backed plugins under [`plugins/`](../../plugins/), including `cua-driver`, `paseo-alias`, `paseo-cleanup`, `paseo-daybreak`, [`paseo-manager`](../../plugins/paseo-manager/README.md), `paseo-subscriptions`, `paseo-yolo` and [`sortie`](../../plugins/sortie/README.md). `tp install`, `tp update`, and `tp plugins sync [--home <path>]` copy them to `<PASEO_HOME>/plugins/<id>/` and register new ones as directory plugins in `config.json`:
 - **Fresh:** seeds the bundled plugins, marks `.turbopaseo-bundled`, records IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (`0600`), sets `pluginsEnabled` if unset.
 - **Updates:** refreshes `.turbopaseo-bundled` dirs, keeping `config.json` flags (e.g. `enabled: false`).
+- **Existing unmigrated Paseo home:** `tp install`, `tp update`, and `tp rollback` leave `config.json` and `plugins/` untouched when `<PASEO_HOME>` already has Paseo data without TurboPaseo plugin markers. Run `tp migrate` or `tp plugins sync` to seed bundled plugins explicitly.
 - **Skipped:** user-installed IDs (no `.turbopaseo-bundled`, in `sources.json`, or other path) and user-removed previously seeded plugins (missing dir or `config.json` entry).
 
 `tp plugins sync` leaves the running daemon unchanged. Run [`tp restart`](#commands) to load the updates.

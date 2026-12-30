@@ -201,7 +201,7 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins, and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins on fresh or TurboPaseo-managed homes (leaving unmigrated existing Paseo homes untouched until you run tp migrate or tp plugins sync), and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
     examples: ["tp install", "tp install --appimage", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
     args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }, APPIMAGE],
