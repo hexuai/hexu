@@ -1692,9 +1692,8 @@ enum PreviewGeometry {
     Error,
 }
 
-pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str) {
+pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str, bounds: Vec2) {
     let uri = format!("file://{}", path.display());
-    let bounds = vec2(ui.available_width().min(240.0), 120.0);
     show_image(ui, p, uri, None, name, bounds);
 }
 

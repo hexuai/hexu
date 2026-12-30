@@ -30,17 +30,7 @@ pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Op
                 if file.kind() == AttachmentKind::Image
                     && let Some(root) = root
                 {
-                    match thumbnail_path(ui.ctx(), root, file).get() {
-                        Some(Ok(path)) => {
-                            crate::media::show_board_thumbnail(ui, p, path, &file.name)
-                        }
-                        Some(Err(error)) => {
-                            ui.label(muted(p, "Image unavailable")).on_hover_text(error);
-                        }
-                        None => {
-                            ui.label(muted(p, "Loading image"));
-                        }
-                    }
+                    thumbnail(ui, p, root, file);
                 }
                 attachment_chip(ui, p, file, root);
             }
@@ -103,6 +93,27 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
             crate::browser::request_toast(&ctx, format!("Could not open attachment: {err}"));
         }
     }
+}
+
+fn thumbnail(ui: &mut Ui, p: &Palette, root: &str, file: &Attachment) {
+    let bounds = egui::vec2(ui.available_width().min(240.0), 120.0);
+    let rect = egui::Rect::from_min_size(ui.cursor().min, bounds);
+    if !ui.is_rect_visible(rect) {
+        ui.allocate_space(bounds);
+        return;
+    }
+    ui.allocate_ui_with_layout(bounds, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_height(bounds.y);
+        match thumbnail_path(ui.ctx(), root, file).get() {
+            Some(Ok(path)) => crate::media::show_board_thumbnail(ui, p, path, &file.name, bounds),
+            Some(Err(error)) => {
+                ui.label(muted(p, "Image unavailable")).on_hover_text(error);
+            }
+            None => {
+                ui.label(muted(p, "Loading image"));
+            }
+        }
+    });
 }
 
 type ResolvedPath = Arc<OnceLock<Result<PathBuf, String>>>;
