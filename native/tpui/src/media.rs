@@ -413,6 +413,11 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
+    Base64 {
+        data: String,
+        result: InlineData,
+        ctx: egui::Context,
+    },
     Probe {
         uri: String,
         bytes: Option<Arc<[u8]>>,
@@ -611,13 +616,21 @@ fn decode_and_scale_raster(
     }
 }
 
-fn wake_preview_panes(ctx: &egui::Context) {
+pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
     INLINE_PREVIEW_GEN.fetch_add(1, Relaxed);
     crate::pane::wake_panes(ctx, &[crate::pane::Pane::Conversation, crate::pane::Pane::Explorer]);
 }
 
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
+        InlineRasterJob::Base64 { data, result, ctx } => {
+            use base64::Engine as _;
+            let decoded = base64::engine::general_purpose::STANDARD.decode(data)
+                .map(Arc::from)
+                .map_err(|_| "Invalid base64 image");
+            let _ = result.set(decoded);
+            wake_preview_panes(&ctx);
+        }
         InlineRasterJob::Probe { uri, bytes, ctx } => {
             let res = probe_raster_dimensions(&uri, bytes.as_deref());
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -950,7 +963,7 @@ pub fn preview_user_images(
     let total = images.len();
     for (i, img) in images.iter().enumerate() {
         let cached = remote.get(&img.path).and_then(|s| match s {
-            crate::state::RemoteImageState::Loaded(bytes) => Some(bytes),
+            crate::state::RemoteImageState::Loaded(bytes, _) => Some(bytes),
             _ => None,
         });
         let Some((uri, bytes)) = img.load_source(cached) else {
@@ -1027,7 +1040,7 @@ pub fn user_images_width(
         }
         let cached = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
         let remote_bytes = match cached {
-            Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+            Some(crate::state::RemoteImageState::Loaded(bytes, _)) => Some(bytes),
             _ => None,
         };
         let tile_w = if let Some((uri, _)) = img.load_source(remote_bytes) {
@@ -1076,7 +1089,7 @@ pub fn show_user_images(
         for (idx, img) in images.iter().enumerate() {
             let remote_state = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
             let remote_bytes = match remote_state {
-                Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+                Some(crate::state::RemoteImageState::Loaded(bytes, _)) => Some(bytes),
                 _ => None,
             };
             let source = img.load_source(remote_bytes);
@@ -1519,19 +1532,101 @@ fn paint_checkerboard(painter: &egui::Painter, image_rect: Rect, clip: Rect) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DaemonImages<'a> {
+    pub cache: &'a HashMap<String, crate::state::RemoteImageState>,
+    pub requests: &'a std::cell::RefCell<Vec<String>>,
+}
+
+type ImageSource<'a> = Result<(String, Option<Arc<[u8]>>), Option<&'a str>>;
+type InlineData = Arc<OnceLock<Result<Arc<[u8]>, &'static str>>>;
+
+fn inline_data(ctx: &egui::Context, src: &str) -> ImageSource<'static> {
+    let Some((mime, data)) = src.split_once(";base64,") else {
+        return Err(Some("Expected a base64 image"));
+    };
+    const MAX_ENCODED: usize = (16 * 1024 * 1024usize).div_ceil(3) * 4;
+    if data.len() > MAX_ENCODED {
+        return Err(Some("Image exceeds 16 MiB"));
+    }
+    let key = hash_bytes(src.as_bytes());
+    let id = Id::unique("inline_data_images");
+    let entry = ctx.data_mut(|d| -> Result<InlineData, Option<&str>> {
+        let cache = d.get_temp_mut_or_default::<VecDeque<(u64, InlineData)>>(id);
+        if let Some((_, result)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(result.clone());
+        }
+        let result = InlineData::default();
+        let worker = InlineRasterLoader::global().worker().ok_or(Some("Image worker unavailable"))?;
+        worker.try_send(InlineRasterJob::Base64 {
+            data: data.to_owned(),
+            result: result.clone(),
+            ctx: ctx.clone(),
+        }).map_err(|_| None)?;
+        if cache.len() >= 16 {
+            cache.pop_front();
+        }
+        cache.push_back((key, result.clone()));
+        Ok(result)
+    })?;
+    let ext = mime.strip_prefix("data:image/").unwrap_or("png").trim_end_matches("+xml");
+    match entry.get() {
+        Some(Ok(bytes)) => Ok((format!("bytes://inline-{key:x}.{ext}"), Some(bytes.clone()))),
+        Some(Err(error)) => Err(Some(error)),
+        None => Err(None),
+    }
+}
+
+impl<'a> DaemonImages<'a> {
+    fn source(self, ctx: &egui::Context, src: &str, cwd: Option<&str>) -> ImageSource<'a> {
+        use crate::state::RemoteImageState;
+        if src.starts_with("data:image/") {
+            return inline_data(ctx, src);
+        }
+        // Daemon paths can use a different platform's separators.
+        let src = src.trim();
+        let drive = |s: &str| s.as_bytes().get(1) == Some(&b':');
+        let uri = if drive(src) || src.starts_with("~/") {
+            format!("file://{src}")
+        } else {
+            resolve_image_uri(src, cwd)
+        };
+        let Some(raw) = uri.strip_prefix("file://") else {
+            return Ok((uri, None));
+        };
+        let raw = raw.strip_prefix('/').filter(|p| drive(p)).unwrap_or(raw);
+        let path = crate::wayland_dnd::percent_decode(raw);
+        let path = if drive(&path) { path.replace('\\', "/") } else { path };
+        match self.cache.get(&path) {
+            Some(RemoteImageState::Loaded(bytes, revision)) => {
+                let ext = path.rsplit_once('.').map_or("png", |(_, ext)| ext);
+                Ok((format!("bytes://timeline-{revision}.{ext}"), Some(bytes.clone())))
+            }
+            Some(RemoteImageState::Failed(err)) => Err(Some(err)),
+            Some(RemoteImageState::Pending) => Err(None),
+            None => {
+                self.requests.borrow_mut().push(path);
+                Err(None)
+            }
+        }
+    }
+}
+
 /// Prefetches downscaled previews for inline images in an offscreen markdown row near the viewport.
 pub fn prefetch_markdown_images(
     ctx: &egui::Context,
     md: &CachedMarkdown,
     cwd: Option<&str>,
+    images: DaemonImages<'_>,
     max_width: f32,
     scale: f32,
 ) {
     let bounds = vec2(max_width.max(64.0), MAX_INLINE_IMAGE_HEIGHT);
     for src in md.image_sources() {
-        let uri = resolve_image_uri(src, cwd);
-        if !uri.is_empty() {
-            prefetch_inline_raster(ctx, &uri, None, bounds, scale, true);
+        if let Ok((uri, bytes)) = images.source(ctx, src, cwd)
+            && !uri.is_empty()
+        {
+            prefetch_inline_raster(ctx, &uri, bytes.as_ref(), bounds, scale, true);
         }
     }
 }
@@ -1545,11 +1640,8 @@ pub fn show_inline_image(
     cwd: Option<&str>,
     p: &Palette,
     max_width: f32,
+    images: Option<DaemonImages<'_>>,
 ) {
-    let uri = resolve_image_uri(src, cwd);
-    if uri.is_empty() {
-        return;
-    }
     let alt = if alt.trim().eq_ignore_ascii_case("image") { "" } else { alt };
     let name = match src.rsplit('/').next() {
         Some(name) if !src.starts_with("data:") => name,
@@ -1557,7 +1649,24 @@ pub fn show_inline_image(
     };
     let title = if alt.is_empty() { name } else { alt };
     let bounds = vec2(max_width.max(64.0), MAX_INLINE_IMAGE_HEIGHT);
-    show_image(ui, p, uri, None, title, bounds);
+    let (uri, bytes) = match images {
+        None => (resolve_image_uri(src, cwd), None),
+        Some(images) => match images.source(ui.ctx(), src, cwd) {
+            Ok(source) => source,
+            Err(None) => {
+                ui.allocate_space(vec2(bounds.x.min(320.0), 160.0));
+                return;
+            }
+            Err(Some(error)) => {
+                ui.label(format!("Could not load {title}")).on_hover_text(error);
+                return;
+            }
+        },
+    };
+    if uri.is_empty() {
+        return;
+    }
+    show_image(ui, p, uri, bytes.as_ref(), title, bounds);
     if !alt.is_empty() {
         ui.add_space(6.0);
         let caption = egui::RichText::new(alt)
@@ -3550,6 +3659,52 @@ mod tests {
             assert_eq!(rgba.len(), width * height * 4);
             assert_eq!(rgba[..4], [10, 20, 30, 255], "{uri}");
         }
+    }
+
+    #[test]
+    fn timeline_inline_base64_reuses_worker_result_without_daemon() {
+        let ctx = egui::Context::default();
+        let src = "data:image/png;base64,iVBORw0KGgo=";
+        let requests = Default::default();
+        let images = DaemonImages { cache: &HashMap::new(), requests: &requests };
+        let _ = images.source(&ctx, src, None);
+        let entry = ctx.data(|d| {
+            let id = Id::unique("inline_data_images");
+            d.get_temp::<VecDeque<(u64, InlineData)>>(id).unwrap()[0].1.clone()
+        });
+        let bytes = entry.wait().as_ref().unwrap();
+        assert_eq!(&**bytes, b"\x89PNG\r\n\x1a\n");
+        let (uri, cached) = images.source(&ctx, src, None).unwrap();
+        assert!(uri.ends_with(".png"));
+        assert!(Arc::ptr_eq(bytes, &cached.unwrap()));
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn timeline_images_use_daemon_bytes_and_never_open_host_paths() {
+        use crate::state::RemoteImageState;
+        let ctx = egui::Context::default();
+        let path = "/tmp/screens/setup 1.png";
+        let bytes: Arc<[u8]> = Arc::from([1, 2, 3]);
+        let cache = HashMap::from([
+            (path.to_owned(), RemoteImageState::Loaded(bytes.clone(), 42)),
+            ("/tmp/pending.png".into(), RemoteImageState::Pending),
+            ("/tmp/gone.png".into(), RemoteImageState::Failed("gone".into())),
+        ]);
+        let requests = Default::default();
+        let images = DaemonImages { cache: &cache, requests: &requests };
+        for src in ["file:///tmp/screens/setup%201.png", "screens/setup%201.png"] {
+            let (uri, loaded) = images.source(&ctx, src, Some("/tmp")).unwrap();
+            assert!(uri.starts_with("bytes://"));
+            assert!(Arc::ptr_eq(&loaded.unwrap(), &bytes));
+        }
+        assert_eq!(images.source(&ctx, "/tmp/pending.png", None), Err(None));
+        assert_eq!(images.source(&ctx, "/tmp/gone.png", None), Err(Some("gone")));
+        let url = "https://example.org/shot.png";
+        assert_eq!(images.source(&ctx, url, None), Ok((url.into(), None)));
+        assert!(requests.borrow().is_empty());
+        assert_eq!(images.source(&ctx, r"C:\shots\setup.png", Some("/repo")), Err(None));
+        assert_eq!(&*requests.borrow(), &["C:/shots/setup.png"]);
     }
 
     #[test]
