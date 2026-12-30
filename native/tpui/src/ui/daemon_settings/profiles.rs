@@ -3,6 +3,7 @@ use crate::display::{capitalize, model_name, plural, provider_name, single_line_
 use crate::icons::BrandIcon;
 use crate::protocol::{AgentProfile, ProviderControlsKey};
 use crate::state::CachedProviderControls;
+use crate::theme::PROFILE_COLORS;
 use crate::ui::widgets::{
     IconButton, busy_button, confirm_dialog, fold_row, menu_separator, model_menu, model_menu_width, paint_icon,
     search_field,
@@ -257,10 +258,8 @@ impl Editor {
             let names = icons.map(icon_name);
             let choices = icons.iter().zip(&names).map(|(id, name)| (*id, name.as_str(), Look::Icon(AgentProfile::icon_named(id))));
             choice(ui, p, "Icon", &mut draft.icon, Look::Icon(Icon::Bot), choices);
-            let colors = ["violet", "sky", "emerald", "orange", "red"];
-            let names = colors.map(capitalize);
-            let looks = colors.map(|id| AgentProfile { color: Some(id.to_owned()), ..Default::default() }.tint(p));
-            let choices = colors.iter().zip(&names).zip(looks).map(|((id, name), color)| (*id, name.as_str(), Look::Dot(color)));
+            let colors = PROFILE_COLORS.map(|(id, ..)| (id, capitalize(id), p.profile_color(id).unwrap_or_default()));
+            let choices = colors.iter().map(|(id, name, color)| (*id, name.as_str(), Look::Dot(*color)));
             choice(ui, p, "Color", &mut draft.color, Look::Dot(p.foreground_muted), choices);
             ui.add_space(8.0);
             field_label(ui, p, "Provider options (JSON)");

@@ -2801,10 +2801,9 @@ impl MenuRow<'_> {
             || self.gauge.is_some()
             || self.status.is_some()
         {
+            total += 22.0 + if self.dot.is_some() { 10.0 } else { 0.0 };
+        } else if self.dot.is_some() {
             total += 22.0;
-        }
-        if self.dot.is_some() {
-            total += 10.0;
         }
         if !self.shortcut.is_empty() {
             total += 20.0 + 10.0 + width(self.shortcut, Weight::Medium, 11.0);
@@ -2923,7 +2922,8 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     }
     let cy = rect.center().y;
-    let mut left = rect.left() + 8.0;
+    let first = rect.left() + 8.0;
+    let mut left = first;
     let mut right = rect.right() - 8.0;
     let p = &if (p.win2k || p.winxp) && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
     let icon_tint = if row.danger && hot {
@@ -2964,8 +2964,11 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         left += 22.0;
     }
     if let Some(dot) = row.dot {
-        ui.painter().circle_filled(Pos2::new(left + 2.0, cy), 3.0, dot);
-        left += 10.0;
+        // Alone it stands in the place of an icon.
+        let (center, radius, width) = if left <= first { (7.0, 4.0, 22.0) } else { (2.0, 3.0, 10.0) };
+        let dot = if (p.win2k || p.winxp) && hot { p.status_text(dot, p.surface1) } else { dot };
+        ui.painter().circle_filled(Pos2::new(left + center, cy), radius, dot);
+        left += width;
     }
     if row.selected {
         paint_icon(
@@ -5263,6 +5266,35 @@ mod tests {
         }
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
+    }
+
+    #[test]
+    fn the_dot_of_a_menu_row_is_visible_under_the_pointer() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let row_fill = if p.win2k || p.winxp { p.on_selection().surface1 } else { p.surface1.blend(hover_fill(&p)) };
+            for (name, ..) in crate::theme::PROFILE_COLORS {
+                let ctx = egui::Context::default();
+                let mut dots = Vec::new();
+                for _ in 0..2 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 60.0))),
+                        events: vec![egui::Event::PointerMoved(Pos2::new(60.0, 10.0))],
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        menu_row(ui, &p, MenuRow { label: name, dot: p.profile_color(name), ..Default::default() });
+                    });
+                    out.textures_delta.clear();
+                    dots = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Circle(circle) => Some(circle.fill),
+                        _ => None,
+                    }).collect();
+                }
+                assert_eq!(dots.len(), 1, "{name} in {kind:?}");
+                assert!(crate::theme::contrast(dots[0], row_fill) >= 3.0, "{name} in {kind:?}");
+            }
+        }
     }
 
     #[test]
