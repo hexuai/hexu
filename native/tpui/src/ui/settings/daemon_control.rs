@@ -28,7 +28,7 @@ use crate::ui::widgets::{
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use fastframe_fonts::Weight;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const LOG_LINE_CHOICES: &[(usize, &str)] = &[(100, "100"), (200, "200"), (500, "500")];
 
@@ -141,7 +141,8 @@ pub struct DaemonControlState {
     loading_config: bool,
     // Only unsaved custom text overrides the mode inferred from the saved value.
     config_drafts: HashMap<String, String>,
-    saving_config: HashSet<String>,
+    // Each tp config command replaces a whole file. Serialize saves across rows.
+    saving_config: bool,
     config_errors: HashMap<String, String>,
     config_notice: Option<String>,
     show_more_config: bool,
@@ -188,7 +189,7 @@ impl Default for DaemonControlState {
             config: None,
             loading_config: false,
             config_drafts: HashMap::new(),
-            saving_config: HashSet::new(),
+            saving_config: false,
             config_errors: HashMap::new(),
             config_notice: None,
             show_more_config: false,
@@ -357,7 +358,7 @@ impl DaemonControlState {
     }
 
     fn refresh_config(&mut self, ctx: &egui::Context) {
-        if self.loading_config || !self.saving_config.is_empty() || !self.can_spawn() {
+        if self.loading_config || self.saving_config || !self.can_spawn() {
             return;
         }
         self.loading_config = true;
@@ -506,21 +507,20 @@ impl DaemonControlState {
     }
 
     fn apply_config(&mut self, ctx: &egui::Context, name: String, value: Option<String>) {
-        if self.saving_config.contains(&name) || !self.can_spawn() {
+        if self.loading_config || self.saving_config || !self.can_spawn() {
             return;
         }
         let Some(setting) = self.find_setting_mut(&name) else { return };
         let next = value.as_ref().unwrap_or(&setting.default).clone();
-        let previous_value = std::mem::replace(&mut setting.value, next);
-        let typed_draft = self.config_drafts.remove(&name);
-        self.saving_config.insert(name.clone());
-        self.config_errors.remove(&name);
+        let previous_value = setting.value.clone();
+        let typed_draft = self.config_drafts.get(&name).cloned();
         self.config_notice = None;
 
         let cli = self.cli.clone();
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        spawn_worker("tp-config-update", move || {
+        let repaint = ctx.clone();
+        let key = name.clone();
+        let spawn = std::thread::Builder::new().name("tp-config-update".into()).spawn(move || {
             let result = match value {
                 Some(value) => cli.config_set(&name, &value),
                 None => cli.config_unset(&name),
@@ -531,8 +531,19 @@ impl DaemonControlState {
                 typed_draft,
                 result,
             });
-            ctx.request_repaint();
+            repaint.request_repaint();
         });
+        if let Err(error) = spawn {
+            self.config_errors.insert(key, format!("Could not save the setting: {error}"));
+        } else {
+            self.saving_config = true;
+            self.config_drafts.remove(&key);
+            self.config_errors.remove(&key);
+            if let Some(setting) = self.find_setting_mut(&key) {
+                setting.value = next;
+            }
+        }
+        ctx.request_repaint();
     }
 
     #[cfg(test)]
@@ -674,7 +685,7 @@ impl DaemonControlState {
                     typed_draft,
                     result,
                 } => {
-                    self.saving_config.remove(&name);
+                    self.saving_config = false;
                     match result {
                         Ok(change) => {
                             let hint = if let Some(setting) = self.find_setting_mut(&name) {
@@ -922,6 +933,12 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             let tp_version = if st.tp_version.is_empty() { "Unknown" } else { st.tp_version.as_str() };
             fact_row(ui, p, "TurboPaseo release", release);
             fact_row(ui, p, "tp version", tp_version);
+            if !st.home.is_empty() {
+                fact_row(ui, p, "Daemon home", &st.home);
+            }
+            if !st.configured_endpoint.is_empty() && st.listen() != Some(st.configured_endpoint.as_str()) {
+                fact_row(ui, p, "Configured endpoint", &st.configured_endpoint);
+            }
             if let Some(daemon) = st.daemon.as_ref().filter(|d| d.running || d.pid.is_some()) {
                 if let Some(uptime) = daemon.uptime_seconds {
                     fact_row(ui, p, "Uptime", &tp::format_uptime_seconds(uptime));
@@ -938,7 +955,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             match limits.map(DaemonLimits::facts) {
                 Some(facts) if facts.is_empty() => fact_row(ui, p, "Limits", "None"),
                 Some(facts) => facts.iter().for_each(|(name, value)| fact_row(ui, p, name, value)),
-                None if st.is_running() => fact_row(ui, p, "Limits", "Not enforced (Linux cgroups only)"),
+                None if st.is_running() => fact_row(ui, p, "Limits", "Unavailable"),
                 None => fact_row(ui, p, "Limits", "Inactive while stopped"),
             }
             if let Some(group) = limits.and_then(|limits| limits.group.as_deref()).filter(|group| !group.is_empty()) {
@@ -1299,11 +1316,15 @@ fn paint_inline_badge(ui: &Ui, p: &Palette, rect: Rect, tone: Tone, text: &str) 
 }
 
 fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
+    let heading = "Resource limits and tp config";
+    if super::search::targeting(ui, heading) {
+        state.show_more_config = true;
+    }
     section_heading(
         ui,
         p,
-        "Resource limits and tp config",
-        "These settings apply to TurboPaseo. Restart it to apply limits. For mount changes, stop it and start it again.",
+        heading,
+        "Restart a daemon started by tp to apply Linux limits. Mount changes require a full stop and start, which closes terminals.",
     );
     card(ui, p, |ui| {
         if state.loading_config && state.config.is_none() {
@@ -1356,7 +1377,8 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
 /// The words for a setting of `tp config`.
 fn setting_title(name: &str) -> String {
     let title = match name {
-        "ugit" => "ugit",
+        "ugit" => "Use ugit",
+        "worktrees-root" => "Worktree directory",
         "cpu" => "CPU",
         "workspace-cpu" => "Workspace CPU",
         "tmp-mount" => "Mount for /tmp",
@@ -1555,7 +1577,7 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
             ConfigMode::Value(_) => None,
         };
     };
-    let enabled = !state.loading_config && !state.saving_config.contains(name);
+    let enabled = !state.loading_config && !state.saving_config;
     ui.add_enabled_ui(enabled, |ui| {
         setting_row(ui, p, &title, &detail, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -2194,6 +2216,8 @@ mod tests {
         let mut state = DaemonControlState::default();
         state.initialized = true;
         state.status = Some(Ok(StatusReport {
+            home: "/home/me/.paseo".into(),
+            configured_endpoint: "127.0.0.1:6767".into(),
             tp_version: "0.2.0".into(),
             tag: Some("v0.23.0-tp-2".into()),
             path: Some("/opt/turbopaseo/current".into()),
@@ -2508,7 +2532,7 @@ esac
         ]);
         let wait = |state: &mut DaemonControlState| {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !state.saving_config.is_empty() {
+            while state.saving_config {
                 assert!(Instant::now() < deadline, "tp config did not finish");
                 state.poll(&ctx);
                 std::thread::sleep(Duration::from_millis(10));
@@ -2519,6 +2543,8 @@ esac
         let on = radio_node(&out, "On").unwrap().0;
         let _ = config_frame(&ctx, &mut state, 900.0, click_at(on));
         assert_eq!(state.find_setting("ugit").unwrap().value, "true");
+        state.apply_config(&ctx, "sandbox".into(), Some("systemd".into()));
+        assert_eq!(state.find_setting("sandbox").unwrap().value, "auto");
         wait(&mut state);
         assert_eq!(state.find_setting("ugit").unwrap().value, "true");
 
@@ -2548,7 +2574,7 @@ esac
 
         state.config_drafts.insert("memory".into(), "bad-val".into());
         state.find_setting_mut("memory").unwrap().value = "bad-val".into();
-        state.saving_config.insert("memory".into());
+        state.saving_config = true;
         state
             .tx
             .send(JobResult::ConfigUpdate {
@@ -2560,7 +2586,7 @@ esac
             .unwrap();
         state.poll(&ctx);
 
-        assert!(!state.saving_config.contains("memory"));
+        assert!(!state.saving_config);
         assert_eq!(state.find_setting("memory").unwrap().value, "80%");
         assert_eq!(
             state.config_drafts.get("memory").map(String::as_str),

@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 pub const INSTALL_COMMAND: &str =
     "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
 
-/// How long `tp doctor` or `tp update --check` may take.
+/// Timeout for local inspection commands.
 const CHECK: Duration = Duration::from_secs(30);
+/// Also bound older launchers that wait 30 seconds per network request.
+const UPDATE_CHECK: Duration = Duration::from_secs(15);
 /// Short timeout for probing a binary's `--version` output.
 const VERSION_CHECK: Duration = Duration::from_secs(5);
 /// How long `tp update` or `tp install` may take to download and unpack a release.
@@ -71,6 +73,22 @@ impl Report {
                 issue.contains("run tp restart to switch releases")
                     || issue.contains("run tp reload")
             })
+    }
+
+    fn explain_legacy_installation_issue(&mut self) {
+        for issue in &mut self.issues {
+            if issue == "daemon belongs to another installation" {
+                let executable = self.executable.as_deref().unwrap_or("unknown");
+                let releases = Path::new(&self.prefix).join("opt").join("turbopaseo");
+                *issue = format!(
+                    "The daemon belongs to another installation. Its executable is {executable}. \
+                     This tp uses prefix {} and loads releases from {}. To restart when work can pause, \
+                     stop the daemon with its current launcher or service, then run tp start for the same home. \
+                     A reload only replaces the worker.",
+                    self.prefix, releases.display(),
+                );
+            }
+        }
     }
 
     fn is_ready(&self) -> bool {
@@ -302,6 +320,10 @@ pub struct DaemonStatus {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct StatusReport {
     #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub configured_endpoint: String,
+    #[serde(default)]
     pub tp_version: String,
     #[serde(default)]
     pub tag: Option<String>,
@@ -391,9 +413,11 @@ impl ConfigSetting {
 
     pub fn apply_note(&self) -> &'static str {
         if self.is_mount() {
-            "Mount changes take effect after stopping and starting the daemon."
+            "Stop and start the daemon to apply mounts. Stopping closes agents and terminals."
         } else if self.is_primary_limit() || self.name == "worktrees-root" {
             "Changes apply on the next daemon start or restart."
+        } else if self.name.starts_with("workspace-") {
+            "The daemon reloads workspace settings automatically. Caps require a compatible sandbox."
         } else {
             "Saved to daemon configuration."
         }
@@ -1011,7 +1035,8 @@ impl TpCli {
         let mut args = vec!["doctor".to_owned(), "--json".to_owned()];
         self.push_home_arg(&mut args);
         let text = self.run_raw(&args, CHECK, false)?;
-        let report = parse_json(&text, "tp doctor")?;
+        let mut report: Report = parse_json(&text, "tp doctor")?;
+        report.explain_legacy_installation_issue();
         Ok((report, text))
     }
 
@@ -1039,20 +1064,15 @@ impl TpCli {
         parse_json(&text, "tp stop")
     }
 
-    /// Runs `tp reload --json` to hot-reload the daemon worker without interrupting active agents
-    /// or terminals. Falls back to `tp restart --json` when an older `tp` binary predates `reload`.
+    /// Reload only the worker. Restart requires separate confirmation.
     pub fn reload(&self) -> Result<LifecycleResult, Trouble> {
         let mut args = vec!["reload".to_owned(), "--json".to_owned()];
         self.push_home_arg(&mut args);
-        match self.run_raw(&args, CHANGE, true) {
-            Ok(text) => parse_json(&text, "tp reload"),
-            Err(Trouble::Failed(ref msg))
-                if msg.contains("unknown command") || msg.contains("no command") =>
-            {
-                self.restart()
-            }
-            Err(err) => Err(err),
-        }
+        let text = self.run_raw(&args, CHANGE, true).map_err(|error| match error {
+            Trouble::Failed(message) => Trouble::Failed(reload_error(message)),
+            other => other,
+        })?;
+        parse_json(&text, "tp reload")
     }
 
     /// Runs `tp restart --json`. Callers MUST confirm with the user before invoking.
@@ -1529,7 +1549,7 @@ fn command_in_prefix(prefix: &str) -> Command {
 pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
     let mut command = command_in_prefix(&local.report.prefix);
     command.args(["update", "--check", "--json"]);
-    match cpu_limit::run_within(&mut command, CHECK) {
+    match cpu_limit::run_within(&mut command, UPDATE_CHECK) {
         Ok(text) => parse_update_check(&text),
         Err(error) => {
             let text = crate::display::error_text(&error);
@@ -1690,9 +1710,15 @@ fn run_streaming(
     }
 }
 
-/// Hot-reloads the local TurboPaseo daemon worker into the active release without interrupting
-/// running agents or terminals. Falls back to [`restart_daemon`] when the installed `tp` predates
-/// `tp reload`. Call ONLY after explicit user confirmation.
+fn reload_error(message: String) -> String {
+    if message.contains("unknown command") || message.contains("no command") {
+        "This tp version cannot reload the worker. Update tp or choose Restart in Local daemon.".into()
+    } else {
+        message
+    }
+}
+
+/// Reload the local worker after confirmation. Never escalate a reload to a full restart.
 pub fn reload_daemon(local: &Local) -> Result<(), String> {
     let folder = format!("TP_PREFIX={}", local.report.prefix);
     let tp = Path::new(&local.report.prefix)
@@ -1700,33 +1726,8 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
         .join(if cfg!(windows) { "tp.exe" } else { "tp" });
     let words = ["reload", "--home", local.report.home.as_str(), "--json"];
     let mut command = in_shell(tp.as_os_str(), &folder, &words);
-    match cpu_limit::run_within(&mut command, CHANGE) {
-        Ok(_) => wait_until_ready(Report::runs_turbopaseo),
-        Err(error) => {
-            let text = crate::display::error_text(&error);
-            if text.contains("unknown command") || text.contains("no command") {
-                return restart_daemon(local);
-            }
-            Err(message_of(&text))
-        }
-    }
-}
-
-/// Restarts the local TurboPaseo daemon to apply an installed update.
-/// Call ONLY after explicit user confirmation.
-pub fn restart_daemon(local: &Local) -> Result<(), String> {
-    if let Some(unit) = &local.service {
-        restart_service(unit)?;
-        return wait_until_ready(Report::runs_turbopaseo);
-    }
-    let folder = format!("TP_PREFIX={}", local.report.prefix);
-    let tp = Path::new(&local.report.prefix)
-        .join("bin")
-        .join(if cfg!(windows) { "tp.exe" } else { "tp" });
-    let words = ["restart", "--home", local.report.home.as_str(), "--json"];
-    let mut command = in_shell(tp.as_os_str(), &folder, &words);
     cpu_limit::run_within(&mut command, CHANGE)
-        .map_err(|error| message_of(&crate::display::error_text(&error)))?;
+        .map_err(|error| reload_error(message_of(&crate::display::error_text(&error))))?;
     wait_until_ready(Report::runs_turbopaseo)
 }
 
@@ -1734,7 +1735,12 @@ pub fn restart_daemon(local: &Local) -> Result<(), String> {
 /// it answers. A service goes back to the daemon it had if that fails.
 pub fn switch(local: &Local) -> Result<(), String> {
     let Some(unit) = &local.service else {
-        let words: &[&str] = if local.report.pid().is_some() { &["restart", "--force", "--json"] } else { &["start", "--json"] };
+        let home = local.report.home.as_str();
+        let words: &[&str] = if local.report.pid().is_some() {
+            &["restart", "--force", "--home", home, "--json"]
+        } else {
+            &["start", "--home", home, "--json"]
+        };
         // The folder is that of the report, whatever the user's shell sets.
         let folder = format!("TP_PREFIX={}", local.report.prefix);
         let tp = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "tp.exe" } else { "tp" });
@@ -1746,7 +1752,11 @@ pub fn switch(local: &Local) -> Result<(), String> {
     let paseo = service_cli(Path::new(&local.report.prefix))?;
     let text = service_override(&shell(), &paseo.to_string_lossy(), &local.report.home);
     let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
-    let previous = std::fs::read(&file).ok();
+    let previous = match std::fs::read(&file) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Could not read the override for {unit}: {error}")),
+    };
     write_override_atomic(folder, &file, text.as_bytes())
         .map_err(|error| format!("Could not change {unit}: {error}"))?;
     let changed = restart_service(unit).and_then(|()| wait_until_ready(Report::runs_turbopaseo));
@@ -1758,7 +1768,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
 
 fn write_override_atomic(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    let temporary = crate::session::write_beside(file, bytes, 0o644)?;
+    let temporary = crate::session::write_beside(file, bytes, 0o600)?;
     std::fs::rename(&temporary, file).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
     })?;
@@ -1902,7 +1912,8 @@ fn service_cli(prefix: &Path) -> Result<PathBuf, String> {
 fn service_override(shell: &str, paseo: &str, home: &str) -> String {
     // systemd reads quotes, backslashes, variables and `%` itself.
     let quote = |word: &str| {
-        let word = word.replace('\\', r"\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$");
+        let word = word.replace('\\', r"\\").replace('"', "\\\"")
+            .replace('\n', r"\n").replace('\r', r"\r").replace('%', "%%").replace('$', "$$");
         format!("\"{word}\"")
     };
     let words = [shell, "-ilc", EXEC, paseo, "daemon", "run", "--home", home].map(quote);
@@ -2042,6 +2053,23 @@ mod tests {
         let mut command = in_shell(OsStr::new("/bin/sh"), "TP_PREFIX=/my tools", &words);
         let text = cpu_limit::run_within(&mut command, CHECK).unwrap();
         assert_eq!(text.lines().last(), Some("/my tools two words $HOME \"x\""));
+    }
+
+    #[test]
+    fn legacy_doctor_explains_the_running_executable_and_current_prefix() {
+        let mut report = Report {
+            prefix: "/home/me/.local".into(),
+            executable: Some("/home/me/.local/turbopaseo/opt/turbopaseo/v1/paseo-daemon".into()),
+            issues: vec!["daemon belongs to another installation".into(), "other issue".into()],
+            ..Report::default()
+        };
+        report.explain_legacy_installation_issue();
+        let message = &report.issues[0];
+        assert!(message.contains(report.executable.as_deref().unwrap()));
+        assert!(message.contains("prefix /home/me/.local "));
+        assert!(message.contains("tp start"));
+        assert_eq!(report.issues[1], "other issue");
+        assert!(!report.daemon_needs_restart());
     }
 
     #[test]
@@ -2363,8 +2391,8 @@ esac
         assert_eq!(st.pid(), Some(777));
         assert_eq!(cli.start().unwrap().pid, Some(888));
         assert!(!cli.stop().unwrap().running);
-        // Fake script does not define `reload`, so `TpCli::reload` falls back cleanly to `restart`.
-        assert_eq!(cli.reload().unwrap().pid, Some(999));
+        assert!(cli.reload().unwrap_err().display_message().contains("cannot reload"));
+        assert!(!fs::read_to_string(&log_file).unwrap().contains("restart"));
         assert_eq!(cli.restart().unwrap().pid, Some(999));
         let logs = cli.logs(50).unwrap();
         assert_eq!(logs.text, "line 1\nline 2\n");

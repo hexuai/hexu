@@ -24,7 +24,7 @@ import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
-import { fail } from "./errors.ts";
+import { fail, TpError } from "./errors.ts";
 import { streamEvents } from "./events.ts";
 import { acquireLockFile, flushDir, flushTree, replaceFile, replaceLink } from "./files.ts";
 import type { LockHandle } from "./files.ts";
@@ -44,6 +44,7 @@ import {
   buildDaemonStatusDetail,
   detectServiceStatus,
   formatStatusText,
+  installationMismatch,
   readReleaseVersion,
   standardPaseoWarning,
 } from "./status.ts";
@@ -79,6 +80,7 @@ const RELEASES = `${GITHUB_BASE}/${REPO}/releases`;
 const PREFIX = resolve(process.env.TP_PREFIX ?? join(homedir(), ".local"));
 /** Download idle timeout. */
 const STALL_MS = 30_000;
+const CHECK_REQUEST_MS = 4_000;
 /** Read at the start: Linux reports another path once an update has replaced the file. */
 const SELF = process.execPath;
 const OPT = join(PREFIX, "opt", "turbopaseo");
@@ -131,11 +133,20 @@ function cleanAppImageEnv(): Record<string, string | undefined> {
   return env;
 }
 
+// Release requests must release both timers and keep-alive sockets on the native runtime.
+const RELEASE_HEADERS = { "user-agent": "tp", connection: "close" };
+
+function requestDeadline(ms: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+
 /** Fetches a page or file. The signal ends it if the server does not answer in time. */
-async function get(url: string, redirect: "follow" | "manual" = "follow", signal = AbortSignal.timeout(STALL_MS)): Promise<Response> {
+async function get(url: string, redirect: "follow" | "manual", signal: AbortSignal): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { headers: { "user-agent": "tp" }, redirect, signal });
+    response = await fetch(url, { headers: RELEASE_HEADERS, redirect, signal });
   } catch (error) {
     if ((error as Error).name === "TimeoutError" || signal.aborted) fail("timeout", `${url}: no answer`, "try again");
     const code = (error as { cause?: { code?: string } }).cause?.code;
@@ -147,36 +158,49 @@ async function get(url: string, redirect: "follow" | "manual" = "follow", signal
 }
 
 /** Tag from the latest release redirect. */
-async function latestTag(): Promise<string> {
+async function latestTag(timeout: number): Promise<string> {
   const url = `${RELEASES}/latest`;
-  const response = await get(url, "manual");
-  const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
-  if (tag === undefined) fail("not_found", `${url}: no release found (HTTP ${response.status})`);
-  return tag;
+  const deadline = requestDeadline(timeout);
+  try {
+    const response = await get(url, "manual", deadline.signal);
+    const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
+    if (tag === undefined) fail("not_found", `${url}: no release found (HTTP ${response.status})`);
+    return tag;
+  } finally {
+    deadline.clear();
+  }
 }
 
 /** Best-effort fetch of recent releases from GitHub's API; returns undefined on error or rate limit. */
-async function tryFetchReleasesList(): Promise<GitHubRelease[] | undefined> {
+async function tryFetchReleasesList(timeout: number): Promise<GitHubRelease[] | undefined> {
   const url = `${API_BASE}/repos/${REPO}/releases?per_page=100`;
+  const deadline = requestDeadline(timeout);
   try {
     const response = await fetch(url, {
-      headers: { "user-agent": "tp", accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(STALL_MS),
+      headers: { ...RELEASE_HEADERS, accept: "application/vnd.github+json" },
+      signal: deadline.signal,
     });
     if (!response.ok) return undefined;
     const parsed = JSON.parse(await response.text());
     return Array.isArray(parsed) ? (parsed as GitHubRelease[]) : undefined;
   } catch {
     return undefined;
+  } finally {
+    deadline.clear();
   }
 }
 
 async function resolveLatestTags(opts: {
+  checking?: boolean;
   needDaemon: boolean;
   needTp?: boolean;
   uiAsset?: string;
 }): Promise<{ tag: string; tpTag?: string; uiTag: string }> {
-  const releases = opts.needTp || opts.uiAsset ? await tryFetchReleasesList() : undefined;
+  const timeout = opts.checking ? CHECK_REQUEST_MS : STALL_MS;
+  const [releases, latest] = await Promise.all([
+    opts.needTp || opts.uiAsset ? tryFetchReleasesList(timeout) : undefined,
+    opts.needDaemon ? latestTag(timeout) : undefined,
+  ]);
   const tpOnly = opts.needTp && !opts.needDaemon;
   if (opts.needTp && releases === undefined) {
     if (tpOnly) fail("unavailable", "could not check tp releases");
@@ -184,7 +208,7 @@ async function resolveLatestTags(opts: {
   }
   const resolved = resolveReleaseTags({
     releases,
-    fallbackLatest: opts.needDaemon || (!tpOnly && releases === undefined) ? await latestTag() : undefined,
+    fallbackLatest: latest ?? (!tpOnly && releases === undefined ? await latestTag(timeout) : undefined),
     tpAsset: opts.needTp ? TP_FILE : undefined,
     uiAsset: opts.uiAsset,
     daemonAssets: [PASEO_FILE],
@@ -198,12 +222,25 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Downloads a release file and verifies its adjacent `<name>.sha256`. */
-async function fetchSha256(tag: string, name: string): Promise<string> {
+async function fetchSha256(tag: string, name: string, timeout = STALL_MS): Promise<string> {
   const url = `${RELEASES}/download/${tag}/${name}.sha256`;
-  return (await (await get(url)).text()).split(/\s/)[0];
+  const deadline = requestDeadline(timeout);
+  const signal = deadline.signal;
+  try {
+    const response = await get(url, "follow", signal);
+    const digest = (await response.text()).split(/\s/)[0];
+    if (!/^[a-fA-F0-9]{64}$/.test(digest)) fail("checksum", `invalid checksum for ${name}`);
+    return digest.toLowerCase();
+  } catch (error) {
+    if (signal.aborted) fail("timeout", `${url}: checksum request timed out`, "try again");
+    if (error instanceof TypeError) fail("unavailable", `${url}: the connection broke`, "try again");
+    throw error;
+  } finally {
+    deadline.clear();
+  }
 }
 
+/** Downloads a release file and verifies its adjacent `<name>.sha256`. */
 async function download(tag: string, name: string, prechecked?: string): Promise<Uint8Array> {
   const expected = prechecked ?? (await fetchSha256(tag, name));
   return fetchChecked(`${RELEASES}/download/${tag}/${name}`, `${name} from ${tag}`, expected);
@@ -595,15 +632,14 @@ async function locked<T>(change: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Fetches an optional release asset's SHA-256, returning undefined on 404. */
-async function tryFetchSha256(tag: string, name: string): Promise<string | undefined> {
-  const url = `${RELEASES}/download/${tag}/${name}.sha256`;
-  const response = await fetch(url, { headers: { "user-agent": "tp" }, signal: AbortSignal.timeout(STALL_MS) }).catch(
-    () => undefined,
-  );
-  if (response === undefined || response.status === 404) return undefined;
-  if (response.status >= 400) fail("unavailable", `${url}: HTTP ${response.status}`, "try again later");
-  return (await response.text()).split(/\s/)[0];
+/** A missing optional asset is distinct from a failed check. */
+async function tryFetchSha256(tag: string, name: string, timeout = STALL_MS): Promise<string | undefined> {
+  try {
+    return await fetchSha256(tag, name, timeout);
+  } catch (error) {
+    if (error instanceof TpError && error.kind === "not_found") return undefined;
+    throw error;
+  }
 }
 
 /** Installs or updates `TurboPaseo.app` from `tpui-macos.dmg` on macOS without modifying the signed bundle. */
@@ -995,7 +1031,7 @@ function doctor(home: string, flags: string[]): void {
   const workerRelease = worker_executable && optReal ? executableRelease(worker_executable, optReal) : undefined;
   const activeRelease = currentRelease();
   if (observed?.desktop || (executable && runningRelease === undefined)) {
-    issues.push("daemon belongs to another installation");
+    issues.push(installationMismatch(PREFIX, executable, observed?.desktop === true));
   } else if (workerRelease && workerRelease !== activeRelease) {
     issues.push(`daemon worker is running ${workerRelease}; run tp restart to switch releases (or tp reload for worker hot-reload)`);
   } else if (runningRelease && runningRelease !== activeRelease && workerRelease === undefined) {
@@ -1062,8 +1098,8 @@ async function status(directory: string, home: string[]): Promise<void> {
   else if (!daemon?.running) note("start the daemon with: tp start");
 }
 
-function daemonSetting(name: DaemonSettingName, directory: string) {
-  const { useUgit, worktreesRoot, workspaceSandbox, configError } = daemonConfig(directory);
+function daemonSetting(name: DaemonSettingName, config: ReturnType<typeof daemonConfig>) {
+  const { useUgit, worktreesRoot, workspaceSandbox, configError } = config;
   if (configError) fail("parse", configError);
   const { path, ...setting } = DAEMON_SETTINGS[name];
   let configured: string | undefined;
@@ -1108,8 +1144,13 @@ function saveDaemonSetting(name: DaemonSettingName, value: string, home: string[
     }
     fail("daemon", `could not update ${name}${detail ? `: ${detail}` : ""}`);
   }
-  const reply = JSON.parse(run.stdout ?? "{}");
-  if (reply.applied === false && typeof reply.message === "string") note(reply.message);
+  let reply;
+  try {
+    reply = JSON.parse(run.stdout);
+  } catch {
+    fail("daemon", "paseo-tp daemon config did not answer with JSON", "verify the saved value with tp config get " + name);
+  }
+  if (reply?.applied === false && typeof reply.message === "string") note(reply.message);
   if (name === "worktrees-root") note("restart the daemon to use the new worktree directory");
 }
 
@@ -1211,13 +1252,15 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const needDaemon = only === undefined || only === "paseo-tp";
       const needUi = only === undefined || only === "tpui";
       const uiSpec = needUi ? resolveUiSpec(preferAppImage(appImage)) : undefined;
-      const { tag, tpTag, uiTag } = await resolveLatestTags({ needDaemon, needTp, uiAsset: uiSpec?.asset });
+      const { tag, tpTag, uiTag } = await resolveLatestTags({ needDaemon, needTp, uiAsset: uiSpec?.asset, checking: args.check === "true" });
 
       if (args.check === "true") {
         const checkTp = tpTag !== undefined && newerTpRelease(tpTag, VERSION);
         const selfSha = checkTp ? sha256File(SELF) : undefined;
-        const remoteTpSha = checkTp ? await fetchSha256(tpTag, TP_FILE) : undefined;
-        const remoteUiSha = uiSpec !== undefined ? await tryFetchSha256(uiTag, uiSpec.asset) : undefined;
+        const [remoteTpSha, remoteUiSha] = await Promise.all([
+          checkTp ? fetchSha256(tpTag, TP_FILE, CHECK_REQUEST_MS) : undefined,
+          uiSpec ? tryFetchSha256(uiTag, uiSpec.asset, CHECK_REQUEST_MS) : undefined,
+        ]);
         const checkReport = buildUpdateCheckReport({
           latestTag: tag,
           latestTpTag: tpTag,
@@ -1485,7 +1528,11 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     }
     case "config list": {
       const saved = savedConfig();
-      const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];
+      const config = daemonConfig(directory);
+      const items = [
+        ...Object.keys(SETTINGS).map((name) => settingRow(name, saved)),
+        ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, config)),
+      ];
       const text = items.map((item) => {
         const value = item.value === item.default ? `${item.value} (default)` : item.value;
         return `${item.name.padEnd(18)} ${value.padEnd(15)} ${item.description}`;
@@ -1501,7 +1548,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       checkSetting(name);
       if (Object.hasOwn(DAEMON_SETTINGS, name)) {
         const setting = name as DaemonSettingName;
-        const row = daemonSetting(setting, directory);
+        const row = daemonSetting(setting, daemonConfig(directory));
         if (command === "config get") return result(row, row.value);
         const value = command === "config set" ? normalizeDaemonSetting(setting, args.value!) : row.default;
         const changed = value !== row.value;
@@ -1516,7 +1563,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const row = settingRow(name, savedConfig());
       result({ ...row, changed }, `${name}: ${row.value}`);
       if (changed) note(Object.hasOwn(MOUNTS, name)
-        ? "apply the mount to the daemon and terminal workers with tp stop followed by tp start"
+        ? "tp stop closes agents and terminals. Run tp stop followed by tp start to apply mounts to all workers"
         : "a running daemon keeps its limits until: tp restart");
       return;
     }

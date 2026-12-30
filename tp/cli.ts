@@ -37,7 +37,7 @@ type Command = {
 };
 
 const RELAY: Arg = { name: "--relay", type: "boolean", description: "enable relay pairing without prompting" };
-const HOME: Arg = { name: "--home", type: "path", description: "Paseo directory of the daemon, instead of ~/.paseo" };
+const HOME: Arg = { name: "--home", type: "path", description: "daemon home (defaults to PASEO_HOME or ~/.paseo)" };
 const HOST_ARG: Arg = { name: "--host", type: "string", description: "Paseo daemon endpoint (ws://, wss://, host:port, or unix socket)" };
 const WORKSPACE: Arg = { name: "--workspace", type: "string", description: "filter or target a workspace ID" };
 const LABEL: Arg = { name: "--label", type: "string", description: "human-readable label/name for the terminal" };
@@ -57,7 +57,7 @@ const CHECK: Arg = { name: "--check", type: "boolean", description: "check for a
 const UPDATE_APPLY: Arg = {
   name: "--apply",
   type: "boolean",
-  description: "hand over a running local daemon to the updated release without interrupting active agents or terminals",
+  description: "switch a running local daemon to the updated release (can interrupt active agents)",
 };
 const ONLY: Arg = {
   name: "--only",
@@ -87,7 +87,7 @@ const INCLUDE_DAEMON: Arg = {
 const INSTALL_SERVICE: Arg = {
   name: "--install-service",
   type: "boolean",
-  description: "create and enable ~/.config/systemd/user/paseo.service when no Paseo user service exists (Linux)",
+  description: "create and enable paseo.service in the user systemd directory when no Paseo user service exists (Linux)",
 };
 const SSH_LIST: Arg = {
   name: "--list",
@@ -299,7 +299,7 @@ export const COMMANDS: Command[] = [
     name: "update",
     aliases: ["upgrade"],
     description: "Update tp, paseo-tp and tpui to the latest releases",
-    notes: "Resolves tp (tp-v*), paseo-tp (v*-tp-*) and tpui (tpui-v*) independently. Pass --check to inspect available updates without installing, --only to update one component (ui, daemon, tp, paseo-tp, or tpui), --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
+    notes: "Resolves tp (tp-v*), paseo-tp (v*-tp-*) and tpui (tpui-v*) independently. Pass --check to inspect available updates without installing, --only to update one component (ui, daemon, tp, paseo-tp, or tpui), --apply to switch a running daemon (can interrupt active agents), or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
     examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only-tp", "tp update --only ui", "tp update --only daemon", "tp update --only tpui", "tp update --appimage"],
     effects: "idempotent",
     args: [CHECK, ONLY, ...ONLY_FLAGS, APPIMAGE, UPDATE_APPLY, HOME],
@@ -550,8 +550,8 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "restart",
-    description: "Restart the daemon on the installed release while keeping active agents and terminals",
-    notes: "Replaces both supervisor and worker and applies saved resource limits. Active agent processes and terminals stay alive across the handover on Linux and macOS.",
+    description: "Restart the daemon on the installed release and keep terminals open",
+    notes: "Replaces both supervisor and worker and applies saved resource limits. Linux and macOS daemons supporting --keep-agents preserve active turns. Windows and older daemons can interrupt them.",
     examples: ["tp restart"],
     effects: "non_idempotent",
     args: [HOME, FORCE],
@@ -611,11 +611,18 @@ export const COMMANDS: Command[] = [
     name: "config list",
     aliases: ["config"],
     description: "Show daemon settings",
+    notes: "The path field names the launcher settings file. --home selects the daemon config for ugit, worktrees-root and workspace settings.",
     examples: ["tp config"],
     effects: "read_only",
     args: [HOME],
     errors: ["parse", "io"],
-    output: { cardinality: "bounded", fields: SETTING },
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "items", type: "array", items: { type: "object", fields: SETTING } },
+        { name: "path", type: "string", description: "launcher settings file" },
+      ],
+    },
   },
   {
     name: "config get",
@@ -651,7 +658,7 @@ export const COMMANDS: Command[] = [
     examples: ["tp term list", "tp term list --workspace ws_123 --json"],
     effects: "read_only",
     args: [WORKSPACE, HOME, HOST_ARG],
-    errors: ["unavailable", "daemon", "io"],
+    errors: ["unavailable", "daemon", "parse", "io"],
     output: { cardinality: "single", fields: [{ name: "items", type: "array", items: { type: "object", fields: TERM_ROW } }] },
   },
   {
@@ -671,7 +678,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["unavailable", "daemon", "io"],
+    errors: ["unavailable", "daemon", "parse", "io"],
     output: {
       cardinality: "single",
       fields: [
@@ -697,7 +704,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["not_found", "conflict", "unavailable", "timeout", "daemon", "io"],
+    errors: ["not_found", "conflict", "unavailable", "timeout", "daemon", "parse", "io"],
     output: {
       cardinality: "single",
       fields: [
@@ -720,7 +727,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "parse", "io"],
     output: {
       cardinality: "single",
       fields: [
@@ -745,7 +752,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "parse", "io"],
     output: {
       cardinality: "single",
       fields: [
@@ -766,7 +773,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "parse", "io"],
     output: { media_type: "application/octet-stream" },
   },
   {
@@ -783,7 +790,7 @@ export const COMMANDS: Command[] = [
       HOME,
       HOST_ARG,
     ],
-    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "parse", "io"],
     output: {
       cardinality: "single",
       fields: [
@@ -807,7 +814,7 @@ export const COMMANDS: Command[] = [
     ],
     effects: "read_only",
     args: [EVENT_TYPE, AGENT_ARG, WORKSPACE, HOME, HOST_ARG],
-    errors: ["unavailable", "daemon", "io"],
+    errors: ["unavailable", "daemon", "parse", "io"],
     output: { cardinality: "bounded", fields: EVENT_RECORD },
   },
   {
@@ -1032,7 +1039,8 @@ export function parse(argv: string[]): Invocation {
     const eq = arg.indexOf("=");
     const optName = eq < 0 ? arg : arg.slice(0, eq);
     const opt = findOption(optName);
-    if (opt && opt.type !== "boolean" && eq < 0) index++;
+    const missingTarget = (optName === "--home" || optName === "--host") && argv[index + 1]?.startsWith("-");
+    if (opt && opt.type !== "boolean" && eq < 0 && !missingTarget) index++;
   }
 
   const words: string[] = [];
@@ -1065,8 +1073,10 @@ export function parse(argv: string[]): Invocation {
       options[option.name] = "true";
       continue;
     }
+    const target = name === "--home" || name === "--host";
+    if (target && value === undefined && argv[index + 1]?.startsWith("-")) fail("usage", `${name} needs a value`);
     value ??= argv[++index];
-    if (value === undefined || value === "") fail("usage", `${name} needs a value`);
+    if (value === undefined || value === "" || (target && !value.trim())) fail("usage", `${name} needs a value`);
     if (option.enum !== undefined && !option.enum.includes(value)) {
       fail("usage", `${name} is ${option.enum.join(", ")}, not "${value}"`);
     }
@@ -1088,7 +1098,7 @@ export function parse(argv: string[]): Invocation {
   // `tp config memory`: the bare group is a command only without more words.
   if (rest.length > 0 && command.aliases?.includes(words[0]) && COMMANDS.some(({ name }) => name.startsWith(`${words[0]} `))) {
     const [group, name, value] = words;
-    if (SETTINGS[name] !== undefined || Object.hasOwn(DAEMON_SETTINGS, name)) {
+    if (Object.hasOwn(SETTINGS, name) || Object.hasOwn(DAEMON_SETTINGS, name)) {
       fail("usage", `unknown command "${group} ${name}"`, `did you mean: tp config ${value === undefined ? `get ${name}` : `set ${name} ${value}`}`);
     }
     unknownCommand(`${group} ${name}`);
@@ -1156,7 +1166,7 @@ function helpTopic(words: string[]): string[] {
 }
 
 export function checkSetting(name: string): void {
-  if (Object.hasOwn(DAEMON_SETTINGS, name) || SETTINGS[name] !== undefined) return;
+  if (Object.hasOwn(DAEMON_SETTINGS, name) || Object.hasOwn(SETTINGS, name)) return;
   const names = [...Object.keys(SETTINGS), ...Object.keys(DAEMON_SETTINGS)];
   const guess = closest(name, names);
   fail("usage", `unknown setting "${name}"`, guess === undefined ? `settings: ${names.join(", ")}` : `did you mean: ${guess}`);

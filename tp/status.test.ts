@@ -13,6 +13,7 @@ import {
   formatStatusText,
   formatUptime,
   healthUrlForListen,
+  installationMismatch,
   parseLinuxBootTime,
   parseLinuxProcStat,
   parseLinuxProcStatus,
@@ -34,6 +35,18 @@ test("tp and TPUI read the same plain-text Standard Paseo warning", () => {
   expect(parts[1].replace(/\r\n/g, "\n")).toBe(STANDARD_PASEO_NOTICE);
   expect(STANDARD_PASEO_NOTICE).toContain("Reverse port forwarding");
   expect(STANDARD_PASEO_NOTICE).toContain("Chat, workspaces, terminals, themes");
+});
+
+test("Doctor explains a different installation and how to switch without forcing a restart", () => {
+  const prefix = "/home/me/.local";
+  const old = prefix + "/turbopaseo/opt/turbopaseo/v1/paseo-daemon";
+  const text = installationMismatch(prefix, old, false);
+  expect(text).toContain(old);
+  expect(text).toContain("prefix " + prefix);
+  expect(text).toContain(join(prefix, "opt", "turbopaseo"));
+  expect(text).toContain("tp start");
+  expect(text).not.toContain("--force");
+  expect(installationMismatch(prefix, null, true)).toContain("desktop app");
 });
 
 const tempDirs: string[] = [];
@@ -215,6 +228,9 @@ describe("health probing", () => {
     expect(healthUrlForListen("https://127.0.0.1:6770")).toBe("https://127.0.0.1:6770/api/health");
     expect(healthUrlForListen("/run/user/1000/paseo.sock")).toBeNull();
     expect(healthUrlForListen("unix:/tmp/paseo.sock")).toBeNull();
+    for (const invalid of ["[::1]:65536", "localhost:0", "localhost/path:80", "http://user:pass@host:8080"]) {
+      expect(healthUrlForListen(invalid)).toBeNull();
+    }
     expect(healthUrlForListen(null)).toBeNull();
   });
 
