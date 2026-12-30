@@ -94,13 +94,18 @@ impl AppState {
     /// Has the daemon send what changes in every open tab, split pane, and broadcast target, and in
     /// what Vibe Mode follows.
     pub fn subscribe_timelines(&self) {
+        self.subscribe_with_broadcast(|id| self.agents.contains_key(id));
+    }
+
+    /// Newly installed targets have already been checked against the current agent list.
+    pub(super) fn subscribe_with_broadcast(&self, known: impl Fn(&str) -> bool) {
         let split = self.split_visible_agents();
         let broadcast = if self.broadcast.active && self.broadcast.targets != self.open_tabs {
             self.broadcast.targets.as_slice()
         } else {
             &[]
         };
-        let targets = broadcast.iter().filter(|id| self.agents.contains_key(*id));
+        let targets = broadcast.iter().filter(|id| known(id));
         let extra = split.iter().chain(targets).chain(&self.vibe.following)
             .map(String::as_str).chain(self.arena.followed());
         let agent_ids = subscription_ids(&self.open_tabs, extra);
