@@ -177,7 +177,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to open the Manager chat. Hold it to dictate.
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Hold the shortcut and release it to send after transcription. See [recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -324,6 +324,8 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 
 ## Budgets and voice
+
+In chat and Manager, toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 

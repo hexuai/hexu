@@ -1528,17 +1528,17 @@ impl AppState {
         if !self.manager.dictation.open {
             return;
         }
-        if held_to_talk {
-            if self.dictation.is_recording() {
-                self.manager.dictation.auto_send_on_final = true;
-                self.finish_dictation(ctx);
-            } else if !self.manager.dictation.text.trim().is_empty() {
-                self.submit_manager_dictation(ctx);
-            }
+        if held_to_talk && self.dictation.is_recording() {
+            self.finish_and_send_manager_dictation(ctx);
         } else {
             self.manager.dictation.focus_input = true;
         }
         self.changes.everything();
+    }
+
+    pub(crate) fn finish_and_send_manager_dictation(&mut self, ctx: &egui::Context) {
+        self.finish_dictation(ctx);
+        self.manager.dictation.auto_send_on_final = self.dictation.is_transcribing();
     }
 
     /// Receives finalized voice transcript while the Manager Dictation overlay is open.
@@ -1575,6 +1575,9 @@ impl AppState {
 
     /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
     pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
+        if self.dictation.is_recording() || self.dictation.is_transcribing() {
+            return false;
+        }
         let prompt = self.manager.dictation.text.trim().to_owned();
         if prompt.is_empty() {
             return false;

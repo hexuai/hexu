@@ -726,15 +726,15 @@ pub(super) fn show_pinned_manager_row(
 
     let shortcut = super::manager_dictation::shortcut_label();
     let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
-        format!("{display_name} assistant (pinned)\n{err}\nHold {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
+        format!("{display_name} assistant (pinned)\n{err}\nPress {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
     } else if state.manager.memory_count > 0 {
         format!(
-            "{display_name} assistant (pinned)\n{} saved {}\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
+            "{display_name} assistant (pinned)\n{} saved {}\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
             state.manager.memory_count,
             if state.manager.memory_count == 1 { "memory" } else { "memories" }
         )
     } else {
-        format!("{display_name} assistant (pinned)\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+        format!("{display_name} assistant (pinned)\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
     };
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
