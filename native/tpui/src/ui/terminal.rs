@@ -345,6 +345,7 @@ fn show_session_in_slot(
         state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
     }
     let shares_colors = state.features().terminal_palette_ownership;
+    let next_paste_id = state.next_pasted_image_id;
     let dock = state.dock_for_slot_mut(slot);
     let reconnecting = !connected || dock.reconnecting;
     if reconnecting {
@@ -491,6 +492,7 @@ fn show_session_in_slot(
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
     }
+    let mut deferred_pastes: Vec<crate::clipboard::ClipboardTerminalPaste> = Vec::new();
     let Some(grid) = &mut dock.grid else { return };
     if dragging_tab || to_program {
         dock.anchor = None;
@@ -507,34 +509,39 @@ fn show_session_in_slot(
         grid.clear_selection();
     }
 
-    let menu = |ui: &mut Ui| {
-        let copy = MenuRow {
-            icon: Some(Icon::Copy),
-            label: "Copy",
-            shortcut: "Ctrl+Shift+C",
-            ..Default::default()
-        };
-        let selected = grid.copy().filter(|text| !text.is_empty());
-        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &chrome, copy)).inner;
-        if let Some(text) = selected.filter(|_| row.clicked()) {
-            write_clipboard_text(ui.ctx(), &text);
-        }
-        let paste = MenuRow {
-            icon: Some(Icon::ClipboardPaste),
-            label: "Paste",
-            shortcut: "Ctrl+Shift+V",
-            ..Default::default()
-        };
-        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
-        if row.clicked()
-            && let Some(text) = crate::clipboard::read_clipboard_text()
-            && let Some(bytes) = grid.paste(&text)
-        {
-            output.push(bytes);
-        }
-    };
     if !to_program || super::widgets::has_open_menu(ui, &response) {
-        context_menu(&response, menu);
+        context_menu(&response, |ui: &mut Ui| {
+            let copy = MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy",
+                shortcut: "Ctrl+Shift+C",
+                ..Default::default()
+            };
+            let selected = grid.copy().filter(|text| !text.is_empty());
+            let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &chrome, copy)).inner;
+            if let Some(text) = selected.filter(|_| row.clicked()) {
+                write_clipboard_text(ui.ctx(), &text);
+            }
+            let paste = MenuRow {
+                icon: Some(Icon::ClipboardPaste),
+                label: "Paste",
+                shortcut: "Ctrl+Shift+V",
+                ..Default::default()
+            };
+            let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
+            if row.clicked()
+                && let Some(pasted) = crate::clipboard::read_clipboard_for_terminal(next_paste_id)
+            {
+                match pasted {
+                    crate::clipboard::ClipboardTerminalPaste::Text(text) => {
+                        if let Some(bytes) = grid.paste(&text) {
+                            output.push(bytes);
+                        }
+                    }
+                    other => deferred_pastes.push(other),
+                }
+            }
+        });
     }
     let can_encode_input = dock.ready || reconnecting;
     if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
@@ -563,7 +570,14 @@ fn show_session_in_slot(
             &events,
             &mut output,
             |text| write_clipboard_text(&ctx, text),
-            crate::clipboard::read_clipboard_text,
+            || match crate::clipboard::read_clipboard_for_terminal(next_paste_id) {
+                Some(crate::clipboard::ClipboardTerminalPaste::Text(text)) => Some(text),
+                Some(other) => {
+                    deferred_pastes.push(other);
+                    None
+                }
+                None => None,
+            },
         );
     } else {
         dock.held_keys.clear();
@@ -660,6 +674,12 @@ fn show_session_in_slot(
     }
     if gained_focus_now {
         state.focus_terminal_tab(&id);
+    }
+    for pasted in deferred_pastes {
+        if matches!(pasted, crate::clipboard::ClipboardTerminalPaste::Image(_)) {
+            state.next_pasted_image_id += 1;
+        }
+        state.handle_terminal_paste(id.clone(), pasted);
     }
 }
 

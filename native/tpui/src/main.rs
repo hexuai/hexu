@@ -14,6 +14,7 @@ mod budgets;
 mod bug_reports;
 mod client;
 mod clipboard;
+mod clipboard_sync;
 mod compaction;
 mod config;
 mod cron;

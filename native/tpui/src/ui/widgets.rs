@@ -2311,6 +2311,14 @@ fn apply_text_edit_menu_action(
                         pasted_images.extend(imgs);
                         None
                     }
+                    Some(crate::clipboard::ClipboardPaste::Files(paths)) => {
+                        let joined = paths
+                            .iter()
+                            .map(|p| format!("@{}", p.display()))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        (!joined.is_empty()).then_some(joined)
+                    }
                     Some(crate::clipboard::ClipboardPaste::Text(s)) => Some(s),
                     None => None,
                 }

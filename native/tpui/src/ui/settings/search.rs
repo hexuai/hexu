@@ -177,6 +177,11 @@ const GROUPS: &[Destination] = &[
     group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
     group(
         Connection,
+        "Clipboard sync",
+        "sync clipboard across hosts copy paste remote maximum size sensitive pause",
+    ),
+    group(
+        Connection,
         "On this network",
         "lan discovery pairing pin encrypted connect through relay network scan refresh",
     ),

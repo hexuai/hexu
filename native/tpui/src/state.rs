@@ -426,6 +426,13 @@ pub struct AppState {
     new_workspace_sent_prompt: Option<(String, String)>,
     /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
     pub remote_images: HashMap<String, RemoteImageState>,
+    /// Monotonic ID for remote file uploads triggered by drag-and-drop or paste.
+    pub next_upload_id: u64,
+    /// In-flight remote file uploads (`upload_id -> file_name`).
+    pub active_uploads: HashMap<u64, String>,
+    /// Runtime state for opt-in global cross-host clipboard sync.
+    pub clipboard_sync: crate::clipboard_sync::ClipboardSyncState,
+    pub(super) clipboard_sync_worker: crate::clipboard_sync::ClipboardSyncWorker,
 
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
@@ -793,6 +800,10 @@ impl AppState {
             new_workspace_images: Vec::new(),
             new_workspace_sent_prompt: None,
             remote_images: HashMap::new(),
+            next_upload_id: 1,
+            active_uploads: HashMap::new(),
+            clipboard_sync: crate::clipboard_sync::ClipboardSyncState::default(),
+            clipboard_sync_worker: crate::clipboard_sync::ClipboardSyncWorker::new(),
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
             show_right_explorer: false,
@@ -1306,6 +1317,80 @@ impl AppState {
         }
     }
 
+    pub fn is_remote_host(&self) -> bool {
+        !self.daemon_url.trim().is_empty() && !crate::local_diff::is_local_daemon(&self.daemon_url)
+    }
+
+    /// Updates the daemon's `"clipboard.sync.update"` subscription to match user opt-in and pause.
+    pub fn sync_clipboard_subscription(&mut self) {
+        let active = self.config.clipboard_sync.enabled && !self.clipboard_sync.paused;
+        self.send_cmd(UiCommand::SetClipboardSync(active));
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Toggles temporary clipboard sync pause without changing the saved Settings opt-in.
+    pub fn toggle_clipboard_sync_paused(&mut self) {
+        if !self.config.clipboard_sync.enabled {
+            return;
+        }
+        self.clipboard_sync.paused = !self.clipboard_sync.paused;
+        self.sync_clipboard_subscription();
+        self.show_toast(if self.clipboard_sync.paused {
+            "Clipboard sync paused"
+        } else {
+            "Clipboard sync resumed"
+        });
+    }
+
+    /// Evaluates locally copied UTF-8 text and publishes it if opt-in clipboard sync is active.
+    pub fn on_local_clipboard_copy(&mut self, text: &str) {
+        match self.clipboard_sync.prepare_outbound(
+            text,
+            &self.config.clipboard_sync,
+            self.features().clipboard_sync,
+        ) {
+            crate::clipboard_sync::OutboundDecision::Publish(payload) => {
+                self.send_cmd(UiCommand::ClipboardSyncPublish {
+                    origin_id: payload.origin_id,
+                    origin_label: Some(payload.origin_label),
+                    content_hash: payload.content_hash,
+                    text: payload.text,
+                    sent_at_ms: payload.sent_at_ms,
+                });
+                self.changes.pane(crate::pane::Pane::Sidebar);
+            }
+            crate::clipboard_sync::OutboundDecision::SkipOversized { .. }
+            | crate::clipboard_sync::OutboundDecision::SkipSensitive { .. } => {
+                self.changes.pane(crate::pane::Pane::Sidebar);
+            }
+            _ => {}
+        }
+    }
+
+    /// Requests a one-shot background read of the OS clipboard (no polling, off the UI thread).
+    pub fn request_local_clipboard_sync_read(&self, ctx: &egui::Context) {
+        if self
+            .clipboard_sync
+            .is_active(&self.config.clipboard_sync, self.features().clipboard_sync)
+        {
+            self.clipboard_sync_worker.request_read(Some(ctx.clone()));
+        }
+    }
+
+    /// Drains local copy events and triggers a one-shot OS clipboard read when the window gains focus.
+    pub fn poll_clipboard_sync_frame(&mut self, ctx: &egui::Context, focused: bool) {
+        for text in crate::clipboard::take_local_copied_texts() {
+            self.on_local_clipboard_copy(&text);
+        }
+        for text in self.clipboard_sync_worker.drain_reads() {
+            self.on_local_clipboard_copy(&text);
+        }
+        if focused && !self.clipboard_sync.was_focused {
+            self.request_local_clipboard_sync_read(ctx);
+        }
+        self.clipboard_sync.was_focused = focused;
+    }
+
     pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
         self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
         self.send_cmd(UiCommand::SetDaemonConfig(patch));
@@ -1354,6 +1439,7 @@ impl AppState {
         self.creating = false;
         self.new_workspace_sent_prompt = None;
         self.remote_images.clear();
+        self.active_uploads.clear();
         self.new_workspace.workspace_id = None;
         self.new_workspace.set_project(None, String::new());
         self.sorted_workspace_ids.clear();
