@@ -44,7 +44,7 @@ Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Co
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
 - **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
-- **Installed releases** lists local versions. Rolling back requires confirmation.
+- **Installed releases** lists local versions. TPUI asks for confirmation before running `tp rollback`.
 
 ## Terminals and browser tabs
 

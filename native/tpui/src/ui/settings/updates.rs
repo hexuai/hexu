@@ -267,12 +267,12 @@ fn inspect_local_tp() -> Result<TpUpdateSnapshot, Trouble> {
     Ok(TpUpdateSnapshot { local, check, checked_at })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn available(build: Build<'_>, state: &TpUpdatesState) -> bool {
     build.update_ready || matches!(build.status, ReleaseStatus::Available { .. } | ReleaseStatus::Installed { .. })
         || state.update_check().is_some_and(|check| check.as_ref().is_ok_and(|c| c.update_available))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::ui::settings) fn show(
     ui: &mut Ui,
     config: &mut AppConfig,
