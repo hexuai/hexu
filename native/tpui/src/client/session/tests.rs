@@ -248,6 +248,8 @@ fn host_presence_subscribes_only_when_advertised_and_tracks_updates() {
 #[test]
 fn ugit_git_failure_preserves_rpc_status_and_structured_diff_context() {
     let mut requests = Requests::default();
+    let config = json!({"type": "get_daemon_config_response", "payload": {"config": {"git": {"useUgit": true}}}});
+    assert!(matches!(receive(&mut requests, &config).0.as_slice(), [DaemonEvent::DaemonConfigLoaded(_)]));
     requests.checkout_status_requests.insert("status-ugit".into(), "/checkout".into());
     let (events, _) = receive(&mut requests, &json!({
         "type": "rpc_error",

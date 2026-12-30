@@ -1689,6 +1689,7 @@ fn ugit_triage_uses_the_existing_daily_limit() {
     let mut app = App::new(Level::FullAuto);
     app.settings.daily = 1;
     app.reports.saved.starts.push(now());
+    app.state.bug_reports = std::mem::take(&mut app.reports);
     app.state.observe_git_failure("checkout_status_response", false, "", "ugit: unsupported arguments");
     let mut reports = std::mem::take(&mut app.state.bug_reports);
     reports.take_ugit_failures(&app.settings, &app.state, &app.ctx);

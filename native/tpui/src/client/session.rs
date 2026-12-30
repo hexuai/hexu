@@ -60,8 +60,13 @@ fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<
     Ok(payload.get(key).and_then(readable).unwrap_or_default())
 }
 
-fn emit_daemon_config(payload: &Value, save: Option<bool>, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+fn emit_daemon_config(
+    payload: &Value, save: Option<bool>, tx: &Sender<DaemonEvent>, ctx: &egui::Context, requests: &mut Requests,
+) {
     let config = payload.get("config").map(DaemonConfig::deserialize);
+    if let Some(Ok(config)) = &config {
+        requests.use_ugit = config.git.and_then(|git| git.use_ugit) == Some(true);
+    }
     if let Some(profiles) = save {
         let event = match config {
             Some(Ok(config)) => DaemonEvent::DaemonConfigSaved { config: config.normalize(), profiles },
@@ -114,7 +119,9 @@ fn observe_daemon_error(
     let stderr = payload.pointer("/error/stderr").and_then(Value::as_str)
         .or_else(|| payload.get("stderr").and_then(Value::as_str));
 
-    // Only registered Git operations and errors naming ugit need to cross to the UI thread.
+    let git_operation = requests.use_ugit && git_operation
+        && !matches!(payload.pointer("/error/code").and_then(Value::as_str), Some("NOT_GIT_REPO" | "NOT_ALLOWED"));
+    // Forward Git failures when ugit is active, and explicit ugit errors before config is known.
     if !git_operation && !error.to_ascii_lowercase().contains("ugit")
         && !command.is_some_and(|command| command.contains("ugit"))
         && !stderr.is_some_and(|stderr| stderr.contains("ugit"))
@@ -391,7 +398,7 @@ pub(super) fn handle_inbound_session_value(
             } else if status_kind == "plugin_catalog_changed" {
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
-                emit_daemon_config(payload, None, tx, ctx);
+                emit_daemon_config(payload, None, tx, ctx, requests);
             }
         }
         "file.upload.response" => {
@@ -474,7 +481,7 @@ pub(super) fn handle_inbound_session_value(
             let save = payload.get("requestId").and_then(Value::as_str)
                 .and_then(|id| requests.daemon_config_sets.remove(id));
             requests.aux_bootstrap_done |= AUX_DAEMON_CONFIG;
-            emit_daemon_config(payload, save, tx, ctx);
+            emit_daemon_config(payload, save, tx, ctx, requests);
         }
         "cancel_agent_response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str);
