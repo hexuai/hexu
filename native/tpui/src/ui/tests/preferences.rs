@@ -17,10 +17,12 @@ fn onboarding_self_install_dismissals_and_progress() {
     setup::open(&mut state);
     let find = |label: &str, state: &mut AppState| {
         let out = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
-        out.shapes.iter().find_map(|shape| match &shape.shape {
+        let position = out.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
             _ => None,
-        })
+        });
+        out.drop_without_applying_deltas();
+        position
     };
     assert!(find("Install TurboPaseo", &mut state).is_none());
     state.tp_updates.installer.test_offer();
