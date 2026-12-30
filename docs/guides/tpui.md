@@ -127,7 +127,7 @@ A profile saves launch settings on the connected daemon. Everyone using that dae
 3. Choose **Save profile**. The profile appears in the list when the daemon confirms the save.
 4. Start a chat and choose **Profile** in the composer, or search the command center for the profile name. Review the settings before sending the first message.
 
-The picker lists profiles with available providers in the order shown in Settings. To reorder profiles, clear the Settings list filter and choose **Move** on a profile.
+The picker lists profiles with available providers in the order shown in Settings. To reorder profiles, clear the Settings list filter and choose **Move up**, **Move down** or **Move to top** in the menu of a profile.
 
 **Clear profile** restores the previous launch settings. If you restart TPUI before sending, select the profile again. A badge above the composer identifies the profile TPUI used at launch. Editing or deleting a profile leaves existing agents unchanged.
 

@@ -1,7 +1,7 @@
 use super::Pill;
 use crate::display::{model_name, provider_name};
 use crate::icons::Icon;
-use crate::protocol::{AgentProfile, ProviderSnapshotEntry};
+use crate::protocol::{AgentProfile, ProviderSnapshotEntry, thinking_label};
 use crate::state::AppState;
 use crate::theme::Palette;
 use crate::ui::widgets::{MenuRow, menu_filter, menu_message, menu_row, menu_row_height, menu_separator};
@@ -20,7 +20,16 @@ impl AgentProfile {
                 .and_then(|e| e.modes.as_ref()?.iter().find(|m| m.id == *id));
             parts.push(mode.map_or(id, |m| &m.label).clone());
         }
-        parts.extend(self.thinking_option_id.iter().cloned());
+        if let Some(id) = &self.thinking_option_id {
+            let options = providers
+                .iter()
+                .find(|e| e.provider == self.provider)
+                .and_then(|e| e.models.as_ref()?.iter().find(|m| Some(&m.id) == self.model.as_ref()))
+                .and_then(|m| m.thinking_options.as_deref())
+                .unwrap_or_default();
+            let option = options.iter().find(|option| option.id == *id);
+            parts.push(option.map_or_else(|| thinking_label(id), |option| option.label.clone()));
+        }
         parts.join(" · ")
     }
 
@@ -36,7 +45,12 @@ impl AgentProfile {
     }
 
     pub(crate) fn icon(&self) -> Icon {
-        match self.icon.as_deref().unwrap_or_default() {
+        Self::icon_named(self.icon.as_deref().unwrap_or_default())
+    }
+
+    /// The drawing for an icon of Paseo, some of which share one here.
+    pub(crate) fn icon_named(id: &str) -> Icon {
+        match id {
             "code" | "terminal" => Icon::SquareTerminal,
             "bug" => Icon::Bug,
             "flask" | "testTube" => Icon::Activity,
@@ -117,7 +131,8 @@ pub(in crate::ui) fn profile_menu(ui: &mut Ui, state: &AppState, p: &Palette, li
         .filter(|(profile, _)| filter.as_ref().is_none_or(|query| query.matches(&profile.name)))
         .collect();
     if profiles.is_empty() {
-        menu_message(ui, p, "No matching profiles for available providers");
+        let is_new = state.daemon_config.as_ref().is_none_or(|c| c.agent_profiles.is_empty());
+        menu_message(ui, p, if is_new { "No profiles yet" } else { "No matching profiles for available providers" });
     }
     if filter.is_some_and(|query| query.entered)
         && let Some((profile, _)) = profiles.first()

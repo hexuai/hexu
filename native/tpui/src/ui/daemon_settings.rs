@@ -1149,6 +1149,7 @@ mod tests {
         ]})).unwrap();
         let mut page = Page::new(Some(config));
         assert!(page.shows("New profile"));
+        page.click("More actions for Review");
         page.click("Duplicate");
         page.click("Save profile");
         let list = &page.patches[0]["agentProfiles"];
@@ -1179,8 +1180,7 @@ mod tests {
         ]);
         let config = serde_json::from_value(json!({"agentProfiles":profiles})).unwrap();
         let mut page = Page::new(Some(config));
-        page.click("Move");
-        page.pass(Vec::new());
+        page.click("More actions for Review");
         page.click("Move down");
         assert_eq!(page.patches, vec![json!({"agentProfiles":[profiles[1], profiles[0], profiles[2]]})]);
         assert_eq!(json!(page.config.unwrap().agent_profiles), profiles);
@@ -1197,6 +1197,7 @@ mod tests {
             o.input_options.max_double_click_delay = 2.0;
             o.input_options.max_click_dist = 2000.0;
         });
+        page.click("More actions for Review");
         page.click("Delete");
         page.pass(Vec::new());
         assert!(page.shows("Delete profile"));
@@ -1206,6 +1207,7 @@ mod tests {
         assert!(page.patches.is_empty());
         page.click("Cancel");
         assert!(page.patches.is_empty());
+        page.click("More actions for Review");
         page.click("Delete");
         page.pass(Vec::new());
         page.click("Delete profile");
