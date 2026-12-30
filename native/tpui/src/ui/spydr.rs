@@ -1133,7 +1133,7 @@ impl Page<'_> {
                 ui.add_space(4.0);
                 let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 paint_icon(ui, Icon::Bot, icon.center(), 15.0, p.foreground_muted);
-                lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), true)]);
+                lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), false)]);
                 stepper(ui, &p, "Agents at once", &mut concurrency, AGENTS, 1);
             }
         });
@@ -1339,7 +1339,7 @@ impl Page<'_> {
         paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, p.foreground_muted);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {text}, {time}")));
         let resp = if resp.hovered() {
-            lines_tooltip(resp, p, &[(title.clone(), true), (text, false)])
+            lines_tooltip(resp, p, &[(title.clone(), false), (text, false)])
         } else {
             resp
         };

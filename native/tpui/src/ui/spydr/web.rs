@@ -235,7 +235,7 @@ impl Stage {
             }
             let node = if node.hovered() && !resp.dragged() && !menu_open {
                 let more = format!("{} · {}  {}", card.role.label(), card.text, card.time);
-                lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), true), (more.trim_end().to_owned(), false)])
+                lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), false), (more.trim_end().to_owned(), false)])
             } else {
                 node
             };

@@ -1697,7 +1697,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             let (title, detail) = if view.filter.trim().is_empty() {
                 ("Nothing is running", "Processes show up here once an agent starts one.")
             } else {
-                ("No matching processes", "Try a command, a workspace or a pid.")
+                ("No matching processes", "Try a command, a workspace or a PID.")
             };
             let clear = (!view.filter.trim().is_empty())
                 .then(|| TextButton::new(ButtonKind::Secondary, "Clear filter"));
