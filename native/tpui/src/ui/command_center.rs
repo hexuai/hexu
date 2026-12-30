@@ -581,7 +581,7 @@ impl Command {
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
-            Self::Restart => "Restart Paseo",
+            Self::Restart => "Restart TurboPaseo",
         }
     }
 

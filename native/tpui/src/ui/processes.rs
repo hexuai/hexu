@@ -4728,7 +4728,7 @@ pub(crate) fn show_port_forwards_card(
                 if form.reverse_mode && !can_reverse {
                     ui.label(muted(
                         p,
-                        "Update the remote Paseo daemon to enable reverse port forwarding.",
+                        "Update the remote daemon to enable reverse port forwarding.",
                     ));
                 } else {
                     ui.horizontal(|ui| {

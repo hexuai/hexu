@@ -135,7 +135,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
             }
             for (icon, label, url) in [
                 (Icon::Bug, "Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
-                (Icon::BookOpen, "Paseo documentation", "https://paseo.sh/docs"),
+                (Icon::BookOpen, "Documentation", "https://paseo.sh/docs"),
             ] {
                 let row = MenuRow { icon: Some(icon), label, ..Default::default() };
                 if menu_row(ui, p, row).clicked() {

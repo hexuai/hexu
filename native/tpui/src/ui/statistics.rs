@@ -1245,8 +1245,8 @@ fn show_notes(
             .to_owned(),
     );
     notes.push(
-        "Favorites are what had the most requests. The favorite prompt is from what you sent through \
-         Paseo on this computer. Messages from other agents, schedules and restarts are not in it."
+        "Favorites are what had the most requests. The favorite prompt is from what you sent on \
+         this computer. Messages from other agents, schedules and restarts are not in it."
             .to_owned(),
     );
     notes.push(

@@ -355,7 +355,7 @@ fn track(issue: &str, fix: &str, pull: &str) -> String {
 #[test]
 fn after_the_issue_the_page_offers_a_fix_and_says_what_comes_later() {
     for (of_daemon, fixable, says) in [
-        (true, false, "This crash is in the Paseo daemon"),
+        (true, false, "This crash is in the daemon"),
         (true, true, "For a change in its paseo folder"),
         (false, false, "The diagnosis sees no simple fix"),
         (false, true, ""),

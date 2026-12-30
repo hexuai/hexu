@@ -651,7 +651,7 @@ fn show_kernel_card(
                 p.foreground
             };
             let ino_tip = format!(
-                "Tracked agent/Paseo inotify watches: {} / {} max\nTracked inotify instances: {} / {} max",
+                "Tracked agent/daemon inotify watches: {} / {} max\nTracked inotify instances: {} / {} max",
                 format_compact_count(watches),
                 format_compact_count(ino.max_user_watches),
                 instances,

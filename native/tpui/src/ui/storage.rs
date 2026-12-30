@@ -745,7 +745,7 @@ fn collect_groups(server: Option<String>) -> Vec<StorageGroup> {
     if let (Some(server), Some(root)) = (server, crate::places::paseo_home())
         && std::fs::read_to_string(root.join("server-id")).is_ok_and(|id| id.trim() == server)
     {
-        groups.push(group("Paseo daemon", root, "paseo.db", false));
+        groups.push(group("Daemon", root, "paseo.db", false));
     }
     groups
 }
@@ -938,7 +938,7 @@ impl StoragePage {
             if let Some(result) = &state.daemon_db_compact.last_result {
                 let maintenance = match result {
                     Ok(reply) => CompactResult::Ok {
-                        target: "Paseo daemon database",
+                        target: "Daemon database",
                         mode: if reply.mode == "vacuum" {
                             "vacuum"
                         } else {
@@ -952,7 +952,7 @@ impl StoragePage {
                         duration_ms: Some(reply.duration_ms),
                     },
                     Err(error) => CompactResult::Err {
-                        target: "Paseo daemon database",
+                        target: "Daemon database",
                         error: error.clone(),
                     },
                 };
@@ -1113,7 +1113,7 @@ impl StoragePage {
         let foot_text = match (self.daemon_group(), self.cache_group()) {
             (Some(d), Some(c)) => {
                 format!(
-                    "Paseo {} · cache {}",
+                    "Daemon {} · cache {}",
                     format_memory(d.total_db_bytes()),
                     format_memory(c.total_db_bytes()),
                 )
@@ -1125,7 +1125,7 @@ impl StoragePage {
                     format!("cache {}", format_memory(c.total_db_bytes()))
                 }
             }
-            (Some(d), None) => format!("Paseo {}", format_memory(d.total_db_bytes())),
+            (Some(d), None) => format!("Daemon {}", format_memory(d.total_db_bytes())),
             (None, None) => "Waiting for DB metadata".to_owned(),
         };
 
@@ -1271,9 +1271,9 @@ impl StoragePage {
                 } else if self.daemon_compacting {
                     let msg = match self.daemon_compact_mode {
                         Some(DatabaseCompactMode::Vacuum) => {
-                            "Running full VACUUM on Paseo daemon database"
+                            "Running full VACUUM on daemon database"
                         }
-                        _ => "Compacting Paseo daemon database",
+                        _ => "Compacting daemon database",
                     };
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -1352,7 +1352,7 @@ impl StoragePage {
                 if !snapshot.groups.iter().any(|g| !g.writable_cache) {
                     ui.label(muted(
                         p,
-                        "Paseo daemon database details require the connected daemon’s local data directory.",
+                        "Daemon database details require the connected daemon’s local data directory.",
                     ));
                     ui.add_space(10.0);
                 }
@@ -1406,7 +1406,7 @@ impl StoragePage {
                         p,
                         "storage_compact_daemon_confirm",
                         440.0,
-                        "Run full VACUUM on Paseo daemon?",
+                        "Run full VACUUM on daemon database?",
                         |ui| {
                             ui.label(
                                 egui::RichText::new(format!(
@@ -1710,7 +1710,7 @@ impl StoragePage {
             };
             paint_read_source_header(ui, p);
             for (label, row) in [
-                ("Paseo SQLite", stats.daemon),
+                ("Daemon SQLite", stats.daemon),
                 ("Timeline disk cache", stats.disk),
                 ("Combined", combined),
             ] {
@@ -2060,7 +2060,7 @@ fn show_group_card(
                             tooltip_text(
                                 ui,
                                 p,
-                                "Database compaction requires a newer Paseo daemon.",
+                                "Database compaction requires a newer daemon.",
                                 None,
                             );
                         });
@@ -3018,7 +3018,7 @@ mod tests {
         auto_vacuum: i64,
     ) -> StorageGroup {
         StorageGroup {
-            title: if writable_cache { "TurboPaseo client" } else { "Paseo daemon" },
+            title: if writable_cache { "TurboPaseo client" } else { "Daemon" },
             root: PathBuf::from("/tmp"),
             files: Ok(Vec::new()),
             database: PathBuf::from(if writable_cache {

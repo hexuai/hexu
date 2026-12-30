@@ -556,7 +556,7 @@ fn show_navigation_bar_for(
 fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     let hint = if let Some(ref label) = state.browser.registered_host_label {
         &format!(
-            "Browse local or web pages inside tpui with persistent logins.\nConnected as Paseo MCP browser host: {label}"
+            "Browse local or web pages inside tpui with persistent logins.\nConnected as MCP browser host: {label}"
         )
     } else if state.browser.binary_path.is_some() {
         "Browse local or web pages inside tpui with persistent logins."

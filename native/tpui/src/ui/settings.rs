@@ -1856,7 +1856,7 @@ fn show_skills_section(
     };
     let mut paseo_card = |ui: &mut Ui| {
         card(ui, p, |ui| {
-            skill_card_heading(ui, p, "Paseo skills", Icon::Server, p.foreground_muted);
+            skill_card_heading(ui, p, "Built-in skills", Icon::Server, p.foreground_muted);
             ui.label(muted(
                 p,
                 "Help, plugins, orchestration, and workspace boards for agents on the daemon.",
@@ -1864,7 +1864,7 @@ fn show_skills_section(
             skill_card_footer(ui, p, destination, status_color);
             ui.add_enabled_ui(paseo_skills_host.is_some(), |ui| {
                 action.install_paseo_skills |=
-                    TextButton::new(ButtonKind::Secondary, "Install Paseo skills")
+                    TextButton::new(ButtonKind::Secondary, "Install built-in skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -2404,7 +2404,7 @@ fn show_connection_section(
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
+    section_heading(ui, p, "Daemon", "Connect this window to a daemon.");
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {
@@ -2897,9 +2897,9 @@ fn show_worktree_settings(
     worktrees: Option<&WorktreeSettings>,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Worktrees", "Where Paseo creates managed worktrees.");
+    section_heading(ui, p, "Worktrees", "Where the daemon creates managed worktrees.");
     let Some(worktrees) = worktrees else {
-        let why = "This daemon has no worktree settings. Update Paseo to set them up here.";
+        let why = "This daemon has no worktree settings. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
         return;
     };
