@@ -93,6 +93,8 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 **Notifications**: **Standard** (selected events), **Needs input** (questions/permissions), **Quiet** (desktop silent; phones alert). **Hide notification previews** replaces titles/messages with generic notice. **Send test notification** checks delivery.
 
+Toasts above the message box report results inside the window. A toast stays while the pointer rests on it; errors and warnings stay longer and can be dismissed.
+
 Daemon-wide (when supported):
 - **Agents → Check provider usage**: polls account usage.
 - **Agents → Terminal agent hooks**: reports terminal-agent activity (confirming edits host configs).
@@ -326,7 +328,9 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
-Settings: **Limits**, **Models** (roles), **Presets** (replaces roles). Disable in **Settings → Plugins**. Reset icons restore single defaults; **Reset to defaults** in **Limits** resets **Splitting**/**Work** daemon-wide (in **Run options**, also clears draft overrides).
+Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+
+**Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 

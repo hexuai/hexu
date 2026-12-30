@@ -26,9 +26,15 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_INLINE_IMAGE_HEIGHT: f32 = 420.0;
+pub(crate) const MAX_HOVER_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HOVER_IMAGE_PIXELS: u64 = 4 * 1024 * 1024;
+const MAX_HOVER_DECODES: usize = 4;
+pub(crate) const BOARD_THUMBNAIL_BOUNDS: Vec2 = egui::vec2(240.0, 120.0);
 const MAX_CACHE_ENTRIES: usize = 256;
 const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
 const LIGHTBOX_MAX_ZOOM: f32 = 16.0;
+
+mod lightbox_prefetch;
 
 const LIGHTBOX_KEY: &str = "lightbox";
 
@@ -355,6 +361,7 @@ struct InlineRasterState {
     outcome_order: VecDeque<Arc<str>>,
     pending_probes: HashSet<String>,
     pending_decodes: HashSet<InlinePreviewKey>,
+    hover_decodes: usize,
     last_upload_pass: HashMap<u64, u64>,
     clock: u64,
     bytes: usize,
@@ -413,6 +420,7 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
+    Lightbox(lightbox_prefetch::Job),
     #[cfg(test)]
     TestBarrier(crossbeam_channel::Sender<()>),
     TabImages {
@@ -433,10 +441,13 @@ enum InlineRasterJob {
     Decode {
         key: InlinePreviewKey,
         bytes: Option<Arc<[u8]>>,
+        speculative: bool,
         bounds: Vec2,
         scale: f32,
         ctx: egui::Context,
     },
+    #[cfg(all(feature = "bench", not(test)))]
+    BenchBarrier(crossbeam_channel::Sender<()>),
 }
 
 struct InlineRasterLoader {
@@ -489,7 +500,7 @@ fn is_inline_raster_candidate(uri: &str, bytes: Option<&Arc<[u8]>>) -> bool {
     if bytes.is_some() {
         return true;
     }
-    let Some(rest) = uri.strip_prefix("file://") else {
+    let Some(rest) = raster_source_uri(uri).strip_prefix("file://") else {
         return false;
     };
     match Path::new(rest)
@@ -505,6 +516,7 @@ fn is_inline_raster_candidate(uri: &str, bytes: Option<&Arc<[u8]>>) -> bool {
 
 /// Resolves `file://` URI to an existing path on a worker thread (handles raw and percent-encoded paths).
 fn worker_file_path(uri: &str) -> Result<PathBuf, String> {
+    let uri = raster_source_uri(uri);
     let raw = uri
         .strip_prefix("file://")
         .ok_or_else(|| format!("unsupported image URI: {uri}"))?;
@@ -628,10 +640,34 @@ pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
     crate::pane::wake_panes(ctx, &[crate::pane::Pane::Conversation, crate::pane::Pane::Explorer]);
 }
 
+fn read_hover_raster(uri: &str) -> Option<(Arc<[u8]>, Vec2)> {
+    use std::io::Read;
+    let path = worker_file_path(uri).ok()?;
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_HOVER_IMAGE_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_HOVER_IMAGE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_HOVER_IMAGE_BYTES {
+        return None;
+    }
+    let dimensions = probe_raster_dimensions(uri, Some(&raw)).ok()?;
+    if (dimensions.x as u64).saturating_mul(dimensions.y as u64) > MAX_HOVER_IMAGE_PIXELS {
+        return None;
+    }
+    Some((raw.into(), dimensions))
+}
+
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
         #[cfg(test)]
         InlineRasterJob::TestBarrier(done) => { let _ = done.send(()); }
+        InlineRasterJob::Lightbox(job) => lightbox_prefetch::run(job),
         InlineRasterJob::TabImages { inputs, result, ctx } => {
             if result.send(collect_tab_images(inputs)).is_ok() {
                 wake_tab_prefetch(&ctx);
@@ -659,7 +695,29 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             drop(guard);
             wake_preview_panes(&ctx);
         }
-        InlineRasterJob::Decode { key, bytes, bounds, scale, ctx } => {
+        InlineRasterJob::Decode {
+            key,
+            mut bytes,
+            bounds,
+            scale,
+            ctx,
+            speculative,
+        } => {
+            if speculative {
+                let Some((raw, size)) = read_hover_raster(&key.uri) else {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.pending_decodes.remove(&key);
+                    guard.hover_decodes -= 1;
+                    drop(guard);
+                    wake_preview_panes(&ctx);
+                    return;
+                };
+                bytes = Some(raw);
+                state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert_natural(key.uri.clone(), size);
+            }
             // Fast header probe first so layout reserves exact height before full decode finishes.
             let already_sized = state
                 .lock()
@@ -677,6 +735,9 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             let res = decode_and_scale_raster(&key.uri, bytes.as_deref(), bounds, scale);
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_decodes.remove(&key);
+            if speculative {
+                guard.hover_decodes -= 1;
+            }
             match res {
                 DecodedInlineRaster::Ready { natural, image } => {
                     guard.clock += 1;
@@ -692,13 +753,27 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
                         InlinePreviewEntry::Decoded { natural, image, bytes: bytes_len, last_used: tick },
                     );
                 }
+                _ if speculative => {},
                 DecodedInlineRaster::Fallback => guard.remember_outcome(key.uri, PreviewOutcome::Fallback),
                 DecodedInlineRaster::Err(err) => guard.remember_outcome(key.uri, PreviewOutcome::Error(err)),
             }
             drop(guard);
             wake_preview_panes(&ctx);
         }
+        #[cfg(all(feature = "bench", not(test)))]
+        InlineRasterJob::BenchBarrier(done) => { let _ = done.send(()); }
     }
+}
+
+fn inline_preview_handle(ctx: &egui::Context, id: egui::TextureId) -> Option<egui::TextureHandle> {
+    let ctx_id = preview_ctx_id(ctx);
+    let state = InlineRasterLoader::global().state.lock().unwrap_or_else(|e| e.into_inner());
+    state.entries.iter().find_map(|(key, entry)| match entry {
+        InlinePreviewEntry::Uploaded { handle, .. } if key.ctx_id == ctx_id && handle.id() == id => {
+            Some(handle.clone())
+        }
+        _ => None,
+    })
 }
 
 enum InlineRasterPoll {
@@ -718,6 +793,16 @@ fn preview_target_dims(bounds: Vec2, scale: f32) -> (u32, u32) {
         (bounds.x * scale).ceil().max(1.0) as u32,
         (bounds.y * scale).ceil().max(1.0) as u32,
     )
+}
+
+#[cfg(feature = "bench")]
+thread_local! {
+    static PREVIEW_DECODES_QUEUED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "bench")]
+pub(crate) fn preview_decodes_queued() -> u64 {
+    PREVIEW_DECODES_QUEUED.get()
 }
 
 /// Probes dimensions (and optionally prefetches downscaled preview) for an offscreen raster image.
@@ -749,6 +834,7 @@ fn prefetch_inline_raster(
                 .try_send(InlineRasterJob::Decode {
                     key: key.clone(),
                     bytes: bytes.cloned(),
+                    speculative: false,
                     bounds,
                     scale,
                     ctx: ctx.clone(),
@@ -756,6 +842,8 @@ fn prefetch_inline_raster(
                 .is_ok()
         {
             guard.pending_decodes.insert(key);
+            #[cfg(feature = "bench")]
+            PREVIEW_DECODES_QUEUED.update(|n| n + 1);
         }
     } else if natural.is_none()
         && bytes.is_none()
@@ -772,6 +860,92 @@ fn prefetch_inline_raster(
         guard.pending_probes.insert(uri.to_owned());
     }
     natural
+}
+
+/// Queues a bounded local decode for the same texture key the visible preview uses.
+pub(crate) fn prefetch_local_thumbnail(
+    ctx: &egui::Context,
+    uri: String,
+    bounds: Vec2,
+    scale: f32,
+) -> bool {
+    if !is_inline_raster_candidate(&uri, None) {
+        return true;
+    }
+    let loader = InlineRasterLoader::global();
+    let (max_w, max_h) = preview_target_dims(bounds, scale);
+    let key = InlinePreviewKey {
+        ctx_id: preview_ctx_id(ctx),
+        uri,
+        max_w,
+        max_h,
+    };
+    let mut state = loader.state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.entries.contains_key(&key)
+        || state.pending_decodes.contains(&key)
+        || state.outcomes.contains_key(key.uri.as_str())
+    {
+        return true;
+    }
+    if state.hover_decodes < MAX_HOVER_DECODES
+        && loader.worker().is_some_and(|worker| {
+            worker
+                .try_send(InlineRasterJob::Decode {
+                    key: key.clone(),
+                    bytes: None,
+                    speculative: true,
+                    bounds,
+                    scale,
+                    ctx: ctx.clone(),
+                })
+                .is_ok()
+        })
+    {
+        state.hover_decodes += 1;
+        state.pending_decodes.insert(key);
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn explorer_image_bounds(width: f32) -> Vec2 {
+    vec2(width.max(64.0), MAX_INLINE_IMAGE_HEIGHT)
+}
+
+pub(crate) fn explorer_image_uri(path: &str, cwd: &str, revision: u64) -> String {
+    format!(
+        "tpui-raster:{revision}:{}",
+        resolve_image_uri(path, Some(cwd))
+    )
+}
+
+fn raster_source_uri(uri: &str) -> &str {
+    uri.strip_prefix("tpui-raster:")
+        .and_then(|uri| uri.split_once(':'))
+        .map_or(uri, |(_, path)| path)
+}
+
+pub(crate) fn show_explorer_image(
+    ui: &mut Ui,
+    p: &Palette,
+    path: &str,
+    cwd: &str,
+    revision: u64,
+    width: f32,
+    preview_bounds: Vec2,
+) {
+    let uri = explorer_image_uri(path, cwd, revision);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    show_image(
+        ui,
+        p,
+        uri,
+        None,
+        name,
+        explorer_image_bounds(width),
+        preview_bounds,
+    );
 }
 
 /// Polls downscaled inline preview texture, pacing GPU uploads to at most 1 per frame.
@@ -836,6 +1010,7 @@ fn poll_inline_raster(
                     .try_send(InlineRasterJob::Decode {
                         key: key.clone(),
                         bytes: bytes.cloned(),
+                        speculative: false,
                         bounds,
                         scale,
                         ctx: ctx.clone(),
@@ -843,6 +1018,8 @@ fn poll_inline_raster(
                     .is_ok()
             {
                 guard.pending_decodes.insert(key.clone());
+                #[cfg(feature = "bench")]
+                PREVIEW_DECODES_QUEUED.update(|n| n + 1);
             }
             // While resizing/rescaling, reuse any already-uploaded size for this URI to avoid flicker.
             if let Some(InlinePreviewEntry::Uploaded { natural, handle, .. }) =
@@ -925,6 +1102,7 @@ struct LightboxState {
     index: usize,
     return_focus: Option<Id>,
     view: LightboxView,
+    opening_preview: Option<(egui::TextureHandle, Vec2)>,
 }
 
 struct LightboxImage {
@@ -940,6 +1118,7 @@ impl LightboxState {
             index: 0,
             return_focus: None,
             view: LightboxView::default(),
+            opening_preview: None,
         }
     }
 }
@@ -966,17 +1145,19 @@ pub fn preview_attachments(ctx: &egui::Context, images: &[crate::clipboard::Past
         index,
         return_focus: Some(field),
         view: LightboxView::default(),
+        opening_preview: None,
     };
     ctx.memory_mut(|m| m.surrender_focus(field));
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
 /// Opens a sent message's attached images in the lightbox gallery starting at `index`.
-pub fn preview_user_images(
+fn preview_user_images(
     ctx: &egui::Context,
     images: &[crate::state::UserImage],
     remote: &HashMap<String, crate::state::RemoteImageState>,
     index: usize,
+    opening_preview: Option<(egui::TextureHandle, Vec2)>,
 ) {
     let mut gallery_images = Vec::with_capacity(images.len());
     let mut selected = 0usize;
@@ -1013,6 +1194,7 @@ pub fn preview_user_images(
         images: Arc::from(gallery_images),
         return_focus: None,
         view: LightboxView::default(),
+        opening_preview,
     };
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
@@ -1104,7 +1286,7 @@ pub fn show_user_images(
     let bounds = user_image_tile_bounds(images.len(), max_width);
     let preview_bounds = user_image_tile_bounds(images.len(), f32::INFINITY);
     let radius = CornerRadius::same(8);
-    let mut open_idx: Option<usize> = None;
+    let mut open = None;
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1222,6 +1404,9 @@ pub fn show_user_images(
                             StrokeKind::Inside,
                         );
                     }
+                    if resp.hovered() {
+                        lightbox_prefetch::observe(&resp, &uri, bytes.as_ref(), natural, texture);
+                    }
                     let tip = format!(
                         "{name} · {} · Click to view",
                         format_dimensions(natural, false)
@@ -1230,7 +1415,8 @@ pub fn show_user_images(
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
                     });
                     if resp.clicked() {
-                        open_idx = Some(idx);
+                        let preview = inline_preview_handle(ui.ctx(), texture.id).map(|handle| (handle, natural));
+                        open = Some((idx, preview));
                     }
                     image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes.as_ref()));
                     tooltip(resp, p, &tip, None);
@@ -1298,8 +1484,8 @@ pub fn show_user_images(
         }
     });
 
-    if let Some(idx) = open_idx {
-        preview_user_images(ui.ctx(), images, remote, idx);
+    if let Some((idx, preview)) = open {
+        preview_user_images(ui.ctx(), images, remote, idx, preview);
     }
     need_remote
 }
@@ -1421,7 +1607,7 @@ fn local_file_path(uri: &str) -> Option<PathBuf> {
     if parsed.scheme() != "file" {
         return None;
     }
-    parsed.to_file_path().ok().filter(|path| path.is_file())
+    parsed.to_file_path().ok()
 }
 
 fn apply_lightbox_zoom(view: &mut LightboxView, factor: f32, anchor: Pos2, center: Pos2) {
@@ -1718,14 +1904,18 @@ fn collect_tab_images(inputs: Vec<TabImageInput>) -> TabImages {
     TabImages { images, user_docs }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn wait_for_tab_image_worker() {
     let (done, wait) = crossbeam_channel::bounded(0);
-    InlineRasterLoader::global().worker().unwrap().send(InlineRasterJob::TestBarrier(done)).unwrap();
+    #[cfg(test)]
+    let job = InlineRasterJob::TestBarrier(done);
+    #[cfg(not(test))]
+    let job = InlineRasterJob::BenchBarrier(done);
+    InlineRasterLoader::global().worker().unwrap().send(job).unwrap();
     wait.recv().unwrap();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn tab_preview_natural(ctx: &egui::Context, uri: &str, attachment_count: Option<usize>) -> Option<Vec2> {
     let bounds = attachment_count.map_or_else(
         || chat_preview_bounds(ctx),
@@ -1744,7 +1934,7 @@ pub(crate) fn tab_preview_natural(ctx: &egui::Context, uri: &str, attachment_cou
 
 pub(crate) fn wake_tab_prefetch(ctx: &egui::Context) {
     use crate::pane::Pane;
-    crate::pane::wake_panes(ctx, &[Pane::Chrome, Pane::Tabs]);
+    crate::pane::wake_panes(ctx, &[Pane::Chrome, Pane::Tabs, Pane::Sidebar]);
 }
 
 pub(crate) fn prepare_tab_images(
@@ -1872,7 +2062,7 @@ enum PreviewGeometry {
 
 pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str, bounds: Vec2) {
     let uri = format!("file://{}", path.display());
-    show_image(ui, p, uri, None, name, bounds, bounds);
+    show_image(ui, p, uri, None, name, bounds, BOARD_THUMBNAIL_BOUNDS);
 }
 
 /// Paints the image in `bounds` using a texture sized for `preview_bounds`.
@@ -1945,7 +2135,7 @@ fn show_image(
             return;
         }
         InlineRasterPoll::Fallback => {
-            let image = image_source(uri.clone(), bytes)
+            let image = image_source(raster_source_uri(&uri).to_owned(), bytes)
                 .fit_to_exact_size(preview_bounds)
                 .maintain_aspect_ratio(true)
                 .corner_radius(radius);
@@ -1989,7 +2179,7 @@ fn show_image(
         Stroke::new(1.0, p.border),
         StrokeKind::Inside,
     );
-    image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes));
+    image_menu(&resp, p, || copy_image(ui.ctx(), raster_source_uri(&uri), bytes));
 
     // Floating hover overlay: quick copy/expand controls and natural resolution badge.
     let copy_id = resp.id.with("inline_copy");
@@ -2003,6 +2193,9 @@ fn show_image(
     }
     crate::pane::zone(rect);
     let pointer_over = ui.rect_contains_pointer(rect);
+    if pointer_over {
+        lightbox_prefetch::observe(&resp, &uri, bytes, natural_size, texture);
+    }
     // Avoid firing fade-in/out row repaints on every image swept past the pointer while scrolling.
     const OVERLAY_SCROLL_QUIET_SECS: f32 = 0.12;
     let scrolling_recently = since_scroll < OVERLAY_SCROLL_QUIET_SECS;
@@ -2012,7 +2205,7 @@ fn show_image(
         ));
     }
     let show_overlay = recently_copied || (pointer_over && !scrolling_recently);
-    let overlay = if crate::motion::is_on() {
+    let overlay = if crate::motion::effect(crate::motion::Effect::StatusMotion) {
         ui.ctx().animate_bool_with_time(
             resp.id.with("inline_overlay"),
             show_overlay,
@@ -2074,7 +2267,7 @@ fn show_image(
         paint_icon(ui, copy_glyph, copy_rect.center(), 13.0, copy_color);
         if tooltip(copy_resp, p, copy_tip, None).clicked() {
             copy_clicked = true;
-            if copy_image(ui.ctx(), &uri, bytes) {
+            if copy_image(ui.ctx(), raster_source_uri(&uri), bytes) {
                 mark_copied(ui, copy_id);
             } else {
                 ui.data_mut(|d| d.insert_temp(notice_id(), "Could not copy the image"));
@@ -2123,9 +2316,15 @@ fn show_image(
 
     if !copy_clicked && (expand_clicked || resp.clicked()) {
         if bytes.is_none() {
-            remember(LIGHTBOX_KEY, (&uri, title));
+            remember(LIGHTBOX_KEY, (raster_source_uri(&uri), title));
         }
-        let lightbox = LightboxState::single(uri, title.to_owned(), bytes.cloned());
+        let mut lightbox = LightboxState::single(
+            raster_source_uri(&uri).to_owned(),
+            title.to_owned(),
+            bytes.cloned(),
+        );
+        lightbox.opening_preview =
+            inline_preview_handle(ui.ctx(), texture.id).map(|handle| (handle, natural_size));
         ui.data_mut(|d| d.insert_temp(lightbox_id(), lightbox));
     }
     if !over_overlay_button {
@@ -2185,8 +2384,9 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
         let (uri, title) = recall(LIGHTBOX_KEY)?;
         Some(LightboxState::single(uri, title, None))
     };
-    let gallery = ctx.data(|d| d.get_temp::<LightboxState>(id));
-    let Some(mut gallery) = gallery.or_else(restored) else {
+    let gallery = ctx.data(|d| d.get_temp::<LightboxState>(id)).or_else(restored);
+    lightbox_prefetch::prune_hover(ctx, gallery.is_some());
+    let Some(mut gallery) = gallery else {
         return;
     };
     if gallery.images.is_empty() {
@@ -2291,11 +2491,26 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     } else {
         1.0
     };
-    let image = image_source(uri.clone(), bytes.as_ref());
-    let loaded = image.load_for_size(ctx, area.size() * raster_scale);
+    let loaded = if let Some(texture) = lightbox_prefetch::load(ctx, &uri, bytes.as_ref()) {
+        Ok(texture)
+    } else {
+        let loaded = image_source(uri.clone(), bytes.as_ref()).load_for_size(ctx, area.size() * raster_scale);
+        if let Ok(TexturePoll::Ready { texture }) = &loaded {
+            lightbox_prefetch::remember_loaded(ctx, &uri, bytes.as_ref(), texture.size);
+        }
+        loaded
+    };
     let ready_texture = match &loaded {
-        Ok(TexturePoll::Ready { texture }) => Some(*texture),
-        _ => None,
+        Ok(TexturePoll::Ready { texture }) => {
+            gallery.opening_preview = None;
+            Some(*texture)
+        }
+        Ok(TexturePoll::Pending { .. }) => gallery.opening_preview.as_ref()
+            .map(|(handle, natural)| SizedTexture::new(handle.id(), *natural)),
+        Err(_) => {
+            gallery.opening_preview = None;
+            None
+        }
     };
     let base_size = ready_texture.map(|texture| {
         if is_vector {
@@ -2325,9 +2540,21 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     let copy_id = id.with("copy");
     let mut copy_now = key_copy;
 
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    // The viewport already gives the overlay its size, so it can paint on the opening frame.
+    if egui::AreaState::load(ctx, id).is_none_or(|state| state.size.is_none()) {
+        ctx.memory_mut(|memory| {
+            memory.areas_mut().set_state(layer, egui::AreaState {
+                pivot_pos: Some(screen.min),
+                size: Some(screen.size()),
+                ..egui::AreaState::default()
+            });
+        });
+    }
     egui::Area::new(id)
-        .order(egui::Order::Foreground)
+        .order(layer.order)
         .fixed_pos(screen.min)
+        .fade_in(false)
         .show(ctx, |ui| {
             // Keep pointer hit-tests, wheel scrolling, and focus off background panels.
             ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
@@ -2755,6 +2982,7 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     } else {
         if step != 0 {
             gallery.index = (gallery.index as isize + step).rem_euclid(count as isize) as usize;
+            gallery.opening_preview = None;
             gallery.view.zoom = 1.0;
             gallery.view.pan = Vec2::ZERO;
             ctx.request_repaint();

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-const HOVER_DELAY: f64 = 0.050;
+pub(super) const HOVER_DELAY: f64 = 0.050;
 const WARMED_TABS: usize = 32;
 const MAX_ROWS: usize = 24;
 
@@ -31,11 +31,29 @@ impl Viewport {
     }
 }
 
-struct Hover {
-    agent_id: String,
+pub(super) struct Hover {
+    pub(super) agent_id: String,
     ready_at: f64,
-    asked_history: bool,
+    pub(super) asked_history: bool,
     remote_left: usize,
+}
+
+impl Hover {
+    pub(super) fn new(agent_id: &str, ready_at: f64) -> Self {
+        Self {
+            agent_id: agent_id.to_owned(),
+            ready_at,
+            asked_history: false,
+            remote_left: media::TAB_PREFETCH_IMAGES,
+        }
+    }
+}
+
+struct PaletteHover {
+    target: String,
+    workspace: bool,
+    ready_at: Option<f64>,
+    agent: Option<Hover>,
 }
 
 struct Batch {
@@ -51,6 +69,7 @@ struct Batch {
 #[derive(Default)]
 pub(super) struct TabPrefetch {
     hover: Option<Hover>,
+    palette: Option<PaletteHover>,
     batches: VecDeque<Batch>,
 }
 
@@ -62,11 +81,20 @@ impl TabPrefetch {
     }
 
     pub(super) fn awaiting_images(&self) -> bool {
-        self.hover.as_ref().is_some_and(|hover| {
-            self.batches
-                .iter()
-                .any(|batch| batch.agent_id == hover.agent_id && !batch.pending.is_empty())
-        })
+        self.hover
+            .iter()
+            .chain(self.palette_agent())
+            .any(|hover| self.images_pending(&hover.agent_id))
+    }
+
+    fn palette_agent(&self) -> Option<&Hover> {
+        self.palette.as_ref().and_then(|hover| hover.agent.as_ref())
+    }
+
+    pub(super) fn images_pending(&self, id: &str) -> bool {
+        self.batches
+            .iter()
+            .any(|batch| batch.agent_id == id && !batch.pending.is_empty())
     }
 
     fn observe(&mut self, agent: Option<&str>, now: f64) -> Option<f64> {
@@ -75,12 +103,7 @@ impl TabPrefetch {
             return None;
         };
         if !self.is_hovering(agent_id) {
-            self.hover = Some(Hover {
-                agent_id: agent_id.to_owned(),
-                ready_at: now + HOVER_DELAY,
-                asked_history: false,
-                remote_left: media::TAB_PREFETCH_IMAGES,
-            });
+            self.hover = Some(Hover::new(agent_id, now + HOVER_DELAY));
         }
         self.hover.as_ref().map(|hover| hover.ready_at - now)
     }
@@ -137,6 +160,10 @@ fn tail_inputs(rows: &[TimelineRow], limit: usize) -> Vec<TabImageInput> {
 
 impl AppState {
     pub(crate) fn prefetch_hovered_tab(&mut self, ctx: &egui::Context, agent: Option<&str>) {
+        if self.command_center.open {
+            self.tab_prefetch.hover = None;
+            return;
+        }
         if self.tab_prefetch.hover.is_none() && agent.is_none() {
             return;
         }
@@ -154,10 +181,69 @@ impl AppState {
             ctx.request_repaint_after(wait);
             return;
         }
-        let id = agent.expect("observe returned a hover deadline");
+        let mut hover = self.tab_prefetch.hover.take().unwrap();
+        self.warm_hovered_agent(ctx, &mut hover, true);
+        self.tab_prefetch.hover = Some(hover);
+    }
+
+    pub(crate) fn prefetch_palette_highlight(
+        &mut self,
+        ctx: &egui::Context,
+        agent: Option<&str>,
+        workspace: Option<&str>,
+    ) {
+        let Some(target) = workspace.or(agent) else {
+            self.tab_prefetch.palette = None;
+            return;
+        };
+        let workspace = workspace.is_some();
+        let now = ctx.input(|input| input.time);
+        let mut hover = self
+            .tab_prefetch
+            .palette
+            .take()
+            .filter(|hover| hover.target == target && hover.workspace == workspace)
+            .unwrap_or_else(|| PaletteHover {
+                target: target.to_owned(),
+                workspace,
+                ready_at: Some(now + HOVER_DELAY),
+                agent: None,
+            });
+
+        if let Some(deadline) = hover.ready_at {
+            if deadline > now {
+                let wait = Duration::from_secs_f64(deadline - now);
+                pane::changes_in_duration(wait);
+                ctx.request_repaint_after(wait);
+                self.tab_prefetch.palette = Some(hover);
+                return;
+            }
+            hover.ready_at = None;
+            hover.agent = if workspace {
+                self.agent_for_workspace(target)
+                    .map(|id| Hover::new(&id, deadline))
+            } else {
+                Some(Hover::new(target, deadline))
+            };
+        }
+        if let Some(agent) = &mut hover.agent
+            && self.agents.contains_key(&agent.agent_id)
+        {
+            self.warm_hovered_agent(ctx, agent, true);
+        }
+        self.tab_prefetch.palette = Some(hover);
+    }
+
+    pub(super) fn warm_hovered_agent(
+        &mut self,
+        ctx: &egui::Context,
+        hover: &mut Hover,
+        may_fetch: bool,
+    ) {
+        let id = hover.agent_id.as_str();
         let Some(timeline) = self.timelines.get(id).filter(|tl| tl.loaded) else {
-            let hover = self.tab_prefetch.hover.as_mut().unwrap();
-            if !hover.asked_history
+            if may_fetch
+                && !hover.asked_history
                 && matches!(self.connection, ConnectionState::Connected(_))
                 && !self.timelines.get(id).is_some_and(|tl| tl.is_fetching())
             {
@@ -228,7 +314,7 @@ impl AppState {
                 requests: &requests,
             };
             let scale = f32::from_bits(viewport.scale);
-            let can_request = self.tab_prefetch.hover.as_ref().unwrap().remote_left > 0;
+            let can_request = hover.remote_left > 0;
             batch.pending.retain(|image| {
                 let before = requests.borrow().len();
                 let pending = image.prefetch(ctx, batch.cwd.as_deref(), remote, scale);
@@ -236,14 +322,13 @@ impl AppState {
             });
             if matches!(self.connection, ConnectionState::Connected(_)) {
                 for path in requests.into_inner() {
-                    let hover = self.tab_prefetch.hover.as_mut().unwrap();
                     if hover.remote_left == 0 {
                         break;
                     }
                     if !self.remote_images.contains_key(&path) {
                         self.request_remote_image(&path);
                         if self.remote_images.contains_key(&path) {
-                            self.tab_prefetch.hover.as_mut().unwrap().remote_left -= 1;
+                            hover.remote_left -= 1;
                         }
                     }
                 }
@@ -253,8 +338,18 @@ impl AppState {
     }
 
     pub(super) fn note_hover_history(&mut self, agent: &str) {
+        if self.sidebar_prefetch.is_warming(agent) {
+            self.changes.pane(Pane::Sidebar);
+        }
         if self.tab_prefetch.is_hovering(agent) {
             self.changes.pane(Pane::Tabs);
+            self.changes.pane(Pane::Chrome);
+        }
+        if self
+            .tab_prefetch
+            .palette_agent()
+            .is_some_and(|hover| hover.agent_id == agent)
+        {
             self.changes.pane(Pane::Chrome);
         }
     }

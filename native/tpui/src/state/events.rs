@@ -12,7 +12,7 @@ use super::tabs::MAX_CLOSED_TABS;
 use super::{
     ActiveView, AgentEntry, AgentTimeline, AppState, ConnectionState, ExplorerTab, OnAgents,
     PendingPermissionResponse, RTT_HISTORY, RemoteImageState, RemoteResourcesState,
-    TimelineRowKind, normalize_explorer_dir_path,
+    TimelineRowKind,
 };
 use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_address};
 use crate::compaction;
@@ -20,6 +20,7 @@ use crate::diff_cache::with_explorer_state;
 use crate::display::plural;
 use crate::protocol::{ParsedDiffFile, TimelineItem, reconcile_provider_options};
 use crate::tabs_layout::PaneContent;
+use crate::toast::Toast;
 use crate::ui::explorer;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -164,12 +165,17 @@ impl AppState {
                 }
                 // No panel shows the graph or a terminal.
                 DaemonEvent::TimelineStreamItem { .. }
+                | DaemonEvent::PrefetchedFilesRoot { .. }
+                | DaemonEvent::BoardPrefetched { .. }
                 | DaemonEvent::Rtt(_)
                 | DaemonEvent::HistoryRead { .. }
                 | DaemonEvent::ArchivedAgentsListed { .. }
                 | DaemonEvent::TerminalFrame { .. }
                 | DaemonEvent::TerminalResumed { .. } => None,
                 DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
+                    if self.sidebar_prefetch.history_answered(agent_id) {
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
                     self.note_history(agent_id);
                     None
                 }
@@ -345,7 +351,7 @@ impl AppState {
                 DaemonEvent::FilesPicked(Ok(paths)) => self.handle_dropped_paths(&paths),
                 DaemonEvent::FilesPicked(Err(reason)) => {
                     log::warn!("no file dialog: {reason}");
-                    self.show_toast("This desktop has no file dialog. Drop files here instead.");
+                    self.show_toast(Toast::warning("This desktop has no file dialog").detail("Drop files here instead"));
                 }
                 DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
                     self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
@@ -367,7 +373,7 @@ impl AppState {
                     if was_connecting
                         && let Some((relay_url, relay_pw)) = self.pending_relay_fallback.take()
                     {
-                        self.show_toast("Direct connection unavailable, trying relay");
+                        self.show_toast(Toast::working("No direct connection, trying the relay"));
                         self.connect_to_inner(relay_url, relay_pw);
                         continue;
                     }
@@ -408,9 +414,11 @@ impl AppState {
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.explorer.file_tree.clear_loading();
+                    self.explorer.drop_file_prefetch();
                     self.explorer.committed_diff_files.clear();
                     self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
+                    self.reset_sidebar_prefetch();
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
@@ -421,11 +429,11 @@ impl AppState {
                     if std::mem::take(&mut self.creating) {
                         self.new_workspace_sent_prompt = None;
                         self.finish_creating();
-                        self.show_toast("The connection dropped before the daemon answered");
+                        self.show_toast(Toast::failed("No agent started").detail("The connection dropped before the daemon answered"));
                     }
                     if std::mem::take(&mut self.subscriptions_refreshing) {
                         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
-                        self.show_toast("The connection dropped before usage finished refreshing");
+                        self.show_toast(Toast::failed("Could not refresh usage").detail("The connection dropped"));
                     }
                     self.accounts_disconnected();
                     if self.add_project.busy.take().is_some() {
@@ -438,6 +446,11 @@ impl AppState {
                     for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
+                    }
+                }
+                DaemonEvent::BoardPrefetched { workspace, feed } => {
+                    if self.board.receive_prefetch(workspace, feed) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::BoardFeed { watch, result } => {
@@ -567,7 +580,7 @@ impl AppState {
                         .retain(|item| item.pairing_id != pairing_id);
                     if outcome == "paired" {
                         let who = peer_label.as_deref().unwrap_or("remote daemon");
-                        self.show_toast(format!("Paired with {who}"));
+                        self.show_toast(Toast::done(format!("Paired with {who}")));
                     }
                 }
                 DaemonEvent::LanPairingStarted(started) => {
@@ -602,11 +615,11 @@ impl AppState {
                     });
                     self.config.save();
                     if relay_added {
-                        self.show_toast(format!("Paired with {label}, also through the relay"));
+                        self.show_toast(Toast::done(format!("Paired with {label}")).detail("It can be reached through the relay too"));
                     } else if let Some(err) = relay_err {
-                        self.show_toast(format!("Paired with {label}, but not through the relay. {err}"));
+                        self.show_toast(Toast::warning(format!("Paired with {label}, but not through the relay")).detail(err));
                     } else {
-                        self.show_toast(format!("Paired with {label}"));
+                        self.show_toast(Toast::done(format!("Paired with {label}")));
                     }
                     self.send_cmd(UiCommand::LanDiscoveryRefresh);
                 }
@@ -642,7 +655,7 @@ impl AppState {
                         .find(|h| h.id == host_id)
                         .map_or("remote", |h| h.label.as_str())
                         .to_owned();
-                    self.show_toast(format!("Relay added for {label}"));
+                    self.show_toast(Toast::done(format!("Relay added for {label}")));
                 }
                 DaemonEvent::RemoteRelayFailed { host_id, error } => {
                     self.lan.adding_relay_hosts.remove(&host_id);
@@ -672,10 +685,10 @@ impl AppState {
                     }
                 }
                 DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
-                    self.show_toast("No built-in skills are selected on this daemon");
+                    self.show_toast(Toast::warning("No built-in skills are selected on this daemon"));
                 }
                 DaemonEvent::AgentSkillsReconciled { installed } => {
-                    self.show_toast(format!("Installed {}", plural(installed, "built-in skill")));
+                    self.show_toast(Toast::done(format!("Installed {}", plural(installed, "built-in skill"))));
                     if !self.skills.busy() {
                         self.skills.refresh(ctx, false);
                     }
@@ -703,7 +716,7 @@ impl AppState {
                         self.profile_revision += 1;
                     }
                     self.finish_manager_settings_save(Some(&error));
-                    self.show_toast(format!("Settings not saved: {error}"));
+                    self.show_toast(Toast::failed("Settings not saved").detail(error));
                 }
                 DaemonEvent::PermissionRespondFailed {
                     agent_id,
@@ -737,7 +750,7 @@ impl AppState {
                             before_ws,
                         );
                     }
-                    self.show_toast(format!("Permission response failed: {error}"));
+                    self.show_toast(Toast::failed("Answer not sent").detail(error));
                 }
                 DaemonEvent::WorkspacePinned {
                     workspace_id,
@@ -749,7 +762,7 @@ impl AppState {
                 DaemonEvent::WorkspacePinFailed { workspace_id, pinned, error } => {
                     self.finish_workspace_pin(&workspace_id, None);
                     let action = if pinned { "pin" } else { "unpin" };
-                    self.show_toast(format!("Could not {action} workspace: {error}"));
+                    self.show_toast(Toast::failed(format!("Could not {action} the workspace")).detail(error));
                 }
                 DaemonEvent::CancelAgentFailed { agent_id, error } => {
                     if self.cancelling_closed_tabs.remove(&agent_id) {
@@ -762,7 +775,7 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Tabs);
                         self.changes.pane(crate::pane::Pane::Sidebar);
                     }
-                    self.show_toast(format!("Could not stop agent: {error}"));
+                    self.show_toast(Toast::failed("Could not stop the agent").detail(error));
                 }
                 DaemonEvent::SessionResumed => {
                     self.spydr.on_listed();
@@ -782,7 +795,7 @@ impl AppState {
                     }
                 }
                 DaemonEvent::LocalSpeechModelActionFailed(err) => {
-                    self.show_toast(err);
+                    self.show_toast(Toast::failed("Speech model not changed").detail(err));
                 }
                 DaemonEvent::ProvidersSnapshot(list) => {
                     if let Some(first_enabled) = list
@@ -1227,7 +1240,7 @@ impl AppState {
                         match result {
                             Ok(()) if self.agents.contains_key(&agent_id) => self.select_agent(agent_id),
                             Ok(()) => {}
-                            Err(error) => self.show_toast(format!("Could not detach the subagent: {error}")),
+                            Err(error) => self.show_toast(Toast::failed("Could not detach the subagent").detail(error)),
                         }
                     }
                 }
@@ -1316,7 +1329,7 @@ impl AppState {
                         self.new_workspace_sent_prompt = None;
                         self.new_workspace.pending_idempotency_key = None;
                         self.new_workspace.workspace_id = Some(ws_id.clone());
-                        self.show_toast(format!("The workspace is there without an agent: {error}"));
+                        self.show_toast(Toast::failed("The workspace is there, but without an agent").detail(error));
                         if on_page {
                             self.open_new_agent_in_workspace(Some(ws_id));
                         }
@@ -1339,13 +1352,13 @@ impl AppState {
                 DaemonEvent::CreateFailed(error) => {
                     self.new_workspace_sent_prompt = None;
                     self.finish_creating();
-                    self.show_toast(format!("Could not start: {error}"));
+                    self.show_toast(Toast::failed("No agent started").detail(error));
                 }
                 DaemonEvent::ProjectAdded(project) => self.project_added(project),
                 DaemonEvent::ProjectAddFailed(error) => {
                     self.add_project.busy = None;
                     if !self.add_project.open {
-                        self.show_toast(format!("Project not added: {error}"));
+                        self.show_toast(Toast::failed("Project not added").detail(&error));
                     }
                     self.add_project.error = Some(error);
                     self.add_project.focus = true;
@@ -1727,52 +1740,33 @@ impl AppState {
                         self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
                     }
                 }
-                DaemonEvent::FileListLoaded {
-                    cwd,
-                    path,
-                    entries,
-                    error,
-                } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
-                        continue;
-                    }
-                    self.explorer.current_cwd = cwd;
-                    let dir_key = normalize_explorer_dir_path(&path);
-                    self.explorer
-                        .file_tree
-                        .apply_loaded(&dir_key, entries.clone(), error.clone());
-                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
-                    let matches_active_folder = dir_key == active_folder;
-                    if matches_active_folder
-                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
-                            && dir_key.is_empty()
-                            && active_folder.is_empty())
-                    {
-                        self.explorer.current_path = dir_key.clone();
-                        self.explorer.files = self
-                            .explorer
-                            .file_tree
-                            .get_dir(&dir_key)
-                            .map(|d| d.entries.clone())
-                            .unwrap_or(entries);
-                        self.explorer.file_error = error;
-                        self.explorer.files_loaded = true;
-                    }
-                    self.changes.pane(crate::pane::Pane::Explorer);
+                DaemonEvent::FileListLoaded { cwd, path, entries, error } => {
+                    self.receive_file_list(cwd, &path, entries, error);
+                }
+                DaemonEvent::PrefetchedFilesRoot { cwd, entries, error } => {
+                    self.receive_prefetched_files(cwd, entries, error);
                 }
                 DaemonEvent::FileContentLoaded {
+                    request_id,
                     cwd,
                     path,
                     content,
                     error,
                 } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                    if !self.explorer.takes_answer_for(&cwd)
+                        || request_id.is_none()
+                        || request_id != self.explorer.preview_request
+                    {
                         continue;
                     }
+                    self.explorer.preview_request = None;
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
                     self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::ExplorerPrefetched { id, result } => {
+                    self.explorer_prefetched(id, result);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
@@ -1789,6 +1783,9 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Tabs);
                         self.changes.pane(crate::pane::Pane::Chrome);
                     }
+                    if self.sidebar_prefetch.awaiting_images(&self.tab_prefetch) {
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
                     crate::media::wake_preview_panes(ctx);
                 }
                 DaemonEvent::FileUploadProgress {
@@ -1800,14 +1797,8 @@ impl AppState {
                     if !self.active_uploads.contains_key(&upload_id) {
                         continue;
                     }
-                    if total_bytes > 0 {
-                        let pct = ((bytes_sent as f64 / total_bytes as f64) * 100.0)
-                            .round()
-                            .clamp(0.0, 100.0) as u32;
-                        self.show_toast(format!("Uploading {file_name} ({pct}%)"));
-                    } else {
-                        self.show_toast(format!("Uploading {file_name}"));
-                    }
+                    let share = (total_bytes > 0).then(|| (bytes_sent as f64 / total_bytes as f64).min(1.0) as f32);
+                    self.show_toast(self.upload_toast(&file_name, share));
                 }
                 DaemonEvent::FileUploadFinished {
                     upload_id,
@@ -1820,7 +1811,7 @@ impl AppState {
                             crate::client::UploadTarget::Terminal { terminal_id } => {
                                 let escaped = crate::clipboard::shell_escape_path(&file.path);
                                 self.paste_text_into_terminal(&terminal_id, &escaped);
-                                self.show_toast(format!("Uploaded {} to terminal", file.file_name));
+                                self.show_uploaded(&file.file_name);
                             }
                             crate::client::UploadTarget::Composer { in_new_workspace } => {
                                 let remote_path = std::path::PathBuf::from(&file.path);
@@ -1831,12 +1822,12 @@ impl AppState {
                                     self.focus_composer = true;
                                     self.cursor_to_end = true;
                                 }
-                                self.show_toast(format!("Uploaded {}", file.file_name));
+                                self.show_uploaded(&file.file_name);
                             }
                         },
                         Err(err) => {
                             let label = fallback_name.as_deref().unwrap_or("file");
-                            self.show_toast(format!("Failed to upload {label}: {err}"));
+                            self.show_toast(Toast::failed(format!("Could not upload {label}")).detail(err));
                         }
                     }
                 }
@@ -1870,11 +1861,11 @@ impl AppState {
                         }
                         let img_label = plural(attached_imgs, "image");
                         let file_label = plural(attached_paths, "file");
-                        self.show_toast(match (attached_imgs, attached_paths) {
+                        self.show_toast(Toast::done(match (attached_imgs, attached_paths) {
                             (_, 0) => format!("Attached {img_label}"),
                             (0, _) => format!("Attached {file_label}"),
                             _ => format!("Attached {img_label} and {file_label}"),
-                        });
+                        }));
                     }
                 }
                 DaemonEvent::ClipboardSyncReceived {
@@ -1905,7 +1896,7 @@ impl AppState {
                             ctx.copy_text(text.clone());
                             self.clipboard_sync_worker.write_remote_text(text);
                             self.changes.pane(crate::pane::Pane::Sidebar);
-                            self.show_toast(format!("Clipboard synced from {origin_label}"));
+                            self.show_toast(Toast::done(format!("Clipboard synced from {origin_label}")));
                         }
                         crate::clipboard_sync::InboundDecision::SkipOversized { .. }
                         | crate::clipboard_sync::InboundDecision::SkipSensitive { .. } => {
@@ -2165,7 +2156,7 @@ impl AppState {
                     if success {
                         self.remove_terminal_tab(&terminal_id);
                     } else if self.terminal_tabs.entries.iter().any(|t| t.id == terminal_id) {
-                        self.show_toast("Could not close the terminal");
+                        self.show_toast(Toast::failed("Could not close the terminal"));
                     }
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
@@ -2352,7 +2343,18 @@ impl AppState {
                     refresh_usage,
                     output,
                 } => {
-                    self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                    if plugin_id == "sortie" && method == "sessions.list"
+                        && let Some(warm) = &mut self.sidebar_prefetch.sortie
+                        && std::mem::take(&mut warm.awaiting)
+                    {
+                        if let Some(call) = warm.waiting_call.take() {
+                            self.answer_sortie_prefetch(call, Ok(output));
+                        } else {
+                            warm.reply = Some(output);
+                        }
+                    } else {
+                        self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                    }
                 }
                 DaemonEvent::PluginRpcFailed {
                     plugin_id,
@@ -2362,12 +2364,19 @@ impl AppState {
                 } => {
                     let reads_accounts =
                         plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
-                    if reads_accounts && refresh_usage {
+                    if plugin_id == "sortie" && method == "sessions.list"
+                        && let Some(warm) = &mut self.sidebar_prefetch.sortie
+                        && std::mem::take(&mut warm.awaiting)
+                    {
+                        if let Some(call) = warm.waiting_call.take() {
+                            self.answer_sortie_prefetch(call, Err(reason));
+                        }
+                    } else if reads_accounts && refresh_usage {
                         if std::mem::take(&mut self.subscriptions_refreshing) {
                             self.subscriptions_revision =
                                 self.subscriptions_revision.wrapping_add(1);
                         }
-                        self.show_toast(format!("Could not refresh usage: {reason}"));
+                        self.show_toast(Toast::failed("Could not refresh usage").detail(reason));
                     } else if reads_accounts {
                         // The accounts last read stay, and the next ping asks again.
                         log::warn!("could not read the subscription accounts");
@@ -2375,17 +2384,17 @@ impl AppState {
                         if self.active_view == ActiveView::Subscriptions
                             && self.subscriptions.accounts.is_empty()
                         {
-                            self.show_toast(match reason.as_str() {
-                                "timed out" => "Could not load accounts: timed out",
-                                _ => "Could not load accounts. Try again in Subscriptions.",
-                            });
+                            self.show_toast(Toast::failed("Could not load the accounts").detail(match reason.as_str() {
+                                "timed out" => "The daemon took too long",
+                                _ => "Refresh the page to try again",
+                            }));
                         }
                     } else if method == "stuck.purge" {
                         self.restore_purged(&reason);
                     } else if method == "stuck.list" {
                         self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
                         if self.active_view == ActiveView::Cleanup {
-                            self.show_toast(format!("Could not scan the transcripts: {reason}"));
+                            self.show_toast(Toast::failed("Could not scan the transcripts").detail(reason));
                         } else {
                             log::warn!("could not scan for stuck subagents: {reason}");
                         }
@@ -2396,15 +2405,15 @@ impl AppState {
                         if self.aliases.saving.is_some() {
                             self.alias_not_saved(&reason);
                         } else {
-                            self.show_toast(reason);
+                            self.show_toast(Toast::failed("Aliases not saved").detail(reason));
                         }
                     } else if method == "yolo.status" {
                         log::warn!("could not ask paseo-yolo for its state: {reason}");
                     } else if method == "yolo.disable" {
-                        self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
+                        self.show_toast(Toast::failed("The plugin paseo-yolo is still on").detail(reason));
                     } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
                         self.finish_account_switch(true);
-                        self.show_toast(format!("Account switch failed: {reason}"));
+                        self.show_toast(Toast::failed("Account not switched").detail(reason));
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.send_cmd(UiCommand::PluginRpc {
                                 plugin_id: crate::accounts::PLUGIN.into(),
@@ -2417,11 +2426,12 @@ impl AppState {
                     } else if method == "settings.aliases.read" {
                         log::info!("could not read the aliases: {reason}");
                         if self.active_view == ActiveView::Aliases {
-                            self.show_toast(format!("Could not load the aliases: {reason}"));
+                            self.show_toast(Toast::failed("Could not load the aliases").detail(&reason));
                         }
                         self.aliases.load_error = Some(reason);
                     } else {
-                        self.show_toast(reason);
+                        let name = self.plugin_name(&plugin_id);
+                        self.show_toast(Toast::failed(format!("{name} could not do this")).detail(reason));
                     }
                 }
                 DaemonEvent::PluginSettingsChanged {
@@ -2461,7 +2471,7 @@ impl AppState {
                         None => self.schedules.items.push(schedule),
                     }
                     self.changes.pane(crate::pane::Pane::Composer);
-                    self.show_toast("Schedule saved");
+                    self.show_toast(Toast::done("Schedule saved"));
                 }
                 DaemonEvent::ScheduleSaved(Err(reason)) => {
                     let matches_open = self.schedules.saving_seq.is_none()
@@ -2475,7 +2485,7 @@ impl AppState {
                         editor.saving = false;
                         editor.error = Some(reason);
                     } else {
-                        self.show_toast(reason);
+                        self.show_toast(Toast::failed("Schedule not saved").detail(reason));
                     }
                 }
                 DaemonEvent::ScheduleUpdated { schedule, runs } => {
@@ -2502,7 +2512,7 @@ impl AppState {
                     self.schedules.items.retain(|s| s.id != id);
                     self.schedules.logs.remove(&id);
                     self.changes.pane(crate::pane::Pane::Composer);
-                    self.show_toast("Schedule deleted");
+                    self.show_toast(Toast::done("Schedule deleted"));
                 }
                 DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
                     let entry = self.schedules.logs.entry(schedule_id).or_default();
@@ -2525,7 +2535,7 @@ impl AppState {
                 } => {
                     self.schedules.pending_actions.remove(&schedule_id);
                     self.changes.pane(crate::pane::Pane::Composer);
-                    self.show_toast(reason);
+                    self.show_toast(Toast::failed("Schedule not changed").detail(reason));
                 }
                 DaemonEvent::DictationAck {
                     dictation_id,
@@ -2561,7 +2571,7 @@ impl AppState {
                         }
                     }
                     if !self.vibe.active {
-                        self.show_toast(format!("Dictation: {error}"));
+                        self.show_toast(Toast::failed("Dictation stopped").detail(error));
                     }
                 }
                 DaemonEvent::BrowserHostRegistered { label } => {
@@ -2571,7 +2581,7 @@ impl AppState {
                     self.observe_git_failure(&operation, git_operation, &context, &error);
                 }
                 DaemonEvent::ErrorBanner(err) => {
-                    self.show_toast(err);
+                    self.show_toast(Toast::failed("The daemon could not do this").detail(err));
                 }
                 DaemonEvent::MessageAnswered { client_message_id, queued, error } => {
                     let sent = self.unanswered.remove(&client_message_id);
@@ -2583,7 +2593,7 @@ impl AppState {
                                 entry.draft,
                                 entry.previous_status,
                             );
-                            self.show_toast(format!("Message not sent: {error}"));
+                            self.show_toast(Toast::failed("Message not sent").detail(error));
                         }
                         (Some(entry), None) if queued => {
                             self.unsend_row(&entry.agent_id, &client_message_id);
@@ -2615,7 +2625,7 @@ impl AppState {
                             {
                                 self.staged_switches.entry(entry.agent_id).or_insert(sw);
                             }
-                            self.show_toast(format!("Switch failed: {error}"));
+                            self.show_toast(Toast::failed("Provider not switched").detail(error));
                         } else if queued {
                             self.unsend_row(&entry.agent_id, &client_message_id);
                         }

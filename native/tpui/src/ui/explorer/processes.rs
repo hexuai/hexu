@@ -14,6 +14,7 @@ use crate::processes::{Owner, ProcessInfo};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::processes::{
     PortPillAction, apply_port_pill_action, command_line, cpu_tone, format_cpu, format_memory,
     format_uptime, has_port_forwards, paint_interactive_ports, show_port_forwards_card,
@@ -2093,12 +2094,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
             with_explorer_state(view_id(), |view| {
                 view.process_confirming = None;
             });
-            let message = end_verified_targets(state, &targets, &label);
-            state.show_toast(message);
+            let toast = end_verified_targets(state, &targets, &label);
+            state.show_toast(toast);
         }
         Some(ProcessRowAction::CopyToast(text, msg)) => {
             write_clipboard_text(ui.ctx(), &text);
-            state.show_toast(msg);
+            state.show_toast(Toast::done(msg));
         }
         Some(ProcessRowAction::Port(pa)) => {
             apply_port_pill_action(ui, state, pa);
@@ -2125,7 +2126,7 @@ pub(crate) fn end_verified_targets(
     state: &mut AppState,
     targets: &[(u32, u64)],
     label: &str,
-) -> String {
+) -> Toast {
     let mut ended = 0usize;
     let mut failed = 0usize;
     let mut first_error: Option<String> = None;
@@ -2155,14 +2156,12 @@ pub(crate) fn end_verified_targets(
         state.changes.everything();
     }
     match (ended, failed) {
-        (0, 0) => format!("{label} already exited"),
-        (1, 0) if targets.len() == 1 => format!("Ended {label}"),
-        (n, 0) => format!("Ended {} ({label})", plural(n, "process")),
-        (0, _) => format!("Could not end {label}: {}", first_error.unwrap_or_default()),
-        (n, f) => format!(
-            "Ended {n}, {f} failed ({label}): {}",
-            first_error.unwrap_or_default()
-        ),
+        (0, 0) => Toast::note(format!("{label} has ended already")),
+        (1, 0) if targets.len() == 1 => Toast::done(format!("Ended {label}")),
+        (n, 0) => Toast::done(format!("Ended {} of {label}", plural(n, "process"))),
+        (0, _) => Toast::failed(format!("Could not end {label}")).detail(first_error.unwrap_or_default()),
+        (n, f) => Toast::failed(format!("Ended {n} of {} processes of {label}", n + f))
+            .detail(first_error.unwrap_or_default()),
     }
 }
 
@@ -4082,8 +4081,8 @@ mod tests {
         );
 
         // 3. Verify PID+started validation skips stale targets without touching snapshot.
-        let msg = end_verified_targets(&mut state, &[(999_001, 999_999)], "opencode serve");
-        assert_eq!(msg, "opencode serve already exited");
+        let toast = end_verified_targets(&mut state, &[(999_001, 999_999)], "opencode serve");
+        assert_eq!(toast.text(), "opencode serve has ended already");
         assert_eq!(
             state.processes.snapshot.processes.iter().filter(|p| p.name == "opencode").count(),
             2

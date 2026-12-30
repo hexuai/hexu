@@ -665,7 +665,7 @@ impl Scene<'_> {
         let now = ui.input(|i| i.time);
         let elapsed = (now - self.graph.view.drawn).clamp(0.0, 0.1);
         let dt = elapsed as f32;
-        let moves = motion::is_on();
+        let moves = motion::effect(motion::Effect::GraphAndArena);
         if moves {
             self.graph.view.animation += elapsed;
         }
@@ -675,6 +675,9 @@ impl Scene<'_> {
         self.play(f64::from(dt));
         self.graph.galaxy.hide_archived = !self.graph.view.archived;
         let time = self.graph.view.time.map(|time| time as i64);
+        if !moves {
+            self.graph.galaxy.flights.clear();
+        }
         self.graph.galaxy.advance(dt, time);
 
         let sky = ui.interact(self.view, ui.scope_id().with("sky"), Sense::click_and_drag());
@@ -928,7 +931,7 @@ impl Scene<'_> {
             }
         }
         let look = &mut self.graph.view;
-        if motion::is_on() && look.orbiting(now) {
+        if motion::effect(motion::Effect::GraphAndArena) && look.orbiting(now) {
             look.goal.yaw += dt * 0.045;
         }
     }

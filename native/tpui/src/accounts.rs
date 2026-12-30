@@ -6,9 +6,10 @@ pub(crate) mod discovery;
 pub use forms::{Editor, Form};
 
 use crate::client::UiCommand;
-use crate::display::provider_label;
+use crate::display::{plural, provider_label};
 use crate::plugins::{LoginView, SubscriptionAccount};
 use crate::state::{AppState, ConnectionState};
+use crate::toast::Toast;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ pub const PLUGIN: &str = "paseo-subscriptions";
 pub const SIGN_IN_FAMILIES: [&str; 5] = ["claude", "codex", "grok", "antigravity", "muse"];
 /// The longest name of an account, in UTF-16 units.
 pub const LONGEST_NAME: usize = 40;
+const NOT_MOVED: &str = "Account updated, but its agents did not move";
 const POLL: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,12 +99,12 @@ impl AppState {
 
     pub fn switch_account(&mut self, agent_id: &str, account: Option<String>, allow_limited: bool, command: bool) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("The daemon is not connected");
+            self.show_toast(Toast::warning("Account not switched").detail(crate::client::NOT_CONNECTED));
             return;
         }
         // Replies identify the method but omit the requesting chat.
         if !self.account_changes.switching_agents.is_empty() {
-            self.show_toast("Account switch already in progress");
+            self.show_toast(Toast::warning("An account is being switched already"));
             return;
         }
         self.account_changes.switching_agents.insert(agent_id.to_owned());
@@ -114,7 +116,7 @@ impl AppState {
             input["allowLimited"] = json!(true);
         }
         self.ask_accounts("subscriptions.agents.account", input);
-        self.show_toast("Switching account");
+        self.show_toast(Toast::working("Switching the account"));
     }
 
     pub fn finish_account_switch(&mut self, failed: bool) {
@@ -141,7 +143,7 @@ impl AppState {
             .map(|r| &r.family)
             .or_else(|| self.subscriptions.providers.get(&self.agents.get(&agent)?.snapshot.provider))
         else {
-            return self.show_toast("This agent has no subscription provider.");
+            return self.show_toast(Toast::warning("The provider of this agent has no accounts"));
         };
         if query.eq_ignore_ascii_case("default") {
             return self.switch_account(&agent, None, false, true);
@@ -171,9 +173,9 @@ impl AppState {
             }
         }
         match picked {
-            None => self.show_toast("Enter a unique account name or email."),
+            None => self.show_toast(Toast::warning("No single account matches").detail("Enter more of its name or email")),
             Some(a) if !a.selectable(self.subscriptions.auto_switch) => {
-                self.show_toast(format!("{} is unavailable. Check Subscriptions.", a.label))
+                self.show_toast(Toast::warning(format!("{} cannot be used now", a.label)).detail("Subscriptions shows why"))
             }
             Some(a) => self.switch_account(&agent, Some(a.id.clone()), false, true),
         }
@@ -202,7 +204,7 @@ impl AppState {
             let is_new = dialog.account_id.is_none();
             self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
             self.account_dialog = None;
-            self.show_toast(if is_new { format!("{name} account added") } else { "Signed in".to_owned() });
+            self.show_toast(Toast::done(if is_new { format!("{name} account added") } else { "Signed in".to_owned() }));
         }
     }
 
@@ -218,7 +220,7 @@ impl AppState {
         options: Value,
     ) {
         if task == AccountTask::SignIn && self.account_changes.abandoned > 0 {
-            self.show_toast("The last sign-in is still being canceled. Try again in a moment.");
+            self.show_toast(Toast::warning("The last sign-in is still being canceled").detail("Try again in a moment"));
             return;
         }
         let label = account.map(|account| account.label.clone()).unwrap_or_default();
@@ -453,16 +455,16 @@ impl AppState {
                     self.subscriptions.accounts = before;
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                 }
-                self.show_toast(reason);
+                self.show_toast(Toast::failed("Account not changed").detail(reason));
                 self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
             } else if optimistic && let Ok(output) = result {
                 self.account_changes.before = None;
                 if let Some(error) = output.pointer("/failed/0/error").and_then(Value::as_str) {
-                    self.show_toast(format!("Account updated. Move failed: {error}"));
+                    self.show_toast(Toast::warning(NOT_MOVED).detail(error));
                 } else if output["deferred"].as_array().is_some_and(|items| !items.is_empty()) {
-                    self.show_toast("Account updated. Busy agents move after their turns.");
+                    self.show_toast(Toast::done("Account updated").detail("Busy agents move after their turns"));
                 } else {
-                    self.show_toast("Account updated");
+                    self.show_toast(Toast::done("Account updated"));
                 }
             }
             return;
@@ -492,7 +494,7 @@ impl AppState {
                     };
                     self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
                     self.account_dialog = None;
-                    self.show_toast(message);
+                    self.show_toast(Toast::done(message));
                 }
                 Ok(login) => {
                     dialog.login = Some(login);
@@ -505,33 +507,30 @@ impl AppState {
             }
             return;
         }
-        let message = match dialog.task {
-            AccountTask::Rename => format!("Renamed to {}", dialog.text.trim()),
+        let toast = match dialog.task {
+            AccountTask::Rename => Toast::done(format!("Renamed to {}", dialog.text.trim())),
             AccountTask::Edit(editor) => {
                 if let Some(warning) = output["warning"].as_str() {
-                    warning.to_owned()
+                    Toast::warning(warning)
                 } else if let Some(error) = output.pointer("/moves/failed/0/error").and_then(Value::as_str) {
-                    format!("Account updated. Move failed: {error}")
+                    Toast::warning(NOT_MOVED).detail(error)
                 } else if editor == Editor::Backups {
-                    format!("Restored {} accounts", output["accounts"])
+                    let count = output["accounts"].as_u64().unwrap_or_default() as usize;
+                    Toast::done(format!("Restored {}", plural(count, "account")))
                 } else if editor == Editor::Fork {
-                    format!(
-                        "Continued in {} ({})",
-                        output["title"].as_str().unwrap_or("new agent"),
-                        output["delivery"].as_str().unwrap_or("sent")
-                    )
+                    Toast::done(format!("Continued in “{}”", output["title"].as_str().unwrap_or("a new agent")))
                 } else {
-                    format!("{} updated", editor.title())
+                    Toast::done(format!("{} updated", editor.title()))
                 }
             }
-            AccountTask::Remove => format!("Removed {}", dialog.label),
+            AccountTask::Remove => Toast::done(format!("Removed {}", dialog.label)),
             _ => match output.get("message").and_then(Value::as_str) {
-                Some(message) => message.to_owned(),
-                None => "The plugin did not say whether it used the reset. Refresh the usage to check.".to_owned(),
+                Some(message) => Toast::note(message),
+                None => Toast::warning("The plugin did not say whether it used the reset").detail("Refresh the usage to check"),
             },
         };
         self.account_dialog = None;
-        self.show_toast(message);
+        self.show_toast(toast);
     }
 
     /// The daemon will not answer what was asked before the connection dropped.
@@ -620,7 +619,7 @@ mod tests {
         }
 
         fn toast(&mut self) -> String {
-            self.state.toast.take().map(|(text, _)| text).unwrap_or_default()
+            self.state.toast.take().map(|toast| toast.text()).unwrap_or_default()
         }
     }
 
@@ -736,7 +735,7 @@ mod tests {
             "subscriptions.accounts.redeem",
             Ok(json!({ "outcome": "not_limited", "message": "Kept: Work is not at a limit." })),
         );
-        assert_eq!(page.toast(), "Kept: Work is not at a limit.");
+        assert_eq!(page.toast(), "Kept: Work is not at a limit");
     }
 
     #[test]
@@ -814,7 +813,7 @@ mod tests {
         page.state.subscriptions.accounts[1].disabled = true;
         page.answer("subscriptions.accounts.enabled", Err("Agents run on it"));
         assert!(!page.state.subscriptions.accounts[1].disabled);
-        assert_eq!(page.toast(), "Agents run on it");
+        assert_eq!(page.toast(), "Account not changed: Agents run on it");
         page.state.keep_accounts();
         page.state.subscriptions.accounts[1].disabled = true;
         page.state.accounts_disconnected();

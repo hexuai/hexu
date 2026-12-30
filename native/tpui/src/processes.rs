@@ -1322,6 +1322,7 @@ struct SamplingState {
     active: bool,
     collect_history: bool,
     refresh: bool,
+    prefetch: bool,
 }
 
 #[derive(Default)]
@@ -1353,6 +1354,7 @@ pub struct ProcessMonitor {
     pub qos: qos::Report,
     pub qos_key: Option<(u64, Option<String>, Option<String>)>,
     samples: Option<Receiver<ProcessSnapshot>>,
+    prefetching: bool,
     active: bool,
     collect_history: bool,
     hostname: String,
@@ -1381,6 +1383,7 @@ impl Default for ProcessMonitor {
             qos: Default::default(),
             qos_key: None,
             samples: None,
+            prefetching: false,
             active: false,
             collect_history: false,
             hostname: hostname.trim().to_owned(),
@@ -1533,6 +1536,18 @@ impl ProcessMonitor {
         }
     }
 
+    pub(crate) fn prefetch_sample(&mut self, ctx: &egui::Context) {
+        if self.active || self.prefetching || self.last_sample_at.is_some() {
+            return;
+        }
+        self.start_sampler(ctx);
+        self.prefetching = self.samples.is_some();
+        let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.prefetch = self.prefetching;
+        drop(state);
+        self.signal.changed.notify_one();
+    }
+
     pub fn request_refresh(&self) {
         let mut state = self
             .signal
@@ -1552,6 +1567,7 @@ impl ProcessMonitor {
     /// Clears snapshot & history (e.g. when switching connected hosts).
     pub fn clear(&mut self) {
         self.snapshot = ProcessSnapshot::default();
+        self.prefetching = false;
         self.history.clear();
         self.history_15m.clear();
         self.coarse_acc = None;
@@ -1670,7 +1686,7 @@ impl ProcessMonitor {
         let Some(latest) = self.samples.as_ref().and_then(|rx| rx.try_iter().last()) else {
             return false;
         };
-        if !self.active {
+        if !std::mem::take(&mut self.prefetching) && !self.active {
             return false;
         }
         self.record_snapshot(latest);
@@ -1678,7 +1694,7 @@ impl ProcessMonitor {
     }
 
     /// What to tell the user once a CPU limit was changed, or could not be.
-    pub fn poll_cpu_limit(&mut self) -> Option<String> {
+    pub fn poll_cpu_limit(&mut self) -> Option<crate::toast::Toast> {
         let outcome = self.limiter.poll()?;
         if let Some((group, cores)) = outcome.applied {
             for limit in &mut self.snapshot.cpu_limits {
@@ -1689,7 +1705,7 @@ impl ProcessMonitor {
         }
         self.revision += 1;
         self.request_refresh();
-        Some(outcome.message)
+        Some(outcome.toast)
     }
 
     /// Asks a process and everything it started to end, and drops them from the snapshot. One that
@@ -1961,7 +1977,7 @@ fn sample_while_active(
         let paused = !state.active;
         let mut state = signal
             .changed
-            .wait_while(state, |s| !s.active && s.policy.is_none() && s.restore.is_none() && !s.shutdown)
+            .wait_while(state, |s| !s.active && !s.prefetch && s.policy.is_none() && s.restore.is_none() && !s.shutdown)
             .unwrap_or_else(PoisonError::into_inner);
         let shutdown = state.shutdown;
         if let Some(reason) = shutdown.then_some("TPUI closed").or_else(|| state.restore.take()) {
@@ -1972,6 +1988,7 @@ fn sample_while_active(
             continue;
         }
         let refresh = std::mem::take(&mut state.refresh);
+        let prefetch = state.prefetch;
         let active = state.active;
         let collect_history = state.collect_history;
         drop(state);
@@ -1981,15 +1998,18 @@ fn sample_while_active(
         }
         let (warm, snapshot) = read()?;
         let policy = {
-            let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.restore.is_some() || state.shutdown { continue; }
+            if warm && prefetch {
+                state.prefetch = false;
+            }
             state.policy.clone()
         };
         if warm && let Some(policy) = policy {
             engine.sample(&snapshot, &policy, collect_history);
             publish(&engine.report);
         }
-        if warm && active && (refresh || collect_history || snapshot != sent)
+        if warm && (prefetch || active && (refresh || collect_history || snapshot != sent))
             && samples.try_send(snapshot.clone()).is_ok()
         {
             sent = snapshot;
@@ -2000,7 +2020,7 @@ fn sample_while_active(
         drop(
             signal
                 .changed
-                .wait_timeout_while(state, pause, |s| (s.active || s.policy.is_some()) && !s.refresh && !s.shutdown && s.restore.is_none())
+                .wait_timeout_while(state, pause, |s| (s.active || s.prefetch || s.policy.is_some()) && !s.refresh && !s.shutdown && s.restore.is_none())
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }

@@ -286,7 +286,7 @@ fn page_key(state: &AppState) -> u64 {
 }
 
 /// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
-/// above the composer when there is one.
+/// or above the message box and in line with it.
 pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
@@ -354,7 +354,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
                     ui.ctx().request_discard("the composer changed its height");
                 }
-                toast_anchor.y = rect.top() - 12.0;
+                toast_anchor = Pos2::new(column.center().x, rect.top() - 12.0);
             }
 
             let bp_builtin = state.use_builtin_better_paseo();

@@ -20,12 +20,13 @@ use crate::spydr::{
 };
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
-    segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
+    segmented_control, select, stepper, stepper_size, text_field, text_tooltip, toggle_switch, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
@@ -591,7 +592,7 @@ pub(crate) fn worktree_created(
         Err(reason) => {
             let error = format!("Could not create the worktree. No run started. {reason}");
             view.worktree_error = Some(error.clone());
-            state.show_toast(error);
+            state.show_toast(Toast::failed("Could not create the worktree, so no run started").detail(reason));
         }
     }
 }
@@ -1760,7 +1761,13 @@ impl Page<'_> {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
         ui.add_space(8.0);
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &|ui, text| {
+            if text == "Model" {
+                limit_label(ui, &p, text, "Default model for all runs unless a role has its own model.");
+            } else {
+                label(ui, text);
+            }
+        });
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
             ui.add_space(4.0);
@@ -1774,14 +1781,17 @@ impl Page<'_> {
         divider(ui);
         let defaults = Settings::default();
         fold_row(ui, &p, "Run options", &mut self.view.options, |ui| {
-            if reset_defaults(ui, &p, settings, &defaults, draft.depth.is_some() || draft.force_split) {
+            if (draft.depth.is_some() || draft.force_split)
+                && TextButton::new(ButtonKind::Ghost, "Reset this run").icon(Icon::RotateCcw).show(ui, &p).clicked()
+            {
                 draft.depth = None;
                 draft.force_split = false;
             }
         });
         if self.view.options {
             ui.add_space(4.0);
-            label(ui, "Split depth for this run");
+            limit_label(ui, &p, "Split depth for this run",
+                "One level splits only the original task. Each extra level lets Spydr split its subtasks again.");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
             let text = depth.map(depth_label);
@@ -1802,7 +1812,7 @@ impl Page<'_> {
                 });
             }
             ui.add_space(8.0);
-            ui.label(muted(&p, "These limits also affect running tasks on this daemon."));
+            ui.label(muted(&p, "Shared limits • Changes apply to all runs on this daemon."));
             ui.add_space(6.0);
             self.show_numbers(ui, width, settings, &defaults);
         } else {
@@ -1842,15 +1852,16 @@ impl Page<'_> {
 
     /// How many agents a run gets.
     fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings, defaults: &Settings) {
-        fn number(ui: &mut Ui, p: &Palette, narrow: bool, name: &str, control: impl FnOnce(&mut Ui)) {
+        fn number(ui: &mut Ui, p: &Palette, narrow: bool, name: &str, help: &str, control: impl FnOnce(&mut Ui)) {
             if narrow {
                 ui.horizontal(|ui| {
-                    ui.label(muted(p, name));
+                    let label = ui.label(muted(p, name));
+                    text_tooltip(label, p, help, ui_font(Weight::Regular, 12.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), control);
                 });
             } else {
                 ui.vertical(|ui| {
-                    super::settings::field_label(ui, p, name);
+                    limit_label(ui, p, name, help);
                     let size = stepper_size(40.0) + Vec2::new(4.0 + 24.0, 0.0);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1862,17 +1873,30 @@ impl Page<'_> {
         let p = self.p;
         let narrow = width < 460.0;
         let mut controls = |ui: &mut Ui| {
-            for (name, value, default, range) in [
-                ("Agents at once", &mut settings.concurrency, defaults.concurrency, AGENTS),
-                ("Workers on a task", &mut settings.workers, defaults.workers, WORKERS),
+            for (name, help, value, default, range) in [
+                (
+                    "Agents at once",
+                    "Maximum number of agents running at the same time across all Spydr runs.",
+                    &mut settings.concurrency,
+                    defaults.concurrency,
+                    AGENTS,
+                ),
+                (
+                    "Workers on a task",
+                    "Number of agents assigned to each unsplit task. Multiple workers are asked to answer independently without editing files.",
+                    &mut settings.workers,
+                    defaults.workers,
+                    WORKERS,
+                ),
             ] {
-                number(ui, &p, narrow, name, |ui| {
+                number(ui, &p, narrow, name, help, |ui| {
                     reset_number(ui, &p, name, value, default);
                     stepper(ui, &p, name, value, range, 1);
                 });
             }
             let name = "Tasks at most";
-            number(ui, &p, narrow, name, |ui| {
+            let help = "Maximum number of tasks in one run, including the original task and all subtasks.";
+            number(ui, &p, narrow, name, help, |ui| {
                 reset_tasks(ui, &p, name, settings, defaults);
                 if let Some(limit) = &mut settings.max_tasks {
                     stepper(ui, &p, name, limit, TASKS, 5);
@@ -1938,7 +1962,7 @@ impl Page<'_> {
         choose_provider(&mut settings.model, &state.providers);
         let mut retry = false;
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "Spydr settings", "Changes are saved for this daemon and can affect running tasks.", |ui| {
+            page_header(ui, &p, "Spydr settings", "Changes save automatically on this daemon and can affect active runs.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
                     self.view.step_back();
                 }
@@ -1957,12 +1981,12 @@ impl Page<'_> {
                     self.view.settings_tab = tab;
                 }
                 if self.view.settings_tab == SettingsTab::Limits {
-                    reset_defaults(ui, &p, set, &defaults, false);
+                    reset_limits(ui, &p, set, &defaults);
                 }
             });
             section_gap(ui);
             if self.view.settings_tab == SettingsTab::Presets {
-                section_heading(ui, &p, "Model presets", "Applying a preset replaces role assignments. Review them in Models.");
+                section_heading(ui, &p, "Model presets", "Presets apply immediately and replace role assignments. Some also change the default model.");
                 model_presets(ui, &p, state, set);
                 return;
             }
@@ -1971,20 +1995,9 @@ impl Page<'_> {
                 return;
             }
             show_scale_warning(ui, &p, set, set.max_depth);
-            section_heading(ui, &p, "Splitting", "Depth limits nesting. The task limit covers the whole run, including the root.");
+            section_heading(ui, &p, "Splitting", "One level splits only the original task. Each extra level lets Spydr split its subtasks again.");
             card(ui, &p, |ui| {
-                setting_row(ui, &p, "Maximum subtasks", "For each task that is split.", |ui| {
-                    reset_number(ui, &p, "Maximum subtasks", &mut set.max_subtasks, defaults.max_subtasks);
-                    stepper(ui, &p, "Maximum subtasks", &mut set.max_subtasks, 2..=32, 1);
-                    set.min_subtasks = set.min_subtasks.min(set.max_subtasks);
-                });
-                row_rule(ui, &p);
-                setting_row(ui, &p, "Minimum subtasks", "Tasks with fewer subtasks stay whole.", |ui| {
-                    reset_number(ui, &p, "Minimum subtasks", &mut set.min_subtasks, defaults.min_subtasks);
-                    stepper(ui, &p, "Minimum subtasks", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
-                });
-                row_rule(ui, &p);
-                setting_row(ui, &p, "Depth", "How often a task may be split again.", |ui| {
+                setting_row(ui, &p, "Depth", "Default for new runs. Override it in Run options.", |ui| {
                     reset(ui, &p, "Depth", &mut set.max_depth, defaults.max_depth, depth_label(defaults.max_depth));
                     let text = depth_label(set.max_depth);
                     let picked = depth_select(ui, &p, "spydr_depth", 210.0, &text, None, Some(set.max_depth));
@@ -1993,7 +2006,18 @@ impl Page<'_> {
                     }
                 });
                 row_rule(ui, &p);
-                let subtitle = "At the limit, agents finish the remaining tasks without splitting them.";
+                setting_row(ui, &p, "Maximum subtasks", "Per split. Lowering this also lowers the minimum if needed.", |ui| {
+                    reset_number(ui, &p, "Maximum subtasks", &mut set.max_subtasks, defaults.max_subtasks);
+                    stepper(ui, &p, "Maximum subtasks", &mut set.max_subtasks, 2..=32, 1);
+                    set.min_subtasks = set.min_subtasks.min(set.max_subtasks);
+                });
+                row_rule(ui, &p);
+                setting_row(ui, &p, "Minimum subtasks", "Spydr keeps a task whole if it finds fewer subtasks.", |ui| {
+                    reset_number(ui, &p, "Minimum subtasks", &mut set.min_subtasks, defaults.min_subtasks);
+                    stepper(ui, &p, "Minimum subtasks", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
+                });
+                row_rule(ui, &p);
+                let subtitle = "Counts the original task and all subtasks. At the limit, work continues without further splits.";
                 setting_row(ui, &p, "Limit tasks in a run", subtitle, |ui| {
                     reset_tasks(ui, &p, "Limit tasks in a run", set, &defaults);
                     let mut is_limited = set.max_tasks.is_some();
@@ -2007,21 +2031,21 @@ impl Page<'_> {
             });
 
             section_gap(ui);
-            section_heading(ui, &p, "Work", "Set concurrency, time limits and retries.");
+            section_heading(ui, &p, "Work", "The agent limit applies across runs. The worker count applies to each unsplit task.");
             card(ui, &p, |ui| {
-                setting_row(ui, &p, "Agents at once", "Shared across all runs.", |ui| {
+                setting_row(ui, &p, "Agents at once", "Includes agents that split, review and combine work.", |ui| {
                     reset_number(ui, &p, "Agents at once", &mut set.concurrency, defaults.concurrency);
                     stepper(ui, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
                 });
                 row_rule(ui, &p);
-                let subtitle = "With multiple workers, agents reply without editing files.";
+                let subtitle = "Multiple workers are asked to answer independently without editing files.";
                 setting_row(ui, &p, "Workers on a task", subtitle, |ui| {
                     reset_number(ui, &p, "Workers on a task", &mut set.workers, defaults.workers);
                     stepper(ui, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
                 });
                 if set.workers > 1 {
                     row_rule(ui, &p);
-                    setting_row(ui, &p, "Worker results", "Choose how to combine answers.", |ui| {
+                    setting_row(ui, &p, "Worker results", "An aggregator selects one answer or combines them.", |ui| {
                         let choices = [(Merge::Best, "Pick the best"), (Merge::Reconcile, "Merge all")];
                         let label = if defaults.merge == Merge::Best { choices[0].1 } else { choices[1].1 };
                         reset(ui, &p, "Worker results", &mut set.merge, defaults.merge, label);
@@ -2038,7 +2062,7 @@ impl Page<'_> {
                     set.timeout_minutes = minutes as u32;
                 });
                 row_rule(ui, &p);
-                let subtitle = "Retry agent failures or unreadable answers.";
+                let subtitle = "Extra attempts after a retryable failure or unreadable response. Set to 0 to fail immediately.";
                 setting_row(ui, &p, "Agent retries", subtitle, |ui| {
                     reset_number(ui, &p, "Agent retries", &mut set.agent_retries, defaults.agent_retries);
                     let mut retries = set.agent_retries as usize;
@@ -2054,9 +2078,9 @@ impl Page<'_> {
             });
 
             section_gap(ui);
-            section_heading(ui, &p, "Review", "Every result of a subtask is reviewed.");
+            section_heading(ui, &p, "Review", "Agents review subtasks. You decide whether the final result needs your approval.");
             card(ui, &p, |ui| {
-                let subtitle = "Once retries run out, the next rejection fails the task.";
+                let subtitle = "Retries after you or a reviewer reject a result. At 0, the first rejection fails the task.";
                 setting_row(ui, &p, "Review retries", subtitle, |ui| {
                     reset_number(ui, &p, "Review retries", &mut set.review_retries, defaults.review_retries);
                     let mut retries = set.review_retries as usize;
@@ -2064,7 +2088,7 @@ impl Page<'_> {
                     set.review_retries = retries as u32;
                 });
                 row_rule(ui, &p);
-                let subtitle = "Require your approval before a run finishes.";
+                let subtitle = "Pause for your approval before marking the run complete.";
                 setting_row(ui, &p, "Approve results", subtitle, |ui| {
                     reset(ui, &p, "Approve results", &mut set.approve_root, defaults.approve_root, if defaults.approve_root { "On" } else { "Off" });
                     toggle_switch(ui, &p, &mut set.approve_root, "Approve results");
@@ -2094,17 +2118,17 @@ fn reset_tasks(ui: &mut Ui, p: &Palette, name: &str, set: &mut Settings, default
     reset(ui, p, name, &mut set.max_tasks, defaults.max_tasks, label);
 }
 
-fn reset_defaults(ui: &mut Ui, p: &Palette, set: &mut Settings, defaults: &Settings, run_changed: bool) -> bool {
-    if !run_changed && set.max_subtasks == defaults.max_subtasks && set.min_subtasks == defaults.min_subtasks
+fn reset_limits(ui: &mut Ui, p: &Palette, set: &mut Settings, defaults: &Settings) {
+    if set.max_subtasks == defaults.max_subtasks && set.min_subtasks == defaults.min_subtasks
         && set.max_depth == defaults.max_depth && set.max_tasks == defaults.max_tasks
         && set.concurrency == defaults.concurrency && set.workers == defaults.workers && set.merge == defaults.merge
         && set.timeout_minutes == defaults.timeout_minutes && set.agent_retries == defaults.agent_retries
         && set.keep_chats == defaults.keep_chats
     {
-        return false;
+        return;
     }
-    if !TextButton::new(ButtonKind::Ghost, "Reset to defaults").icon(Icon::RotateCcw).show(ui, p).clicked() {
-        return false;
+    if !TextButton::new(ButtonKind::Ghost, "Reset splitting and work").icon(Icon::RotateCcw).show(ui, p).clicked() {
+        return;
     }
     *set = Settings {
         model: std::mem::take(&mut set.model),
@@ -2113,7 +2137,6 @@ fn reset_defaults(ui: &mut Ui, p: &Palette, set: &mut Settings, defaults: &Setti
         approve_root: set.approve_root,
         ..Settings::default()
     };
-    true
 }
 
 /// Bound a fully split tree by both limits, even for an unbounded or very deep draft.
@@ -2155,7 +2178,7 @@ fn show_scale_warning(ui: &mut Ui, p: &Palette, set: &Settings, depth: Option<u3
 }
 
 fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
-    section_heading(ui, p, "Models", "Roles use the default unless you assign a different model.");
+    section_heading(ui, p, "Models", "Enable an override to choose a custom model. Disable it to use the default again.");
     let label = |ui: &mut Ui, text: &str| {
         ui.label(muted(p, text));
         ui.add_space(4.0);
@@ -2169,9 +2192,10 @@ fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings
             let choice = &mut set.role_models[role as usize];
             setting_row(ui, p, role.label(), role.purpose(), |ui| {
                 let mut has_own = choice.is_some();
-                if toggle_switch(ui, p, &mut has_own, &format!("Own model for the {}", role.label())) {
+                if toggle_switch(ui, p, &mut has_own, &format!("Override default model for {}", role.label())) {
                     *choice = has_own.then(|| set.model.clone());
                 }
+                ui.label(muted(p, if has_own { "Custom" } else { "Default" }));
             });
             if let Some(choice) = choice {
                 if !choice.is_available(&state.providers) {
@@ -2429,7 +2453,7 @@ fn benchmark_note(ui: &mut Ui, p: &Palette) {
                 let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
                 if let Err(err) = crate::browser::open_link(ui.ctx(), url, None, external) {
                     log::warn!("failed to open benchmark link {url}: {err}");
-                    crate::browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                    crate::browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
                 }
             }
             crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
@@ -2526,6 +2550,12 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     {
         choice.provider.clone_from(&provider.provider);
     }
+}
+
+fn limit_label(ui: &mut Ui, p: &Palette, name: &str, help: &str) {
+    let label = ui.label(egui::RichText::new(name).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
+    text_tooltip(label, p, help, ui_font(Weight::Regular, 12.0));
+    ui.add_space(6.0);
 }
 
 /// Provider and model pickers (side-by-side, stacking when narrow). `label` writes the name above each.
@@ -3167,9 +3197,9 @@ mod tests {
             app.reset(&format!("Reset {label}"));
         }
         assert_eq!(app.state.spydr.settings(), &expected);
-        assert!(find(&app.settle(), "Reset to defaults").is_none());
+        assert!(find(&app.settle(), "Reset splitting and work").is_none());
         changed_limits(&mut app);
-        app.click("Reset to defaults");
+        app.click("Reset splitting and work");
         assert_eq!(app.state.spydr.settings(), &expected);
         app.reset("Reset Review retries to default (2)");
         app.reset("Reset Approve results to default (On)");
@@ -3195,10 +3225,11 @@ mod tests {
             assert_eq!(app.state.spydr.settings().max_tasks, expected.max_tasks);
             app.click("Run options");
             app.state.spydr.view.set_draft(changed);
-            app.click("Reset to defaults");
-            assert_eq!(app.state.spydr.settings(), &expected);
+            let shared = app.state.spydr.settings().clone();
+            app.click("Reset this run");
+            assert_eq!(app.state.spydr.settings(), &shared);
             assert_eq!(app.state.spydr.view.draft(), Some(&draft));
-            assert!(find(&app.settle(), "Reset to defaults").is_none());
+            assert!(find(&app.settle(), "Reset this run").is_none());
         }
     }
 
@@ -3776,6 +3807,7 @@ mod tests {
                 assert!(find(&texts, text).is_some_and(|rect| rect.right() <= width), "{text} at {width}");
             }
             let models = app.click("Models");
+            assert_eq!(models.iter().filter(|(text, _)| text == "Default").count(), Role::ALL.len());
             assert!(find(&models, "Aggregator").is_some_and(|rect| rect.right() <= width));
         }
     }

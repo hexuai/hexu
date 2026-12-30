@@ -1,6 +1,7 @@
 //! Embedded Chromium/CDP browser engine, Paseo MCP browser automation host, and cross-platform
 //! external URL/file opener for tpui.
 
+use crate::toast::Toast;
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
@@ -347,17 +348,17 @@ pub fn link_open_target(ctx: &egui::Context) -> crate::config::LinkOpenTarget {
         .unwrap_or_default()
 }
 
-/// Queues a short toast message emitted by a link action (such as Copy Link or an open error).
-pub fn request_toast(ctx: &egui::Context, message: impl Into<String>) {
+/// Queues a toast of a link action (such as Copy Link or an open error).
+pub fn request_toast(ctx: &egui::Context, toast: impl Into<Toast>) {
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(PENDING_LINK_TOAST_KEY), message.into());
+        d.insert_temp(egui::Id::unique(PENDING_LINK_TOAST_KEY), Some(toast.into()));
     });
     ctx.request_repaint();
 }
 
-/// Consumes any toast message queued via [`request_toast`].
-pub fn take_pending_toast(ctx: &egui::Context) -> Option<String> {
-    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique(PENDING_LINK_TOAST_KEY)))
+/// Consumes any toast queued via [`request_toast`].
+pub fn take_pending_toast(ctx: &egui::Context) -> Option<Toast> {
+    ctx.data_mut(|d| d.remove_temp::<Option<Toast>>(egui::Id::unique(PENDING_LINK_TOAST_KEY))).flatten()
 }
 
 /// Normalizes typed address-bar URL for HTTP/HTTPS.

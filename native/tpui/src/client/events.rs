@@ -21,6 +21,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Clone, Debug)]
+pub(crate) enum ExplorerPrefetchResult {
+    Directory(Vec<FileEntry>),
+    Text(String),
+}
+
 /// A stretch of an agent's history.
 #[derive(Clone, Debug, Default)]
 pub struct TimelinePage {
@@ -260,6 +266,11 @@ pub enum DaemonEvent {
         agent_id: String,
         request_id: String,
     },
+    PrefetchedFilesRoot {
+        cwd: String,
+        entries: Vec<FileEntry>,
+        error: Option<String>,
+    },
     FileListLoaded {
         cwd: String,
         path: String,
@@ -267,10 +278,15 @@ pub enum DaemonEvent {
         error: Option<String>,
     },
     FileContentLoaded {
+        request_id: Option<String>,
         cwd: String,
         path: String,
         content: String,
         error: Option<String>,
+    },
+    ExplorerPrefetched {
+        id: u64,
+        result: Option<ExplorerPrefetchResult>,
     },
     UploadedImageLoaded {
         path: String,
@@ -390,6 +406,7 @@ pub enum DaemonEvent {
         sub: u64,
         news: PluginNews,
     },
+    BoardPrefetched { workspace: String, feed: Option<crate::board::Feed> },
     BoardFeed {
         watch: u64,
         result: Result<crate::board::Feed, String>,

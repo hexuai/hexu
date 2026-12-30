@@ -6,6 +6,7 @@ use crate::icons::Icon;
 use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::better_paseo::format_tokens;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::setting_row;
@@ -20,21 +21,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
-    let workspace = state
-        .sees_processes()
-        .then(|| {
-            let workspace = state
-                .workspaces
-                .get(state.selected_workspace_id.as_ref()?)?;
-            workspace
-                .workspace_directory
-                .as_ref()
-                .or(workspace.project_root_path.as_ref())
-                .map(std::path::PathBuf::from)
-        })
-        .flatten();
+    state.sync_skills(ui.ctx());
     let library = &mut state.skills;
-    library.sync(ui.ctx(), workspace);
     library.load_usage();
     let p = state.palette;
     let mut error = None;
@@ -262,7 +250,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     }
     if let Some(error) = error {
-        state.show_toast(error);
+        state.show_toast(Toast::failed(error));
     }
     if let Some(agent) = open_session {
         state.select_agent(agent);
@@ -924,5 +912,24 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(taken.width() <= 300.0, "{taken:?}");
+    }
+}
+
+impl AppState {
+    pub(crate) fn sync_skills(&mut self, ctx: &egui::Context) {
+        let workspace = self
+            .sees_processes()
+            .then(|| {
+                let workspace = self
+                    .workspaces
+                    .get(self.selected_workspace_id.as_ref()?)?;
+                workspace
+                    .workspace_directory
+                    .as_ref()
+                    .or(workspace.project_root_path.as_ref())
+                    .map(std::path::PathBuf::from)
+            })
+            .flatten();
+        self.skills.sync(ctx, workspace);
     }
 }

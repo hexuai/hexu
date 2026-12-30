@@ -21,6 +21,7 @@ use super::widgets::{
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use art::Art;
 use egui::{
     Align, Color32, Id, Layout, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions,
@@ -230,7 +231,8 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let (zoom, view) = frame_stage(ui.available_width(), height, ppp);
     let size = vec2(view.width, view.height) * zoom / ppp;
     // Before a round the stage can be played with. The keyboard skips it: nothing there is needed.
-    let playful = state.config.animates_interface() && state.arena.session(workspace).round.is_none();
+    let animates = state.config.animates_interface() && state.config.animation_effects.graph_and_arena;
+    let playful = animates && state.arena.session(workspace).round.is_none();
     let sense = if playful { Sense::CLICK } else { Sense::hover() };
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), sense);
     let left = ((row.left() + (row.width() - size.x) * 0.5) * ppp).round() / ppp;
@@ -253,7 +255,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     }
     if show.player.as_ref().is_some_and(|player| player.has_failed()) {
         state.arena.session_mut(workspace).sound_enabled = false;
-        state.show_toast("No audio player available for arena sounds");
+        state.show_toast(Toast::warning("No program here can play the arena sounds"));
     }
     let session = state.arena.session_mut(workspace);
     let fight = session.fight.get_or_insert_with(Fight::lobby);
@@ -293,7 +295,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         }
         None => idle.each_mut(),
     };
-    if !state.config.animates_interface() {
+    if !animates {
         fight.still(bout);
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
@@ -506,7 +508,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         return;
     }
     let reset = TextButton::new(ButtonKind::Secondary, "New round").show(ui, p).clicked();
-    let animates = state.config.animates_interface();
+    let animates = state.config.animates_interface() && state.config.animation_effects.graph_and_arena;
     let session = state.arena.session_mut(workspace);
     let mut replay = false;
     if show_viz

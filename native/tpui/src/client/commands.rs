@@ -207,13 +207,21 @@ pub enum UiCommand {
         request_id: String,
         answer: PermissionAnswer,
     },
+    PrefetchFilesRoot(String),
     ListFiles {
         cwd: String,
         path: Option<String>,
     },
     ReadFile {
+        request_id: String,
         cwd: String,
         path: String,
+    },
+    PrefetchExplorer {
+        id: u64,
+        cwd: String,
+        path: String,
+        directory: bool,
     },
     FetchUploadedImage {
         path: String,
@@ -307,6 +315,7 @@ pub enum UiCommand {
         sub: u64,
     },
     WatchBoard(Option<(u64, String)>),
+    PrefetchBoard(String),
     WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
     WatchManager(Option<u64>),
     /// Changes the settings of the daemon that are in the patch.
@@ -407,6 +416,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
     Some(match cmd {
         UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
         UiCommand::WatchBoard(None) => return None,
+        UiCommand::PrefetchBoard(workspace) => DaemonEvent::BoardPrefetched { workspace, feed: None },
         UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
         UiCommand::WatchCua(None) => return None,
         UiCommand::WatchManager(Some(watch)) => DaemonEvent::ManagerEvent { watch, result: Err(error()) },
@@ -460,9 +470,14 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             DaemonEvent::TerminalCreated { cwd, quick, result: Err(error()) }
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
-        UiCommand::ReadFile { cwd, path } => {
-            DaemonEvent::FileContentLoaded { cwd, path, content: String::new(), error: Some(error()) }
+        UiCommand::PrefetchFilesRoot(cwd) => DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(error()) },
+        UiCommand::ReadFile { request_id, cwd, path } => {
+            DaemonEvent::FileContentLoaded { request_id: Some(request_id), cwd, path, content: String::new(), error: Some(error()) }
         }
+        UiCommand::PrefetchExplorer { id, .. } => DaemonEvent::ExplorerPrefetched {
+            id,
+            result: None,
+        },
         UiCommand::FetchUploadedImage { path } => {
             DaemonEvent::UploadedImageLoaded { path, bytes: None, error: Some(error()) }
         }
@@ -579,6 +594,26 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
 }
 
 /// `send_id` correlates messages and tracked mutations with daemon replies.
+pub(super) fn explorer_prefetch_id(id: &str) -> Option<u64> {
+    id.strip_prefix("fsprefetch-")?.parse().ok()
+}
+
+pub(super) fn encode_explorer_prefetch(id: u64, cwd: &str, path: &str, directory: bool) -> String {
+    let mut message = json!({
+        "type": "file_explorer_request",
+        "requestId": format!("fsprefetch-{id}"),
+        "cwd": cwd,
+        "path": path,
+        "mode": if directory { "list" } else { "file" },
+    });
+    if directory {
+        message["page"] = json!({ "limit": crate::state::MAX_PREFETCH_DIRECTORY_ENTRIES + 1 });
+    } else {
+        message["maxBytes"] = json!(crate::state::MAX_PREFETCH_FILE_BYTES);
+    }
+    crate::protocol::wrap_session(message)
+}
+
 pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SubscribeTimelines { agent_ids } => {
@@ -730,8 +765,11 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &cwd,
             path.as_deref(),
         )),
-        UiCommand::ReadFile { cwd, path } => {
-            Some(build_file_explorer_read(&next_req_id("fsc"), &cwd, &path))
+        UiCommand::ReadFile { request_id, cwd, path } => {
+            Some(build_file_explorer_read(&request_id, &cwd, &path))
+        }
+        UiCommand::PrefetchExplorer { id, cwd, path, directory } => {
+            Some(encode_explorer_prefetch(id, &cwd, &path, directory))
         }
         UiCommand::ListTerminals { cwd } => {
             Some(build_list_terminals(&next_req_id("terms"), cwd.as_deref()))
@@ -826,7 +864,9 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
         | UiCommand::WatchTerminals(_)
+        | UiCommand::PrefetchFilesRoot(_)
         | UiCommand::WatchBoard(_)
+        | UiCommand::PrefetchBoard(_)
         | UiCommand::WatchCua(_)
         | UiCommand::WatchManager(_)
         | UiCommand::RefreshAll

@@ -1,14 +1,17 @@
 use std::ops::Range;
 
+use crate::markdown::inline_code_font;
 use crate::theme::Palette;
 use egui::text::{ByteIndex, LayoutJob, LayoutSection};
-use egui::{Color32, FontId, Stroke, TextFormat};
+use egui::{Color32, CornerRadius, Stroke, TextFormat};
 use fastframe_fonts::Weight;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) struct MarkdownColors {
     muted: Color32,
+    code_mark: Color32,
     code_fill: Color32,
+    code_radius: u8,
 }
 
 impl MarkdownColors {
@@ -20,7 +23,9 @@ impl MarkdownColors {
         };
         Self {
             muted: p.foreground_muted,
+            code_mark: p.status_text(p.foreground_muted, code_fill),
             code_fill,
+            code_radius: if p.win2k { 0 } else { 4 },
         }
     }
 }
@@ -45,8 +50,9 @@ impl Style {
             }
             Self::Strike => format.strikethrough = Stroke::new(1.0, format.color),
             Self::Code => {
-                format.font_id = FontId::monospace(format.font_id.size);
+                format.font_id = inline_code_font(format.font_id.size);
                 format.background = colors.code_fill;
+                format.background_corner_radius = CornerRadius::same(colors.code_radius);
                 format.expand_bg = 0.0;
             }
         }
@@ -231,9 +237,11 @@ pub(in crate::ui) fn style_editor_markdown(job: &mut LayoutJob, colors: Markdown
             mark.kind,
             MarkKind::Open(Style::Code) | MarkKind::Close(Style::Code)
         ) {
-            let mut mono_delimiters = delimiters.clone();
-            mono_delimiters.font_id = FontId::monospace(base.font_id.size);
-            section(mark.range, &mono_delimiters);
+            // On the fill of the code, which they pad.
+            let mut code_marks = delimiters.clone();
+            Style::Code.apply(&mut code_marks, colors);
+            code_marks.color = colors.code_mark;
+            section(mark.range, &code_marks);
         } else {
             section(mark.range, &delimiters);
         }
@@ -253,6 +261,7 @@ pub(in crate::ui) fn style_editor_markdown(job: &mut LayoutJob, colors: Markdown
 mod tests {
     use super::*;
     use crate::theme::{ThemeKind, contrast};
+    use egui::FontId;
 
     fn job(text: &str, p: Palette) -> LayoutJob {
         let mut job = LayoutJob::single_section(
@@ -293,8 +302,9 @@ mod tests {
     fn inline_styles_and_delimiters() {
         let p = Palette::for_theme(ThemeKind::PaseoDark);
         let job = job("`foo` **bar** __bold__ *baz* _italic_ ~~strike~~", p);
-        assert_eq!(at(&job, "foo").font_id, FontId::monospace(14.0));
+        assert_eq!(at(&job, "foo").font_id, inline_code_font(14.0));
         assert_eq!(at(&job, "foo").background, p.surface2);
+        assert_eq!(at(&job, "`"), &TextFormat { color: at(&job, "`").color, ..at(&job, "foo").clone() });
         assert_eq!(at(&job, "foo").color, p.foreground);
         for bold in ["bar", "bold"] {
             assert_eq!(at(&job, bold).font_id, Weight::SemiBold.font_id(14.0));
@@ -362,7 +372,7 @@ mod tests {
             at(&job, "still bold").font_id,
             Weight::SemiBold.font_id(14.0)
         );
-        assert_eq!(at(&job, "*literal*").font_id, FontId::monospace(14.0));
+        assert_eq!(at(&job, "*literal*").font_id, inline_code_font(14.0));
         assert_eq!(at(&job, "*literal*").background, p.surface2);
         assert!(at(&job, "gone italic").italics);
         assert_ne!(at(&job, "gone italic").strikethrough, Stroke::NONE);
@@ -378,7 +388,7 @@ mod tests {
             p,
         );
         for mono in ["````rs", "rs\r\n", "_猫_ 👩‍🔬", "*raw*"] {
-            assert_eq!(at(&job, mono).font_id, FontId::monospace(14.0));
+            assert_eq!(at(&job, mono).font_id, inline_code_font(14.0));
         }
         assert!(!at(&job, "_猫_").italics);
         assert!(at(&job, "再見").italics);
@@ -396,7 +406,7 @@ mod tests {
             assert_ne!(code.background, layout_background, "{theme:?}");
             assert!(contrast(code.color, code.background) >= 4.5, "{theme:?}");
             assert!(
-                contrast(at(&job, "`").color, layout_background) >= 4.5,
+                contrast(at(&job, "`").color, code.background) >= 4.5,
                 "{theme:?}"
             );
             assert!(

@@ -4,6 +4,7 @@ use super::*;
 use crate::known_good::Skipped;
 use crate::releases::ReleaseStatus;
 use crate::state::ActiveView;
+use crate::toast::Toast;
 use crate::tp::{SkippedReleases, UpdateOutcome};
 use crate::ui::settings::updates::tests::{finish_update, found};
 use crate::ui::update_toast::{CARD, CLOSE_BUTTON, poll};
@@ -220,11 +221,21 @@ fn the_notice_covers_neither_the_composer_nor_the_sidebar_footer() {
             }
         }
         // Other toasts sit in the middle, and this one makes way for them.
-        state.show_toast("A message that is long enough to be as wide as a toast can be, so that it reaches far to both sides");
+        let wide = "A message that is long enough to be as wide as a toast can be, so that it reaches far to both sides";
+        for (toast, is_tall) in [
+            (Toast::note(wide), false),
+            (Toast::failed(wide).detail("some words of a reason ".repeat(80)), true),
+        ] {
+            state.show_toast(toast);
+            settle(&ctx, &mut state);
+            let toast = ctx.memory(|memory| memory.area_rect(Id::unique("paseo_toast"))).expect("a toast");
+            assert_eq!(toast.height() > 100.0, is_tall, "{toast:?}");
+            let beside = place(&ctx, CARD).expect("the notice");
+            assert!(!beside.intersects(toast), "{beside:?} on {toast:?}");
+        }
+        state.toast = None;
         settle(&ctx, &mut state);
-        let toast = ctx.memory(|memory| memory.area_rect(Id::unique("paseo_toast"))).expect("a toast");
-        let notice = place(&ctx, CARD).expect("the notice");
-        assert!(!notice.intersects(toast), "{notice:?} on {toast:?}");
+        assert_eq!(place(&ctx, CARD), Some(notice), "it goes back to its place");
     }
 }
 

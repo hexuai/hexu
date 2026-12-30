@@ -1,6 +1,7 @@
 use super::{ActiveView, AppState};
 use crate::client::UiCommand;
 use crate::tabs_layout::PaneContent;
+use crate::toast::Toast;
 use std::collections::{HashMap, HashSet};
 
 /// UI state for the embedded Paseo Browser tab and MCP browser host.
@@ -58,7 +59,7 @@ impl AppState {
     /// Opens a URL in an embedded browser workspace tab.
     pub fn open_in_paseo_browser(&mut self, raw_url: String) {
         let Some(url) = crate::browser::normalize_browser_url(&raw_url) else {
-            self.show_toast(format!("Invalid browser URL: {raw_url}"));
+            self.show_toast(Toast::warning("This address cannot be opened").detail(raw_url));
             return;
         };
         let ws_id = self
@@ -76,7 +77,7 @@ impl AppState {
             });
         } else {
             if let Err(err) = crate::browser::open_external_url(&url) {
-                self.show_toast(format!("Could not open the browser: {err}"));
+                self.show_toast(Toast::failed("Could not open the browser").detail(err));
             }
         }
     }
@@ -174,7 +175,7 @@ impl AppState {
                 }
                 crate::browser::BrowserEvent::Alert(message) => {
                     let message = crate::display::head(&message, 300);
-                    self.show_toast(format!("The page says: {message}"));
+                    self.show_toast(Toast::note("The page says").detail(message));
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
                     if self.browser.closing.contains(&frame.browser_id) {

@@ -2,6 +2,8 @@ mod accounts;
 mod agent_data;
 mod agent_graph;
 mod alerts;
+#[cfg(target_os = "macos")]
+mod alerts_macos;
 mod answers;
 mod arena;
 mod ask;
@@ -55,6 +57,9 @@ mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+#[cfg(target_os = "macos")]
+#[path = "../macos/appkit.rs"]
+mod macos_appkit;
 mod manager;
 mod markdown;
 mod media;
@@ -71,6 +76,7 @@ mod plugin_aot;
 mod plugin_facts;
 mod plugins;
 mod port_forward;
+mod prefetch;
 mod processes;
 mod protocol;
 mod prompt_image;
@@ -106,6 +112,7 @@ mod tabbar;
 mod tabs_layout;
 mod theme;
 mod timeline_cache;
+mod toast;
 mod tp;
 mod tracked;
 mod turbopaseo;
@@ -130,6 +137,7 @@ use crate::icons::{FileIcon, Icon};
 use crate::session::{Session, SessionKeeper};
 use crate::state::AppState;
 use crate::theme::ThemeKind;
+use crate::toast::Toast;
 use crate::update::Updater;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -328,8 +336,10 @@ impl PaseoApp {
         });
         startup_perf::mark("after_session_restore");
         match update::takeover() {
-            Some(update::Takeover::Update) => state.show_toast("Updated"),
-            Some(update::Takeover::Rollback) => state.show_toast("The update did not start. The earlier version is back."),
+            Some(update::Takeover::Update) => state.show_toast(Toast::done("Updated")),
+            Some(update::Takeover::Rollback) => {
+                state.show_toast(Toast::failed("The update did not start").detail("The earlier version is back"));
+            }
             Some(update::Takeover::Restart) | None => {}
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
@@ -501,7 +511,7 @@ impl PaseoApp {
             log::warn!("could not restart: {err}");
             state.update_ready = false;
             state.update_wanted = false;
-            state.show_toast("The new build did not start. This one keeps running.");
+            state.show_toast(Toast::failed("Could not restart").detail("The old build keeps running"));
             self.ctx.request_repaint();
         }
     }
@@ -762,6 +772,11 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
             "--bench" => bench = true,
             "--bench-scale" => {
                 bench_scale = Some(args.next_if(|v| !v.starts_with("--")).unwrap_or_default());
+            }
+            #[cfg(feature = "bench")]
+            "--bench-interactions" => {
+                bench::interactions::run();
+                std::process::exit(0);
             }
             #[cfg(feature = "bench")]
             "--bench-render" => {
@@ -1289,6 +1304,8 @@ fn run_headless_bench(bench_theme: ThemeKind) {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    macos_appkit::install();
     #[cfg(target_os = "macos")]
     host::add_homebrew_to_path();
     // A tpui in a Flatpak starts the first two on the computer itself.

@@ -25,6 +25,7 @@ use crate::processes::{
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{AgentEntry, AppState, ConnectionState};
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{
     FsPage, GraphSeries, GraphWindow, ScrubHit, format_scrub_age, paint_area_graph,
@@ -39,7 +40,7 @@ use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, card, clicked_alone, empty_state, fact_row, first_baseline, hairline, hover_fill,
     notice, toggle_switch,
-    CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
+    CONTROL_HEIGHT, cached_no_wrap_galley, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, paint_waiting_ring, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
@@ -865,20 +866,22 @@ pub(crate) fn apply_port_pill_action(ui: &Ui, state: &mut AppState, action: Port
             };
             if let Some(url) = url {
                 if let Err(err) = crate::browser::open_external_url(&url) {
-                    state.show_toast(format!("Could not open browser: {err}"));
+                    state.show_toast(Toast::failed("Could not open the browser").detail(err));
                 }
             } else {
                 state.start_forward_port(ui.ctx(), port, false, None);
-                state.show_toast(format!("Forwarding remote :{port}. Open it again once that is active."));
+                state.show_toast(
+                    Toast::working(format!("Forwarding port {port} of the host")).detail("Open it again once that is active"),
+                );
             }
         }
         PortPillAction::CopyUrl(url) => {
             write_clipboard_text(ui.ctx(), &url);
-            state.show_toast(format!("Copied {url}"));
+            state.show_toast(Toast::done(format!("Copied {url}")));
         }
         PortPillAction::StopForward(id) => {
             state.stop_port_forward(id);
-            state.show_toast("Stopped port forward");
+            state.show_toast(Toast::done("Stopped forwarding the port"));
         }
         PortPillAction::StartReverse {
             local_port,
@@ -896,7 +899,7 @@ pub enum PriorityTarget {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPriority) -> String {
+fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPriority) -> Toast {
     fn collect(nodes: &[Node], key: Option<&str>, targets: &mut Vec<(u32, u64)>) {
         for node in nodes {
             let key = key.filter(|key| *key != node.key);
@@ -916,7 +919,7 @@ fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPr
     }
     let label = priority.label();
     if targets.is_empty() {
-        return format!("No running processes to set {label} for");
+        return Toast::warning("These processes have ended");
     }
     let total = targets.len();
     let mut updated = 0;
@@ -930,11 +933,10 @@ fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPr
         }
     }
     match first_error {
-        None => format!("{label} set for {}", plural(updated, "process")),
-        Some(error) => format!(
-            "{label} fully set for {updated} of {total} processes. {}",
-            error_text(&error)
-        ),
+        None => Toast::done(format!("{label} set for {}", plural(updated, "process"))),
+        Some(error) => {
+            Toast::failed(format!("{label} set for {updated} of {total} processes")).detail(error_text(&error))
+        }
     }
 }
 
@@ -1758,7 +1760,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some(mode) = new_io_mode {
         let group = state.cpu_limit().and_then(|limit| limit.group.clone());
         if let Err(error) = state.processes.io_throttler.set_mode(mode, group, &state.fs_stats.snapshot, ui.ctx()) {
-            state.show_toast(error.to_string());
+            state.show_toast(Toast::failed("Disk I/O limit not changed").detail(error));
         }
         view.ui_rev = view.ui_rev.wrapping_add(1);
     }
@@ -1816,11 +1818,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         Some(Action::Confirm(pid, started)) => view.confirming = Some((pid, started)),
         Some(Action::End(pid, name)) => {
             view.confirming = None;
-            let message = match state.processes.end_tree(pid) {
-                Ok(()) => format!("Ended {name}"),
-                Err(error) => format!("Could not end {name}: {}", error_text(&error)),
+            let toast = match state.processes.end_tree(pid) {
+                Ok(()) => Toast::done(format!("Ended {name}")),
+                Err(error) => Toast::failed(format!("Could not end {name}")).detail(error_text(&error)),
             };
-            state.show_toast(message);
+            state.show_toast(toast);
         }
         Some(Action::Port(port_action)) => {
             apply_port_pill_action(ui, state, port_action);
@@ -3872,20 +3874,8 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
-            if seg.width() >= 68.0 {
-                let pct = (frac * 100.0).round() as u32;
-                let inner = format!("{} {pct}%", slice.label);
-                let text_col = share_text(p, slice.color, alpha);
-                paint_truncated_text(
-                    ui.painter(),
-                    seg.left() + 6.0,
-                    seg.center().y,
-                    (seg.width() - 12.0).max(0.0),
-                    &inner,
-                    ui_font(Weight::Medium, 10.5),
-                    text_col,
-                );
-            }
+            let pct = (frac * 100.0).round() as u32;
+            paint_share_label(ui.painter(), seg, &slice.label, &format!("{pct}%"), share_text(p, slice.color, alpha));
             if resp.clicked() {
                 if active {
                     view.filter.clear();
@@ -3918,6 +3908,22 @@ fn share_text(p: &Palette, color: Color32, alpha: f32) -> Color32 {
     let under = p.surface1.blend(neutral_fill(p)).blend(color.gamma_multiply(alpha));
     let text = if p.dark { Color32::WHITE } else { p.foreground };
     p.status_text(text, under)
+}
+
+/// The name and the figure in a segment of a share bar. A long name is cut, the figure never is.
+fn paint_share_label(painter: &egui::Painter, seg: Rect, name: &str, figure: &str, color: Color32) {
+    let font = ui_font(Weight::Medium, 10.5);
+    let figure = cached_no_wrap_galley(painter, figure, font.clone(), color);
+    let room = seg.width() - 16.0 - figure.size().x;
+    let name = truncated_galley(painter, name, font, color, room.max(0.0));
+    if room < 8.0 || (name.elided && room < 28.0) {
+        return;
+    }
+    let left = seg.left() + 6.0;
+    let end = left + name.size().x + 4.0;
+    for (x, galley) in [(left, name), (end, figure)] {
+        painter.galley(Pos2::new(x, row_galley_top(painter, seg.center().y, &galley)), galley, color);
+    }
 }
 
 /// Proportional disk-share bar above the Disk space folder list.
@@ -3995,19 +4001,8 @@ fn show_folder_footprint_bar(
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
-            if seg.width() >= 76.0 {
-                let inner = format!("{} {}", row.agent.project_label, format_memory(row.bytes()));
-                let text_col = share_text(p, color, alpha);
-                paint_truncated_text(
-                    ui.painter(),
-                    seg.left() + 6.0,
-                    seg.center().y,
-                    (seg.width() - 12.0).max(0.0),
-                    &inner,
-                    ui_font(Weight::Medium, 10.5),
-                    text_col,
-                );
-            }
+            let size = format_memory(row.bytes());
+            paint_share_label(ui.painter(), seg, &row.agent.project_label, &size, share_text(p, color, alpha));
             if resp.clicked() {
                 action = Some(Action::Open(row.agent.snapshot.id.clone()));
             }
@@ -4607,7 +4602,7 @@ pub(crate) fn paint_interactive_ports(
         }
         if show_spinner {
             let center = Pos2::new(pill.left() + 8.0, cy);
-            if motion::is_on() {
+            if motion::effect(motion::Effect::StatusMotion) {
                 paint_spinner(ui.painter(), center, 4.0, color, ui.input(|i| i.time));
             } else {
                 paint_waiting_ring(ui.painter(), center, 4.0, color);
@@ -4843,7 +4838,7 @@ fn show_port_forward(ui: &mut Ui, p: &Palette, forward: &PortForwardSummary, hos
             ui.painter().circle_filled(mark, 3.5, tone.fill(p));
         }
         PortForwardStatus::Error(_) => paint_icon(ui, Icon::CircleAlert, mark, 14.0, tone.color(p)),
-        _ if motion::is_on() => paint_spinner(ui.painter(), mark, 5.0, tone.fill(p), ui.input(|i| i.time)),
+        _ if motion::effect(motion::Effect::StatusMotion) => paint_spinner(ui.painter(), mark, 5.0, tone.fill(p), ui.input(|i| i.time)),
         _ => paint_waiting_ring(ui.painter(), mark, 5.0, tone.fill(p)),
     }
     let there = if forward.remote_port > 0 { format!("{host}:{}", forward.remote_port) } else { host.to_owned() };
@@ -6033,6 +6028,30 @@ mod tests {
                 && with_net.pid.is_some()
         );
         assert!(with_net.name > 200.0);
+    }
+
+    #[test]
+    fn a_share_label_cuts_the_name_and_keeps_the_figure() {
+        let ctx = egui::Context::default();
+        let mut shown = |width: f32| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let seg = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 18.0));
+                paint_share_label(ui.painter(), seg, "Not in the sidebar", "18%", Color32::WHITE);
+            });
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    assert!(t.pos.x + t.galley.size().x <= 10.0 + width, "{width}");
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(200.0), ["Not in the sidebar", "18%"]);
+        let cut = shown(90.0);
+        assert!(cut[0].ends_with('…') && cut[1] == "18%", "{cut:?}");
+        assert!(shown(40.0).is_empty());
     }
 
     #[test]

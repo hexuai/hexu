@@ -2997,13 +2997,22 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     let cols_top = inner.top() + header_h + gap_1;
     let col_gap = 4.0;
     let col_w = ((inner.width() - col_gap * 2.0) / 3.0).max(1.0);
-    let label_font = ui_font(Weight::Regular, if compact { 11.0 } else { 11.5 });
+    let mut label_font = ui_font(Weight::Regular, if compact { 11.0 } else { 11.5 });
     let num_font = ui_font(Weight::SemiBold, if compact { 14.5 } else { 16.0 });
     let statuses = [
         (KanbanLane::Waiting, "Waiting", counts.waiting),
         (KanbanLane::Running, "Running", counts.running),
         (KanbanLane::Review, "To review", counts.review),
     ];
+    let glyph_w = 9.0;
+    let gap = 5.0;
+    let max_label_w = (col_w - glyph_w - gap - 4.0).max(0.0);
+    // The largest size, up to the usual one, in which each label fits its column.
+    let widest = statuses.iter().map(|(_, label, _)| {
+        cached_no_wrap_galley(ui.painter(), label, label_font.clone(), p.foreground_muted).size().x
+    });
+    let widest = widest.fold(1.0, f32::max);
+    label_font.size *= (max_label_w / widest).clamp(0.6, 1.0);
     for (idx, (lane, label, count)) in statuses.into_iter().enumerate() {
         let left = inner.left() + idx as f32 * (col_w + col_gap);
         let col_rect = Rect::from_min_size(Pos2::new(left, cols_top), Vec2::new(col_w, cols_h));
@@ -3023,11 +3032,8 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
 
         let y1 = col_rect.top() + col_rect.height() * 0.28;
         let y2 = col_rect.top() + col_rect.height() * 0.72;
-        let glyph_w = 9.0;
-        let gap = 5.0;
-        let max_label_w = (col_w - glyph_w - gap - 4.0).max(0.0);
         let label_color = if hot { p.foreground } else { p.foreground_muted };
-        let galley = truncated_galley(ui.painter(), label, label_font.clone(), label_color, max_label_w);
+        let galley = truncated_galley(ui.painter(), label, label_font.clone(), label_color, max_label_w + 1.0);
         let group_w = glyph_w + gap + galley.size().x;
         let start_x = col_rect.center().x - group_w * 0.5;
         let label_top = row_galley_top(ui.painter(), y1, &galley);
@@ -3593,7 +3599,7 @@ mod tests {
         arch.snapshot.status = "idle".into();
         state.graph.add_archived([arch]);
 
-        for width in [204.0_f32, 264.0_f32] {
+        for width in [204.0_f32, 264.0] {
             let mut taken = Rect::NOTHING;
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let slot = Rect::from_min_size(ui.max_rect().min, Vec2::new(width, 300.0));
@@ -3609,6 +3615,12 @@ mod tests {
                 &s.shape,
                 egui::Shape::Text(t) if t.galley.text().contains("task")
             )));
+            for label in ["Waiting", "Running", "To review"] {
+                let is_whole = |s: &egui::epaint::ClippedShape| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label && !t.galley.elided)
+                };
+                assert!(out.shapes.iter().any(is_whole), "{label} at {width}");
+            }
         }
     }
 

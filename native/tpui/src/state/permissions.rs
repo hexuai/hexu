@@ -4,6 +4,7 @@ mod tests;
 use super::{AgentEntry, AppState, ConnectionState};
 use crate::client::UiCommand;
 use crate::protocol::{AgentPermissionRequest, PermissionAnswer, ToolCallDetail};
+use crate::toast::Toast;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -55,7 +56,7 @@ impl AppState {
             return;
         }
         if matches!(self.connection, ConnectionState::Disconnected(_)) {
-            self.show_toast("Not connected. Permission response was not sent.");
+            self.show_toast(Toast::warning("Answer not sent").detail(crate::client::NOT_CONNECTED));
             return;
         }
         // Dismiss the permission card in the frame of the click, keeping a copy so failure or
@@ -119,7 +120,7 @@ impl AppState {
     pub fn expire_yolo_mode(&mut self, now: i64) {
         if self.yolo_mode && self.yolo_until.is_some_and(|until| now >= until) {
             self.disable_yolo_mode();
-            self.show_toast("YOLO mode is off: its time is over");
+            self.show_toast(Toast::note("YOLO mode is off").detail("Its time is over"));
         }
     }
 
@@ -140,9 +141,9 @@ impl AppState {
         self.yolo_until = None;
         let approved = self.auto_approve_all_pending_permissions();
         match approved {
-            0 => self.show_toast("YOLO mode on"),
-            1 => self.show_toast("YOLO mode on. Approved 1 pending request."),
-            n => self.show_toast(format!("YOLO mode on. Approved {n} pending requests.")),
+            0 => self.show_toast(Toast::done("YOLO mode is on")),
+            1 => self.show_toast(Toast::done("YOLO mode is on").detail("Approved 1 waiting request")),
+            n => self.show_toast(Toast::done("YOLO mode is on").detail(format!("Approved {n} waiting requests"))),
         }
     }
 
@@ -152,7 +153,7 @@ impl AppState {
             self.yolo_mode = false;
             self.yolo_until = None;
             self.yolo_approved.clear();
-            self.show_toast("YOLO mode off");
+            self.show_toast(Toast::done("YOLO mode is off"));
         }
     }
 

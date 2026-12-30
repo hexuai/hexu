@@ -11,7 +11,7 @@ use egui::{Color32, CornerRadius, FontId, Margin, Pos2, Rangef, Rect, Sense, Str
 use std::cell::Cell;
 
 /// Maximum lines of tool output or diff before truncation.
-const MAX_DETAIL_LINES: usize = 400;
+pub(super) const MAX_DETAIL_LINES: usize = 400;
 
 pub(super) fn has_diff(detail: &ToolCallDetail) -> bool {
     detail.unified_diff.as_deref().is_some_and(|d| !d.is_empty())

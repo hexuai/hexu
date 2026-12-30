@@ -1,7 +1,8 @@
 use super::{ActiveView, AppState, ConnectionState};
-use crate::client::UiCommand;
+use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::dictation::ListenMode;
 use crate::protocol::AgentStatus;
+use crate::toast::Toast;
 
 impl AppState {
     /// Polls active microphone dictation outside Vibe Mode (no-op when idle).
@@ -17,7 +18,7 @@ impl AppState {
         {
             self.manager.dictation.auto_send_on_final = false;
             self.dictation.phase = crate::dictation::DictationPhase::Muted;
-            self.show_toast(err);
+            self.show_toast(Toast::failed(err));
         }
     }
 
@@ -32,7 +33,7 @@ impl AppState {
                 crate::dictation::DictationAction::SendCommand(cmd) => self.send_cmd(cmd),
                 crate::dictation::DictationAction::RecordingLimitReached => {
                     self.manager.dictation.auto_send_on_final = false;
-                    self.show_toast("30-minute recording limit reached. Review the transcript before sending.");
+                    self.show_toast(Toast::warning("Dictation stopped after 30 minutes").detail("Check the text before you send it"));
                 }
                 crate::dictation::DictationAction::DraftTranscript(text) => {
                     if self.manager.dictation.open {
@@ -101,7 +102,7 @@ impl AppState {
             return;
         }
         if !connected {
-            self.show_toast("Not connected. Connect to a daemon to use voice dictation.");
+            self.show_toast(Toast::warning("Dictation needs a daemon").detail(NOT_CONNECTED));
             return;
         }
         if !matches!(
@@ -209,7 +210,7 @@ impl AppState {
         self.send_cmd(UiCommand::PlayFor(None));
         let summary = crate::ui::vibe::summary(self.vibe.band.tally());
         if !summary.is_empty() {
-            self.show_toast(summary);
+            self.show_toast(Toast::note("While Vibe mode was on").detail(summary));
         }
         let was_following = !self.vibe.following.is_empty();
         self.vibe.exit(ctx, &self.palette, self.config.animates_interface());

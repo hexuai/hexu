@@ -7,9 +7,11 @@ use crate::protocol::{
     BranchItem, GithubRepoItem, ProjectDescriptor, WorkspaceDescriptor, WorktreeAction,
 };
 use crate::search::DaemonSearch;
+use crate::toast::Toast;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,13 +258,17 @@ impl AppState {
                 .is_some_and(WorkspaceDescriptor::is_pinned)
     }
 
-    /// The open agent to select when entering a workspace.
-    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+    pub(super) fn indexed_agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
             .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
+    }
+
+    /// The open agent to select when entering a workspace.
+    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+        self.indexed_agent_for_workspace(workspace_id)
             .or_else(|| {
                 self.agents
                     .iter()
@@ -468,6 +474,10 @@ impl AppState {
         let several = self.tell_archived("Workspace") > 1;
         let can_undo = self.features().workspace_archive_undo && !several;
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
+        if can_undo && let Some(toast) = &mut self.toast {
+            // Long enough to notice a slip and take it back.
+            toast.until += Duration::from_secs(4);
+        }
     }
 
     pub(crate) fn restore_failed_workspace_archive(&mut self, workspace_id: &str) {
@@ -584,7 +594,7 @@ impl AppState {
             self.active_view = ActiveView::NewWorkspace;
             self.focus_composer = true;
         } else {
-            self.show_toast(format!("Added {}", project.effective_name()));
+            self.show_toast(Toast::done(format!("Added {}", project.effective_name())));
         }
         let of_project = |ws: &WorkspaceDescriptor| ws.project_id.as_deref() == Some(id.as_str());
         if !self.workspaces.values().any(of_project) {

@@ -5,6 +5,7 @@ use crate::icons::Icon;
 use crate::protocol::ServerInfo;
 use crate::state::{AppState, ConnectionState, RTT_HISTORY};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{
     IconButton, MenuRow, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,
     wrapped_galley,
@@ -188,7 +189,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
             let copy = MenuRow { icon: Some(Icon::Copy), label: "Copy diagnostics", ..Default::default() };
             if menu_row(ui, p, copy).clicked() {
                 crate::clipboard::write_clipboard_text(ui.ctx(), &diagnostics(state));
-                state.show_toast("Copied diagnostics");
+                state.show_toast(Toast::done("Copied diagnostics"));
             }
             let tour = MenuRow { icon: Some(Icon::Sparkles), label: "Feature tour", ..Default::default() };
             if menu_row(ui, p, tour).clicked() {

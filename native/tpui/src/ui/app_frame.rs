@@ -1,7 +1,8 @@
 use crate::motion;
 use crate::pane::{self, Pane};
 use crate::state::{ActiveView, AppState};
-use crate::theme::{self, ui_row};
+use crate::theme;
+use crate::toast::Toast;
 use crate::ui::dialogs::{
     show_detach_confirm_modal, show_lan_pairing_incoming, show_loss_question,
     show_remove_host_confirm_modal, show_yolo_confirm_modal,
@@ -25,10 +26,11 @@ use crate::ui::{
 };
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
-use egui::{Color32, Rect, Ui, Vec2};
+use egui::{Align2, Color32, Rect, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
+    crate::prefetch::begin_pass(ui.ctx());
     let frame_start = Instant::now();
     link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
     let ctx = ui.ctx().clone();
@@ -63,7 +65,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     let zen_motion_was_on = motion::zen_motion();
-    motion::set_zen_motion(state.config.animate_interface);
+    motion::set_zen_motion(state.config.animate_interface && state.config.animation_effects.zen_transition);
     if motion::set_calm(state.config.zen_mode) {
         theme::apply_calm(&ctx);
         state.changes.everything();
@@ -77,7 +79,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let input_snap = crate::render_cache::snapshot_input(&ctx);
     // Advance before replay, setup and Vibe so all surfaces see the same color on this frame.
     let zen = motion::is_calm();
-    state.zen_panels.update(input_snap.now_time, zen, !phone && state.config.animate_interface);
+    state.zen_panels.update(input_snap.now_time, zen, !phone && motion::zen_transition_on());
     let chrome_moving = state.zen_panels.moving(zen);
     motion::set_desaturation(state.zen_panels.desaturation());
     state.zen_panels.request_frame(&ctx, zen);
@@ -97,7 +99,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ui.ctx().request_repaint_after(wait);
     }
     state.tick_animations(input_snap.now_time);
-    motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
+    if motion::tick_effects(input_snap.now_time, state.config.animates_interface() && !win2k, state.config.animation_effects) {
+        state.changes.everything();
+    }
     ping::begin_frame(&ctx, input_snap.now_time);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
@@ -156,10 +160,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.scrolling.stop();
         }
         // Below the controls and the YOLO badge.
-        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
+        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + 6.0);
         manager_dictation::show(&ctx, state);
         manager_dictation::show_rename_dialog(&ctx, state);
-        show_toast(&ctx, state, toast_anchor);
+        show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);
         ping::paint_overlay(&ctx, &state.palette);
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
@@ -195,7 +199,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         } else if titlebar::is_active(state) {
             if let Some(g) = state.palette.glass {
                 let window = ui.ctx().viewport_rect();
-                let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+                let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::effect(motion::Effect::GlassLighting));
                 ui.painter().add(shape);
             }
             client = titlebar::show(ui, state);
@@ -207,7 +211,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.setup = Some(wizard);
             accounts::show_account_dialog(&ctx, state);
         }
-        show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
+        show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0), Align2::CENTER_BOTTOM);
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
@@ -273,6 +277,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             had_events = true;
             state.changes.everything();
         }
+    } else if pending_procs && state.processes.poll() {
+        had_events = true;
+        state.changes.pane(Pane::Sidebar);
     }
     state.poll_worktrees(&ctx);
     if !defer_bg {
@@ -344,7 +351,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         && let Some(g) = state.palette.glass
     {
         let window = ui.ctx().viewport_rect();
-        let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+        let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::effect(motion::Effect::GlassLighting));
         ui.painter().set(ground, shape);
     }
     let mut client;
@@ -370,6 +377,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let chrome = state.zen_panels.visibility();
     let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
     let sidebar_open = sidebar_available && chrome > 0.0;
+    if !sidebar_open && !(phone && state.show_left_sidebar) {
+        state.clear_sidebar_hover();
+    }
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && (state.focus_mode || chrome == 0.0))) {
         state.restore_theme_preview(&ctx);
     }
@@ -513,7 +523,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                     CARD_RADIUS,
                     g,
                     input_snap.pointer_pos,
-                    motion::is_on(),
+                    motion::effect(motion::Effect::GlassLighting),
                 );
             } else {
                 paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
@@ -570,11 +580,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if let Some(reference) = crate::board::take_pending_reference(&ctx)
         && let Err(error) = state.open_board_reference(reference)
     {
-        state.show_toast(error);
+        state.show_toast(Toast::warning(error));
     }
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
-        state.show_toast(notice);
+        state.show_toast(Toast::done(notice));
     }
     if let Some(notice) = crate::browser::take_pending_toast(&ctx) {
         state.show_toast(notice);
@@ -589,11 +599,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     manager_dictation::show(&ctx, state);
     manager_dictation::show_rename_dialog(&ctx, state);
+    show_toast(&ctx, state, toast_anchor, Align2::CENTER_BOTTOM);
     if !phone && !is_covered && !media::is_lightbox_open(&ctx) && !mermaid::is_fullscreen_open(&ctx) {
         let sidebar = state.update_toast.sidebar.filter(|_| sidebar_open);
-        super::update_toast::show(&ctx, state, sidebar, content, above_composer);
+        super::update_toast::show(&ctx, state, sidebar, content, above_composer.y);
     }
-    show_toast(&ctx, state, toast_anchor);
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
     if chrome_moving {

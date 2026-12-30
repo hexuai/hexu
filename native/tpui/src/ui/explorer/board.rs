@@ -13,6 +13,7 @@ use crate::jrpg_avatar;
 use crate::markdown::{MdStyle, preview_job};
 use crate::state::{self, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, context_menu, copy_button,
@@ -132,7 +133,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             board.highlighted_post = Some(id);
             scroll_to_reference = true;
         } else {
-            crate::browser::request_toast(ui.ctx(), "That board message is no longer available.");
+            crate::browser::request_toast(ui.ctx(), Toast::warning("This board message is no longer there"));
         }
     }
 
@@ -575,7 +576,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(&reply.author)
-                                                .font(ui_font(Weight::SemiBold, 12.5))
+                                                .font(ui_font(Weight::SemiBold, 14.0))
                                                 .color(p.foreground),
                                         );
                                         let day = reply.at.map(|(_, d)| day_label(d, today)).unwrap_or_default();
@@ -746,6 +747,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 Some(PostAction::OpenThread(id)) => {
                     board.highlighted_post = None;
                     board.detail = Some(id);
+                    ui.ctx().request_discard("opening the board thread");
                 }
                 Some(PostAction::TogglePin(id)) => {
                     pending_cmd = board.toggle_pin(id, supports_server_pins);
@@ -795,7 +797,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let reference = board::take_pending_reference(ui.ctx());
     if let Some(reference) = reference {
         if let Err(error) = state.open_board_reference(reference) {
-            state.show_toast(error);
+            state.show_toast(Toast::warning(error));
         }
         ui.ctx().request_repaint();
     }
@@ -1268,7 +1270,7 @@ fn render_post_markdown(
     if !address.is_empty() {
         ui.label(
             RichText::new(address)
-                .font(ui_font(Weight::Medium, 12.5))
+                .font(ui_font(Weight::Medium, 14.0))
                 .color(p.accent_bright),
         );
     }
@@ -1276,8 +1278,8 @@ fn render_post_markdown(
     if !body.is_empty() {
         let doc = md_cache.get_or_insert(post.id, body);
         let style = MdStyle {
-            font_size: 13.0,
-            code_font_size: 11.5,
+            font_size: 15.0,
+            code_font_size: 13.5,
             muted: false,
         };
         ui.scope(|ui| doc.render(ui, p, style, cwd));
@@ -1300,12 +1302,12 @@ fn copy_post_link(ui: &mut Ui, p: &Palette, workspace: &str, post: &Post) {
 
 /// Fast O(1) height estimate for off-screen posts so virtualization never parses hidden Markdown.
 fn estimate_post_body_height(post: &Post, width: f32, expanded: bool) -> f32 {
-    let chars_per_line = (width / 7.2).max(16.0);
+    let chars_per_line = (width / ui_row(8.0)).max(16.0);
     let mut lines: f32 = 0.0;
     for line in post.text.lines() {
         lines += (line.chars().count() as f32 / chars_per_line).ceil().max(1.0);
     }
-    let est = (lines.max(1.0) * ui_row(18.5)).max(ui_row(20.0));
+    let est = (lines.max(1.0) * ui_row(22.0)).max(ui_row(20.0));
     if expanded {
         est
     } else {
@@ -1566,7 +1568,7 @@ fn post_list(
             let height = if is_first { head_h + ui_row(8.0) } else { 0.0 }
                 + body_h
                 + if has_replies { thread_bar_h } else { 0.0 }
-                + ui_row(10.0);
+                + ui_row(14.0);
             let row_y = push(height, Row::Post { index, is_first });
             if jump_post_id == Some(post.id) {
                 jump_target_y = Some(row_y);
@@ -1619,6 +1621,23 @@ fn post_list(
                         let is_pinned = board.is_pinned(post.id);
                         let expanded = board.expanded.contains(&post.id);
                         let reply_count = board.reply_count(post.id);
+                        if let Some(root) = attachment_root
+                            && (reply_count > 0 || (!expanded && post.rich_body.is_some()))
+                            && ui.rect_contains_pointer(rect)
+                        {
+                            let key = ui.scope_id().with((
+                                "board thumbnail",
+                                workspace,
+                                root,
+                                post.id,
+                                board.feed_revision,
+                                ui.pixels_per_point().to_bits(),
+                            ));
+                            crate::prefetch::on_hover(ui, key, rect, || {
+                                content::prefetch_thread(ui, root, &post, board.replies(post.id));
+                                true
+                            });
+                        }
                         let participants = if reply_count > 0 {
                             board.thread_participants(post.id, 4)
                         } else {
@@ -1831,7 +1850,7 @@ fn post_row(
             cy,
             name_room,
             &post.author,
-            ui_font(Weight::SemiBold, 13.0),
+            ui_font(Weight::SemiBold, 14.0),
             p.foreground,
         );
         if let Some(to) = to {

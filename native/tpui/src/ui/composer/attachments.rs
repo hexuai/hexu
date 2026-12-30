@@ -3,6 +3,7 @@ use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::Palette;
+use crate::toast::Toast;
 use crate::ui::widgets::{IconButton, MenuRow, menu_row, paint_icon, tooltip};
 use egui::{
     Align, Color32, CornerRadius, Pos2, Rect, RectAlign, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -34,7 +35,7 @@ pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, fiel
         if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
             state.paste_images([img]);
         } else {
-            state.show_toast("No image on the clipboard");
+            state.show_toast(Toast::warning("There is no image on the clipboard"));
         }
     }
 }

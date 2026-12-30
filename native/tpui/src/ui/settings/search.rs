@@ -35,8 +35,14 @@ const GROUPS: &[Destination] = &[
         "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord",
     ),
     group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
-    group(Appearance, "Motion", "animate interface transitions animation reduced motion"),
-    advanced(group(Appearance, "Motion", "animate turbine home pointer"), Standard),
+    group(Animations, "Animations & Effects", "motion animate animation reduced motion"),
+    group(Animations, "Theme transition", "reveal curtain wipe"),
+    group(Animations, "Zen transition", "calm mode grayscale docks"),
+    group(Animations, "Interface transitions", "hover selection tab pill glide fade"),
+    group(Animations, "Glass lighting", "liquid glass vista aero pointer sheen"),
+    group(Animations, "Ambient motion", "home turbine backdrop vibe orb"),
+    group(Animations, "Status motion", "working spinner pulse lightbox"),
+    group(Animations, "Graph and Arena", "agent graph orbit travel arena"),
     group(Appearance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
     group(
         Typography,
@@ -366,7 +372,6 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
                     item.section.category().1
                 };
                 let label = match (item.section, item.heading, item.level) {
-                    (Appearance, "Motion", Standard) => "Animate the turbine",
                     (Agents, "Running agents", Expert) => "Agent shell",
                     _ => item.heading,
                 };

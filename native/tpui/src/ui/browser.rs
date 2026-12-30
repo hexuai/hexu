@@ -11,6 +11,7 @@ use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState};
 use crate::tabs_layout::PaneContent;
 use crate::theme::{Palette, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, confirm_dialog, empty_state, hairline,
     muted, notice, paint_spinner, text_field,
@@ -483,7 +484,7 @@ fn show_navigation_bar_for(
             });
         }
         if ext_clicked && let Err(err) = open_external_url(&tab.url) {
-            state.show_toast(format!("Could not open the browser: {err}"));
+            state.show_toast(Toast::failed("Could not open the browser").detail(err));
         }
     }
 
@@ -523,7 +524,7 @@ fn show_navigation_bar_for(
                 state.open_in_paseo_browser(url);
             }
         } else if !draft.trim().is_empty() {
-            state.show_toast("Enter a valid http:// or https:// URL");
+            state.show_toast(Toast::warning("Enter the address of a web page").detail("It begins with http:// or https://"));
         }
     }
 }

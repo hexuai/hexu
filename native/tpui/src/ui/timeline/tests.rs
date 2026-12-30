@@ -1,7 +1,7 @@
 use super::{TimelineOpts, show_timeline_for};
 use crate::config::{AgentStepsLevel, ChatDisplay, ContentWidthPreset};
 use crate::protocol::ToolCallDetail;
-use crate::state::{ConnectionState, TimelineRow, TimelineRowKind};
+use crate::state::{ConnectionState, RemoteImageState, TimelineRow, TimelineRowKind};
 use egui::{Pos2, Rect, Vec2};
 
 pub(super) fn tool_row(kind: &str) -> TimelineRow {
@@ -128,4 +128,51 @@ fn timeline_requests_daemon_images_relative_to_agent_cwd() {
         assert!(state.remote_images.contains_key(path), "missing daemon read for {path}");
     }
     assert_eq!(reads, ["/repo/shots/wizard.png", "/tmp/lab/setup.png"]);
+}
+
+#[test]
+fn a_conversation_stays_at_its_end_when_a_row_shrinks() {
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    let path = "/tmp/lab/chart.png";
+    state.remote_images.insert(path.into(), RemoteImageState::Pending);
+    let mut tl = crate::state::AgentTimeline::new("agent-0");
+    tl.loaded = true;
+    let lines = "A line.\n\n".repeat(30);
+    tl.push_item(
+        crate::protocol::TimelineItem::AssistantMessage {
+            text: format!("{lines}![chart]({path})\n\nThe end."),
+            message_id: None,
+        },
+        "2026-12-30T10:00:00Z",
+        Some(1),
+    );
+    state.timelines.insert("agent-0".into(), tl);
+    let mut time = 0.0;
+    let mut frame = |state: &mut _| {
+        time += 0.05;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0));
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            show_timeline_for(ui, state, timeline_opts(), "agent-0".into(), None, true);
+        });
+        out.textures_delta.clear();
+        let end = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "The end." => Some(text.pos.y),
+            _ => None,
+        });
+        (end, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero())
+    };
+    for _ in 0..40 {
+        frame(&mut state);
+    }
+    let (Some(waiting), _) = frame(&mut state) else { panic!("the end is out of view") };
+    state.remote_images.insert(path.into(), RemoteImageState::Failed("no such file".into()));
+    let mut end = frame(&mut state);
+    for _ in 0..40 {
+        if !end.1 {
+            break;
+        }
+        end = frame(&mut state);
+    }
+    assert_eq!(end.0, Some(waiting), "the last line moved");
 }

@@ -3828,7 +3828,7 @@ fn align_filled_rows(galley: &mut Arc<Galley>) {
 }
 
 /// The font of inline code in text of `size`.
-fn inline_code_font(size: f32) -> FontId {
+pub(crate) fn inline_code_font(size: f32) -> FontId {
     FontId::monospace((size * 0.86 * 2.0).round() * 0.5)
 }
 

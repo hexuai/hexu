@@ -480,8 +480,8 @@ fn builtin_schedule_view_runs_with_plugin_ui_disabled_and_failed_pause_restores_
         ScheduleDerivedState::Active
     );
     assert_eq!(
-        state.toast.as_ref().map(|(msg, _)| msg.as_str()),
-        Some("Pause rejected by daemon")
+        state.toast_text().as_deref(),
+        Some("Schedule not changed: Pause rejected by daemon")
     );
 
     let (shapes, _) = shapes_and_page(&mut state, &ctx);

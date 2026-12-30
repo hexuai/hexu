@@ -5,7 +5,7 @@ use super::{
 use crate::motion;
 use crate::protocol::{AgentSnapshot, TimelineItem};
 use crate::state::{AgentEntry, AgentTimeline, AppState};
-use crate::ui::render_app;
+use crate::ui::{composer, render_app};
 use egui::{Key, Modifiers, Pos2, Vec2};
 
 fn assert_glides(tops: &[f32]) {
@@ -207,6 +207,23 @@ fn the_wheel_moves_the_text_as_far_while_history_is_measured() {
         let alike = measured.unwrap_or(0.0) - not.unwrap_or(0.0);
         assert!(measured.is_some() == not.is_some() && alike.abs() <= 1.0, "frame {frame}: {measured:?}, {not:?}");
     }
+}
+
+#[test]
+fn a_toast_stands_above_the_message_box_that_made_room_for_the_overview() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.config.animate_interface = false;
+    state.config.show_overview = true;
+    state.select_agent("agent-0".into());
+    state.show_toast("Copied link");
+    for _ in 0..3 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let (_, page) = shapes_and_page(&mut state, &ctx);
+    let message_box = ctx.read_response(composer::composer_id()).expect("the message box").rect;
+    let toast = ctx.memory(|m| m.area_rect(egui::Id::unique("paseo_toast"))).expect("the toast");
+    assert!((message_box.center().x - page.center().x).abs() > 20.0);
+    assert!((toast.center().x - message_box.center().x).abs() <= 1.0, "{toast:?} above {message_box:?}");
 }
 
 #[test]

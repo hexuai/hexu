@@ -274,7 +274,7 @@ fn manager_does_not_install_after_global_enable_fails_and_retries_next_connectio
         panic!()
     };
     state.take_answer(enable, Err("denied".into()));
-    assert!(state.toast.as_ref().unwrap().0.contains("denied"));
+    assert!(state.toast_text().unwrap().contains("Denied"));
     list(&mut state, vec![]);
     assert!(state.manager.bundle.is_none());
     assert!(sent.try_recv().is_err());

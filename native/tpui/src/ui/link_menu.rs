@@ -9,6 +9,7 @@ use crate::config::LinkOpenTarget;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::InlineSpan;
 use crate::theme::Palette;
+use crate::toast::Toast;
 use crate::ui::widgets::{MenuRow, context_menu, menu_row, menu_separator, submenu_row};
 use egui::{Id, Pos2, Response, Ui};
 use std::path::{Path, PathBuf};
@@ -106,13 +107,13 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                     && let Err(err) = open_link_in_built_in_browser(ui.ctx(), &url)
                 {
                     log::warn!("failed to open link in built-in browser {url}: {err}");
-                    browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                    browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
                 }
                 if menu_row(ui, p, row(Icon::ExternalLink, LinkOpenTarget::ExternalBrowser)).clicked()
                     && let Err(err) = open_external_url(&url)
                 {
                     log::warn!("failed to open external link {url}: {err}");
-                    browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                    browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
                 }
                 menu_separator(ui, p);
                 let settings = MenuRow {
@@ -131,7 +132,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             };
             if menu_row(ui, p, copy).clicked() {
                 write_clipboard_text(ui.ctx(), copy_raw);
-                browser::request_toast(ui.ctx(), "Copied link");
+                browser::request_toast(ui.ctx(), Toast::done("Copied link"));
             }
         }
         LinkMenuKind::Mailto(url) => {
@@ -144,7 +145,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 && let Err(err) = open_external_url(&url)
             {
                 log::warn!("failed to open mailto link {url}: {err}");
-                browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
             }
             let copy = MenuRow {
                 icon: Some(Icon::Link),
@@ -153,7 +154,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             };
             if menu_row(ui, p, copy).clicked() {
                 write_clipboard_text(ui.ctx(), copy_raw);
-                browser::request_toast(ui.ctx(), "Copied link");
+                browser::request_toast(ui.ctx(), Toast::done("Copied link"));
             }
         }
         LinkMenuKind::File { path, raw, is_html } => {
@@ -168,7 +169,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         && let Err(err) = open_file_in_built_in_browser(ui.ctx(), &path)
                     {
                         log::warn!("failed to open file in built-in browser {}: {err}", path.display());
-                        browser::request_toast(ui.ctx(), format!("Could not open file: {err}"));
+                        browser::request_toast(ui.ctx(), Toast::failed("Could not open the file").detail(err));
                     }
                     let external = MenuRow {
                         icon: Some(Icon::ExternalLink),
@@ -179,7 +180,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         && let Err(err) = open_external_file(&path)
                     {
                         log::warn!("failed to open file externally {}: {err}", path.display());
-                        browser::request_toast(ui.ctx(), format!("Could not open file: {err}"));
+                        browser::request_toast(ui.ctx(), Toast::failed("Could not open the file").detail(err));
                     }
                     let preview = MenuRow {
                         icon: Some(Icon::Eye),
@@ -200,7 +201,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                             && let Err(err) = open_external_file(parent)
                         {
                             log::warn!("failed to open folder {}: {err}", parent.display());
-                            browser::request_toast(ui.ctx(), format!("Could not open folder: {err}"));
+                            browser::request_toast(ui.ctx(), Toast::failed("Could not open the folder").detail(err));
                         }
                     }
                 });
@@ -222,7 +223,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                     && let Err(err) = open_external_file(&path)
                 {
                     log::warn!("failed to open file externally {}: {err}", path.display());
-                    browser::request_toast(ui.ctx(), format!("Could not open file: {err}"));
+                    browser::request_toast(ui.ctx(), Toast::failed("Could not open the file").detail(err));
                 }
                 if let Some(parent) = path.parent() {
                     let folder = MenuRow {
@@ -234,7 +235,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         && let Err(err) = open_external_file(parent)
                     {
                         log::warn!("failed to open folder {}: {err}", parent.display());
-                        browser::request_toast(ui.ctx(), format!("Could not open folder: {err}"));
+                        browser::request_toast(ui.ctx(), Toast::failed("Could not open the folder").detail(err));
                     }
                 }
             }
@@ -247,7 +248,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             };
             if menu_row(ui, p, copy_path).clicked() {
                 write_clipboard_text(ui.ctx(), &path_text);
-                browser::request_toast(ui.ctx(), "Copied path");
+                browser::request_toast(ui.ctx(), Toast::done("Copied path"));
             }
             if raw != path_text {
                 let copy_link = MenuRow {
@@ -257,7 +258,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 };
                 if menu_row(ui, p, copy_link).clicked() {
                     write_clipboard_text(ui.ctx(), &raw);
-                    browser::request_toast(ui.ctx(), "Copied link");
+                    browser::request_toast(ui.ctx(), Toast::done("Copied link"));
                 }
             }
         }
@@ -269,7 +270,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             };
             if menu_row(ui, p, copy).clicked() {
                 write_clipboard_text(ui.ctx(), &raw);
-                browser::request_toast(ui.ctx(), "Copied link");
+                browser::request_toast(ui.ctx(), Toast::done("Copied link"));
             }
         }
     }
@@ -709,7 +710,7 @@ mod tests {
             |ui| md.render(ui, &p, style, None),
         );
         assert_eq!(copied_texts(&out), vec!["https://paseo.sh/docs".to_owned()]);
-        assert_eq!(browser::take_pending_toast(&ctx).as_deref(), Some("Copied link"));
+        assert_eq!(browser::take_pending_toast(&ctx).map(|toast| toast.text()).as_deref(), Some("Copied link"));
         assert!(!egui::Popup::is_any_open(&ctx));
 
         // 2. Switch default target to Built-in browser and verify that the note moves.
@@ -852,7 +853,7 @@ mod tests {
             md.render(ui, &p, style, Some("/repo"));
         });
         assert_eq!(copied_texts(&out), vec!["/repo/scripts/bench.py".to_owned()]);
-        assert_eq!(browser::take_pending_toast(&ctx).as_deref(), Some("Copied path"));
+        assert_eq!(browser::take_pending_toast(&ctx).map(|toast| toast.text()).as_deref(), Some("Copied path"));
     }
 
     #[test]

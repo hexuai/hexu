@@ -11,6 +11,7 @@ use crate::protocol::{
     AgentOptionControl, AgentSnapshot, AgentStatus, ProviderControlsKey, TimelineEntryPayload,
     TimelineItem, ToolCallDetail, reconcile_provider_options,
 };
+use crate::toast::Toast;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -282,7 +283,7 @@ impl AppState {
         let title = self.agents.get(&agent_id).map(|agent| agent.snapshot.display_title());
         let notice = title.map_or_else(|| "Stopping the agent".to_owned(), |title| format!("Stopping “{title}”"));
         self.send_cmd(UiCommand::CancelAgent { agent_id });
-        self.show_toast(notice);
+        self.show_toast(Toast::working(notice));
     }
 
     /// Seconds since the last observed activity for a running agent (snapshot update or timeline
@@ -662,14 +663,14 @@ impl AppState {
                 };
                 profile.settings(modes)
             }) else {
-                return self.show_toast("This profile or its provider is no longer available");
+                return self.show_toast(Toast::warning("This profile or its provider is no longer available"));
             };
         if self.in_flight_switches.contains_key(agent_id) {
-            return self.show_toast("Wait for the provider switch to finish");
+            return self.show_toast(Toast::warning("This chat is switching its provider").detail("Try again when that is done"));
         }
         if settings.provider != agent.snapshot.provider {
             if !self.supports_provider_switching() {
-                return self.show_toast("This daemon cannot switch providers");
+                return self.show_toast(Toast::warning("This daemon cannot switch providers"));
             }
             self.staged_switches.insert(agent_id.to_owned(), settings);
             self.changes.pane(crate::pane::Pane::Composer);
@@ -689,7 +690,7 @@ impl AppState {
             config["options"] = settings.provider_options.into();
         }
         if config == serde_json::json!({}) {
-            return self.show_toast("This profile only configures new agents");
+            return self.show_toast(Toast::warning("This profile is only for new agents"));
         }
         let request_id = self.next_control_request_id("profile");
         self.pending_control_requests.insert(request_id.clone(), PendingControlRequest {
@@ -951,13 +952,13 @@ impl AppState {
             if let Some(workspace) = workspace {
                 self.mark_agent_controls_changed(&pending.agent_id, workspace.as_deref());
             }
-            self.show_toast(format!("Failed to change {label}: {error}"));
+            self.show_toast(Toast::failed(format!("Could not change {label}")).detail(error));
         } else {
             self.refresh_agent_controls(&pending.agent_id);
             if let Some(notice) = notice
                 && !notice.trim().is_empty()
             {
-                self.show_toast(notice);
+                self.show_toast(Toast::note(notice));
             }
         }
     }
@@ -981,8 +982,8 @@ impl AppState {
             };
             let action = self.budget_notices.observe(self.config.budgets, agent);
             if let Some(label) = action.notify.or(action.cancel.then_some("Budget reached")) {
-                let suffix = if action.cancel { " · Stop requested" } else { "" };
-                notices.push(format!("{label} for {}{suffix}", agent.display_title()));
+                let toast = Toast::warning(format!("{label} for “{}”", agent.display_title()));
+                notices.push(if action.cancel { toast.detail("The agent was told to stop") } else { toast });
             }
             if action.cancel {
                 self.arena.on_agent_stopped(&id, "The agent reached its budget.");
@@ -992,7 +993,7 @@ impl AppState {
             }
         }
         if notices.len() > 1 {
-            self.show_toast(format!("Usage budgets reached for {} agents", notices.len()));
+            self.show_toast(Toast::warning(format!("Usage budgets reached for {} agents", notices.len())));
         } else if let Some(notice) = notices.pop() {
             self.show_toast(notice);
         }
@@ -1013,7 +1014,7 @@ impl AppState {
         }) {
             self.pending_detaches.insert(agent_id);
         } else {
-            self.show_toast("Could not detach the subagent: the daemon is not connected");
+            self.show_toast(Toast::warning("Subagent not detached").detail(crate::client::NOT_CONNECTED));
         }
     }
 
@@ -1026,7 +1027,7 @@ impl AppState {
             }).is_ok()
         });
         if !sent {
-            self.show_toast("Could not clear progress: the daemon is not connected");
+            self.show_toast(Toast::warning("Progress not cleared").detail(crate::client::NOT_CONNECTED));
         }
     }
 

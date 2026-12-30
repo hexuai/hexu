@@ -1,4 +1,5 @@
 use super::workspace_tab::{Action, Rail, Tab};
+use crate::toast::Toast;
 use crate::{
     ask::Ask,
     icons::Icon,
@@ -1879,7 +1880,7 @@ fn execute_link_action(
             };
             if let Err(err) = res {
                 log::warn!("failed to open terminal link {url}: {err}");
-                state.show_toast(format!("Could not open link: {err}"));
+                state.show_toast(Toast::failed("Could not open the link").detail(err));
             }
         }
         LinkAction::OpenFileSide { path, line } => {

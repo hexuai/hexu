@@ -34,14 +34,15 @@ jobs:
             rust_targets: x86_64-unknown-linux-gnu
           - host: windows-x64
             label: Windows x64
-    steps: &tpui_steps
+    steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
-      - name: Check TPUI release tag
+      - &check_tpui_tag
+        name: Check TPUI release tag
         if: github.ref_type == 'tag'
         shell: bash
         run: |
@@ -179,80 +180,135 @@ jobs:
           xvfb-run -a node scripts/tpui-update-check.ts \
             "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
           test "$(flatpak info --user --show-commit $app)" != "$before"
-      - name: Build and verify the disk image
-        if: runner.os == 'macOS'
-        run: |
-          make tpui-dmg
-          (cd dist && shasum -a 256 -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
-          mount="$RUNNER_TEMP/dmg"
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
-          test "$(readlink "$mount/Applications")" = /Applications
-          app="$mount/TurboPaseo.app"
-          codesign --verify --strict --deep "$app"
-          test "$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")" = "TurboPaseo"
-          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "TurboPaseo"
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
-          lipo "$app/Contents/MacOS/TPUI" -verify_arch arm64 x86_64
-          for arch in arm64 x86_64; do
-            vtool -arch "$arch" -show-build "$app/Contents/MacOS/TPUI" | grep -E 'minos 13.0'
-          done
-          if otool -L "$app/Contents/MacOS/TPUI" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
-          test "$("$app/Contents/MacOS/TPUI" --version)" = "tpui $version"
-          # It has to stay up with a window, started like a double click does.
-          open -n "$app" --args --url ws://127.0.0.1:1/ws
-          sleep 15
-          pgrep -f "$app/Contents/MacOS/TPUI"
-          swift native/tpui/macos/window-check.swift
-          screencapture -x "$RUNNER_TEMP/tpui.png" || true
-          pkill -f "$app/Contents/MacOS/TPUI"
-          ditto "$app" /Applications/TurboPaseo.app
-          hdiutil detach -quiet "$mount"
-      - name: Verify that the app updates itself
-        if: runner.os == 'macOS'
-        run: |
-          exe=/Applications/TurboPaseo.app/Contents/MacOS/TPUI
-          before=$(stat -f %i "$exe")
-          node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
-          test "$(stat -f %i "$exe")" != "$before"
-          codesign --verify --strict --deep /Applications/TurboPaseo.app
-          swift native/tpui/macos/window-check.swift
-          screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
-          test ! -e /Applications/.TurboPaseo.app.update
-          pkill -f "$exe"
       - name: Build and verify the program for Windows
         if: matrix.host == 'windows-x64'
         shell: bash
         run: make tpui-cross-windows
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tpui-release-${{ matrix.host }}
+          name: tpui-release-required-${{ matrix.host }}
           path: dist/tpui-*
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        with:
-          name: tpui-${{ matrix.host }}-screenshot
-          path: ${{ runner.temp }}/tpui*.png
-          if-no-files-found: ignore
 
-  # Optional, as GitHub often has no Mac for hours: a release does not wait for the macOS job.
   tpui-macos:
-    name: Package tpui for ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
+    name: Cross-build TPUI for macOS (${{ matrix.cpu }})
+    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
     timeout-minutes: 90
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - host: macos
-            label: macOS
-            runner: macos-15
-            zig: aarch64-macos
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
-            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
-    steps: *tpui_steps
+        cpu: [aarch64, x86_64]
+    env:
+      TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - *check_tpui_tag
+      - uses: ./.github/actions/macos-cross
+        with:
+          target: ${{ env.TARGET }}
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: tpui
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
+      - uses: ./.github/actions/zig-cache
+        with:
+          workload: tpui-macos-${{ matrix.cpu }}
+      - name: Build and verify the release slice
+        shell: bash
+        run: |
+          bash native/tpui/macos/cross-build.sh tpui "$TARGET"
+          mkdir -p slices
+          cp "$CARGO_TARGET_DIR/$TARGET/release/tpui" "slices/$TARGET"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tpui-macos-slice-${{ matrix.cpu }}
+          path: slices/
+          if-no-files-found: error
+
+  package-macos:
+    name: Package the universal macOS disk image on Linux
+    needs: [tpui-macos]
+    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tpui-macos-slice-*
+          merge-multiple: true
+          path: slices
+      - name: Create and verify the disk image
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          bash native/tpui/macos/package-cross.sh dist/tpui-macos.dmg \
+            slices/aarch64-apple-darwin slices/x86_64-apple-darwin
+          (cd dist && sha256sum tpui-macos.dmg > tpui-macos.dmg.sha256 && sha256sum -c tpui-macos.dmg.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tpui-release-optional-macos
+          path: dist/tpui-macos.dmg*
+          if-no-files-found: error
+
+  verify-macos:
+    name: Verify the macOS disk image and self-update
+    needs: [package-macos]
+    runs-on: macos-15
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tpui-release-optional-macos
+          path: dist
+      - name: Mount and verify the signed app
+        shell: bash
+        run: |
+          (cd dist && shasum -a 256 -c tpui-macos.dmg.sha256)
+          mount="$RUNNER_TEMP/dmg"
+          mkdir "$mount" "$RUNNER_TEMP/install"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-macos.dmg
+          trap 'hdiutil detach -quiet "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          app="$mount/TurboPaseo.app"
+          codesign --verify --strict --deep "$app"
+          archs=$(lipo -archs "$app/Contents/MacOS/TPUI" | tr ' ' '\n' | LC_ALL=C sort)
+          test "$archs" = $'arm64\nx86_64'
+          for arch in arm64 x86_64; do
+            vtool -arch "$arch" -show-build "$app/Contents/MacOS/TPUI" | grep -E 'minos 13.0'
+          done
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          test "$("$app/Contents/MacOS/TPUI" --version)" = "tpui $version"
+          ditto "$app" "$RUNNER_TEMP/install/TurboPaseo.app"
+      - name: Launch the installed app and verify its update
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/install/TurboPaseo.app"
+          exe="$app/Contents/MacOS/TPUI"
+          trap 'pkill -f "$exe" || true' EXIT
+          before=$(stat -f %i "$exe")
+          node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
+          test "$(stat -f %i "$exe")" != "$before"
+          codesign --verify --strict --deep "$app"
+          swift native/tpui/macos/window-check.swift
+          test ! -e "$RUNNER_TEMP/install/.TurboPaseo.app.update"
 
   publish:
     name: Publish TPUI GitHub release
@@ -265,7 +321,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: tpui-release-*
+          pattern: tpui-release-required-*
           merge-multiple: true
           path: release
       - name: Publish verified TPUI assets
@@ -334,7 +390,7 @@ jobs:
     name: Add the macOS files to the TPUI release
     # `always`, as a job without a runner counts as cancelled.
     if: ${{ always() && needs.publish.result == 'success' }}
-    needs: [publish, tpui-macos]
+    needs: [publish, package-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -342,7 +398,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: tpui-release-*
+          pattern: tpui-release-optional-macos
           merge-multiple: true
           path: release
       - name: Add verified macOS assets

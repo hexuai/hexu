@@ -2,6 +2,7 @@ use super::{ActiveView, AppState, ConnectionState};
 use crate::client::{ArchiveTarget, UiCommand};
 use crate::display::plural;
 use crate::protocol::ProviderSubagentDescriptor;
+use crate::toast::Toast;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -73,10 +74,10 @@ impl AppState {
         let before = self.last_archived.take().filter(|last| last.0 == what && last.1.elapsed() < TOGETHER);
         let count = before.map_or(0, |last| last.2) + 1;
         self.last_archived = Some((what, Instant::now(), count));
-        self.show_toast(match count {
+        self.show_toast(Toast::done(match count {
             1 => format!("{what} archived"),
             _ => format!("{count} {}s archived", what.to_lowercase()),
-        });
+        }));
         count
     }
 
@@ -185,7 +186,7 @@ impl AppState {
             .as_ref()
             .filter(|_| matches!(self.connection, ConnectionState::Connected(_)))
         else {
-            self.show_toast("Not archived: the daemon is not connected");
+            self.show_toast(Toast::warning("Not archived").detail(crate::client::NOT_CONNECTED));
             return;
         };
         self.archive_label = Some(match self.archive_label {
@@ -204,13 +205,13 @@ impl AppState {
             } else {
                 self.archive_failed += 1;
                 self.archive_error
-                    .get_or_insert_with(|| "The daemon is not connected".into());
+                    .get_or_insert_with(|| crate::client::NOT_CONNECTED.into());
             }
         }
         if self.pending_archives.is_empty() {
             self.show_archive_outcome();
         } else if sent > 0 {
-            self.show_toast(format!("Archiving {}", plural(sent, label)));
+            self.show_toast(Toast::working(format!("Archiving {}", plural(sent, label))));
         }
     }
 
@@ -241,19 +242,17 @@ impl AppState {
         let confirmed = std::mem::take(&mut self.archive_confirmed);
         let failed = std::mem::take(&mut self.archive_failed);
         let label = self.archive_label.take().unwrap_or("item");
-        let message = if let Some(error) = self.archive_error.take() {
-            if confirmed == 0 {
-                format!("Archive failed for {}: {error}", plural(failed, label))
+        let toast = if let Some(error) = self.archive_error.take() {
+            let title = if confirmed == 0 {
+                format!("{} not archived", plural(failed, label))
             } else {
-                format!(
-                    "{} archived, {failed} failed: {error}",
-                    plural(confirmed, label)
-                )
-            }
+                format!("{} archived, {failed} failed", plural(confirmed, label))
+            };
+            Toast::failed(title).detail(error)
         } else {
-            format!("{} archived", plural(confirmed, label))
+            Toast::done(format!("{} archived", plural(confirmed, label)))
         };
-        self.show_toast(message);
+        self.show_toast(toast);
     }
 }
 

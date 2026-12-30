@@ -4,8 +4,9 @@
 use crate::icons::Icon;
 use crate::releases::{ReleaseStatus, is_newer};
 use crate::state::{ActiveView, AppState};
-use crate::theme::{Palette, ui_px, ui_row};
+use crate::theme::{Palette, ui_px};
 use crate::ui::glass;
+use crate::ui::notifications::toast_rect;
 use crate::ui::settings::updates::TpUpdatesState;
 use crate::ui::widgets::{IconButton, paint_focus_ring, paint_hover, paint_icon};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
@@ -268,18 +269,17 @@ fn place(sidebar: Option<Rect>, content: Rect, above_composer: f32) -> (Pos2, f3
 }
 
 /// Shows the notice in the list of the `sidebar`, or at the left of `content` above the composer when
-/// there is no sidebar. `anchor` is where other toasts are.
-pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Rect>, content: Rect, anchor: Pos2) {
+/// there is no sidebar. It goes above a toast in its way, so `show_toast` runs first.
+pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Rect>, content: Rect, above_composer: f32) {
     // Settings tells the same in full, and Zen keeps the window calm.
     if state.active_view == ActiveView::Settings || crate::motion::is_calm() {
         return;
     }
     let Some(notice) = state.update_toast.notice.clone() else { return };
     let p = state.palette;
-    let (mut corner, width) = place(sidebar, content, anchor.y);
-    let is_beside_toast = sidebar.is_none() && corner.x + width > anchor.x - 222.0;
-    if state.toast.is_some() && is_beside_toast {
-        corner.y -= ui_row(48.0);
+    let (mut corner, width) = place(sidebar, content, above_composer);
+    if let Some(toast) = toast_rect(ctx, state).filter(|toast| toast.left() < corner.x + width + 8.0) {
+        corner.y = corner.y.min((toast.top() - 8.0).floor());
     }
     let mut opacity = 1.0;
     if crate::motion::is_on() {

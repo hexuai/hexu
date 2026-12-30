@@ -5,7 +5,7 @@ use super::{
     ActiveView, AgentTimeline, AppState, ConnectionState, TimelineRowKind, UserImage,
     WorkspacePlacement,
 };
-use crate::client::UiCommand;
+use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::config::SendBehavior;
 use crate::display::plural;
@@ -14,6 +14,7 @@ use crate::protocol::{
     AgentSnapshot, CreateAgentParams, CreateWorkspaceParams, SwitchProviderParams, WorkspaceSource,
     WorktreeAction,
 };
+use crate::toast::Toast;
 
 #[derive(Clone, Debug, Default)]
 pub struct ComposerDraft {
@@ -136,7 +137,7 @@ impl AppState {
     /// Sends `prompt` to `agent_id`, opening that conversation while preserving any unsent draft.
     pub fn send_prompt_to_agent(&mut self, agent_id: String, prompt: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Not connected. Connect to a daemon to send a prompt.");
+            self.show_toast(Toast::warning("Prompt not sent").detail(NOT_CONNECTED));
             return;
         }
         let trimmed = prompt.trim().to_owned();
@@ -151,7 +152,7 @@ impl AppState {
             ComposerDraft::default(),
             self.config.send_behavior,
         );
-        self.show_toast("Prompt sent");
+        self.show_toast(Toast::done("Prompt sent"));
     }
 
     /// Appends the user's message in the frame of the key press, before the daemon confirms it.
@@ -163,7 +164,7 @@ impl AppState {
     /// Sends composer contents (`behavior` controls active-turn handling).
     pub fn send_composer_message_as(&mut self, behavior: SendBehavior) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Not connected. Your message is kept as a draft.");
+            self.show_toast(Toast::warning(NOT_CONNECTED).detail("Your message is kept as a draft"));
             return;
         }
         let mut text = self.composer_text.trim().to_owned();
@@ -197,7 +198,7 @@ impl AppState {
                 "2" | "standard" => crate::config::AgentStepsLevel::Standard,
                 "3" | "detailed" => crate::config::AgentStepsLevel::Detailed,
                 _ => {
-                    self.show_toast("Use /bp-timeline [1|2|3]");
+                    self.show_toast(Toast::warning("Use /bp-timeline with 1, 2 or 3"));
                     return;
                 }
             };
@@ -205,19 +206,19 @@ impl AppState {
             self.config.better_paseo.agent_steps = next;
             self.config.save();
             self.composer_text.clear();
-            self.show_toast(format!("Agent steps: {}", next.label()));
+            self.show_toast(Toast::done(format!("Agent steps: {}", next.label())));
             return;
         }
 
         // Handle `/yolo [off|log]`
         if self.config.builtin_plugin_uis.use_yolo() && (text == "/yolo" || text.starts_with("/yolo ")) {
             match text["/yolo".len()..].trim() {
-                "" if self.yolo_mode => self.show_toast("YOLO mode is on already. Use /yolo off to turn it off."),
+                "" if self.yolo_mode => self.show_toast(Toast::note("YOLO mode is on already").detail("Use /yolo off to turn it off")),
                 "" => self.yolo_confirm_open = true,
                 "off" => self.disable_yolo_mode(),
                 "log" => self.open_view(ActiveView::Yolo),
                 _ => {
-                    self.show_toast("Use /yolo, /yolo off or /yolo log");
+                    self.show_toast(Toast::warning("Use /yolo, /yolo off or /yolo log"));
                     return;
                 }
             }
@@ -235,7 +236,7 @@ impl AppState {
                 "" => None,
                 "on" => Some(true),
                 "off" => Some(false),
-                _ => return self.show_toast("Use /daybreak on or /daybreak off"),
+                _ => return self.show_toast(Toast::warning("Use /daybreak on or /daybreak off")),
             };
             return self.set_daybreak(&agent_id, value, true);
         }
@@ -245,7 +246,7 @@ impl AppState {
             && let Some(command) = crate::plugins::parse_alias_command(&text)
         {
             let change = match command {
-                Err(error) => return self.show_toast(error),
+                Err(error) => return self.show_toast(Toast::warning(error)),
                 Ok(AliasCommand::List) => {
                     self.composer_text.clear();
                     return self.open_view(ActiveView::Aliases);
@@ -253,14 +254,14 @@ impl AppState {
                 Ok(AliasCommand::Change(change)) => change,
             };
             if change.text.is_none() && !self.aliases.aliases.contains_key(&change.name) {
-                return self.show_toast(format!("There is no alias /{}", change.name));
+                return self.show_toast(Toast::warning(format!("There is no alias /{}", change.name)));
             }
             if self.aliases.saving.is_some() {
-                return self.show_toast("Another alias is being saved. Try again in a moment.");
+                return self.show_toast(Toast::warning("Another alias is being saved").detail("Try again in a moment"));
             }
             self.save_alias(change);
             if let Some(error) = self.aliases.error.clone() {
-                return self.show_toast(error);
+                return self.show_toast(Toast::failed(error));
             }
             self.aliases.unsent = Some((
                 self.selected_agent_id.clone(),
@@ -276,7 +277,7 @@ impl AppState {
             match expanded {
                 Ok(resolved) => text = resolved,
                 Err(err) => {
-                    self.show_toast(err);
+                    self.show_toast(Toast::warning(err));
                     return;
                 }
             }
@@ -327,7 +328,7 @@ impl AppState {
         }
         if multi_count > 1 {
             self.subscribe_timelines();
-            self.show_toast(format!("Sent to {}", plural(multi_count, "tab")));
+            self.show_toast(Toast::done(format!("Sent to {}", plural(multi_count, "tab"))));
         }
     }
 
@@ -435,7 +436,7 @@ impl AppState {
             return;
         }
         if self.in_flight_switches.contains_key(agent_id) {
-            self.show_toast("Provider switch is already in progress for this chat");
+            self.show_toast(Toast::warning("This chat is switching its provider already"));
             return;
         }
         let Some(agent) = self.agents.get(agent_id) else {
@@ -541,7 +542,7 @@ impl AppState {
             images: std::mem::take(&mut self.new_workspace_images),
         };
         if let Some(error) = error {
-            self.show_toast(format!("The message was not sent: {error}"));
+            self.show_toast(Toast::failed("Message not sent").detail(error));
             self.drafts.insert(id.clone(), message);
         } else {
             let (text, sent_id) = sent_prompt.unwrap_or_else(|| (message.text.trim().to_owned(), self.new_message_id()));
@@ -573,7 +574,7 @@ impl AppState {
             return;
         }
         if let Some(lack) = self.new_workspace_lacks() {
-            self.show_toast(lack);
+            self.show_toast(Toast::warning(lack));
             return;
         }
         let cwd = self.new_agent_folder().to_owned();
@@ -583,11 +584,11 @@ impl AppState {
         {
             match expansion {
                 Ok(expanded) => prompt = expanded,
-                Err(error) => return self.show_toast(error),
+                Err(error) => return self.show_toast(Toast::warning(error)),
             }
         } else if let Some((plugin_id, command)) = self.plugin_command_in(&prompt) {
             if !self.new_workspace_images.is_empty() {
-                return self.show_toast("This plugin command cannot take images. Remove them to run it.");
+                return self.show_toast(Toast::warning("This plugin command takes no images").detail("Remove them to run it"));
             }
             self.dispatch_aot_event(&plugin_id, &command, ctx);
             self.new_workspace.prompt.clear();

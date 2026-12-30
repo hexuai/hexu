@@ -756,6 +756,10 @@ pub(super) fn handle_inbound_session_value(
                 board.subscription_id = Some(stream.to_owned());
                 return None;
             }
+            if let Some(board) = requests.prefetched_board.as_mut().filter(|board| board.request_id == request) {
+                board.subscription_id = Some(stream.to_owned());
+                return None;
+            }
             if request.starts_with("board-") {
                 return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
             }
@@ -780,6 +784,21 @@ pub(super) fn handle_inbound_session_value(
                 }
                 Some(None) => return Some(vec![build_release_subscription(&next_req_id("release"), stream)]),
                 None => {}
+            }
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.prefetched_board.as_ref().is_some_and(|board| {
+                board.subscription_id.is_some()
+                    && board.subscription_id.as_deref() == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let board = requests.prefetched_board.take()?;
+            let feed = payload.get("event").and_then(|event| crate::board::Feed::deserialize(event).ok())
+                .map(crate::board::prepare_prefetched_feed);
+            emit(tx, ctx, DaemonEvent::BoardPrefetched { workspace: board.workspace, feed });
+            if msg_type == "plugin.rpc.event" {
+                let stream = board.subscription_id?;
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), &stream)]);
             }
         }
         "plugin.rpc.event" | "plugin.rpc.closed"
@@ -1643,22 +1662,45 @@ pub(super) fn handle_inbound_session_value(
                 emit_uploaded_image_result(tx, ctx, full_path, content, error);
                 return None;
             }
+            if let Some(id) = request_id.and_then(super::commands::explorer_prefetch_id) {
+                use super::events::ExplorerPrefetchResult;
+                let directory = payload.get("directory");
+                let file = payload.get("file");
+                let result = if error.is_some() {
+                    None
+                } else if mode == "list" {
+                    directory
+                        .and_then(|d| d.get("entries"))
+                        .and_then(readable::<FileEntry>)
+                        .map(ExplorerPrefetchResult::Directory)
+                } else {
+                    file.filter(|f| {
+                        matches!(
+                            f.get("encoding").and_then(Value::as_str),
+                            None | Some("utf-8")
+                        )
+                    })
+                    .and_then(|f| f.get("content"))
+                    .and_then(Value::as_str)
+                    .map(|content| ExplorerPrefetchResult::Text(content.to_owned()))
+                };
+                emit(tx, ctx, DaemonEvent::ExplorerPrefetched { id, result });
+                return None;
+            }
             if mode == "list" {
                 let entries = payload
                     .get("directory")
                     .and_then(|d| d.get("entries"))
                     .and_then(readable::<FileEntry>)
                     .unwrap_or_default();
-                emit(
-                    tx,
-                    ctx,
-                    DaemonEvent::FileListLoaded {
-                        cwd,
-                        path,
-                        entries,
-                        error,
-                    },
-                );
+                let event = if let Some((_, cwd)) = requests.files_root_prefetch
+                    .take_if(|(id, _)| Some(id.as_str()) == request_id)
+                {
+                    DaemonEvent::PrefetchedFilesRoot { cwd, entries, error }
+                } else {
+                    DaemonEvent::FileListLoaded { cwd, path, entries, error }
+                };
+                emit(tx, ctx, event);
             } else if mode == "file" {
                 let content = payload
                     .get("file")
@@ -1670,6 +1712,7 @@ pub(super) fn handle_inbound_session_value(
                     tx,
                     ctx,
                     DaemonEvent::FileContentLoaded {
+                        request_id: request_id.map(str::to_owned),
                         cwd,
                         path,
                         content,
@@ -2024,6 +2067,10 @@ pub(super) fn handle_inbound_session_value(
                         },
                     );
                 }
+            } else if let Some((_, cwd)) = requests.files_root_prefetch.take_if(|(id, _)| Some(id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(reason) });
+            } else if let Some(board) = requests.prefetched_board.take_if(|b| Some(b.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::BoardPrefetched { workspace: board.workspace, feed: None });
             } else if let Some(board) = requests.board.take_if(|b| Some(b.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some(cua) = requests.cua.take_if(|c| Some(c.request_id.as_str()) == req_id) {

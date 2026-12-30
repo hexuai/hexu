@@ -6,7 +6,7 @@ use crate::display::{
 };
 use crate::flow;
 use crate::motion;
-use crate::client::UiCommand;
+use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, PluginUiEvent, render_plugin_ui_tree};
 use crate::plugins::{
@@ -17,6 +17,7 @@ use crate::protocol::AgentStatus;
 use crate::session::{recall, remember, remember_flag};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
@@ -762,11 +763,11 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
         return;
     }
     if !matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
-        state.show_toast("The daemon is not connected");
+        state.show_toast(Toast::warning(NOT_CONNECTED));
         return;
     }
     if state.account_changes.in_flight_mutations > 0 {
-        state.show_toast("Another account update is in progress");
+        state.show_toast(Toast::warning("Another account is being changed").detail("Try again in a moment"));
         return;
     }
     if !state.subscriptions.accounts.iter().any(|a| a.id == account_id) {
@@ -1381,8 +1382,8 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                 }
             }
             let message = match failed {
-                None => format!("Ended {name}"),
-                Some(error) => format!("Could not end {name}: {}", error_text(&error)),
+                None => Toast::done(format!("Ended {name}")),
+                Some(error) => Toast::failed(format!("Could not end {name}")).detail(error_text(&error)),
             };
             state.show_toast(message);
         }
@@ -2005,8 +2006,7 @@ mod tests {
         // Far enough from the first click to be no double click.
         let end = find(&ctx, &mut state, "End") + Vec2::new(-8.0, 6.0);
         click(&ctx, &mut state, end);
-        let (toast, _) = state.toast.as_ref().expect("the outcome is told");
-        assert_eq!(toast, "Ended vite");
+        assert_eq!(state.toast_text().as_deref(), Some("Ended vite"));
 
         let at = find(&ctx, &mut state, "Running task");
         click(&ctx, &mut state, at);

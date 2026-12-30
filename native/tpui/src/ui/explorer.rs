@@ -29,6 +29,7 @@ use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, ConnectionState, ExplorerTab};
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::{BAR_HEIGHT, bar_center};
 use crate::ui::tab_drag;
@@ -707,8 +708,11 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
     if let Some(error) = &state.explorer.preview_error {
         show_error(ui, &p, error);
     } else if is_image {
+        let bounds =
+            crate::media::explorer_image_bounds(ui.available_width() - 2.0 * FILE_PREVIEW_MARGIN);
+        let revision = state.explorer.file_listing_revision;
         media_scroll(ui, &path, |ui, width| {
-            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width, None);
+            crate::media::show_explorer_image(ui, &p, &path, cwd, revision, width, bounds);
         });
     } else if has_extension(&path, &["svg"]) {
         media_scroll(ui, &path, |ui, _| {
@@ -754,6 +758,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
         show_source_at(ui, &p, view_id(), &path, content, code_size, jump_line, highlight_line);
     }
     if back {
+        state.explorer.preview_request = None;
         state.explorer.preview_path = None;
         state.explorer.preview_error = None;
         state.explorer.preview_scroll_line = None;
@@ -799,6 +804,8 @@ fn show_source_at(
     });
 }
 
+const FILE_PREVIEW_MARGIN: f32 = 12.0;
+
 fn media_scroll(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui, f32)) {
     // It fills any width, so the panel gets no narrower.
     fit::lacks(ui.painter(), |_| 0.0);
@@ -806,7 +813,7 @@ fn media_scroll(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui, f32)) {
     tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
         area.show(ui, |ui| {
             egui::Frame::new()
-                .inner_margin(egui::Margin::same(12))
+                .inner_margin(egui::Margin::same(FILE_PREVIEW_MARGIN as i8))
                 .show(ui, |ui| {
                     let width = ui.available_width();
                     content(ui, width);
@@ -1550,8 +1557,26 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 }
                 return;
             }
-            tree_action =
-                show_changes_tree_rows(ui, &p, view.tree_cache.rows(), &view.reviewed_files);
+            tree_action = show_changes_tree_rows(
+                ui,
+                &p,
+                view.tree_cache.rows(),
+                &view.reviewed_files,
+                |ui, resp, path| {
+                    let Some(file) = state
+                        .explorer
+                        .diff_index
+                        .get(path)
+                        .and_then(|&index| files.get(index))
+                    else {
+                        return;
+                    };
+                    let key = resp.id.with((&state.daemon_url, &cwd, diff_version));
+                    crate::prefetch::on_hover(ui, key, resp.rect, || {
+                        crate::diff_highlight::prefetch_file_diff(file)
+                    });
+                },
+            );
             if let Some(action) = &tree_action {
                 match action {
                     ChangeTreeAction::ToggleFolder(dir) => {
@@ -1699,12 +1724,12 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         Some(ChangeTreeAction::OpenFile(path)) => open_changed_file(state, path),
         Some(ChangeTreeAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
-            state.show_toast("Copied relative path");
+            state.show_toast(Toast::done("Copied relative path"));
         }
         Some(ChangeTreeAction::CopyFull(path)) => {
             let full = std::path::Path::new(&cwd).join(&path);
             write_clipboard_text(ui.ctx(), &full.to_string_lossy());
-            state.show_toast("Copied path");
+            state.show_toast(Toast::done("Copied path"));
         }
         _ => {}
     }
@@ -1779,7 +1804,7 @@ fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
         || state.viewing_provider_subagent.is_some()
         || state.broadcast.active
     {
-        state.show_toast("Open a single conversation to add review comments");
+        state.show_toast(Toast::warning("Open a single conversation to add review comments"));
         return false;
     }
     if !state.composer_text.is_empty() {
@@ -1796,11 +1821,13 @@ fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
 fn open_changed_file(state: &mut AppState, path: String) {
     state.explorer.active_tab = ExplorerTab::Files;
     if is_raster_image_path(&path) {
+        state.explorer.preview_request = None;
         state.explorer.preview_path = Some(path);
+        state.explorer.preview_error = None;
         state.explorer.preview_content.clear();
-    } else {
+    } else if !state.explorer.open_prefetched_file(&path) {
         let cwd = state.explorer.current_cwd.clone();
-        state.send_cmd(UiCommand::ReadFile { cwd, path });
+        state.request_explorer_preview(cwd, path);
     }
 }
 
@@ -2319,6 +2346,7 @@ fn show_changes_tree_rows(
     p: &Palette,
     rows: &[DiffTreeRow],
     reviewed: &std::collections::BTreeSet<String>,
+    prefetch: impl Fn(&Ui, &egui::Response, &str),
 ) -> Option<ChangeTreeAction> {
     let mut action = None;
     let row_h = ui_row(FILE_ROW_HEIGHT);
@@ -2332,7 +2360,9 @@ fn show_changes_tree_rows(
                 } else {
                     0
                 };
-                if let Some(picked) = show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, lines) {
+                if let Some(picked) =
+                    show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, lines, &prefetch)
+                {
                     action = Some(picked);
                 }
             }
@@ -2348,6 +2378,7 @@ fn show_diff_tree_row(
     row_h: f32,
     reviewed: &std::collections::BTreeSet<String>,
     lines: u32,
+    prefetch: &impl Fn(&Ui, &egui::Response, &str),
 ) -> Option<ChangeTreeAction> {
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -2449,6 +2480,9 @@ fn show_diff_tree_row(
             let is_reviewed = reviewed.contains(path);
             let id = ui.scope_id().with(("diff_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
+            if resp.hovered() {
+                prefetch(ui, &resp, path);
+            }
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
             paint_tree_indent_guides(ui, slot, *depth, lines, p);
