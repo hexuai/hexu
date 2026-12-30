@@ -66,6 +66,7 @@ pub(super) struct Index {
     pub installed: usize,
     pub enabled: usize,
     pub updates: usize,
+    pub actionable: usize,
     pub with_code: usize,
     pub rows: Vec<Row>,
     pub positions: HashMap<String, usize>,
@@ -146,14 +147,7 @@ fn versions(
     catalog: Option<&Metadata>,
     source: &str,
 ) -> (String, bool) {
-    let current = plugin
-        .installation
-        .as_ref()
-        .and_then(|i| i.current_revision.as_deref())
-        .or(plugin.npm["version"].as_str())
-        .or(plugin.commit.as_deref())
-        .or(plugin.metadata.version.as_deref())
-        .or_else(|| local?.manifest.version.as_deref());
+    let current = plugin.revision(local);
     let label = |state: &str| {
         (
             current.map_or_else(|| state.to_owned(), |v| format!("{} · {state}", revision(v))),
@@ -235,6 +229,7 @@ impl Index {
             installed: view.plugins.len(),
             enabled: 0,
             updates: 0,
+            actionable: 0,
             with_code: 0,
             rows: Vec::new(),
             positions: HashMap::new(),
@@ -255,7 +250,7 @@ impl Index {
         for (i, plugin) in view.plugins.iter().enumerate() {
             let entry = Entry::installed(plugin);
             let local = gallery.files.entries.get(entry.id);
-            installed.insert(entry.id);
+            let first = installed.insert(entry.id);
             index.enabled += usize::from(plugin.enabled);
             index.with_code += usize::from(plugin.enabled && local.is_some_and(|l| l.code));
             let listing = registry(plugin, local).and_then(|id| by_id.get(id)).copied();
@@ -273,6 +268,7 @@ impl Index {
                 &source,
             );
             index.updates += usize::from(update);
+            index.actionable += usize::from(first && update && gallery.proposal(plugin).is_some());
             if match filter {
                 Filter::All | Filter::Installed => true,
                 Filter::Builtin => {

@@ -140,7 +140,9 @@ pub struct Gallery {
     pub files: inspection::Files,
     pub pictures: inspection::Pictures,
     pub checking: bool,
-    pub updating: Option<String>,
+    /// The front request is in flight. The rest wait for its reply.
+    pub updates: std::collections::VecDeque<String>,
+    pub update_total: usize,
     pub previews: std::collections::HashMap<String, serde_json::Value>,
     pub revision: inspection::Revision,
     pub listings: Option<Vec<Listing>>,

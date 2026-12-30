@@ -204,9 +204,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
 
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
+    let poll_plugins = state.config.experimental_aot_plugins || state.aot_plugins.compiling() > 0;
     if !phone
         && !pending_procs
-        && !state.config.experimental_aot_plugins
+        && !poll_plugins
         && state.theme != theme::ThemeKind::Auto
         && let Some(has_any_running) =
             crate::render_cache::try_replay(ui, state, input_snap, had_events)
@@ -253,9 +254,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if !defer_bg {
         state.poll_statistics(&ctx, true);
     }
-    if state.config.experimental_aot_plugins
-        && (!defer_bg || state.active_view == ActiveView::AotPlugin)
-    {
+    if poll_plugins && (!defer_bg || state.active_view == ActiveView::AotPlugin) {
         state.poll_aot_plugins(&ctx, had_events);
     }
     if !defer_bg && state.theme == theme::ThemeKind::Auto {

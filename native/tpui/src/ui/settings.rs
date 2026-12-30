@@ -266,6 +266,7 @@ pub enum PluginAction {
     Install(String),
     CheckUpdates,
     Update(String),
+    UpdateAll,
     SetEnabled(String, bool),
     Reload(String),
     Remove(String),
