@@ -10,8 +10,8 @@ use crate::protocol::{
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, confirm_dialog, growing_field, menu_row,
-    muted, notice, paint_provider, select, text_field, toggle_switch,
+    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, busy_button, card, confirm_dialog, growing_field,
+    menu_row, muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -484,8 +484,7 @@ fn save_draft(
     let (save, discard) = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let save = ui.add_enabled_ui(error.is_none() && !saving, |ui| {
-            let label = if saving { "Saving…" } else { "Save" };
-            TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked()
+            busy_button(TextButton::new(ButtonKind::Primary, "Save"), saving).show(ui, p).clicked()
         }).inner;
         let discard = TextButton::new(ButtonKind::Secondary, "Discard").show(ui, p).clicked();
         (save, discard)
@@ -1064,8 +1063,8 @@ mod tests {
         assert_eq!(page.patches.last(), Some(&change));
         assert!(page.drafts.metadata.is_some());
         page.saving = true;
-        page.pass(vec![]);
-        assert!(page.shows("Saving…"));
+        page.click("Save");
+        assert_eq!(page.patches.len(), 2, "a second click waits for the answer");
         page.saving = false;
         page.config = Some(serde_json::from_value(change).unwrap());
         page.pass(vec![]);

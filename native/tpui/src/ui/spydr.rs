@@ -1297,10 +1297,7 @@ impl Page<'_> {
         let p = self.p;
         let state = self.state;
         let width = ui.available_width();
-        let label = |ui: &mut Ui, text: &str| {
-            ui.label(heading_text(&p, text));
-            ui.add_space(4.0);
-        };
+        let label = |ui: &mut Ui, text: &str| super::settings::field_label(ui, &p, text);
         label(ui, "Task");
         text_field(ui, &p, "spydr_title", &mut draft.title, "Write a migration guide", width, FieldStyle::default());
         ui.add_space(12.0);
@@ -1310,7 +1307,7 @@ impl Page<'_> {
         label(ui, "Workspace");
         super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None);
         ui.add_space(12.0);
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
             ui.add_space(4.0);
@@ -1622,10 +1619,14 @@ fn show_scale_warning(ui: &mut Ui, p: &Palette, set: &Settings, depth: Option<u3
 
 fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
     section_heading(ui, p, "Models", "Roles use the default unless you assign a different model.");
+    let label = |ui: &mut Ui, text: &str| {
+        ui.label(muted(p, text));
+        ui.add_space(4.0);
+    };
     card(ui, p, |ui| {
         ui.label(heading_text(p, "Default model"));
         ui.add_space(6.0);
-        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model);
+        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model, &label);
         for role in Role::ALL {
             row_rule(ui, p);
             let choice = &mut set.role_models[role as usize];
@@ -1640,7 +1641,7 @@ fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings
                     ui.label(muted(p, "Unavailable. Choose another model or turn off this override."));
                 }
                 ui.add_space(6.0);
-                model_selects(ui, p, &state.providers, role.label(), choice);
+                model_selects(ui, p, &state.providers, role.label(), choice, &label);
             }
         }
     });
@@ -1958,24 +1959,20 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     }
 }
 
-/// Provider and model pickers (side-by-side, stacking when narrow).
+/// Provider and model pickers (side-by-side, stacking when narrow). `label` writes the name above each.
 fn model_selects(
     ui: &mut Ui,
     p: &Palette,
     providers: &[ProviderSnapshotEntry],
     id: &str,
     choice: &mut ModelChoice,
+    label: &dyn Fn(&mut Ui, &str),
 ) {
     let room = ui.available_width();
     let (layout, width) = if room < 460.0 {
         (Layout::top_down(Align::Min), room)
     } else {
         (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
-    };
-    let label = |ui: &mut Ui, text: &str| {
-        ui.set_width(width);
-        ui.label(muted(p, text));
-        ui.add_space(4.0);
     };
     ui.push_id(id, |ui| {
         ui.with_layout(layout, |ui| {
@@ -1990,6 +1987,7 @@ fn model_selects(
             let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
             let mut picked = None;
             ui.vertical(|ui| {
+                ui.set_width(width);
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
                     let usable = providers.iter().filter(|provider| available(provider));
@@ -2037,6 +2035,7 @@ fn model_selects(
             };
             let mut model = None;
             ui.vertical(|ui| {
+                ui.set_width(width);
                 label(ui, "Model");
                 select(ui, p, "model", &text, style, |ui| {
                     model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
@@ -2649,7 +2648,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice));
+            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice, &|ui, text| drop(ui.label(text))));
             out.textures_delta.clear();
             let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
                 Shape::Text(text) => {

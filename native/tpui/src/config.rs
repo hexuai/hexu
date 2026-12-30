@@ -1067,8 +1067,8 @@ impl TitlebarStyle {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Custom => "Theme-matched titlebar drawn by TurboPaseo.",
-            Self::System => "Native OS titlebar matched to the active light or dark theme.",
+            Self::Custom => "Titlebar in the colors of the theme, drawn by TPUI.",
+            Self::System => "Titlebar of the operating system, light or dark like the theme.",
         }
     }
 
