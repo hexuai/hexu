@@ -455,6 +455,15 @@ pub struct ManagerDictationState {
     pub focus_input: bool,
 }
 
+struct PendingChatSplit {
+    agent_id: String,
+    workspace_id: Option<String>,
+    axis: SplitAxis,
+    reply_id: Option<String>,
+    origin: (ActiveView, Option<PaneContent>, Option<u64>),
+    deadline: Instant,
+}
+
 #[derive(Default)]
 pub struct ManagerState {
     pub(crate) bundle: Option<crossbeam_channel::Receiver<std::io::Result<bundle::Action>>>,
@@ -477,6 +486,7 @@ pub struct ManagerState {
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
+    pending_chat_split: Option<PendingChatSplit>,
     pending_microvm: Option<microvm::Pending>,
     pub(crate) resources: resources::Resources,
     pending_board: Option<(String, String)>,
@@ -500,6 +510,7 @@ impl ManagerState {
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.pending_chat_split = None;
         self.pending_microvm = None;
         self.resources = Default::default();
         self.pending_board = None;
@@ -526,6 +537,7 @@ impl ManagerState {
     }
 
     pub fn reset_watch(&mut self) {
+        self.pending_chat_split = None;
         self.pending_microvm = None;
         self.watched = false;
         self.last_ui_digest = None;
@@ -1681,6 +1693,7 @@ impl AppState {
                 ctx.request_repaint();
             }
         }
+        self.finish_manager_chat_split(ctx);
     }
 
     pub(crate) fn handle_manager_event(&mut self, watch: u64, result: Result<Value, String>) {
@@ -1943,6 +1956,91 @@ impl AppState {
             "sidebar.manager".into()
         };
         crate::ui::ping::trigger_subtle(ctx, target, None);
+    }
+
+    fn manager_split_origin(&self) -> (ActiveView, Option<PaneContent>, Option<u64>) {
+        (
+            self.active_view,
+            self.current_view_content(),
+            self.split_layout.as_ref().map(|layout| layout.active_pane),
+        )
+    }
+
+    fn manager_request_chat_split(
+        &mut self,
+        agent_id: &str,
+        workspace_id: Option<&str>,
+        axis: SplitAxis,
+        reply_id: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        if let Some(previous) = self.manager.pending_chat_split.take()
+            && let Some(id) = previous.reply_id
+        {
+            self.surface_reply(&id, Err("A newer chat split replaced this request."));
+        }
+        if self.agents.contains_key(agent_id) {
+            self.manager_split_chat(agent_id, workspace_id, axis)?;
+            return Ok(json!({}));
+        }
+        self.manager.pending_chat_split = Some(PendingChatSplit {
+            agent_id: agent_id.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+            axis,
+            reply_id: reply_id.map(str::to_owned),
+            origin: self.manager_split_origin(),
+            deadline: Instant::now() + Duration::from_secs(3),
+        });
+        self.send_cmd(UiCommand::FetchAgent { agent_id: agent_id.to_owned() });
+        Ok(Value::Null)
+    }
+
+    fn finish_manager_chat_split(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.manager.pending_chat_split else {
+            return;
+        };
+        let remaining = pending.deadline.saturating_duration_since(Instant::now());
+        let error = if self.manager_split_origin() != pending.origin {
+            Some("The active pane changed before the chat loaded.")
+        } else if remaining.is_zero() {
+            Some("Chat is no longer available.")
+        } else if !self.agents.contains_key(&pending.agent_id) {
+            ctx.request_repaint_after(remaining);
+            return;
+        } else {
+            None
+        };
+        let pending = self.manager.pending_chat_split.take().unwrap();
+        let result = match error {
+            Some(error) => Err(error),
+            None => self.manager_split_chat(&pending.agent_id, pending.workspace_id.as_deref(), pending.axis),
+        };
+        if let Some(id) = pending.reply_id {
+            self.surface_reply(&id, result.map(|()| json!({})));
+        } else if let Err(error) = result {
+            self.show_toast(error);
+        }
+    }
+
+    fn manager_split_chat(
+        &mut self,
+        agent_id: &str,
+        workspace_id: Option<&str>,
+        axis: SplitAxis,
+    ) -> Result<(), &'static str> {
+        let agent = self.agents.get(agent_id).ok_or("Chat is no longer available.")?;
+        if agent.snapshot.archived_at.is_some()
+            || workspace_id.is_some_and(|id| agent.snapshot.workspace_id.as_deref() != Some(id))
+        {
+            return Err("Chat is unavailable in the requested workspace.");
+        }
+        let content = PaneContent::agent(agent_id);
+        if !self.is_split_visible()
+            && self.current_view_content().is_some_and(|current| current.same_target(&content))
+        {
+            return Err("Chat is already open in the active pane.");
+        }
+        self.open_content_in_split(content, axis);
+        Ok(())
     }
 
     pub(crate) fn apply_manager_action(
@@ -2791,11 +2889,14 @@ impl AppState {
                         self.split_active_content(axis, Some(PaneContent::cua(ws_id)));
                     }
                     _ => {
-                        let target = payload
-                            .get("agentId")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        self.split_active(axis, target);
+                        if let Some(agent_id) = payload["agentId"].as_str() {
+                            if let Err(error) = self.manager_request_chat_split(agent_id, None, axis, None) {
+                                self.show_toast(error);
+                                return false;
+                            }
+                        } else {
+                            self.split_active(axis, None);
+                        }
                     }
                 }
                 true
@@ -5766,6 +5867,66 @@ mod tests {
             crate::ui::ping::active_target(&ctx).as_deref(),
             Some("workspace.home")
         );
+    }
+
+    #[test]
+    fn manager_split_actions_open_a_closed_chat_beside_manager() {
+        let ctx = egui::Context::default();
+        for (kind, payload, axis) in [
+            ("split_pane", json!({"agentId":"checkout"}), SplitAxis::Horizontal),
+            ("surface", json!({"domain":"layout","action":"split_right","agentId":"checkout","workspaceId":"shop"}), SplitAxis::Horizontal),
+            ("surface", json!({"domain":"layout","action":"split_down","agentId":"checkout","workspaceId":"shop"}), SplitAxis::Vertical),
+        ] {
+            let (mut state, _) = connected_state_with_manager();
+            for (id, workspace_id) in [("manager", "home"), ("checkout", "shop")] {
+                let agent = AgentSnapshot {
+                    id: id.into(),
+                    status: "idle".into(),
+                    workspace_id: Some(workspace_id.into()),
+                    ..Default::default()
+                };
+                state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+            }
+            state.workspaces.insert("shop".into(), Default::default());
+            state.manager.agent_id = Some("manager".into());
+            state.select_agent("manager".into());
+            state.closed_tabs.insert("checkout".into());
+            let action = ManagerUiAction { id: "split".into(), kind: kind.into(), payload };
+            assert!(state.apply_manager_action(&ctx, &action));
+
+            let layout = state.split_layout.as_ref().unwrap();
+            assert!(matches!(&layout.root, crate::tabs_layout::SplitNode::Split { axis: actual, .. } if *actual == axis));
+            assert_eq!(layout.pane_ids().len(), 2);
+            assert!(layout.pane_for_agent("manager").is_some());
+            assert!(layout.pane_for_agent("checkout").is_some());
+            assert_eq!(state.selected_agent_id.as_deref(), Some("checkout"));
+            assert!(!state.closed_tabs.contains("checkout"));
+
+            assert!(state.apply_manager_action(&ctx, &action));
+            assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 2);
+        }
+    }
+
+    #[test]
+    fn manager_loads_a_chat_missing_from_the_window_before_splitting() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.agents.insert("manager".into(), crate::state::AgentEntry::from_snapshot(
+            AgentSnapshot { id: "manager".into(), ..Default::default() }, None,
+        ));
+        state.select_agent("manager".into());
+        let action = request(json!({"domain":"layout","action":"split_right","agentId":"older"}));
+        assert!(state.apply_manager_action(&ctx, &action));
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd|
+            matches!(cmd, UiCommand::FetchAgent { agent_id } if agent_id == "older")
+        ));
+        assert!(state.split_layout.is_none());
+        state.agents.insert("older".into(), crate::state::AgentEntry::from_snapshot(
+            AgentSnapshot { id: "older".into(), ..Default::default() }, None,
+        ));
+        state.finish_manager_chat_split(&ctx);
+        assert_eq!(response(&mut rx)["ok"], true);
+        assert_eq!(state.split_visible_agents(), vec!["manager", "older"]);
     }
 
     #[test]

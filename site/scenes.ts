@@ -1,5 +1,7 @@
 export const demos = {
   manager: "Ask Manager by voice, follow the radar ping to Terminal font size and edit a saved preference in Memory",
+  "past-chat": "Ask Manager to find the checkout chat and open it in a pane alongside Manager",
+  "tab-groups": "Name and color a group in the vertical tab rail, then collapse and expand it below pinned Manager",
   vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
   cua: "Take control of an isolated desktop, check the cart total and hand control back",
   split: "Drag the shipping tests tab to split the checkout chat and swap the two panes",
@@ -74,12 +76,13 @@ export const looks = [
 export const vibe = `<div class="vibe" data-mode="full" hidden>
   <div class="vibe-frame">
     <div class="disc">
-      {{frame tpui-vibe-full | Vibe Mode with the playback controls above the record | 800px}}
+      <video width="2304" height="1504" muted playsinline loop preload="none" poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm" aria-label="A spinning record in Vibe Mode"></video>
       <button type="button" class="minimize" data-vibe="dock" aria-label="Minimize Vibe Mode"></button>
     </div>
     <div class="dock">
       {{frame tpui-vibe-dock | Vibe Mode minimized to the glowing orb in the footer | 800px}}
       <button type="button" class="orb" data-vibe="restore" aria-label="Restore Vibe Mode" aria-expanded="false"></button>
+      <button type="button" class="orb-options" data-vibe="menu">Vibe options</button>
     </div>
     <div class="orb-menu">
       {{frame tpui-vibe-menu | The orb menu offers Restore and Exit Vibe Mode | 800px}}

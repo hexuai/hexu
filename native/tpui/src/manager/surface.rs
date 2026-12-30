@@ -77,7 +77,7 @@ impl AppState {
         } else {
             match domain {
                 "resources" => self.manager_resources(ctx, action, p),
-                "layout" => self.manager_layout(ctx, action, p),
+                "layout" => self.manager_layout(ctx, action, p, &request.id),
                 "browser" => self.manager_browser(ctx, action, p),
                 "terminal" => self.manager_terminal(ctx, action, p),
                 "ports" => self.manager_ports(ctx, action, p),
@@ -123,7 +123,24 @@ impl AppState {
         }
     }
 
-    fn manager_layout(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+    fn manager_layout(
+        &mut self,
+        ctx: &egui::Context,
+        action: &str,
+        p: &Value,
+        request_id: &str,
+    ) -> Reply {
+        if matches!(action, "split_right" | "split_down")
+            && p["content"].as_str().unwrap_or("agent") == "agent"
+            && let Some(id) = p["agentId"].as_str()
+        {
+            let axis = if action == "split_right" {
+                SplitAxis::Horizontal
+            } else {
+                SplitAxis::Vertical
+            };
+            return self.manager_request_chat_split(id, p["workspaceId"].as_str(), axis, Some(request_id));
+        }
         self.manager_select_workspace(p);
         let tabs = self.visual_workspace_tabs();
         let tab = |id: &str| {
@@ -197,11 +214,7 @@ impl AppState {
                     "terminal" => Some(PaneContent::terminal(None, self.selected_workspace_id.clone())),
                     "browser" => Some(PaneContent::browser(None)),
                     "cua" => Some(PaneContent::cua(self.selected_workspace_id.clone())),
-                    "agent" => p["agentId"]
-                        .as_str()
-                        .map(tab)
-                        .transpose()?
-                        .map(PaneContent::agent),
+                    "agent" => None,
                     _ => return Err("Unsupported pane content."),
                 };
                 let before = self.split_layout.as_ref().map_or(1, |l| l.pane_ids().len());
