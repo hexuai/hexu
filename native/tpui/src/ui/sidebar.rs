@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentStatus, HostStatus};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
@@ -3613,19 +3613,46 @@ fn footer_host_label(state: &AppState) -> &str {
         .map_or("Select host", |host| host.label.as_str())
 }
 
-/// What a row of the host menu says after its label. `connected` is the name of the current host.
-fn host_detail<'a>(host: &SavedHost, connected: Option<&'a str>) -> &'a str {
-    if host.is_relay {
-        return "relay";
-    }
-    connected.filter(|name| *name != host.label).unwrap_or_default()
+fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -> bool {
+    let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
+    let current = host.is_at(&state.daemon_url) || at_relay;
+    let (status, dot) = if current {
+        match &state.connection {
+            ConnectionState::Connected(_) => ("Online", p.status_success),
+            ConnectionState::Connecting(_) => ("Connecting", p.status_warning),
+            ConnectionState::Disconnected(_) if state.reconnecting => ("Reconnecting", p.status_warning),
+            ConnectionState::Disconnected(_) => ("Offline", p.status_danger),
+        }
+    } else {
+        match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
+            Some(HostStatus::Online) => ("Online", p.status_success),
+            Some(HostStatus::Offline) => ("Offline", p.status_danger),
+            Some(HostStatus::Connecting) => ("Connecting", p.status_warning),
+            Some(HostStatus::Unknown) | None => ("Unknown", p.foreground_muted),
+        }
+    };
+    let detail = if host.is_relay || at_relay {
+        format!("relay · {status}")
+    } else if current
+        && let ConnectionState::Connected(info) = &state.connection
+        && !info.hostname.is_empty()
+        && info.hostname != host.label
+    {
+        format!("{status} · {}", info.hostname)
+    } else {
+        status.to_owned()
+    };
+    menu_row(ui, p, MenuRow {
+        dot: Some(dot),
+        label: &host.label,
+        detail: &detail,
+        announce_detail: true,
+        selected: current,
+        ..Default::default()
+    }).clicked() && !current
 }
 
 fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
-    let connected = match &state.connection {
-        ConnectionState::Connected(info) => Some(info.hostname.as_str()),
-        _ => None,
-    };
     let (label, tip) = match &state.connection {
         ConnectionState::Connected(info) => {
             let host = if info.hostname.is_empty() {
@@ -3654,21 +3681,12 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         tooltip: &tip,
         width: Some(max_width),
         opens_up: true,
-        menu_width: 220.0,
+        menu_width: 280.0,
         ..Default::default()
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
         for host in &state.config.hosts {
-            let current = host.is_at(&state.daemon_url)
-                || host.relay_url.as_deref() == Some(state.daemon_url.as_str());
-            let row = MenuRow {
-                icon: Some(Icon::Server),
-                label: &host.label,
-                detail: host_detail(host, connected.filter(|_| current)),
-                selected: current,
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() && !current {
+            if show_host_row(ui, state, p, host) {
                 switch_to = Some(host.clone());
             }
         }
@@ -3774,20 +3792,71 @@ mod tests {
         }
     }
 
+    fn assert_host_row(state: &AppState, host: &SavedHost, detail: &str, dot: egui::Color32) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(270.0);
+            show_host_row(ui, state, &state.palette, host);
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == detail)
+        }), "missing visible status {detail}");
+        assert!(out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Circle(circle) if circle.fill == dot)
+        }), "missing status dot for {detail}");
+        let name = format!("{}, {detail}", host.label);
+        let update = out.platform_output.accesskit_update.expect("accessible names");
+        assert!(update.nodes.iter().any(|(_, node)| node.label() == Some(name.as_str())));
+    }
+
     #[test]
-    fn the_host_menu_names_the_computer_behind_a_label() {
-        let host = |label: &str, is_relay| SavedHost {
-            id: "h".into(),
-            label: label.into(),
-            ws_url: "ws://127.0.0.1:6767/ws".into(),
-            password: None,
-            is_relay,
-            ..SavedHost::default()
+    fn host_row_shows_live_online_status_and_hostname() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: "devbox".into(),
+            ..Default::default()
+        });
+        let host = SavedHost {
+            label: "Local daemon".into(),
+            ws_url: state.daemon_url.clone(),
+            ..Default::default()
         };
-        assert_eq!(host_detail(&host("Local daemon", false), Some("devbox")), "devbox");
-        assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");
-        assert_eq!(host_detail(&host("Office", false), None), "");
-        assert_eq!(host_detail(&host("Office", true), Some("devbox")), "relay");
+        assert_host_row(&state, &host, "Online · devbox", state.palette.status_success);
+    }
+
+    #[test]
+    fn host_row_shows_offline_connecting_and_reconnecting() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let host = SavedHost {
+            label: "Local daemon".into(),
+            ws_url: state.daemon_url.clone(),
+            ..Default::default()
+        };
+        state.connection = ConnectionState::Connecting(state.daemon_url.clone());
+        assert_host_row(&state, &host, "Connecting", state.palette.status_warning);
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        assert_host_row(&state, &host, "Offline", state.palette.status_danger);
+        state.reconnecting = true;
+        assert_host_row(&state, &host, "Reconnecting", state.palette.status_warning);
+    }
+
+    #[test]
+    fn host_row_shows_reported_relay_presence() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let host = SavedHost {
+            id: "relay-host".into(),
+            server_id: Some("remote".into()),
+            label: "Remote".into(),
+            is_relay: true,
+            ..Default::default()
+        };
+        assert_host_row(&state, &host, "relay · Unknown", state.palette.foreground_muted);
+        state.host_presence.insert("remote".into(), HostStatus::Online);
+        assert_host_row(&state, &host, "relay · Online", state.palette.status_success);
+        state.host_presence.insert("remote".into(), HostStatus::Offline);
+        assert_host_row(&state, &host, "relay · Offline", state.palette.status_danger);
     }
 
     #[test]

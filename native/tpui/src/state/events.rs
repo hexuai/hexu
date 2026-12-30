@@ -151,6 +151,10 @@ impl AppState {
             }
             processed += 1;
             let updated = match &ev {
+                DaemonEvent::HostPresenceUpdated(_) => {
+                    self.changes.pane(crate::pane::Pane::Sidebar);
+                    None
+                }
                 DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
                 DaemonEvent::AgentFastDelta(delta) => Some(delta.id.to_string()),
                 DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
@@ -230,11 +234,28 @@ impl AppState {
                 }
                 DaemonEvent::Connecting { url } => {
                     // A retry keeps the reason of the last failure on screen.
-                    if !matches!(self.connection, ConnectionState::Disconnected(_)) {
+                    self.reconnecting = matches!(self.connection, ConnectionState::Disconnected(_));
+                    if !self.reconnecting {
                         self.connection = ConnectionState::Connecting(url);
                     }
                 }
+                DaemonEvent::HostPresenceUpdated(hosts) => {
+                    self.host_presence.clear();
+                    if self.features().connected_hosts {
+                        for host in hosts {
+                            if let Some(id) = host.server_id
+                                && host.status != crate::protocol::HostStatus::Unknown
+                            {
+                                // Prefer any online registration, then any connection in progress.
+                                let status = self.host_presence.entry(id).or_insert(host.status);
+                                *status = (*status).max(host.status);
+                            }
+                        }
+                    }
+                }
                 DaemonEvent::Connected(info) => {
+                    self.reconnecting = false;
+                    self.host_presence.clear();
                     self.pairing.hide();
                     if self.last_connected_hostname.is_some() {
                         self.processes.recover_qos(ctx);
@@ -353,6 +374,8 @@ impl AppState {
                     self.arena.disconnected();
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
+                    self.reconnecting = false;
+                    self.host_presence.clear();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
                     self.sortie_running = None;
