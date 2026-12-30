@@ -14,6 +14,8 @@ pub enum AlertTarget {
     Workspace(String),
     /// A case of Bug reports.
     BugReport(String),
+    /// A terminal tab whose command completed.
+    Terminal(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,11 +31,17 @@ pub struct Alert {
 
 /// Shows an alert. A click on it comes back as [`DaemonEvent::AlertOpened`].
 pub fn show(alert: Alert, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    if cfg!(test) {
+        return;
+    }
     imp::show(alert, tx.clone(), ctx.clone());
 }
 
 /// Takes the alert with this ID away again, if it is still there.
 pub fn dismiss(id: &str) {
+    if cfg!(test) {
+        return;
+    }
     imp::dismiss(id.to_owned());
 }
 

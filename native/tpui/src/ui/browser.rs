@@ -321,6 +321,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id))
                 || active_in_split,
             loading: tab.is_loading,
+            command_status: Default::default(),
             pinned: false,
             close_label: "Close browser tab",
             name: None,

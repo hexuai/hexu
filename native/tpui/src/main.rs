@@ -64,6 +64,7 @@ mod places;
 mod plugin_aot;
 mod plugin_facts;
 mod plugins;
+mod port_forward;
 mod processes;
 mod protocol;
 mod prompt_image;
@@ -90,6 +91,7 @@ mod skills;
 mod state;
 #[cfg(tpui_ghostty)]
 mod terminal;
+mod terminal_osc;
 mod subagents;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tabbar;

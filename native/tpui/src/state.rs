@@ -3270,6 +3270,10 @@ pub struct AppState {
     pub terminal_dock: TerminalDock,
     /// Per-split-pane terminal docks keyed by `pane_id`.
     pub split_terminal_docks: HashMap<u64, TerminalDock>,
+    /// Per-terminal OSC 133 / OSC 633 command lifecycle and exit-code tracking.
+    pub terminal_commands: HashMap<String, crate::terminal_osc::TerminalCommandTracker>,
+    /// Active remote and reverse TCP port forwards over Paseo's network tunnel.
+    pub port_forwards: crate::port_forward::PortForwardState,
     /// Split pane waiting for a newly created terminal to be assigned to it.
     pub pending_terminal_pane: Option<u64>,
     next_terminal_generation: u64,
@@ -3662,6 +3666,8 @@ impl AppState {
             manager: Default::default(),
             terminal_dock: TerminalDock::default(),
             split_terminal_docks: HashMap::new(),
+            terminal_commands: HashMap::new(),
+            port_forwards: crate::port_forward::PortForwardState::default(),
             pending_terminal_pane: None,
             next_terminal_generation: 0,
             terminal_tabs: TerminalTabs::default(),
@@ -5974,6 +5980,7 @@ impl AppState {
         if had_local {
             self.changes.everything();
         }
+        had_local |= self.poll_port_forward_events(ctx);
         had_local |= self.poll_timeline_cache(ctx, max_budget);
         self.compacting.learn();
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
@@ -6112,6 +6119,7 @@ impl AppState {
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
+                    self.sync_port_forward_connection();
                     // The daemon ended them with the connection before.
                     self.aot_subs.clear();
                     self.aot_subs_lost.clear();
@@ -6194,6 +6202,7 @@ impl AppState {
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.sync_port_forward_connection();
                     self.sortie_running = None;
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
@@ -11638,7 +11647,14 @@ impl AppState {
             return;
         }
         layout.active_pane = pane_id;
+        let focused_term = match layout.content_of_pane(pane_id) {
+            Some(PaneContent::Terminal { id, .. }) => id.clone(),
+            _ => None,
+        };
         self.sync_selection_to_active_pane();
+        if let Some(tid) = focused_term {
+            self.focus_terminal_tab(&tid);
+        }
         self.changes.pane(crate::pane::Pane::Conversation);
         self.changes.pane(crate::pane::Pane::Tabs);
     }
@@ -12511,6 +12527,8 @@ impl AppState {
         };
         let tab = self.tab_terminals().position(|terminal| terminal.id == id);
         self.terminal_tabs.entries.remove(index);
+        self.terminal_commands.remove(id);
+        self.dismiss_alert(&format!("terminal:{id}"));
         self.quick_terminal.closed(id);
         if self.terminal_tabs.selected.as_deref() == Some(id) {
             let next = tab.and_then(|at| self.tab_terminals().nth(at)).or_else(|| self.tab_terminals().last());
@@ -12656,20 +12674,46 @@ impl AppState {
     }
 
     fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
-        #[cfg(not(tpui_ghostty))]
-        let _ = (generation, frame);
-
+        use crate::protocol::TerminalFrame::*;
+        let Some(slot) = self.slot_for_terminal_generation(generation) else {
+            return;
+        };
         #[cfg(tpui_ghostty)]
-        {
-            use crate::protocol::TerminalFrame::*;
-            let Some(slot) = self.slot_for_terminal_generation(generation) else {
-                return;
-            };
-            let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let (terminal_id, was_ready) = {
             let dock = self.dock_for_slot_mut(slot);
             if generation != dock.generation {
                 return;
             }
+            (dock.observing.clone(), dock.ready)
+        };
+
+        // Feed OSC 133 / OSC 633 command lifecycle scanner without affecting ANSI rendering.
+        if let Some(ref tid) = terminal_id {
+            match &frame {
+                ReplayBegin { .. } => {
+                    if let Some(tracker) = self.terminal_commands.get_mut(tid) {
+                        tracker.reset_for_replay();
+                    }
+                }
+                Restore(data) => {
+                    let tracker = self.terminal_commands.entry(tid.clone()).or_default();
+                    tracker.reset_for_replay();
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                ReplayData(data) => {
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                Output(data) => {
+                    self.record_terminal_osc_bytes(tid, data, was_ready);
+                }
+                ReplayEnd => {}
+            }
+        }
+
+        #[cfg(tpui_ghostty)]
+        {
+            let dock = self.dock_for_slot_mut(slot);
             let mut reply_cmd = None;
             match frame {
                 ReplayBegin { rows, cols } => {
@@ -12738,6 +12782,207 @@ impl AppState {
                 self.changes.pane(crate::pane::Pane::Conversation);
             }
         }
+    }
+
+    pub fn terminal_command_status(&self, terminal_id: &str) -> crate::terminal_osc::TerminalCommandStatus {
+        self.terminal_commands
+            .get(terminal_id)
+            .map_or(crate::terminal_osc::TerminalCommandStatus::Idle, |t| t.status)
+    }
+
+    pub fn focus_terminal_tab(&mut self, terminal_id: &str) {
+        self.dismiss_alert(&format!("terminal:{terminal_id}"));
+        if let Some(tracker) = self.terminal_commands.get_mut(terminal_id)
+            && tracker.clear_done_on_focus()
+        {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+    }
+
+    pub fn is_terminal_focused(&self, terminal_id: &str) -> bool {
+        if !self.presence.window_focused() {
+            return false;
+        }
+        if self.quick_terminal.open_id() == Some(terminal_id) {
+            return true;
+        }
+        match self.active_view {
+            ActiveView::Terminal => self.terminal_tabs.selected.as_deref() == Some(terminal_id),
+            ActiveView::Conversation => self.split_layout.as_ref().is_some_and(|layout| {
+                matches!(
+                    layout.content_of_pane(layout.active_pane),
+                    Some(PaneContent::Terminal { id: Some(tid), .. }) if tid == terminal_id
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn record_terminal_osc_bytes(&mut self, terminal_id: &str, bytes: &[u8], live: bool) {
+        let now = Instant::now();
+        let (changed, completed) = {
+            let tracker = self.terminal_commands.entry(terminal_id.to_owned()).or_default();
+            tracker.feed(bytes, live, now)
+        };
+        if changed {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+        for done in completed {
+            if let Some(duration) = done.duration {
+                self.notify_terminal_command_finished(terminal_id, done.exit_code, duration);
+            }
+        }
+    }
+
+    /// True when the active daemon connection is on this local machine.
+    pub fn is_local_host(&self) -> bool {
+        let url = self.daemon_url.trim();
+        let local_url = crate::local_diff::is_local_daemon(url)
+            || url.starts_with("tp3+unix://")
+            || url.starts_with("tp3+shm://");
+        if !local_url {
+            return false;
+        }
+        match &self.connection {
+            ConnectionState::Connected(info) if !info.hostname.is_empty() => {
+                self.processes.runs_here(&info.hostname)
+            }
+            _ => true,
+        }
+    }
+
+    pub fn ensure_port_forward_manager(&mut self, ctx: &egui::Context) {
+        if self.port_forwards.handle.is_some() {
+            return;
+        }
+        let (handle, rx) = crate::port_forward::spawn_port_forward_manager(ctx.clone());
+        self.port_forwards.handle = Some(handle);
+        self.port_forwards.events = Some(rx);
+        self.sync_port_forward_connection();
+    }
+
+    pub fn sync_port_forward_connection(&mut self) {
+        let Some(handle) = &self.port_forwards.handle else {
+            return;
+        };
+        let (connected, server_id, supports_tunnel, supports_reverse) = match &self.connection {
+            ConnectionState::Connected(info) => (
+                true,
+                (!info.server_id.is_empty()).then(|| info.server_id.clone()),
+                info.features.network_tunnel,
+                info.features.reverse_network_tunnel,
+            ),
+            _ => (false, None, false, false),
+        };
+        if !connected {
+            self.port_forwards.ticket_in_flight = false;
+        }
+        handle.send(crate::port_forward::PortForwardCommand::DaemonConnectionChanged {
+            connected,
+            daemon_url: self.daemon_url.clone(),
+            server_id,
+            supports_tunnel,
+            supports_reverse,
+        });
+    }
+
+    pub fn start_forward_port(
+        &mut self,
+        ctx: &egui::Context,
+        remote_port: u16,
+        open_in_browser: bool,
+        label: Option<String>,
+    ) {
+        if let Some(existing) = self.port_forwards.find_forward_for_remote_port(remote_port) {
+            if open_in_browser
+                && matches!(existing.status, crate::port_forward::PortForwardStatus::Active)
+            {
+                let url = existing.local_http_url();
+                self.open_in_paseo_browser(url);
+                return;
+            }
+        }
+        if !self.features().network_tunnel {
+            self.show_toast("Remote daemon does not support port forwarding");
+            return;
+        }
+        self.ensure_port_forward_manager(ctx);
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::StartForward {
+                remote_port,
+                local_port: None,
+                open_in_browser,
+                label,
+            });
+        }
+    }
+
+    pub fn start_reverse_port(
+        &mut self,
+        ctx: &egui::Context,
+        local_port: u16,
+        remote_port: u16,
+        label: Option<String>,
+    ) {
+        if !self.features().reverse_network_tunnel {
+            self.show_toast("Update the remote daemon to support reverse port forwarding");
+            return;
+        }
+        self.ensure_port_forward_manager(ctx);
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::StartReverse {
+                local_port,
+                remote_port,
+                label,
+            });
+        }
+    }
+
+    pub fn stop_port_forward(&mut self, id: u64) {
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::Stop { id });
+        }
+    }
+
+    fn poll_port_forward_events(&mut self, _ctx: &egui::Context) -> bool {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.port_forwards.events {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            return false;
+        }
+        for ev in events {
+            match ev {
+                crate::port_forward::PortForwardEvent::Changed(list) => {
+                    self.port_forwards.forwards = list;
+                    self.port_forwards.version = self.port_forwards.version.wrapping_add(1);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    if self.active_view == ActiveView::Processes {
+                        self.changes.everything();
+                    }
+                }
+                crate::port_forward::PortForwardEvent::RequestTicket => {
+                    if !self.port_forwards.ticket_in_flight
+                        && matches!(self.connection, ConnectionState::Connected(_))
+                    {
+                        self.port_forwards.ticket_in_flight = true;
+                        self.ask(crate::ask::Ask::NetworkTunnelTicket);
+                    }
+                }
+                crate::port_forward::PortForwardEvent::ReadyToOpen { url, .. } => {
+                    self.open_in_paseo_browser(url);
+                }
+                crate::port_forward::PortForwardEvent::Toast(msg) => {
+                    self.show_toast(msg);
+                }
+            }
+        }
+        true
     }
 
     /// Requests a directory listing for `dir` in the current workspace, deduplicating in-flight RPCs.
