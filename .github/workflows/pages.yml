@@ -1,7 +1,9 @@
 name: Website
 
 # Builds site/ with the pictures and numbers of docs/ and README.md. It is published from main, and
-# again after a release, because the page links the files of the latest one.
+# again after a release, because the page links the files of the latest one. The release workflow also
+# runs for pull requests and main, which release nothing: only a tag starts with "v" or
+# "tpui-v".
 on:
   push:
     branches: [main]
@@ -16,18 +18,17 @@ on:
 permissions:
   contents: read
 
-# A new run replaces the one that waits in its group. Runs that follow the release workflow of a pull
-# request publish nothing, so they get a group of their own and cannot replace a waiting publish.
+# A new run replaces the one that waits in its group. Runs that follow a release workflow without
+# a tag publish nothing, so they get a group of their own and cannot replace a waiting publish.
 concurrency:
   group: >-
     pages-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push' && github.run_id
+    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && !startsWith(github.event.workflow_run.head_branch, 'tpui-v') && github.run_id
     || 'publish' }}
 
 jobs:
   build:
-    # The release workflow also runs for pull requests, which publish no files.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v'))
     runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:

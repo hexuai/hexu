@@ -44,9 +44,18 @@ Only a `v*` tag push triggers publication in `.github/workflows/porffor-release.
 3. Check the release for the expected assets. `publish-macos` attaches the available macOS files after the macOS jobs finish.
 4. If a macOS runner was unavailable, wait for the workflow to finish, find the skipped job's `databaseId` with `gh run view <run-id> --json jobs`, and rerun it with `gh run rerun --job <databaseId>`.
 
-## Manual verification runs
+## Verification runs
 
-Pull requests that touch native builds run verification in `porffor-release.yml` without publishing.
+Pull requests and pushes to `main` that touch native builds run verification in `porffor-release.yml` without publishing. Its jobs live in [native-build.yml](../../.github/workflows/native-build.yml) and use quick builds outside of tags:
+
+| | PR and `main` | `v*` tag |
+| --- | --- | --- |
+| TPUI | unoptimized (dependencies `opt-level=1`), no LTO or recorded profile | release profile; recorded profile on Linux |
+| TPUI tests | debug build ([tpui-check.yml](../../.github/workflows/tpui-check.yml)) | also the optimized build |
+| Jobs whose files passed before, on `main` or in the PR | skipped (TPUI and Paseo separately) | run |
+| macOS | PRs only ([native-build-macos.yml](../../.github/workflows/native-build-macos.yml)) | same run, optional |
+
+In these workflows only `main`, tags, and manual dispatches save build caches; PRs read those of `main`.
 
 - Dispatch `TPUI release` manually to verify TPUI packaging and self-update checks without creating a release.
-- Dispatch `Porffor release` with `tpui_only` to skip daemon builds, or with `compare_performance` to benchmark against npm Paseo.
+- Dispatch `Porffor release` on a branch to verify it with optimized builds. Add `quick` to build like a PR, `tpui_only` to skip daemon builds, or `compare_performance` to benchmark against npm Paseo.

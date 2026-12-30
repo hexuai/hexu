@@ -1,0 +1,32 @@
+name: Native build for macOS
+
+# Apart from porffor-release.yml, as GitHub often has no Mac for hours.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/porffor-release.yml'
+      - '.github/workflows/native-build.yml'
+      - '.gitmodules'
+      - 'Makefile'
+      - 'install.sh'
+      - 'native/**'
+      - 'porffor-revision'
+      - 'patches/**'
+      - 'plugins/**'
+      - 'scripts/**'
+      - 'tp/**'
+      - 'paseo'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    uses: ./.github/workflows/native-build.yml
+    with:
+      macos: true
+      quick: true
