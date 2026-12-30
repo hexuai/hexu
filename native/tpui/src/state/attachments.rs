@@ -579,7 +579,12 @@ impl AppState {
     }
 
     /// Drains native Wayland drag-and-drop events (zero cost when idle).
-    pub fn drain_wayland_dnd_events(&mut self, terminal_target: Option<String>) {
+    pub fn drain_wayland_dnd_events(
+        &mut self,
+        terminal_target: Option<String>,
+        ctx: &egui::Context,
+        board_target: Option<crate::board::ComposerTarget>,
+    ) {
         let events: Vec<_> = match &self.wayland_dnd_rx {
             Some(rx) => std::iter::from_fn(|| rx.try_recv().ok()).collect(),
             None => return,
@@ -592,15 +597,32 @@ impl AppState {
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedPaths(paths) => {
                     self.wayland_dnd_hovering = false;
-                    self.handle_dropped_paths_for_target(&paths, terminal_target.clone());
+                    if let Some(target) = board_target.clone() {
+                        self.stage_board_attachments(ctx, target, move || paths.into_iter()
+                            .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
+                    } else {
+                        self.handle_dropped_paths_for_target(&paths, terminal_target.clone());
+                    }
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
                     self.wayland_dnd_hovering = false;
-                    self.handle_dropped_image_bytes_for_target(
-                        bytes,
-                        mime == "image/png",
-                        terminal_target.clone(),
-                    );
+                    if let Some(target) = board_target.clone() {
+                        let ext = match mime.as_str() {
+                            "image/jpeg" => "jpg",
+                            "image/webp" => "webp",
+                            "image/gif" => "gif",
+                            _ => "png",
+                        };
+                        self.stage_board_attachments(ctx, target, move || vec![
+                            Ok(crate::board::AttachmentSource::Bytes(format!("Dropped.{ext}"), bytes.into()))
+                        ]);
+                    } else {
+                        self.handle_dropped_image_bytes_for_target(
+                            bytes,
+                            mime == "image/png",
+                            terminal_target.clone(),
+                        );
+                    }
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
                     self.wayland_dnd_hovering = false;

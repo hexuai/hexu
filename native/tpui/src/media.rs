@@ -1692,6 +1692,12 @@ enum PreviewGeometry {
     Error,
 }
 
+pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str) {
+    let uri = format!("file://{}", path.display());
+    let bounds = vec2(ui.available_width().min(240.0), 120.0);
+    show_image(ui, p, uri, None, name, bounds);
+}
+
 /// Paints the image in `bounds`, or a placeholder while loading or on failure.
 fn show_image(
     ui: &mut Ui,
@@ -1705,7 +1711,7 @@ fn show_image(
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
     let scale = ui.pixels_per_point();
-    let placeholder = vec2(bounds.x.min(320.0), 160.0);
+    let placeholder = vec2(bounds.x.min(320.0), bounds.y.min(160.0));
     // Reserve space without decoding/uploading textures far offscreen.
     if top + bounds.y < clip.top() - 80.0 || top > clip.bottom() + 80.0 {
         let near = top + bounds.y >= clip.top() - INLINE_PREVIEW_PREFETCH_MARGIN

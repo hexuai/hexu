@@ -1,0 +1,307 @@
+use crate::board::{Attachment, AttachmentKind, Extra, Post, Reference, append_markdown};
+use crate::icons::Icon;
+use crate::protocol::WorkspaceDescriptor;
+use crate::state::{AgentEntry, AgentTimeline, TimelineRowKind};
+use crate::theme::{Palette, ui_row};
+use crate::ui::widgets::{ButtonKind, TextButton, muted};
+use egui::{Id, Ui};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Option<&str>) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for extra in extras {
+        match extra {
+            Extra::InvalidAttachment => {
+                ui.label(muted(p, "Invalid attachment reference"));
+            }
+            Extra::Reference { label, target } => {
+                let icon = match target {
+                    Reference::Board { post: None, .. } => Icon::SquareKanban,
+                    Reference::Conversation { row: None, .. } => Icon::MessageSquare,
+                    _ => Icon::Link,
+                };
+                if chip(ui, p, icon, label, true).clicked() {
+                    crate::board::request_reference(ui.ctx(), target.clone());
+                }
+            }
+            Extra::Attachment(file) => {
+                if file.kind() == AttachmentKind::Image
+                    && let Some(root) = root
+                {
+                    match thumbnail_path(ui, root, file).get() {
+                        Some(Ok(path)) => {
+                            crate::media::show_board_thumbnail(ui, p, path, &file.name)
+                        }
+                        Some(Err(error)) => {
+                            ui.label(muted(p, "Image unavailable")).on_hover_text(error);
+                        }
+                        None => {
+                            ui.label(muted(p, "Loading image"));
+                        }
+                    }
+                }
+                attachment_chip(ui, p, file, root);
+            }
+        }
+    }
+}
+
+fn chip(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, enabled: bool) -> egui::Response {
+    let short = crate::display::head(label, (ui.available_width() / 8.0 - 5.0).max(4.0) as usize);
+    let response = TextButton::new(ButtonKind::Secondary, &short)
+        .icon(icon)
+        .enabled(enabled)
+        .show(ui, p);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled && ui.is_enabled(), label)
+    });
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root: Option<&str>) {
+    let icon = match file.kind() {
+        AttachmentKind::Image => Icon::Image,
+        AttachmentKind::Audio => Icon::Volume2,
+        AttachmentKind::Video => Icon::CirclePlay,
+        AttachmentKind::Document => Icon::FileText,
+        AttachmentKind::File => Icon::File,
+    };
+    let label = format!(
+        "{} · {}",
+        file.name,
+        crate::diff_cache::format_file_size(file.size)
+    );
+    let button = chip(ui, p, icon, &label, root.is_some());
+    if root.is_none() {
+        button
+            .on_disabled_hover_text("Open this board on its workspace host to access attachments");
+    } else if button.clicked()
+        && let Some(root) = root
+    {
+        let file = file.clone();
+        let root = root.to_owned();
+        let ctx = ui.ctx().clone();
+        let worker_ctx = ctx.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("open board attachment".into())
+            .spawn(move || {
+                let result = file.resolve(&root).and_then(|path| {
+                    crate::browser::open_external_url(&crate::browser::path_to_file_url(&path))
+                });
+                if let Err(err) = result {
+                    crate::browser::request_toast(
+                        &worker_ctx,
+                        format!("Could not open {}: {err}", file.name),
+                    );
+                }
+            })
+        {
+            crate::browser::request_toast(&ctx, format!("Could not open attachment: {err}"));
+        }
+    }
+}
+
+type ResolvedPath = Arc<OnceLock<Result<PathBuf, String>>>;
+type PreviewPaths = VecDeque<((String, Attachment), ResolvedPath)>;
+
+fn thumbnail_path(ui: &Ui, root: &str, file: &Attachment) -> ResolvedPath {
+    let ctx = ui.ctx();
+    let id = Id::unique("board preview paths");
+    let (result, start) = ctx.data_mut(|data| {
+        let paths = data.get_temp_mut_or_default::<PreviewPaths>(id);
+        if let Some((_, path)) = paths
+            .iter()
+            .find(|((cwd, attachment), _)| cwd == root && attachment == file)
+        {
+            return (path.clone(), false);
+        }
+        let path = ResolvedPath::default();
+        if paths.len() == 128 {
+            paths.pop_front();
+        }
+        paths.push_back(((root.to_owned(), file.clone()), path.clone()));
+        (path, true)
+    });
+    if start {
+        let root = root.to_owned();
+        let file = file.clone();
+        let path = result.clone();
+        let ctx = ctx.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("board thumbnail path".into())
+            .spawn(move || {
+                let _ = path.set(file.resolve(&root));
+                crate::media::wake_preview_panes(&ctx);
+            })
+        {
+            let _ = result.set(Err(error.to_string()));
+        }
+    }
+    result
+}
+
+pub(super) struct ReferencePicker<'a> {
+    pub workspace: &'a str,
+    pub workspaces: &'a HashMap<String, WorkspaceDescriptor>,
+    pub agents: &'a HashMap<String, AgentEntry>,
+    pub timelines: &'a HashMap<String, AgentTimeline>,
+    pub posts: &'a [Post],
+}
+
+impl ReferencePicker<'_> {
+    pub fn show(&self, ui: &mut Ui, p: &Palette, draft: &mut String) {
+        let trigger = TextButton::new(ButtonKind::Secondary, "Link…")
+            .icon(Icon::Link)
+            .show(ui, p);
+        egui::Popup::menu(&trigger).width(ui_row(300.0)).show(|ui| {
+            egui::ScrollArea::vertical()
+                .max_height(ui_row(330.0))
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    self.choices(ui, p, draft);
+                });
+        });
+    }
+
+    fn choices(&self, ui: &mut Ui, p: &Palette, draft: &mut String) {
+        let current = self.workspaces.get(self.workspace);
+        let in_project = |id: &str| {
+            id == self.workspace
+                || current
+                    .zip(self.workspaces.get(id))
+                    .is_some_and(|(current, other)| {
+                        match (&current.project_id, &other.project_id) {
+                            (Some(current), Some(other)) => current == other,
+                            _ => current.project_root_path.as_deref().is_some_and(|root| {
+                                !root.is_empty() && other.project_root_path.as_deref() == Some(root)
+                            }),
+                        }
+                    })
+        };
+        let pick = |ui: &mut Ui, draft: &mut String, icon, label: &str, target: Reference| {
+            if chip(ui, p, icon, label, true).clicked() {
+                append_markdown(draft, &target.markdown(label));
+                ui.close();
+            }
+        };
+
+        ui.label(muted(p, "Boards"));
+        let mut boards: Vec<_> = self
+            .workspaces
+            .iter()
+            .filter(|(id, _)| in_project(id))
+            .collect();
+        boards.sort_by_key(|(id, ws)| (ws.title_across_projects(), id.as_str()));
+        for (id, ws) in boards {
+            let label = format!("{} Board", ws.title_across_projects());
+            pick(
+                ui,
+                draft,
+                Icon::SquareKanban,
+                &label,
+                Reference::Board {
+                    workspace: id.clone(),
+                    post: None,
+                },
+            );
+        }
+
+        if !self.posts.is_empty() {
+            ui.label(muted(p, "Recent board messages"));
+            for post in self.posts.iter().rev().take(10) {
+                let label = format!(
+                    "#{} · {}",
+                    post.display_number(),
+                    crate::display::single_line_summary(&post.text, 45)
+                );
+                pick(
+                    ui,
+                    draft,
+                    Icon::Link,
+                    &label,
+                    Reference::Board {
+                        workspace: self.workspace.to_owned(),
+                        post: Some(post.id),
+                    },
+                );
+            }
+        }
+
+        let mut agents: Vec<_> = self
+            .agents
+            .iter()
+            .filter(|(_, agent)| {
+                agent
+                    .snapshot
+                    .workspace_id
+                    .as_deref()
+                    .is_some_and(in_project)
+            })
+            .collect();
+        agents.sort_by_key(|(id, agent)| (agent.snapshot.display_title(), id.as_str()));
+        if !agents.is_empty() {
+            ui.label(muted(p, "Conversations"));
+        }
+        for (id, agent) in agents {
+            let title = agent.snapshot.display_title();
+            pick(
+                ui,
+                draft,
+                Icon::MessageSquare,
+                title,
+                Reference::Conversation {
+                    agent: id.clone(),
+                    row: None,
+                },
+            );
+            if let Some(timeline) = self.timelines.get(id) {
+                let messages = timeline.rows.iter().rev().filter_map(|row| {
+                    let text = match &row.kind {
+                        TimelineRowKind::User { text, .. } => text,
+                        TimelineRowKind::Assistant { md, .. } => &md.source,
+                        _ => return None,
+                    };
+                    Some((row.id, text))
+                });
+                for (row, text) in messages.take(2) {
+                    let label = format!(
+                        "{title} · {}",
+                        crate::display::single_line_summary(text, 40)
+                    );
+                    pick(
+                        ui,
+                        draft,
+                        Icon::Link,
+                        &label,
+                        Reference::Conversation {
+                            agent: id.clone(),
+                            row: Some(row),
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_thumbnail_path_cache_reuses_the_same_resolution() {
+        let file = Attachment::stage("/unused", "image.png", b"test").unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let first = thumbnail_path(ui, "/unused/workspace-a", &file);
+            let hit = thumbnail_path(ui, "/unused/workspace-a", &file);
+            let other_workspace = thumbnail_path(ui, "/unused/workspace-b", &file);
+            assert!(Arc::ptr_eq(&first, &hit));
+            assert!(!Arc::ptr_eq(&first, &other_workspace));
+        });
+    }
+}

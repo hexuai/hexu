@@ -95,6 +95,24 @@ pub fn show_timeline_for(
         return;
     };
 
+    let mut pending_jump = None;
+    let mut seek_older = false;
+    if is_active_pane
+        && let Some((target, row_id)) = &state.pending_timeline_jump
+        && target == &agent_id
+    {
+        if tl.rows.iter().any(|row| row.id == *row_id) {
+            pending_jump = Some(*row_id);
+            state.pending_timeline_jump = None;
+        } else if tl.loaded {
+            seek_older = tl.older_than().is_some() && tl.error.is_none();
+            if !seek_older {
+                state.pending_timeline_jump = None;
+                crate::browser::request_toast(ui.ctx(), "That conversation message is unavailable.");
+            }
+        }
+    }
+
     if tl.rows.is_empty() && permissions.is_empty() && !running {
         let hint = "Write the first one below.";
         empty_state(ui, &p, Icon::MessageSquare, "No messages yet", hint, None);
@@ -110,14 +128,6 @@ pub fn show_timeline_for(
     let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
-    let pending_jump = is_active_pane
-        .then(|| {
-            state
-                .pending_timeline_jump
-                .take_if(|(aid, _)| aid == &agent_id)
-                .map(|(_, row_id)| row_id)
-        })
-        .flatten();
     if let Some(row_id) = pending_jump {
         execution_selection.set(Some(row_id));
         execution_jump.set(Some(row_id));
@@ -406,7 +416,7 @@ pub fn show_timeline_for(
         state.find.first_row = first.get().map(|(row, _)| row);
         find::show_bar(ui, state, &p, view, overview_shown);
     }
-    if wants_older {
+    if wants_older || seek_older {
         state.fetch_older(&agent_id);
     }
 
