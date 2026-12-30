@@ -11,13 +11,15 @@ use crate::theme::{Palette, ui_font};
 use crate::ui::plugins::time_until;
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, TextButton, checkbox, confirm_removal, copy_button,
-    dialog_with_actions, menu_row, muted, text_field,
+    dialog_scroll, dialog_with_actions, menu_row, menu_separator, muted, paint_spinner, text_field,
 };
 use egui::{Label, RichText, Ui};
 use fastframe_fonts::Weight;
 use std::time::Instant;
 
 const WIDTH: f32 = 460.0;
+/// The height at which a form starts to scroll.
+const TALLEST: f32 = 640.0;
 
 /// What the menu of `account` offers beside its buttons.
 fn menu_tasks(account: &SubscriptionAccount) -> Vec<(AccountTask, Icon, &'static str)> {
@@ -95,6 +97,9 @@ pub(super) fn account_menu(
         }
         for (task, icon, label) in menu_tasks(account) {
             let danger = task == AccountTask::Remove;
+            if danger {
+                menu_separator(ui, p);
+            }
             if menu_row(ui, p, MenuRow { icon: Some(icon), label, danger, ..Default::default() }).clicked() {
                 picked = Some(AccountAction::Ask(task));
             }
@@ -129,6 +134,14 @@ fn sign_in_link(login: &LoginView) -> (Option<&str>, bool) {
 
 fn wrapped(ui: &mut Ui, text: RichText) {
     ui.add(Label::new(text).wrap());
+}
+
+fn show_loading(ui: &mut Ui, p: &Palette) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+        paint_spinner(ui.painter(), rect.center(), 6.0, p.foreground_muted, ui.input(|i| i.time));
+        ui.label(muted(p, "Loading"));
+    });
 }
 
 /// The text field of the dialog. Returns whether Enter was pressed in it.
@@ -212,9 +225,16 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
                 Editor::Family => ("Apply", !dialog.form.choice.is_empty()),
                 Editor::Ceiling => ("Save", dialog.form.values["windowId"].is_string()),
                 Editor::Fork => ("Continue", true),
+                Editor::Migrate => ("Move", true),
+                Editor::HideCli if dialog.form.values["hidden"] == false => ("Show", true),
+                Editor::HideCli => ("Hide", true),
                 Editor::Import => ("Import", true),
+                Editor::Api | Editor::Azure | Editor::Bedrock | Editor::Vertex if dialog.account_id.is_none() => {
+                    ("Add account", true)
+                }
                 _ => ("Save", true),
             };
+            let ready = ready && !dialog.is_incomplete(kind);
             let target =
                 if dialog.label.is_empty() { provider_label(&dialog.family).to_string() } else { dialog.label.clone() };
             let title = if dialog.family.is_empty() {
@@ -222,7 +242,13 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
             } else {
                 format!("{} · {target}", kind.title())
             };
-            (title, if kind == Editor::Backups { ButtonKind::Danger } else { ButtonKind::Primary }, button, ready)
+            let look = match kind {
+                Editor::Backups => ButtonKind::Danger,
+                // The ways to add an account are what this dialog is for.
+                Editor::Add => ButtonKind::Secondary,
+                _ => ButtonKind::Primary,
+            };
+            (title, look, button, ready)
         }
         AccountTask::Rename => {
             let fits = dialog.text.trim().encode_utf16().count() <= LONGEST_NAME;
@@ -271,6 +297,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
     let mut enter = false;
     let mut step = None;
     let removal = dialog.task == AccountTask::Remove && label != "Retry";
+    let only_shows = matches!(dialog.task, AccountTask::Edit(Editor::Activity | Editor::Preview));
     let read = dialog.preload();
     let scroll = matches!(dialog.task, AccountTask::Edit(_) | AccountTask::Remove);
     let content = |ui: &mut Ui| {
@@ -278,7 +305,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
         let mut draw = |ui: &mut Ui| {
             if read.is_some() && !dialog.form.loaded {
                 if dialog.busy {
-                    wrapped(ui, muted(&p, "Loading…"));
+                    show_loading(ui, &p);
                 }
             } else {
                 match dialog.task {
@@ -346,7 +373,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                         if let Some(resets) = account.and_then(SubscriptionAccount::usable_reset) {
                             wrapped(ui, muted(&p, resets_line(resets)));
                             if !resets.refills.is_empty() {
-                                wrapped(ui, muted(&p, format!("Refills {}.", resets.refills.join(", "))));
+                                wrapped(ui, muted(&p, format!("It refills: {}", resets.refills.join(", "))));
                             }
                         }
                         wrapped(ui, RichText::new("A used reset cannot be undone.").color(p.foreground));
@@ -400,7 +427,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
             }
         };
         if scroll {
-            egui::ScrollArea::vertical().max_height((ctx.viewport_rect().height() - 180.0).max(100.0)).show(ui, draw);
+            dialog_scroll(ui, (ctx.viewport_rect().height() - 180.0).clamp(100.0, TALLEST), draw);
         } else {
             draw(ui);
         }
@@ -416,7 +443,8 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
             }
             let response = ui.add_enabled_ui(is_ready || waits, |ui| confirm.show(ui, &p)).inner;
             let accepted = response.clicked() && !response.double_clicked();
-            let canceled = label != "Close" && TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, &p).clicked();
+            let decline = if only_shows { "Close" } else { "Cancel" };
+            let canceled = label != "Close" && TextButton::new(ButtonKind::Secondary, decline).show(ui, &p).clicked();
             (accepted || canceled).then_some(accepted)
         });
     let answer = answer.or(enter.then_some(true));
@@ -472,6 +500,11 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
     }
     state.changes.everything();
     ctx.request_repaint();
+}
+
+/// Opens the ways to add an account of `family`.
+pub fn open_adding(state: &mut AppState, family: String) {
+    state.open_account_dialog(editor::first_step(&family), family, None);
 }
 
 /// The button that adds an account, with a menu of the providers that sign in here.
@@ -589,6 +622,190 @@ mod tests {
             assert!(!state.account_dialog.as_ref().unwrap().busy, "{kind:?}");
             press(&ctx, &mut state, Some(Key::Escape));
             assert!(state.account_dialog.is_none(), "{kind:?}");
+        }
+    }
+
+    /// Every form, filled where it shows more then.
+    fn forms() -> Vec<(Editor, &'static str, serde_json::Value)> {
+        let prices = json!({"prices":{"gpt-6.2-sol":{"input":1.25}}});
+        let budget = json!({"plan":{"kind":"budget","usd":50,"day":1,"time":"00:00","zone":"UTC"}});
+        vec![
+            (Editor::Add, "claude", json!({})),
+            (Editor::Add, "codex", json!({})),
+            (Editor::Api, "claude", json!({})),
+            (Editor::Azure, "codex", prices),
+            (Editor::Bedrock, "claude", json!({"source":"keys"})),
+            (Editor::Vertex, "pi", json!({})),
+            (Editor::Import, "claude", json!({})),
+            (Editor::Homes, "claude", json!({})),
+            (Editor::Proxy, "claude", json!({})),
+            (Editor::Priority, "claude", json!({"priority":3,"weight":9})),
+            (Editor::Ceiling, "claude", json!({"windowId":"weekly","percent":100})),
+            (Editor::Fast, "codex", json!({})),
+            (Editor::Plan, "claude", budget),
+            (Editor::Preferences, "", json!({"balanceNewAgents":true,"usageAlert":100,"usageAlerts":{"work":100},
+                "modelFallbacks":[{"provider":"claude","from":"a","to":"b"}]})),
+            (Editor::Backups, "", json!({})),
+            (Editor::Activity, "", json!({})),
+            (Editor::Preview, "claude", json!({})),
+            (Editor::Family, "claude", json!({})),
+            (Editor::Order, "claude", json!({})),
+            (Editor::Details, "claude", json!({})),
+        ]
+    }
+
+    /// The painted texts of a form with their visible places, and the place of the dialog.
+    fn painted(ctx: &egui::Context, state: &mut AppState) -> (Vec<(String, egui::Rect)>, egui::Rect) {
+        fn texts(shape: &egui::Shape, clip: egui::Rect, found: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, clip, found)),
+                egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    if clip.intersects(rect) {
+                        found.push((text.galley.text().to_owned(), rect.intersect(clip)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1000.0));
+        let mut found = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| show_account_dialog(ui.ctx(), state));
+            found.clear();
+            output.shapes.iter().for_each(|shape| texts(&shape.shape, shape.clip_rect, &mut found));
+            output.drop_without_applying_deltas();
+        }
+        let area = egui::AreaState::load(ctx, egui::Id::unique("account_dialog")).unwrap();
+        (found, area.rect())
+    }
+
+    #[test]
+    fn every_form_keeps_its_text_inside_the_dialog() {
+        for (kind, family, values) in forms() {
+            let (ctx, mut state) = page();
+            ctx.set_fonts(crate::theme::fonts_of(false));
+            let account = &mut state.subscriptions.accounts[0];
+            account.label = "a-very-long-account-name-of-a-whole-team@department.example.com".into();
+            account.proxy = Some("http://user:•••@a-proxy-with-a-long-name.department.example.com:8080".into());
+            account.excluded_models = vec!["claude-haiku-5-5".into(); 6];
+            account.usage = serde_json::from_value(
+                json!({"windows":[{"id":"weekly","label":"Weekly","usedPercent":40}],"error":"a long reason ".repeat(12)}),
+            )
+            .unwrap();
+            let account = account.clone();
+            state.open_account_dialog(AccountTask::Edit(kind), family.into(), Some(&account));
+            let events: Vec<_> = (0..9)
+                .map(|n| json!({"at":"2026-12-28T08:00:00Z","kind":"switch","accountLabel":account.label,
+                    "fromLabel":account.label,"reason":"a long reason ".repeat(12 + n)}))
+                .collect();
+            let backup = json!({"name":"b","at":"2026-12-28T08:00:00Z","accountCount":9,
+                "labels":vec![&account.label; 9],"addedLabels":[],"removedLabels":[]});
+            let answer = json!({"values":values,"revision":"r","backups":[backup],"events":events});
+            if let Some((method, _)) = state.account_dialog.as_ref().unwrap().preload() {
+                state.account_answered(method, Ok(&answer));
+            } else {
+                state.account_dialog.as_mut().unwrap().form.values = values;
+            }
+            state.account_dialog.as_mut().unwrap().form.choice = "b".into();
+            let (texts, dialog) = painted(&ctx, &mut state);
+            assert_eq!(dialog.width(), 542.0, "{kind:?}");
+            assert!(texts.len() > 3, "{kind:?}: {texts:?}");
+            for (text, rect) in texts {
+                assert!(dialog.shrink(20.0).x_range().contains(rect.right()), "{kind:?}: {text:?} at {rect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_account_follows_the_common_alert_until_its_own_is_set() {
+        let (ctx, mut state) = page();
+        ctx.enable_accesskit();
+        state.open_account_dialog(AccountTask::Edit(Editor::Preferences), String::new(), None);
+        let answer = json!({"values":{"usageAlert":83,"usageAlerts":{}},"revision":"r"});
+        state.account_answered("settings.preferences.read", Ok(&answer));
+        let click = |state: &mut AppState, name: &str| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0));
+            let run = |state: &mut AppState, events| {
+                let input = egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| show_account_dialog(ui.ctx(), state));
+                let update = output.platform_output.accesskit_update.take().unwrap();
+                output.drop_without_applying_deltas();
+                update
+            };
+            run(state, Vec::new());
+            // The form scrolls; its last rows are the alerts.
+            for _ in 0..40 {
+                let unit = egui::MouseWheelUnit::Point;
+                let delta = egui::vec2(0.0, -200.0);
+                let phase = egui::TouchPhase::Move;
+                let source = egui::MouseWheelSource::Wheel;
+                let wheel = Event::MouseWheel { unit, delta, modifiers: Modifiers::NONE, phase, source };
+                run(state, vec![Event::PointerMoved(screen.center()), wheel]);
+            }
+            let nodes = run(state, Vec::new()).nodes;
+            let (_, node) = nodes.iter().find(|(_, node)| node.label() == Some(name)).expect(name);
+            let at = node.bounds().unwrap();
+            let at = egui::pos2((at.x0 + at.x1) as f32 * 0.5, (at.y0 + at.y1) as f32 * 0.5);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let press = Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+                run(state, vec![Event::PointerMoved(at), press]);
+            }
+            state.account_dialog.as_ref().unwrap().form.values.clone()
+        };
+        assert_eq!(click(&mut state, "Alert for Work: more")["usageAlerts"], json!({"work":85}));
+        let values = click(&mut state, "Notify when a window is used to: less");
+        assert_eq!((&values["usageAlert"], &values["usageAlerts"]), (&json!(80), &json!({"work":85})));
+        assert_eq!(click(&mut state, "Follow the common value")["usageAlerts"], json!({}));
+    }
+
+    #[test]
+    fn an_account_is_added_once_its_required_fields_are_filled() {
+        for (kind, family, fields) in [
+            (Editor::Api, "claude", vec!["label", "key"]),
+            (Editor::Azure, "codex", vec!["label", "endpoint", "key"]),
+            (Editor::Bedrock, "claude", vec!["label", "region"]),
+            (Editor::Import, "claude", vec!["path"]),
+        ] {
+            let (_, mut state) = page();
+            state.open_account_dialog(AccountTask::Edit(kind), family.into(), None);
+            let mut dialog = state.account_dialog.unwrap();
+            dialog.form.loaded = true;
+            for field in fields {
+                assert!(!question(&dialog).3, "{kind:?} without {field}");
+                dialog.form.values[field] = json!("filled");
+            }
+            assert!(question(&dialog).3, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_prices_of_an_account_are_shown_with_its_credentials() {
+        for (kind, family) in [(Editor::Azure, "codex"), (Editor::Bedrock, "claude")] {
+            let (ctx, mut state) = page();
+            let account = state.subscriptions.accounts[0].clone();
+            state.open_account_dialog(AccountTask::Edit(kind), family.into(), Some(&account));
+            state.account_dialog.as_mut().unwrap().form.values = json!({"prices":{"gpt-6.2-sol":{"input":1.25}}});
+            let (texts, _) = painted(&ctx, &mut state);
+            for wanted in ["gpt-6.2-sol", "1.25"] {
+                assert!(texts.iter().any(|(text, _)| text == wanted), "{kind:?}: {wanted} in {texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_with_one_way_to_add_an_account_goes_right_to_the_sign_in() {
+        for (family, task) in [
+            ("grok", AccountTask::SignIn),
+            ("muse", AccountTask::SignIn),
+            ("codex", AccountTask::Edit(Editor::Add)),
+            ("pi", AccountTask::Edit(Editor::Add)),
+        ] {
+            let (_, mut state) = page();
+            open_adding(&mut state, family.into());
+            assert_eq!(state.account_dialog.unwrap().task, task, "{family}");
         }
     }
 

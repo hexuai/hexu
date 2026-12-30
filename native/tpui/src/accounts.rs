@@ -214,6 +214,9 @@ impl AppState {
                     json!(self.subscriptions.setup.get(key).and_then(|v| v["dir"].as_str()).unwrap_or_default());
             }
         }
+        if task == AccountTask::Edit(Editor::HideCli) {
+            form.values = json!({ "hidden": !self.subscriptions.hide_cli_logins });
+        }
         if !options.is_null() {
             form.values = options;
         }
@@ -247,7 +250,7 @@ impl AppState {
     fn is_dialog_ready(&mut self) -> bool {
         let is_connected = matches!(self.connection, ConnectionState::Connected(_));
         let Some(dialog) = self.account_dialog.as_mut().filter(|dialog| !dialog.busy) else { return false };
-        dialog.error = (!is_connected).then(|| "The daemon is not connected.".to_owned());
+        dialog.error = (!is_connected).then(|| crate::client::NOT_CONNECTED.to_owned());
         dialog.busy = is_connected;
         is_connected
     }

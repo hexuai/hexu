@@ -232,6 +232,8 @@ With `paseo-subscriptions` enabled on the daemon, open **Subscriptions** to comp
 
 Open the card menu to rename an account, configure its proxy or change its routing priority. **Subscription settings** controls when agents move and whether interrupted turns resume. **Registry backups** lets you select a saved registry to restore.
 
+**Account display** at the top of the page switches between cards and a table, filters the accounts and sorts them. **Planning** lists the coming resets, renewals and spending limits.
+
 ## Bug reports
 
 TPUI captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.

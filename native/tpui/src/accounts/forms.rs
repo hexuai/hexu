@@ -135,6 +135,10 @@ impl Editor {
     }
 }
 
+fn is_blank(value: &Value) -> bool {
+    value.as_str().is_none_or(|text| text.trim().is_empty())
+}
+
 impl AccountDialog {
     pub fn preload(&self) -> Option<(&'static str, Value)> {
         match self.task {
@@ -150,6 +154,22 @@ impl AccountDialog {
             }
             _ => None,
         }
+    }
+
+    /// Whether a field is empty that the plugin asks for.
+    pub fn is_incomplete(&self, editor: Editor) -> bool {
+        let adding = self.account_id.is_none();
+        let (values, plan) = (&self.form.values, &self.form.values["plan"]);
+        let required: &[&str] = match editor {
+            Editor::Api if adding => &["label", "key"],
+            Editor::Azure if adding => &["label", "endpoint", "key"],
+            Editor::Bedrock if adding => &["label", "region"],
+            Editor::Vertex => &["label", "region"],
+            Editor::Import => &["path"],
+            Editor::Plan => return plan["kind"] == "renewal" && is_blank(&plan["date"]),
+            _ => &[],
+        };
+        required.iter().any(|key| is_blank(&values[*key]))
     }
 
     pub fn editor_request(&self, editor: Editor) -> Option<(&'static str, Value)> {

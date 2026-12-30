@@ -4,7 +4,10 @@ use super::*;
 use crate::accounts::Editor;
 use crate::icons::BrandIcon;
 use crate::plugins::SubscriptionsStateView;
-use crate::ui::widgets::{MenuRow, menu_row, paint_brand_icon, paint_meter_mark, segmented_control};
+use crate::display::calendar_date;
+use crate::ui::widgets::{
+    MenuRow, menu_caption, menu_row, menu_separator, paint_brand_icon, paint_meter_mark,
+};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -40,6 +43,8 @@ pub struct Dashboard {
 struct Row {
     top: f32,
     height: f32,
+    /// The space at the end of `height`.
+    gap: f32,
     content: Content,
 }
 
@@ -197,7 +202,11 @@ fn notes(a: &SubscriptionAccount, now: i64) -> Vec<(Tone, String)> {
         let label =
             date["title"].as_str().unwrap_or(if date["estimated"] == true { "Estimated renewal" } else { "Renews" });
         if let Some(when) = date["date"].as_str() {
-            lines.push((Tone::Info, format!("{label} · {when} {}", date["note"].as_str().unwrap_or_default())));
+            let mut text = format!("{label} · {}", calendar_date(when, now));
+            if let Some(note) = date["note"].as_str().filter(|note| !note.is_empty()) {
+                text.push_str(&format!(" · {note}"));
+            }
+            lines.push((Tone::Info, text));
         }
     }
     if let Some(month) = api_month(a) {
@@ -214,7 +223,7 @@ fn notes(a: &SubscriptionAccount, now: i64) -> Vec<(Tone, String)> {
         ));
     }
     if let Some(fast) = &a.codex_fast_until {
-        lines.push((Tone::Info, format!("Fast mode through {fast}")));
+        lines.push((Tone::Info, format!("Fast mode through {}", calendar_date(fast, now))));
     }
     if let Some(pace) = &a.pace {
         let verdict = if pace["gated"] == true { "Held back" } else { "On pace" };
@@ -289,7 +298,7 @@ fn next_actions(a: &SubscriptionAccount, now: i64, plan: &mut Vec<(i64, String)>
         } else {
             "Review renewal"
         });
-        plan.push((at, format!("{} · {title} on {date}", a.label)));
+        plan.push((at, format!("{} · {title} on {}", a.label, calendar_date(date, now))));
     }
     if let Some(at) = a
         .usage
@@ -331,9 +340,9 @@ impl Dashboard {
     pub(crate) fn use_card_order(&mut self) {
         self.display.sort = Sort::Custom;
     }
-    fn row(&mut self, height: f32, content: Content) {
+    fn row(&mut self, height: f32, gap: f32, content: Content) {
         let top = self.rows.last().map_or(0.0, |r| r.top + r.height);
-        self.rows.push(Row { top, height, content });
+        self.rows.push(Row { top, height: height + gap, gap, content });
     }
 
     fn prepare(
@@ -412,7 +421,8 @@ impl Dashboard {
                 }
             }
             self.row(
-                ui_row(59.0),
+                ui_row(47.0),
+                12.0,
                 Content::Provider {
                     family: family.into(),
                     count: indices.len(),
@@ -423,21 +433,26 @@ impl Dashboard {
             if self.display.folded.iter().any(|f| f == family) {
                 continue;
             }
-            for chunk in indices.chunks(columns) {
+            let table = self.display.table;
+            for chunk in indices.chunks(if table { 1 } else { columns }) {
                 let height = chunk
                     .iter()
                     .map(|&i| {
                         let a = &accounts[i];
-                        if self.display.table {
-                            ui_row(76.0)
+                        if table {
+                            ui_row(if columns > 1 { 54.0 } else { 80.0 })
                         } else {
-                            ui_row(136.0)
+                            ui_row(130.0)
                                 + ui_row(38.0) * readings(a).count() as f32
                                 + ui_row(19.0) * notes(a, now).len() as f32
                         }
                     })
                     .fold(0.0, f32::max);
-                self.row(height + 12.0, Content::Cards(chunk.to_vec()));
+                self.row(height, if table { 6.0 } else { 12.0 }, Content::Cards(chunk.to_vec()));
+            }
+            if let Some(last) = self.rows.last_mut() {
+                last.height += 18.0 - last.gap;
+                last.gap = 18.0;
             }
         }
         true
@@ -457,6 +472,13 @@ fn line(ui: &mut Ui, p: &Palette, text: &str, color: Color32, size: f32, bold: b
     if response.rect.width() >= ui.max_rect().width() - 2.0 {
         tooltip(response, p, text, None);
     }
+}
+
+/// A [`line`] in a row of `height`.
+fn note_line(ui: &mut Ui, p: &Palette, height: f32, text: &str, color: Color32, size: f32) {
+    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let layout = Layout::left_to_right(Align::Center);
+    line(&mut ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout)), p, text, color, size, false);
 }
 
 fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now: i64) {
@@ -531,7 +553,74 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
     tooltip(response, p, &tip, None);
 }
 
-fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64) -> Option<AccountAction> {
+/// The height of the row below the line of a card.
+const FOOTER: f32 = 44.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Card,
+    /// A row of the table, with the usage beside the name.
+    Row,
+    /// A row of the table, with the usage below the name.
+    TallRow,
+}
+
+/// The state of an account, and with `all` also its plan and its place in the rotation.
+fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool) {
+    if a.is_default {
+        badge(ui, p, Tone::Accent, "Default");
+    }
+    if a.next_agent_until.is_some() {
+        badge(ui, p, Tone::Info, "Next agent");
+    }
+    let state = match status(a) {
+        "disabled" => Some((Tone::Neutral, "Disabled")),
+        "limited" if a.ceiling_hit => Some((Tone::Danger, "Quota maximum")),
+        "limited" => Some((Tone::Danger, "Limit reached")),
+        "signed_out" => Some((Tone::Danger, "Signed out")),
+        "checking" => Some((Tone::Warning, "Checking")),
+        _ => None,
+    };
+    if let Some((tone, text)) = state {
+        badge(ui, p, tone, text);
+    }
+    if !all {
+        return;
+    }
+    if a.is_api() {
+        let kind = if a.bedrock.is_some() {
+            "Bedrock API"
+        } else if a.vertex.is_some() {
+            "Vertex AI"
+        } else if a.azure.is_some() {
+            "Azure API"
+        } else {
+            "API key"
+        };
+        badge(ui, p, Tone::Info, kind);
+    } else if let Some(plan) = a.plan_name() {
+        badge(ui, p, Tone::Neutral, &plan);
+    }
+    if let Some(rank) = a.priority {
+        let mut text = format!("Priority {rank}");
+        if let Some(weight) = a.weight.filter(|&n| n > 1) {
+            text.push_str(&format!(" · Weight {weight}×"));
+        }
+        badge(ui, p, Tone::Neutral, &text);
+    }
+}
+
+/// The usage in words, without the state that a badge shows.
+fn usage_line(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount) {
+    if matches!(status(a), "disabled" | "signed_out") {
+        return;
+    }
+    let text = crate::ui::composer::account_detail(a);
+    let usage = ["Limit reached · ", "Quota maximum reached · "].iter().find_map(|state| text.strip_prefix(state));
+    line(ui, p, usage.unwrap_or(&text), p.foreground_muted, 12.0, false);
+}
+
+fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, look: Look, now: i64) -> Option<AccountAction> {
     let rect = ui.max_rect();
     ui.set_clip_rect(ui.clip_rect().intersect(rect));
     ui.painter().rect(
@@ -541,7 +630,7 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64
         Stroke::new(1.0, p.border),
         egui::StrokeKind::Inside,
     );
-    let inside = rect.shrink(12.0);
+    let inside = rect.shrink2(Vec2::new(12.0, if look == Look::Card { 12.0 } else { ui_row(10.0) }));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(Layout::top_down(Align::Min)));
     let ui = &mut body;
     ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
@@ -606,6 +695,17 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64
                     }
                 }
             }
+            if look == Look::Row {
+                // One left edge for all rows, whatever buttons they have.
+                let start = inside.left() + (inside.width() * 0.34).floor();
+                let size = Vec2::new(ui.available_rect_before_wrap().right() - start, avatar.height());
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(size.x);
+                    badges(ui, p, a, false);
+                    usage_line(ui, p, a);
+                });
+                ui.add_space(8.0);
+            }
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 line(ui, p, &a.label, name_color, 14.0, true);
@@ -624,7 +724,8 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64
                     info.push(project);
                 }
                 if let Some(api) = &a.api {
-                    info.push(api["baseUrl"].as_str().unwrap_or(if a.family == "codex" {
+                    let url = api["baseUrl"].as_str().map(|url| url.trim_start_matches("https://"));
+                    info.push(url.unwrap_or(if a.family == "codex" {
                         "OpenAI API"
                     } else {
                         "Anthropic API"
@@ -643,60 +744,19 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64
             });
         });
     });
+    if look == Look::Row {
+        return action;
+    }
     ui.add_space(7.0);
     ui.horizontal(|ui| {
-        if a.is_default {
-            badge(ui, p, Tone::Accent, "Default");
-        }
-        if a.next_agent_until.is_some() {
-            badge(ui, p, Tone::Info, "Next agent");
-        }
-        match status {
-            "disabled" => {
-                badge(ui, p, Tone::Neutral, "Disabled");
-            }
-            "limited" => {
-                badge(ui, p, Tone::Danger, if a.ceiling_hit { "Quota maximum" } else { "Limit reached" });
-            }
-            "signed_out" => {
-                badge(ui, p, Tone::Danger, "Signed out");
-            }
-            "checking" => {
-                badge(ui, p, Tone::Warning, "Checking");
-            }
-            _ => {}
-        }
-        if table {
-            line(ui, p, &crate::ui::composer::account_detail(a), p.foreground_muted, 12.0, false);
-            return;
-        }
-        if a.is_api() {
-            badge(
-                ui,
-                p,
-                Tone::Info,
-                if a.bedrock.is_some() {
-                    "Bedrock API"
-                } else if a.vertex.is_some() {
-                    "Vertex AI"
-                } else if a.azure.is_some() {
-                    "Azure API"
-                } else {
-                    "API key"
-                },
-            );
-        } else if let Some(plan) = a.plan_name() {
-            badge(ui, p, Tone::Neutral, &plan);
-        }
-        if let Some(rank) = a.priority {
-            let mut text = format!("Priority {rank}");
-            if let Some(weight) = a.weight.filter(|&n| n > 1) {
-                text.push_str(&format!(" · Weight {weight}×"));
-            }
-            badge(ui, p, Tone::Neutral, &text);
+        // The meters of two cards beside each other start at one height, with badges or without.
+        ui.set_min_height(ui_row(18.0));
+        badges(ui, p, a, look == Look::Card);
+        if look == Look::TallRow {
+            usage_line(ui, p, a);
         }
     });
-    if table {
+    if look == Look::TallRow {
         return action;
     }
     ui.add_space(7.0);
@@ -706,42 +766,37 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, table: bool, now: i64
         meter(ui, p, a, window, now);
     }
     for (tone, note) in notes(a, now.div_euclid(60) * 60) {
-        ui.allocate_ui(Vec2::new(inside.width(), ui_row(19.0)), |ui| {
-            line(ui, p, &note, p.status_text(tone.color(p), p.surface1), 12.0, false)
-        });
+        note_line(ui, p, ui_row(19.0), &note, p.status_text(tone.color(p), p.surface1), 12.0);
     }
-    let footer = Rect::from_min_max(Pos2::new(inside.left(), inside.bottom() - ui_row(32.0)), inside.max);
-    let mut footer_ui = ui.new_child(egui::UiBuilder::new().max_rect(footer).layout(Layout::top_down(Align::Min)));
+    // The row lies in the middle between its line and the edge of the card.
+    let footer = rect.with_min_y(rect.bottom() - ui_row(FOOTER)).shrink2(Vec2::new(12.0, 0.0));
+    ui.painter().hline(footer.x_range(), footer.top(), Stroke::new(1.0, p.border));
+    let centered = Layout::left_to_right(Align::Center);
+    let mut footer_ui = ui.new_child(egui::UiBuilder::new().max_rect(footer).layout(centered));
     let ui = &mut footer_ui;
-    hairline(ui, p);
-    ui.add_space(3.0);
-    ui.horizontal(|ui| {
-        let updated = a.usage.as_ref().and_then(|u| timestamp(&u.fetched_at)).map(|t| relative_time(t, now));
-        let mut text = if a.agent_count == 0 { "Idle".into() } else { plural(a.agent_count as usize, "agent") };
-        if let Some(left) = a.limited_until.as_deref().and_then(time_until) {
-            text.push_str(&format!(" · limited for {left}"));
-        } else if let Some(age) = updated {
-            text.push_str(&format!(" · updated {age}{}", if age == "now" { "" } else { " ago" }));
+    let updated = a.usage.as_ref().and_then(|u| timestamp(&u.fetched_at)).map(|t| relative_time(t, now));
+    let mut text = if a.agent_count == 0 { "Idle".into() } else { plural(a.agent_count as usize, "agent") };
+    if let Some(left) = a.limited_until.as_deref().and_then(time_until) {
+        text.push_str(&format!(" · limited for {left}"));
+    } else if let Some(age) = updated {
+        text.push_str(&format!(" · updated {age}{}", if age == "now" { "" } else { " ago" }));
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if IconButton::new(Icon::ChevronDown, &format!("Details for {}", a.label)).small().show(ui, p).clicked() {
+            action = Some(AccountAction::Ask(AccountTask::Edit(Editor::Details)));
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if IconButton::new(Icon::ChevronDown, &format!("Details for {}", a.label)).small().show(ui, p).clicked() {
-                action = Some(AccountAction::Ask(AccountTask::Edit(Editor::Details)));
+        if a.paused() {
+            actions = vec![("Enable", AccountAction::SetEnabled(true))];
+        }
+        if let Some((label, task)) =
+            actions.iter().find(|(_, t)| matches!(t, AccountAction::Ask(_) | AccountAction::SetEnabled(true)))
+        {
+            let label = if *label == "Use a banked reset" { "Use reset" } else { label };
+            if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
+                action = Some(*task);
             }
-            if a.paused() {
-                actions = vec![("Enable", AccountAction::SetEnabled(true))];
-            }
-            if let Some((label, task)) =
-                actions.iter().find(|(_, t)| matches!(t, AccountAction::Ask(_) | AccountAction::SetEnabled(true)))
-            {
-                let label = if *label == "Use a banked reset" { "Use reset" } else { label };
-                if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
-                    action = Some(*task);
-                }
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                line(ui, p, &text, p.foreground_muted, 12.0, false)
-            });
-        });
+        }
+        ui.with_layout(centered, |ui| line(ui, p, &text, p.foreground_muted, 12.0, false));
     });
     action
 }
@@ -750,11 +805,18 @@ fn display_menu(ui: &mut Ui, p: &Palette, d: &mut Display, hide: bool) -> bool {
     let mut toggle = false;
     let button =
         IconButton::new(Icon::ListFilter, "Account display").active(!d.filter.is_empty() || d.table).show(ui, p);
-    egui::Popup::menu(&button).gap(4.0).show(|ui| {
-        if let Some(table) = segmented_control(ui, p, &[(false, "Cards"), (true, "Table")], d.table) {
-            d.table = table;
+    egui::Popup::menu(&button).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        ui.set_width(ui_row(200.0));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu_caption(ui, p, "Layout");
+        for (table, icon, label) in [(false, Icon::LayoutGrid, "Cards"), (true, Icon::Rows2, "Table")] {
+            let row = MenuRow { icon: Some(icon), label, selected: d.table == table, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                d.table = table;
+            }
         }
-        ui.label(muted(p, "Show"));
+        menu_separator(ui, p);
+        menu_caption(ui, p, "Show");
         for (value, label) in [
             ("", "All accounts"),
             ("ready", "Ready"),
@@ -766,7 +828,8 @@ fn display_menu(ui: &mut Ui, p: &Palette, d: &mut Display, hide: bool) -> bool {
                 d.filter = value;
             }
         }
-        ui.label(muted(p, "Sort by"));
+        menu_separator(ui, p);
+        menu_caption(ui, p, "Sort by");
         for (sort, label) in [
             (Sort::Priority, "Priority"),
             (Sort::Custom, "Card order"),
@@ -778,7 +841,7 @@ fn display_menu(ui: &mut Ui, p: &Palette, d: &mut Display, hide: bool) -> bool {
                 d.sort = sort;
             }
         }
-        hairline(ui, p);
+        menu_separator(ui, p);
         toggle = menu_row(ui, p, MenuRow { label: "Hide CLI logins", selected: hide, ..Default::default() }).clicked();
     });
     toggle
@@ -800,7 +863,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     crate::pane::changes_in(60 - now.rem_euclid(60));
     page(ui, "paseo_subscriptions_screen", PAGE_WIDTH, |ui| {
         let wide = ui.available_width() >= ui_row(700.0);
-        let columns = if wide && !dash.display.table { 2 } else { 1 };
+        let columns = if wide { 2 } else { 1 };
         dash.prepare(subs, state.subscriptions_revision, columns, &state.account_changes.order, now);
         let mode = match (subs.auto_switch, subs.auto_continue) {
             (true, true) => "Auto-switch and resume",
@@ -850,10 +913,14 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         }
         if dash.planning {
             crate::ui::widgets::card(ui, &p, |ui| {
-                ui.label("Upcoming resets, renewals and spending");
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let title = "Upcoming resets, renewals and spending";
+                ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground));
                 if dash.plan.is_empty() {
-                    ui.label(muted(&p, "No upcoming changes"));
+                    ui.label(muted(&p, "Nothing in the coming days"));
+                    return;
                 }
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let h = ui_row(22.0);
                 egui::ScrollArea::vertical().id_salt("upcoming").max_height(h * 8.0).show_rows(
                     ui,
@@ -861,9 +928,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                     dash.plan.len(),
                     |ui, range| {
                         for (_, text) in &dash.plan[range] {
-                            ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
-                                line(ui, &p, text, p.foreground_muted, 13.0, false)
-                            });
+                            note_line(ui, &p, h, text, p.foreground_muted, 13.0);
                         }
                     },
                 );
@@ -886,6 +951,13 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             }
             return;
         }
+        let table = dash.display.table;
+        let look = match (table, wide) {
+            (false, _) => Look::Card,
+            (true, true) => Look::Row,
+            (true, false) => Look::TallRow,
+        };
+        let columns = if table { 1 } else { columns };
         let origin = ui.cursor().min;
         let width = ui.available_width();
         let last = dash.rows.last().unwrap();
@@ -898,12 +970,13 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(family).max_rect(rect));
                     let ui = &mut child;
                     ui.horizontal(|ui| {
+                        ui.set_min_height(ui_row(CONTROL_HEIGHT));
                         ui.spacing_mut().item_spacing.x = 5.0;
+                        let name = provider_label(family);
                         let folded = dash.display.folded.contains(family);
-                        if IconButton::new(
-                            if folded { Icon::ChevronRight } else { Icon::ChevronDown },
-                            &format!("Toggle {}", provider_label(family)),
-                        )
+                        let (fold_icon, verb) =
+                            if folded { (Icon::ChevronRight, "Expand") } else { (Icon::ChevronDown, "Collapse") };
+                        if IconButton::new(fold_icon, &format!("{verb} {name}"))
                         .small()
                         .show(ui, &p)
                         .clicked()
@@ -917,15 +990,13 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                             paint_icon(ui, Icon::for_provider(family), r.center(), 18.0, p.foreground);
                         }
                         let title =
-                            if family == "codex" && wide { "ChatGPT (Codex)".into() } else { provider_label(family) };
-                        ui.label(
-                            RichText::new(format!("{title} ({count})"))
-                                .font(ui_font(Weight::SemiBold, 15.0))
-                                .color(p.foreground),
-                        );
+                            if family == "codex" && wide { "ChatGPT (Codex)".into() } else { name.clone() };
+                        ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 15.0)).color(p.foreground));
+                        ui.label(muted(&p, count.to_string()));
                         if wide && let Some(avg) = average {
                             ui.add_space(6.0);
-                            badge(ui, &p, Tone::Info, &format!("Weekly average · {avg:.0}% used"));
+                            let tone = crate::ui::composer::usage_tone(*avg).unwrap_or(Tone::Neutral);
+                            badge(ui, &p, tone, &format!("Weekly average · {avg:.0}% used"));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             for (icon, editor) in [
@@ -933,14 +1004,14 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                                 (Icon::Route, Editor::Preview),
                                 (Icon::Settings, Editor::Family),
                             ] {
-                                if IconButton::new(icon, &format!("{} · {family}", editor.title()))
+                                if IconButton::new(icon, &format!("{} · {name}", editor.title()))
                                     .show(ui, &p)
                                     .clicked()
                                 {
                                     open = Some((editor, family.clone()));
                                 }
                             }
-                            if IconButton::new(Icon::RefreshCw, &format!("Refresh {family} usage"))
+                            if IconButton::new(Icon::RefreshCw, &format!("Refresh usage of {name}"))
                                 .show(ui, &p)
                                 .clicked()
                             {
@@ -965,10 +1036,10 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                         let a = &subs.accounts[*index];
                         let rect = Rect::from_min_size(
                             start + Vec2::new(i as f32 * (w + 12.0), 0.0),
-                            Vec2::new(w, row.height - 12.0),
+                            Vec2::new(w, row.height - row.gap),
                         );
                         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&a.id).max_rect(rect));
-                        if let Some(task) = card(&mut child, &p, a, dash.display.table, now) {
+                        if let Some(task) = card(&mut child, &p, a, look, now) {
                             action = Some((a.id.clone(), task));
                         }
                     }
@@ -994,7 +1065,11 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         state.refresh_usage_for(input);
     }
     if let Some((kind, family)) = open {
-        state.open_account_dialog(AccountTask::Edit(kind), family, None);
+        if kind == Editor::Add {
+            crate::ui::accounts::open_adding(state, family);
+        } else {
+            state.open_account_dialog(AccountTask::Edit(kind), family, None);
+        }
         state.changes.everything();
     }
     if let Some((id, task)) = action {
@@ -1035,6 +1110,81 @@ mod tests {
         dash.display.folded.push("claude".into());
         assert!(dash.prepare(&view, 2, 1, &order, 60));
         assert_eq!(dash.rows.len(), 1);
+    }
+
+    #[test]
+    fn the_notes_of_a_card_end_above_its_footer() {
+        let now = timestamp("2026-12-30T08:01:00Z").unwrap();
+        let view: SubscriptionsStateView = serde_json::from_value(json!({"accounts":[{"id":"work","family":"claude",
+            "label":"Work","status":"ready","apiError":"Refused","planSettings":{"kind":"renewal","date":"2027-01-14"},
+            "usage":{"fetchedAt":"2026-12-30T08:00:00Z","credits":{"balance":12},
+                "windows":[{"id":"a","label":"5-hour","usedPercent":45},{"id":"b","label":"Weekly","usedPercent":5}]}}]}))
+        .unwrap();
+        let mut dash = Dashboard::default();
+        dash.prepare(&view, 1, 2, &Value::Null, now);
+        let height = dash.rows[1].height - dash.rows[1].gap;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let run = || {
+            ctx.run_ui(Default::default(), |ui| {
+                let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, height));
+                card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &view.accounts[0], Look::Card, now);
+            })
+        };
+        run().drop_without_applying_deltas();
+        let output = run();
+        let bottom = |wanted: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().contains(wanted) => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        };
+        let footer = 10.0 + height - ui_row(FOOTER);
+        let last = bottom("12 credits left").expect("the last note");
+        assert!((4.0..12.0).contains(&(footer - last.bottom())), "{last:?} above {footer}");
+        let age = bottom("updated").expect("the footer").center().y;
+        assert!((age - (footer + ui_row(FOOTER) * 0.5)).abs() <= 1.0, "{age}");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_row_of_the_table_names_a_state_once() {
+        let account = |fields: Value| {
+            let mut account = json!({"id":"a","family":"claude","label":"Work","status":"ready","usage":{
+                "windows":[{"id":"w","label":"Weekly","usedPercent":100}]}});
+            account.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<SubscriptionAccount>(account).unwrap()
+        };
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        for (fields, state, usage) in [
+            (json!({"disabled":true}), "Disabled", ""),
+            (json!({"status":"signed_out"}), "Signed out", ""),
+            (json!({"status":"limited","limitedUntil":"2099-01-01T00:00:00Z"}), "Limit reached", "Weekly 0% left"),
+            (json!({"ceilingHit":true}), "Quota maximum", "Weekly 0% left"),
+        ] {
+            let account = account(fields);
+            for look in [Look::Row, Look::TallRow] {
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 80.0));
+                    card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &account, look, 0);
+                });
+                let texts: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                output.drop_without_applying_deltas();
+                assert_eq!(texts.iter().filter(|text| text.contains(state)).count(), 1, "{texts:?}");
+                assert!(usage.is_empty() || texts.iter().any(|text| text == usage), "{texts:?}");
+            }
+        }
     }
 
     #[test]
