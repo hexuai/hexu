@@ -6,12 +6,11 @@ use crate::cua::{
 use crate::icons::Icon;
 use crate::pane::{self, Pane};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, ConnectionState};
-use crate::tabs_layout::{PaneContent, SplitAxis};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::{MARGIN, tab_scroll};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, badge, card, checkbox,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, badge, card, checkbox,
     confirm_removal, copy_button, empty_state, fold_row, hairline, middle_elided_galley, muted,
     notice, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_truncated_text, segmented_control, text_field, centered_galley, page_column, page_header,
     tooltip, wrapped_galley,
@@ -125,8 +124,6 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
         ),
     };
 
-    let split = pane_id.is_none() && state.active_view == ActiveView::Conversation;
-    let mut open_pane = false;
     let in_control = status.controls_desktop();
     let mut render_body = |ui: &mut Ui| {
         egui::Frame::new()
@@ -144,7 +141,7 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
                     notice(ui, p, Icon::Info, Tone::Info, &msg);
                 }
 
-                open_pane |= show_target_card(ui, state, p, &status, busy, split, &mut commands);
+                show_target_card(ui, state, p, &status, busy, &mut commands);
                 show_setup_card(ui, state, p, &status, busy, &mut commands);
                 show_local_card(ui, state, p, &status, busy, &mut commands);
                 show_private_desktop_card(ui, state, p, &status, busy, &mut commands);
@@ -154,19 +151,13 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
 
     let area = ScrollArea::vertical().auto_shrink([false, false]);
     if in_control {
-        open_pane |= show_control(ui, state, p, &status, busy, split, &mut commands);
+        show_control(ui, state, p, &status, busy, &mut commands);
     } else if pane_id.is_some() {
         kept_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
     } else {
         tab_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
     }
 
-    if open_pane {
-        // The pane gets the room of this panel.
-        state.show_right_explorer = false;
-        let content = PaneContent::cua(state.selected_workspace_id.clone());
-        state.open_content_in_split(content, SplitAxis::Horizontal);
-    }
     for cmd in commands {
         state.send_cmd(cmd);
         state.changes.pane(Pane::Explorer);
@@ -282,15 +273,10 @@ fn show_target_card(
     p: &Palette,
     status: &CuaStatus,
     busy: bool,
-    split: bool,
     commands: &mut Vec<crate::client::UiCommand>,
-) -> bool {
-    let mut open_pane = false;
+) {
     card(ui, p, |ui| {
         heading(ui, p, None, "Where this agent works", |ui| {
-            if split {
-                open_pane = pane_button(ui, p);
-            }
             let effective = status.resolution.effective;
             let tone = match effective {
                 EffectiveTarget::Off | EffectiveTarget::Unknown => Tone::Neutral,
@@ -397,12 +383,6 @@ fn show_target_card(
             });
         }
     });
-    open_pane
-}
-
-/// A button that opens this page beside the conversation, where the screens are larger.
-fn pane_button(ui: &mut Ui, p: &Palette) -> bool {
-    IconButton::new(Icon::Columns2, "Open in a larger pane").small().show(ui, p).clicked()
 }
 
 const TARGETS: [(CuaTarget, Icon, Option<Screen>); 4] = [
@@ -540,17 +520,15 @@ fn fit_screen(ui: &Ui, cua: &mut CuaState, screen: Screen, area: Rect) -> Result
     Ok((rect, full))
 }
 
-/// The agent's own desktop, for the user to click and type in. Returns whether to open it in a pane.
+/// The agent's own desktop, for the user to click and type in.
 fn show_control(
     ui: &mut Ui,
     state: &mut AppState,
     p: &Palette,
     status: &CuaStatus,
     busy: bool,
-    split: bool,
     commands: &mut Vec<crate::client::UiCommand>,
-) -> bool {
-    let mut open_pane = false;
+) {
     egui::Frame::new().inner_margin(MARGIN as i8).show(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(8.0);
         let icon = Some((Icon::Monitor, p.foreground));
@@ -560,9 +538,6 @@ fn show_control(
                     commands.push(state.cua.control("release_control"));
                 }
             });
-            if split {
-                open_pane = pane_button(ui, p);
-            }
         });
         let error = state.cua.action_error.as_ref().or(state.cua.control.error.as_ref());
         if let Some(error) = error {
@@ -600,7 +575,6 @@ fn show_control(
         resp.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Desktop of the agent"));
         commands.extend(state.cua.send_input());
     });
-    open_pane
 }
 
 /// Turns the input of this frame into input for the desktop, which is `full` large and shown in `rect`.
@@ -1440,7 +1414,7 @@ mod tests {
             state.config.experimental_aot_plugins = true;
             if page {
                 state.selected_aot_screen = Some((crate::cua::PLUGIN.into(), "cua".into()));
-                state.active_view = ActiveView::AotPlugin;
+                state.active_view = crate::state::ActiveView::AotPlugin;
             } else {
                 state.explorer.active_tab = ExplorerTab::Cua;
             }

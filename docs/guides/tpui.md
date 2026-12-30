@@ -77,7 +77,7 @@ Reload agent skills after install.
 
 The [Computer Use plugin](../../plugins/cua-driver/README.md) on the daemon host adds the right-pane tab **Computer Use**, the same page under **Tools → Plugins** (with compiled plugins on), a composer pill while an agent uses it, and the palette commands **Explorer: Computer Use** / **Split with Computer Use** (splittable):
 - **Where this agent works** (per agent or workspace default) has four tiles: **Off**, **Let it choose**, **This computer**, and **Its own desktop** (Podman/Docker container). The last two show their screen live while it is in view.
-- **Take control** pauses the agent; **Hand back** resumes it. With its own desktop, the panel then shows that desktop in full, and a click on it sends it your mouse and keyboard. **Open in a larger pane** puts the panel beside the conversation.
+- **Take control** pauses the agent; **Hand back** resumes it. With its own desktop, the panel then shows that desktop in full, and a click on it sends it your mouse and keyboard. **Open Computer Use in split pane**, at the top of the tab, puts the panel beside the conversation.
 - **Setup** lists what each place needs on the daemon host, with **Copy command**, **Pull desktop image**, and **Recheck**. `tp doctor` prints the same list.
 - **Diagnostics** checks driver health and permissions, and sets a custom socket.
 

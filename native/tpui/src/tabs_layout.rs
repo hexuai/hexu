@@ -483,6 +483,19 @@ impl PaneContent {
             other => Some(other),
         }
     }
+
+    /// Returns whether `self` and `other` represent the same logical target tab or view.
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Agent { id: a }, Self::Agent { id: b }) => a == b,
+            (Self::Terminal { id: Some(a), .. }, Self::Terminal { id: Some(b), .. }) => a == b,
+            (Self::Terminal { id: None, .. }, Self::Terminal { id: None, .. }) => true,
+            (Self::Browser { id: Some(a) }, Self::Browser { id: Some(b) }) => a == b,
+            (Self::Browser { id: None }, Self::Browser { id: None }) => true,
+            (Self::Cua { .. }, Self::Cua { .. }) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
