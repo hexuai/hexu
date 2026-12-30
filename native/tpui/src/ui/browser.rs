@@ -42,7 +42,7 @@ fn active_tab(state: &AppState) -> Option<&BrowserTabSummary> {
 }
 
 /// Takes the tab off the screen at once. The engine can be busy for seconds before it closes it.
-fn close_tab(state: &mut AppState, browser_id: String) {
+pub(crate) fn close_tab(state: &mut AppState, browser_id: String) {
     let browser = &mut state.browser;
     browser.tabs.retain(|tab| tab.browser_id != browser_id);
     browser.textures.remove(&browser_id);

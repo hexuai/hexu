@@ -1,0 +1,85 @@
+import type { PaseoApi } from "@getpaseo/client";
+import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import type { z } from "zod";
+import {
+  terminalAction,
+  layoutAction,
+  browserAction,
+  systemAction,
+  subscriptionsAction,
+  viewsAction,
+  type SurfaceResult,
+} from "../shared/surface";
+import type { UiBridge } from "./actions";
+import { terminals } from "./terminals";
+import { layout, browser, views } from "./views";
+import { system, subscriptions } from "./system";
+
+function tool<S extends z.ZodType>(
+  bridge: UiBridge,
+  name: string,
+  description: string,
+  input: S,
+  run: (paseo: PaseoApi, bridge: UiBridge, input: z.output<S>) => Promise<SurfaceResult>,
+) {
+  return defineAgentTool({
+    name,
+    description,
+    input,
+    async execute(args, context) {
+      const result = await run(context.paseo, bridge, args);
+      return {
+        text: JSON.stringify(result),
+        structuredContent: result,
+        isError: !result.ok && !result.requiresConfirmation,
+      };
+    },
+  });
+}
+
+export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
+  return [
+    tool(
+      bridge,
+      "manager_terminal_action",
+      "List or create workspace terminals, open, focus, toggle quick, capture recent lines, send literal input, or run command with Enter. Use terminalId. List ports, open by forwardId, forward remotePort, reverse localPort to remotePort or stop_forward by forwardId. Confirm send, run, close, forward, reverse and stop_forward.",
+      terminalAction.input,
+      terminals,
+    ),
+    tool(
+      bridge,
+      "manager_layout_action",
+      "List chat tabs, groups and panes. Split right or down, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      layoutAction.input,
+      layout,
+    ),
+    tool(
+      bridge,
+      "manager_browser_action",
+      "List built-in tabs, open HTTP(S) url or use browserId to focus, navigate, go back or forward, reload or close with confirmation.",
+      browserAction.input,
+      browser,
+    ),
+    tool(
+      bridge,
+      "manager_system_action",
+      "Inspect host diagnostics and daemon connection, installed plugins or installed skills. Filter by query.",
+      systemAction.input,
+      system,
+    ),
+    tool(
+      bridge,
+      "manager_subscriptions_action",
+      "Inspect accounts, usage windows and routing or open Subscriptions. Confirm switch with accountId for a family default or also supply agentId or agent for one chat.",
+      subscriptionsAction.input,
+      subscriptions,
+    ),
+    tool(
+      bridge,
+      "manager_views_action",
+      "Inspect sweep_list then keep, snooze, open_workspace or archive. Open arena, arena_inspect or arena_launch with prompt and optional choices in contestant, contestant, judge order. Select explorer tab, open_file by relative path and line, board_read or board_post text, vibe, minimize_vibe, zen, bug_triage or cases. Confirm archive, arena_launch and board_post.",
+      viewsAction.input,
+      views,
+    ),
+  ];
+}

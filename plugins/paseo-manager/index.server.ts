@@ -1,5 +1,17 @@
+import { dispatchUi, forgetMemory } from "./server/guards";
+import { scheduleActionHandler } from "./server/schedules";
+import { terminals } from "./server/terminals";
+import { layout, browser, views } from "./server/views";
+import { system, subscriptions } from "./server/system";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  terminalAction,
+  layoutAction,
+  browserAction,
+  systemAction,
+  subscriptionsAction,
+  viewsAction,
+  uiReply,
   agentManage,
   agentsBulkAction,
   agentsDetach,
@@ -41,7 +53,6 @@ import {
   bulkAgentAction,
   detachSubagentsAction,
   manageAgentAction,
-  scheduleActionHandler,
   workspaceActionHandler,
 } from "./server/agent-ops";
 import { inboxActionHandler, listInboxAction } from "./server/inbox";
@@ -64,6 +75,14 @@ export default function contribute(server: PluginServerContext) {
   const store = new ManagerStore(server.dataDir);
   const bridge = new UiBridge();
   const stopping = new AbortController();
+
+  server.handle(terminalAction, (input, { paseo }) => terminals(paseo, bridge, input));
+  server.handle(layoutAction, (input, { paseo }) => layout(paseo, bridge, input));
+  server.handle(browserAction, (input, { paseo }) => browser(paseo, bridge, input));
+  server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
+  server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));
+  server.handle(viewsAction, (input, { paseo }) => views(paseo, bridge, input));
+  server.handle(uiReply, ({ id, result }) => ({ accepted: bridge.requests.reply(id, result) }));
 
   server.handle(getStatus, async () => {
     return buildManagerStatus(store, bridge);
@@ -104,21 +123,14 @@ export default function contribute(server: PluginServerContext) {
     return store.listMemories(input);
   });
 
-  server.handle(memoryForget, async ({ key }) => {
-    const res = await store.forget(key);
-    if (res.removed) {
-      const status = await buildManagerStatus(store, bridge);
-      await bridge.notifyStatus(status);
-    }
-    return res;
-  });
+  server.handle(memoryForget, (input) => forgetMemory(store, bridge, input));
 
   server.handle(updateUiState, async (input) => {
     return bridge.updateUiState(input);
   });
 
   server.handle(queueUiAction, async (input) => {
-    return bridge.enqueueAction(input.kind, input.payload);
+    return dispatchUi(bridge, input);
   });
 
   server.handle(pollUiActions, async (input) => {
@@ -127,8 +139,8 @@ export default function contribute(server: PluginServerContext) {
     return { actions, status };
   });
 
-  server.handle(watchUiActions, async (_input, { push, signal }) => {
-    const unsubscribe = bridge.subscribe({ push, signal });
+  server.handle(watchUiActions, async (input, { push, signal }) => {
+    const unsubscribe = bridge.subscribe({ push, signal, replies: input.replies });
     const initialStatus = await buildManagerStatus(store, bridge);
     if (!signal.aborted) {
       await push({ type: "status", status: initialStatus });

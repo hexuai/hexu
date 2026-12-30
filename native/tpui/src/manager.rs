@@ -1,3 +1,5 @@
+mod surface;
+
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
 use crate::client::UiCommand;
@@ -467,6 +469,8 @@ pub struct ManagerState {
     last_ui_digest: Option<u64>,
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
+    pending_surface: HashMap<u64, String>,
+    pending_board: Option<(String, String)>,
     pub dictation: ManagerDictationState,
     pub rename_open: bool,
     pub rename_draft: String,
@@ -485,6 +489,8 @@ impl ManagerState {
         self.last_ui_digest = None;
         self.last_ui_push = None;
         self.pending_actions.clear();
+        self.pending_surface.clear();
+        self.pending_board = None;
         self.memory.loading = false;
         self.memory.list_call = None;
         if !self.memory.pending_ops.is_empty() {
@@ -596,7 +602,7 @@ pub const fn explorer_tab_key(tab: ExplorerTab) -> &'static str {
 fn parse_explorer_tab(name: &str) -> Option<ExplorerTab> {
     match name.trim().to_ascii_lowercase().as_str() {
         "files" => Some(ExplorerTab::Files),
-        "changes" | "diff" => Some(ExplorerTab::Changes),
+        "git" | "changes" | "diff" => Some(ExplorerTab::Changes),
         "disk" | "storage" => Some(ExplorerTab::Disk),
         "processes" | "resources" => Some(ExplorerTab::Processes),
         "subagents" => Some(ExplorerTab::Subagents),
@@ -1335,7 +1341,7 @@ impl AppState {
             self.send_cmd(UiCommand::PluginCall {
                 plugin_id: PLUGIN.into(),
                 method: "manager.memory.forget".into(),
-                input: json!({ "key": old_key }),
+                input: json!({ "key": old_key, "confirm": true }),
                 call: forget_call,
             });
         }
@@ -1370,7 +1376,7 @@ impl AppState {
         self.send_cmd(UiCommand::PluginCall {
             plugin_id: PLUGIN.into(),
             method: "manager.memory.forget".into(),
-            input: json!({ "key": key }),
+            input: json!({ "key": key, "confirm": true }),
             call,
         });
         self.changes.pane(Pane::Explorer);
@@ -1907,12 +1913,61 @@ impl AppState {
         self.changes.pane(Pane::Explorer);
     }
 
+    fn ping_manager_action(&self, ctx: &egui::Context, domain: &str, p: &Value) {
+        let target = if let Some(id) = p["agentId"].as_str() {
+            format!("agent.{id}")
+        } else if domain == "subscriptions" {
+            "settings.plugin.paseo-subscriptions".into()
+        } else if let Some(id) = p["workspaceId"]
+            .as_str()
+            .or(self.selected_workspace_id.as_deref())
+        {
+            format!("workspace.{id}")
+        } else {
+            "sidebar.manager".into()
+        };
+        crate::ui::ping::trigger_subtle(ctx, target, None);
+    }
+
     pub(crate) fn apply_manager_action(
         &mut self,
         ctx: &egui::Context,
         action: &ManagerUiAction,
     ) -> bool {
         let payload = &action.payload;
+        if action.kind == "surface" {
+            return self.apply_surface(ctx, action);
+        }
+        if payload["dryRun"] == true {
+            return false;
+        }
+        let operation = payload["action"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let guarded = match action.kind.as_str() {
+            "detach_subagents" | "archive_agents" | "cancel_agents" => payload["alreadyExecuted"] != true,
+            "port_forward" | "close_tab" => true,
+            "set_plugin_enabled" => payload["enabled"] == false,
+            "cua_action" => operation != "open",
+            "schedule_action" => matches!(operation.as_str(), "run" | "run_once" | "delete"),
+            "inbox_action" => matches!(
+                operation.as_str(),
+                "archive_finished" | "respond_permission" | "answer_question"
+            ),
+            "spydr_action" => matches!(
+                operation.as_str(),
+                "start_run" | "launch_run" | "stop_run" | "stop_task" | "cancel_run"
+                    | "retry_run" | "retry_task" | "approve_run" | "approve_task" | "reject_run" | "reject_task"
+                    | "delete_run" | "delete_task" | "clear_completed"
+            ),
+            _ => false,
+        };
+        if guarded && payload["confirm"] != true {
+            self.show_toast("Manager action requires confirmation.");
+            return false;
+        }
         match action.kind.as_str() {
             "open_settings" => {
                 let target = payload.get("target").and_then(Value::as_str);
@@ -4642,6 +4697,7 @@ mod tests {
                 id: "det-1".into(),
                 kind: "detach_subagents".into(),
                 payload: json!({
+                    "confirm": true,
                     "agentIds": ["child-1", "mgr-1"],
                     "workspaceId": "ws-xyz"
                 }),
@@ -4682,6 +4738,7 @@ mod tests {
                 id: "arch-1".into(),
                 kind: "archive_agents".into(),
                 payload: json!({
+                    "confirm": true,
                     "agentIds": ["parent-1", "child-1", "mgr-1"],
                     "workspaceId": "ws-xyz"
                 }),
@@ -4708,6 +4765,7 @@ mod tests {
                 id: "cancel-1".into(),
                 kind: "cancel_agents".into(),
                 payload: json!({
+                    "confirm": true,
                     "agentIds": ["parent-1", "mgr-1"],
                     "workspaceId": "ws-xyz"
                 }),
@@ -5045,6 +5103,7 @@ mod tests {
                 id: "inb-perm".into(),
                 kind: "inbox_action".into(),
                 payload: json!({
+                    "confirm": true,
                     "action": "respond_permission",
                     "agentId": "a-perm",
                     "requestId": "req-1",
@@ -5107,6 +5166,7 @@ mod tests {
                 id: "inb-arch".into(),
                 kind: "inbox_action".into(),
                 payload: json!({
+                    "confirm": true,
                     "action": "archive_finished",
                     "workspaceId": "ws-inbox"
                 }),
@@ -5210,6 +5270,7 @@ mod tests {
                 id: "spy-start".into(),
                 kind: "spydr_action".into(),
                 payload: json!({
+                    "confirm": true,
                     "action": "start_run",
                     "workspaceId": "ws-tp",
                     "prompt": "Build benchmark report\nCompare cold start and p95 frame times.",
@@ -5287,7 +5348,7 @@ mod tests {
             &ManagerUiAction {
                 id: "spy-stop".into(),
                 kind: "spydr_action".into(),
-                payload: json!({ "action": "stop_run", "taskId": root_id }),
+                payload: json!({ "action": "stop_run", "confirm": true, "taskId": root_id }),
             }
         ));
         assert!(state.spydr.tasks()[&root_id].paused);
@@ -5301,6 +5362,7 @@ mod tests {
                 id: "spy-reject".into(),
                 kind: "spydr_action".into(),
                 payload: json!({
+                    "confirm": true,
                     "action": "reject_run",
                     "runId": root_id,
                     "notes": "Include p99 numbers."
@@ -5318,7 +5380,7 @@ mod tests {
             &ManagerUiAction {
                 id: "spy-approve".into(),
                 kind: "spydr_action".into(),
-                payload: json!({ "action": "approve_run", "runId": root_id }),
+                payload: json!({ "action": "approve_run", "confirm": true, "runId": root_id }),
             }
         ));
         assert_eq!(state.spydr.tasks()[&root_id].status, SpydrStatus::Closed);
@@ -5385,5 +5447,323 @@ mod tests {
             }
         ));
         let _ = rx.try_recv();
+    }
+
+    fn request(payload: Value) -> ManagerUiAction {
+        ManagerUiAction {
+            id: "test-call".into(),
+            kind: "surface".into(),
+            payload,
+        }
+    }
+
+    fn response(rx: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>) -> Value {
+        while let Ok(cmd) = rx.try_recv() {
+            if let UiCommand::PluginRpc { method, input, .. } = cmd
+                && method == "manager.ui.reply"
+            {
+                assert_eq!(input["id"], "test-call");
+                return input["result"].clone();
+            }
+        }
+        panic!("Missing Manager reply")
+    }
+
+    #[test]
+    fn manager_surface_rejects_unconfirmed_and_preview_actions() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for (domain, action) in [
+            ("ports", "forward"),
+            ("ports", "reverse"),
+            ("ports", "stop_forward"),
+            ("layout", "close_tab"),
+            ("browser", "close"),
+            ("subscriptions", "switch"),
+            ("views", "archive"),
+            ("views", "arena_launch"),
+            ("views", "board_post"),
+        ] {
+            for dry in [false, true] {
+                let req = request(json!({"domain":domain,"action":action,"confirm":dry,"dryRun":dry}));
+                assert!(!state.apply_manager_action(&ctx, &req));
+                assert_eq!(response(&mut rx)["ok"], false);
+                assert!(state.manager.pending_surface.is_empty());
+            }
+        }
+        for kind in ["archive_agents", "cancel_agents", "port_forward", "close_tab"] {
+            let raw = ManagerUiAction {
+                kind: kind.into(),
+                ..request(json!({"action":"stop"}))
+            };
+            assert!(!state.apply_manager_action(&ctx, &raw));
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn manager_surface_keeps_browser_links_in_app() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///tmp/a",
+            "data:,x",
+            "https://a:b@example.org",
+            "example.org",
+            "https://a\nb",
+            "mailto:user@example.org",
+        ] {
+            assert!(surface::web_url(&json!({"url":url})).is_err(), "{url}");
+        }
+        let ctx = egui::Context::default();
+        let url = surface::web_url(&json!({"url":"https://example.org/a"})).unwrap();
+        let previous = crate::browser::link_open_target(&ctx);
+        surface::open_web(&ctx, &url).unwrap();
+        assert_eq!(
+            crate::browser::take_pending_open_in_paseo_browser(&ctx),
+            Some(url)
+        );
+        assert_eq!(crate::browser::link_open_target(&ctx), previous);
+    }
+
+    #[test]
+    fn manager_surface_projects_only_subscription_summary_fields() {
+        let summary = surface::account_summary(json!({
+            "accounts":[{"id":"work","auth":"secret","api":{"key":"secret"},"email":"secret",
+                "usage":{"windows":[{"usedPercent":51.0,"label":"weekly"}],"error":"secret"}}],
+            "agents":[{"agentId":"a","accountId":"work","pinned":true,"selectionReason":"secret"}],
+            "extraCredentials":"secret","routingStrategy":"balanced"
+        }))
+        .unwrap();
+        assert!(!summary.to_string().contains("secret"));
+        assert_eq!(summary["accounts"][0]["windows"][0]["usedPercent"], 51.0);
+        assert_eq!(summary["agents"][0]["accountId"], "work");
+        assert_eq!(summary["strategy"], "balanced");
+    }
+
+    #[test]
+    fn manager_surface_targets_workspace_files_and_sweep_without_touching_manager() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for id in ["home", "quiet", "later"] {
+            state.workspaces.insert(
+                id.into(),
+                crate::protocol::WorkspaceDescriptor {
+                    id: id.into(),
+                    name: id.into(),
+                    workspace_directory: Some("/repo".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        state.manager.workspace_id = Some("home".into());
+        state.selected_workspace_id = Some("home".into());
+        let mut act = |state: &mut AppState, p| {
+            state.apply_manager_action(&ctx, &request(p));
+            response(&mut rx)
+        };
+        assert_eq!(
+            act(
+                &mut state,
+                json!({"domain":"views","action":"archive","workspaceId":"home","confirm":true})
+            )["ok"],
+            false
+        );
+        assert!(state.loss_question.is_none());
+        for (decision, id) in [("keep", "quiet"), ("snooze", "later")] {
+            assert_eq!(
+                act(
+                    &mut state,
+                    json!({"domain":"views","action":decision,"workspaceId":id})
+                )["ok"],
+                true
+            );
+            assert!(state.sweep_later.contains_key(id));
+        }
+        assert!(state.sweep_later["quiet"] > state.sweep_later["later"]);
+        assert_eq!(
+            act(
+                &mut state,
+                json!({"domain":"views","action":"explorer","tab":"git"})
+            )["ok"],
+            true
+        );
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Changes);
+        for path in ["/outside", "..\\outside", "../outside", "C:/outside"] {
+            assert_eq!(
+                act(
+                    &mut state,
+                    json!({"domain":"views","action":"open_file","path":path})
+                )["ok"],
+                false
+            );
+        }
+        assert_eq!(
+            act(
+                &mut state,
+                json!({"domain":"views","action":"open_file","path":"src/lib.rs","line":27})
+            )["ok"],
+            true
+        );
+        assert_eq!(
+            state.explorer.preview_highlight_line,
+            Some(("src/lib.rs".into(), 27))
+        );
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Files);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("workspace.home")
+        );
+    }
+
+    #[test]
+    fn manager_surface_groups_tabs_maximizes_swaps_and_unsplits() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for id in ["a", "b"] {
+            let agent = AgentSnapshot {
+                id: id.into(),
+                status: "idle".into(),
+                ..Default::default()
+            };
+            state
+                .agents
+                .insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+            state.open_tabs.push(id.into());
+        }
+        state.selected_agent_id = Some("a".into());
+        let mut act = |state: &mut AppState, mut p: Value| {
+            p["domain"] = json!("layout");
+            state.apply_manager_action(&ctx, &request(p));
+            response(&mut rx)
+        };
+        let group = act(
+            &mut state,
+            json!({"action":"group","agentIds":["a","b"],"name":"Pair"}),
+        );
+        let id = group["data"]["groupId"].as_str().unwrap();
+        assert_eq!(state.tab_groups.get(id).unwrap().members.len(), 2);
+        assert_eq!(
+            act(
+                &mut state,
+                json!({"action":"rename_group","groupId":id,"name":"Pair 2"})
+            )["ok"],
+            true
+        );
+        assert_eq!(state.tab_groups.get(id).unwrap().name, "Pair 2");
+        assert_eq!(
+            act(&mut state, json!({"action":"split_down","agentId":"b"}))["ok"],
+            true
+        );
+        let ids = state.split_layout.as_ref().unwrap().pane_ids();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(act(&mut state, json!({"action":"maximize"}))["ok"], true);
+        assert!(state.is_split_pane_maximized());
+        act(&mut state, json!({"action":"maximize"}));
+        assert_eq!(
+            act(
+                &mut state,
+                json!({"action":"swap","paneId":ids[0],"targetPaneId":ids[1]})
+            )["ok"],
+            true
+        );
+        assert_eq!(act(&mut state, json!({"action":"unsplit"}))["ok"], true);
+        assert!(state.split_layout.is_none());
+    }
+
+    #[test]
+    fn manager_board_post_correlates_reply_and_leaves_drafts_alone() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        if let ConnectionState::Connected(info) = &mut state.connection {
+            info.features.workspace_board = true;
+        }
+        state.workspaces.insert("ws".into(), Default::default());
+        state.board.drafts.entry("ws".into()).or_default().text = "unsent".into();
+        let post = request(
+            json!({"domain":"views","action":"board_post","workspaceId":"ws","text":"hello","confirm":true}),
+        );
+        assert!(state.apply_manager_action(&ctx, &post));
+        let UiCommand::PluginCall {
+            plugin_id,
+            method,
+            input,
+            call,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(plugin_id, crate::board::PLUGIN);
+        assert_eq!(method, "post");
+        assert_eq!(input["text"], "hello");
+        assert!(rx.try_recv().is_err());
+        assert!(state.manager_surface_call(&plugin_id, call));
+        state.answer_manager_surface(&method, call, Ok(json!({"post":{"id":12},"failed":[]})));
+        assert_eq!(response(&mut rx)["data"]["postId"], 12);
+        assert!(!state.manager_surface_call(&plugin_id, call));
+        assert_eq!(state.board.drafts["ws"].text, "unsent");
+    }
+
+    #[test]
+    fn manager_system_filters_plugins_and_excludes_secrets() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: "demo".into(),
+            name: Some("Demo package".into()),
+            status: "running".into(),
+            remote: Some("secret".into()),
+            error: Some("secret".into()),
+            ..Default::default()
+        });
+        let req = request(json!({"domain":"system","action":"plugins","query":"PACKAGE"}));
+        assert!(state.apply_manager_action(&ctx, &req));
+        let result = response(&mut rx);
+        assert_eq!(result["data"]["plugins"][0]["id"], "demo");
+        assert!(!result.to_string().contains("secret"));
+        let req = request(json!({"domain":"system","action":"diagnostics"}));
+        assert!(state.apply_manager_action(&ctx, &req));
+        let result = response(&mut rx);
+        assert_eq!(result["data"]["connected"], true);
+        assert!(matches!(
+            result["data"]["runtime"].as_str(),
+            Some("Standard Paseo" | "TurboPaseo")
+        ));
+    }
+
+    #[test]
+    fn manager_ports_refuse_unknown_ids_and_invalid_ports() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for action in ["open_port", "stop_forward", "forward", "reverse"] {
+            let req = request(
+                json!({"domain":"ports","action":action,"forwardId":99,"remotePort":65536,"localPort":0,"confirm":true}),
+            );
+            assert!(!state.apply_manager_action(&ctx, &req));
+            assert_eq!(response(&mut rx)["ok"], false);
+        }
+        let req = request(json!({"domain":"ports","action":"list_ports"}));
+        assert!(state.apply_manager_action(&ctx, &req));
+        assert_eq!(response(&mut rx)["data"]["ports"], json!([]));
+    }
+
+    #[test]
+    fn manager_terminal_respects_renderer_and_quick_visibility() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.workspaces.insert(
+            "home".into(),
+            crate::protocol::WorkspaceDescriptor {
+                id: "home".into(),
+                workspace_directory: Some("/repo".into()),
+                ..Default::default()
+            },
+        );
+        state.selected_workspace_id = Some("home".into());
+        for open in [true, true, false] {
+            let req = request(json!({"domain":"terminal","action":"quick","open":open}));
+            state.apply_manager_action(&ctx, &req);
+            assert_eq!(response(&mut rx)["ok"], cfg!(tpui_ghostty));
+            assert_eq!(state.quick_terminal.open_id().is_some(), open && cfg!(tpui_ghostty));
+        }
     }
 }

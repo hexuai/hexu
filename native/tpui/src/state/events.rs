@@ -391,6 +391,9 @@ impl AppState {
                 }
                 DaemonEvent::BoardFeed { watch, result } => {
                     self.board.receive(watch, result);
+                    if watch == self.board.watch() {
+                        self.answer_manager_board();
+                    }
                     self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::CuaStatus { watch, result } => {
@@ -425,6 +428,8 @@ impl AppState {
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
                         }
+                    } else if self.manager_surface_call(&plugin_id, call) {
+                        self.answer_manager_surface(&method, call, output);
                     } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);

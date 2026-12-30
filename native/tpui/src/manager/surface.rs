@@ -1,0 +1,821 @@
+use super::*;
+use crate::browser::{self, BrowserCommand};
+use crate::port_forward::{PortForwardDirection, PortForwardStatus};
+
+type Reply = Result<Value, &'static str>;
+
+fn field<'a>(p: &'a Value, key: &str) -> Result<&'a str, &'static str> {
+    p[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing action parameter.")
+}
+
+pub(super) fn web_url(p: &Value) -> Result<String, &'static str> {
+    let raw = field(p, "url")?;
+    let parsed = url::Url::parse(raw).map_err(|_| "Invalid web address.")?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || raw.contains(['\\', ' '])
+        || raw.chars().any(char::is_control)
+        || !raw
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(parsed.scheme()))
+    {
+        return Err("Only HTTP and HTTPS addresses without credentials are supported.");
+    }
+    browser::safe_web_url(raw).ok_or("Invalid web address.")
+}
+
+pub(super) fn open_web(ctx: &egui::Context, url: &str) -> Reply {
+    let previous = browser::link_open_target(ctx);
+    browser::set_link_open_target(ctx, LinkOpenTarget::BuiltInBrowser);
+    let result = browser::open_link(ctx, url, None, false);
+    browser::set_link_open_target(ctx, previous);
+    result
+        .map(|_| json!({}))
+        .map_err(|_| "Could not open browser link.")
+}
+
+impl AppState {
+    fn surface_reply(&self, id: &str, result: Reply) {
+        let result = match result {
+            Ok(data) => json!({"ok":true,"message":"TPUI accepted the request.","data":data}),
+            Err(message) => json!({"ok":false,"message":message}),
+        };
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: PLUGIN.into(),
+            method: "manager.ui.reply".into(),
+            input: json!({"id":id,"result":result}),
+        });
+    }
+
+    pub(super) fn apply_surface(&mut self, ctx: &egui::Context, request: &ManagerUiAction) -> bool {
+        let p = &request.payload;
+        let domain = p["domain"].as_str().unwrap_or_default();
+        let action = p["action"].as_str().unwrap_or_default();
+        let guarded = matches!(
+            (domain, action),
+            ("layout", "close_tab")
+                | ("browser", "close")
+                | ("ports", "forward" | "reverse" | "stop_forward")
+                | ("views", "archive" | "arena_launch" | "board_post")
+                | ("subscriptions", "switch")
+        );
+        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true) {
+            Err("Execution requires confirmation and dryRun off.")
+        } else if p["workspaceId"]
+            .as_str()
+            .is_some_and(|id| !self.workspaces.contains_key(id))
+        {
+            Err("Workspace unavailable in this window.")
+        } else {
+            match domain {
+                "layout" => self.manager_layout(ctx, action, p),
+                "browser" => self.manager_browser(ctx, action, p),
+                "terminal" => self.manager_terminal(ctx, action, p),
+                "ports" => self.manager_ports(ctx, action, p),
+                "views" => self.manager_views(ctx, action, p, &request.id),
+                "system" => self.manager_system(ctx, action, p),
+                "subscriptions" => self.manager_accounts(action, p, &request.id),
+                _ => Err("Unknown Manager domain."),
+            }
+        };
+        let applied = result.is_ok();
+        if applied
+            && !matches!(
+                action,
+                "list"
+                    | "list_ports"
+                    | "skills"
+                    | "plugins"
+                    | "diagnostics"
+                    | "sweep_list"
+                    | "arena_inspect"
+                    | "cases"
+                    | "usage"
+                    | "routing"
+            )
+        {
+            self.changes.everything();
+            self.ping_manager_action(ctx, domain, p);
+        }
+        if !matches!(&result, Ok(Value::Null)) {
+            self.surface_reply(&request.id, result);
+        }
+        applied
+    }
+
+    fn manager_select_workspace(&mut self, p: &Value) {
+        if let Some(id) = p["workspaceId"].as_str()
+            && self.selected_workspace_id.as_deref() != Some(id)
+        {
+            self.select_workspace(id.to_owned());
+        }
+    }
+
+    fn manager_layout(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        self.manager_select_workspace(p);
+        let tabs = self.visual_workspace_tabs();
+        let tab = |id: &str| {
+            tabs.iter()
+                .find(|item| item.as_str() == id)
+                .cloned()
+                .ok_or("Unknown tab in this workspace.")
+        };
+        let group = p["groupId"].as_str();
+        if group.is_some_and(|id| self.tab_groups.get(id).is_none()) {
+            return Err("Unknown group.");
+        }
+        match action {
+            "list" => {
+                return Ok(json!({
+                    "tabs": tabs,
+                    "groups": self.tab_groups.groups,
+                    "layout": self.split_layout,
+                    "vertical": self.config.tabs_on_left,
+                    "active": self.selected_agent_id
+                }));
+            }
+            "create_tab" => self.open_new_agent_in_workspace(self.selected_workspace_id.clone()),
+            "switch_tab" => self.select_agent(tab(field(p, "agentId")?)?),
+            "close_tab" => self.close_tab(&tab(field(p, "agentId")?)?),
+            "rename_tab" => {
+                let id = tab(field(p, "agentId")?)?;
+                if self.is_manager_agent_id(&id) {
+                    return Err("Use manager_set_name for Manager.");
+                }
+                self.rename(RenameTarget::Agent(id), field(p, "name")?.to_owned());
+            }
+            "group" => {
+                let ids = if let Some(ids) = p["agentIds"].as_array() {
+                    ids.iter()
+                        .map(|id| tab(id.as_str().unwrap_or_default()))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    vec![tab(field(p, "agentId")?)?]
+                };
+                if ids.is_empty() {
+                    return Err("No tabs specified.");
+                }
+                let group = group.map(str::to_owned).unwrap_or_else(|| {
+                    self.create_tab_group(ids.first().cloned(), p["name"].as_str().map(str::to_owned))
+                });
+                for id in ids {
+                    self.add_tab_to_group(&id, &group);
+                }
+                return Ok(json!({"groupId":group}));
+            }
+            "ungroup" => {
+                if let Some(group) = group {
+                    self.ungroup_tabs(group)
+                } else {
+                    self.remove_tab_from_group(&tab(field(p, "agentId")?)?)
+                }
+            }
+            "rename_group" => self.rename_tab_group(field(p, "groupId")?, field(p, "name")?.to_owned()),
+            "toggle_tabs" => {
+                self.config.tabs_on_left = p["vertical"].as_bool().unwrap_or(!self.config.tabs_on_left);
+                self.commit_manager_config_change(ctx);
+            }
+            "split_right" | "split_down" => {
+                let axis = if action == "split_right" {
+                    SplitAxis::Horizontal
+                } else {
+                    SplitAxis::Vertical
+                };
+                let content = match p["content"].as_str().unwrap_or("agent") {
+                    "terminal" => Some(PaneContent::terminal(None, self.selected_workspace_id.clone())),
+                    "browser" => Some(PaneContent::browser(None)),
+                    "cua" => Some(PaneContent::cua(self.selected_workspace_id.clone())),
+                    "agent" => p["agentId"]
+                        .as_str()
+                        .map(tab)
+                        .transpose()?
+                        .map(PaneContent::agent),
+                    _ => return Err("Unsupported pane content."),
+                };
+                let before = self.split_layout.as_ref().map_or(1, |l| l.pane_ids().len());
+                self.split_active_content(axis, content);
+                if self
+                    .split_layout
+                    .as_ref()
+                    .is_none_or(|l| l.pane_ids().len() <= before)
+                {
+                    return Err("Could not split active pane.");
+                }
+            }
+            _ => {
+                let layout = self.split_layout.as_ref().ok_or("No split layout.")?;
+                let pane = p["paneId"].as_u64().unwrap_or(layout.active_pane);
+                let ids = layout.pane_ids();
+                let pos = ids.iter().position(|id| *id == pane).ok_or("Unknown pane.")?;
+                match action {
+                    "swap" => {
+                        let target = p["targetPaneId"].as_u64().unwrap_or(ids[(pos + 1) % ids.len()]);
+                        if target == pane || !ids.contains(&target) {
+                            return Err("Invalid target pane.");
+                        }
+                        self.drop_pane_into_split(pane, target, crate::tabs_layout::SplitDropZone::Center);
+                    }
+                    "unsplit" => self.unsplit_to_content(None),
+                    "focus_pane" => self.focus_split_pane(pane),
+                    "maximize" => {
+                        self.toggle_maximize_split_pane(Some(pane));
+                    }
+                    "equalize" => self.equalize_splits(),
+                    _ => return Err("Unknown layout action."),
+                }
+            }
+        }
+        Ok(json!({}))
+    }
+
+    fn manager_open_web(&mut self, ctx: &egui::Context, url: &str) -> Reply {
+        // Consume this command before a second request can change the target workspace.
+        let pending = browser::take_pending_open_in_paseo_browser(ctx);
+        let result = open_web(ctx, url);
+        let link = browser::take_pending_open_in_paseo_browser(ctx);
+        if let Some(pending) = pending {
+            browser::request_open_in_paseo_browser(ctx, pending);
+        }
+        result?;
+        self.open_in_paseo_browser(link.ok_or("Browser request unavailable.")?);
+        Ok(json!({}))
+    }
+
+    fn manager_browser(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        if action == "list" {
+            let tabs = self
+                .browser
+                .tabs
+                .iter()
+                .filter(|t| p["workspaceId"].as_str().is_none_or(|id| t.workspace_id == id))
+                .map(|t| {
+                    let origin = url::Url::parse(&t.url)
+                        .ok()
+                        .map(|url| url.origin().ascii_serialization());
+                    json!({
+                        "browserId": t.browser_id,
+                        "workspaceId": t.workspace_id,
+                        "title": t.title,
+                        "origin": origin,
+                        "loading": t.is_loading
+                    })
+                })
+                .collect::<Vec<_>>();
+            return Ok(json!({"tabs":tabs,"selected":self.browser.selected_tab_id}));
+        }
+        if self.browser.handle.is_none() {
+            return Err("Built-in browser unavailable.");
+        }
+        if action == "open" {
+            let url = web_url(p)?;
+            self.manager_select_workspace(p);
+            return self.manager_open_web(ctx, &url);
+        }
+        let browser_id = field(p, "browserId")?.to_owned();
+        let tab = self
+            .browser
+            .tabs
+            .iter()
+            .find(|t| {
+                t.browser_id == browser_id && p["workspaceId"].as_str().is_none_or(|id| id == t.workspace_id)
+            })
+            .ok_or("Browser tab not found.")?;
+        let command = match action {
+            "close" => {
+                crate::ui::browser::close_tab(self, browser_id);
+                return Ok(json!({}));
+            }
+            "focus" => {
+                let ws = tab.workspace_id.clone();
+                if self.workspaces.contains_key(&ws) && self.selected_workspace_id.as_ref() != Some(&ws) {
+                    self.select_workspace(ws);
+                }
+                self.open_browser_view();
+                self.browser.selected_tab_id = Some(browser_id.clone());
+                BrowserCommand::SelectTab { browser_id }
+            }
+            "navigate" => BrowserCommand::Navigate {
+                browser_id,
+                url: web_url(p)?,
+            },
+            "reload" => BrowserCommand::Reload { browser_id },
+            "back" if tab.can_go_back => BrowserCommand::Back { browser_id },
+            "forward" if tab.can_go_forward => BrowserCommand::Forward { browser_id },
+            _ => return Err("Navigation unavailable."),
+        };
+        if let Some(handle) = &self.browser.handle {
+            handle.send(command);
+        }
+        Ok(json!({}))
+    }
+
+    fn manager_terminal(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        if !cfg!(tpui_ghostty) {
+            return Err("This build has no terminal renderer.");
+        }
+        self.manager_select_workspace(p);
+        self.sync_terminal_tabs();
+        match action {
+            "quick" => {
+                if p["open"]
+                    .as_bool()
+                    .is_none_or(|open| open != self.quick_terminal.open_id().is_some())
+                {
+                    let was_open = self.quick_terminal.open_id().is_some();
+                    crate::ui::quick_terminal::toggle(ctx, self);
+                    if was_open == self.quick_terminal.open_id().is_some() {
+                        return Err("Quick Terminal unavailable in this workspace.");
+                    }
+                }
+            }
+            "open" => self.open_terminal_tabs(),
+            "focus" => {
+                let id = field(p, "terminalId")?;
+                self.quick_terminal.hide();
+                self.open_terminal_tabs();
+                self.terminal_tabs.selected = Some(id.into());
+                self.focus_terminal_tab(id);
+            }
+            _ => return Err("Unknown terminal action."),
+        }
+        Ok(json!({}))
+    }
+
+    fn manager_ports(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        let port = |key: &str| {
+            p[key]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|n| *n > 0)
+                .ok_or("Invalid port.")
+        };
+        let label = p["label"].as_str().map(str::to_owned);
+        match action {
+            "list_ports" => {
+                let ports = self
+                    .port_forwards
+                    .forwards
+                    .iter()
+                    .map(|f| {
+                        let status = match f.status {
+                            PortForwardStatus::Starting => "starting",
+                            PortForwardStatus::Active => "active",
+                            PortForwardStatus::Reconnecting { .. } => "reconnecting",
+                            PortForwardStatus::Error(_) => "error",
+                        };
+                        json!({
+                            "forwardId": f.id,
+                            "localPort": f.local_port,
+                            "remotePort": f.remote_port,
+                            "label": f.label,
+                            "reverse": f.direction == PortForwardDirection::Reverse,
+                            "status": status,
+                            "connections": f.active_connections
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(json!({"ports":ports}));
+            }
+            "forward" if self.features().network_tunnel => {
+                self.start_forward_port(ctx, port("remotePort")?, p["openInBrowser"] == true, label)
+            }
+            "reverse" if self.features().reverse_network_tunnel => {
+                self.start_reverse_port(ctx, port("localPort")?, port("remotePort")?, label)
+            }
+            "stop_forward" | "open_port" => {
+                let f = self
+                    .port_forwards
+                    .forwards
+                    .iter()
+                    .find(|f| Some(f.id) == p["forwardId"].as_u64())
+                    .ok_or("Unknown forward.")?;
+                if action == "stop_forward" {
+                    self.stop_port_forward(f.id);
+                } else if f.status == PortForwardStatus::Active && self.browser.handle.is_some() {
+                    return self.manager_open_web(ctx, &f.local_http_url());
+                } else {
+                    return Err("Forward or built-in browser unavailable.");
+                }
+            }
+            _ => return Err("Port forwarding unsupported by this connection."),
+        }
+        Ok(json!({}))
+    }
+
+    fn manager_system(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        match action {
+            "diagnostics" => {
+                let ConnectionState::Connected(info) = &self.connection else {
+                    return Err("Disconnected.");
+                };
+                Ok(json!({
+                    "serverId": info.server_id,
+                    "version": info.version,
+                    "runtime": if info.is_turbopaseo_daemon() { "TurboPaseo" } else { "Standard Paseo" },
+                    "local": self.is_local_host(),
+                    "connected": true
+                }))
+            }
+            "plugins" => {
+                let query = p["query"].as_str().unwrap_or_default().to_lowercase();
+                let plugins = self
+                    .plugins
+                    .iter()
+                    .filter(|item| {
+                        item.id.to_lowercase().contains(&query)
+                            || item
+                                .name
+                                .as_ref()
+                                .is_some_and(|n| n.to_lowercase().contains(&query))
+                    })
+                    .map(|item| {
+                        json!({
+                            "id": item.id, "name": item.name, "description": item.description,
+                            "enabled": item.enabled, "required": item.required, "status": item.status,
+                            "source": item.source, "commit": item.commit, "path": item.path,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"plugins": plugins}))
+            }
+            "skills" => {
+                let ws = self.selected_directory().map(std::path::PathBuf::from);
+                self.skills.sync(ctx, ws);
+                let query = p["query"].as_str().unwrap_or_default().to_lowercase();
+                let skills = self
+                    .skills
+                    .inventory
+                    .skills
+                    .iter()
+                    .filter(|s| s.name.to_lowercase().contains(&query))
+                    .map(|s| {
+                        json!({
+                            "name": s.name,
+                            "version": s.version,
+                            "workspace": s.locations.iter().any(|l|l.project),
+                            "description": single_line_summary(&s.description,300)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"skills":skills,"loading":self.skills.busy()}))
+            }
+            _ => Err("Unknown system action."),
+        }
+    }
+
+    fn manager_views(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
+        match action {
+            "sweep" => self.open_view(ActiveView::Sweep),
+            "sweep_list" => {
+                let queue = self.quiet_workspaces().into_iter().map(|(id, touched)| {
+                    json!({"workspaceId": id, "lastActive": touched, "name": self.workspaces[&id].display_name()})
+                }).collect::<Vec<_>>();
+                return Ok(json!({"queue":queue}));
+            }
+            "keep" | "snooze" | "open_workspace" | "archive" => {
+                let ws = field(p, "workspaceId")?;
+                if action == "archive"
+                    && (self.manager.workspace_id.as_deref() == Some(ws)
+                        || self.agents.iter().any(|(id, a)| {
+                            a.snapshot.workspace_id.as_deref() == Some(ws) && self.is_manager_agent_id(id)
+                        }))
+                {
+                    return Err("Cannot archive Manager's workspace.");
+                }
+                if !crate::ui::sweep::decide(self, ws, action) {
+                    return Err("Workspace no longer available in Sweep.");
+                }
+                return Ok(json!({"confirmationPending":self.loss_question.is_some()}));
+            }
+            "arena" | "arena_inspect" | "arena_launch" => return self.manager_arena(action, p),
+            "explorer" | "board_read" => {
+                let tab = if action == "board_read" {
+                    ExplorerTab::Board
+                } else {
+                    parse_explorer_tab(field(p, "tab")?).ok_or("Unknown tab.")?
+                };
+                if tab == ExplorerTab::Board && !self.features().workspace_board {
+                    return Err("Workspace Board unavailable.");
+                }
+                self.manager_select_workspace(p);
+                self.focus_mode = false;
+                self.show_right_explorer = true;
+                self.explorer.active_tab = tab;
+                if tab == ExplorerTab::Memory {
+                    self.ensure_manager_memories_loaded();
+                }
+                if action == "board_read" {
+                    let ws = field(p, "workspaceId")?;
+                    self.sync_board(true);
+                    if self.board.workspace.as_deref() != Some(ws) {
+                        return Err("Board workspace changed.");
+                    }
+                    if self.board.feed.is_none() && self.board.error.is_none() {
+                        if let Some((prior, _)) = self.manager.pending_board.replace((id.into(), ws.into())) {
+                            self.surface_reply(&prior, Err("A newer Board read replaced this request."));
+                        }
+                        return Ok(Value::Null);
+                    }
+                    return self.manager_posts(ws);
+                }
+            }
+            "board_post" => {
+                if !self.features().workspace_board {
+                    return Err("Workspace Board unavailable.");
+                }
+                let mut args = json!({"workspaceId":field(p,"workspaceId")?,"text":field(p,"text")?});
+                if let Some(parent) = p["parentId"].as_u64() {
+                    args["parentId"] = json!(parent);
+                }
+                return self.surface_call(id, crate::board::PLUGIN, "post", args);
+            }
+            "open_file" => {
+                let path = field(p, "path")?.replace('\\', "/");
+                if path.contains([':', '\0']) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+                    return Err("Expected a workspace-relative path.");
+                }
+                let line = p
+                    .get("line")
+                    .map(|v| {
+                        v.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .filter(|n| *n > 0)
+                            .ok_or("Invalid line.")
+                    })
+                    .transpose()?;
+                self.manager_select_workspace(p);
+                let cwd = self.selected_directory().ok_or("Select a workspace.")?.to_owned();
+                self.preview_workspace_file(cwd, path, line);
+            }
+            "vibe" => match p["enabled"].as_bool() {
+                Some(false) if self.vibe.is_running() => self.exit_vibe_mode(ctx),
+                Some(false) => (),
+                Some(true) if self.vibe.active => (),
+                _ => self.toggle_vibe_mode(ctx),
+            },
+            "minimize_vibe" if self.vibe.active => self.minimize_vibe_mode(ctx),
+            "zen" => {
+                self.config.zen_mode = p["enabled"].as_bool().unwrap_or(!self.config.zen_mode);
+                self.commit_manager_config_change(ctx);
+            }
+            "bug_triage" => {
+                if let Some(id) = p["caseId"].as_str() {
+                    if self.bug_reports.case(id).is_none() {
+                        return Err("Unknown case.");
+                    }
+                    self.bug_reports.open_case = Some(id.into());
+                }
+                self.open_view(ActiveView::BugReports);
+            }
+            "cases" => {
+                let cases = self
+                    .bug_reports
+                    .cases()
+                    .iter()
+                    .filter(|case| p["caseId"].as_str().is_none_or(|id| id == case.id))
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "title": c.title,
+                            "stage": c.stage,
+                            "step": c.step,
+                            "updated": c.updated,
+                            "workspaceId": c.workspace_id
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(json!({"cases":cases}));
+            }
+            _ => return Err("View action unavailable."),
+        }
+        Ok(json!({}))
+    }
+
+    fn manager_arena(&mut self, action: &str, p: &Value) -> Reply {
+        use crate::arena::Stage;
+        if action == "arena_inspect" {
+            let ws = p["workspaceId"]
+                .as_str()
+                .or(self.selected_workspace_id.as_deref());
+            if ws.is_some_and(|id| !self.arena.is_pinned_to(id)) {
+                return Ok(json!({"workspaceId":ws,"round":null}));
+            }
+            let session = self.arena.session(ws);
+            let round = session.round.as_ref().map(|round| {
+                let roles = round
+                    .roles
+                    .iter()
+                    .map(|role| {
+                        let (stage, answer) = match &role.stage {
+                            Stage::Waiting => ("waiting", None),
+                            Stage::Creating(..) => ("creating", None),
+                            Stage::Running => ("running", None),
+                            Stage::Reading(..) => ("reading", None),
+                            Stage::Answer(text) => ("answer", Some(single_line_summary(text, 2000))),
+                            Stage::Failed(_) => ("failed", None),
+                        };
+                        json!({"agentId":role.agent_id,"choice":role.choice,"stage":stage,"answer":answer})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"active":round.active(),"stopped":round.stopped,"prompt":round.prompt,"roles":roles})
+            });
+            return Ok(json!({"workspaceId":ws,"choices":session.choices,"round":round}));
+        }
+        self.manager_select_workspace(p);
+        self.open_view(ActiveView::Arena);
+        if self.active_view != ActiveView::Arena {
+            return Err("Arena unavailable.");
+        }
+        if action == "arena" {
+            return Ok(json!({}));
+        }
+        let ws = field(p, "workspaceId")?;
+        let session = self.arena.session(Some(ws));
+        if session.round.as_ref().is_some_and(crate::arena::Round::active) {
+            return Err("Round already running.");
+        }
+        let mut draft = crate::arena::ArenaSession::default();
+        draft.workspace = Some(ws.into());
+        draft.prompt = field(p, "prompt")?.to_owned();
+        draft.choices = match p.get("choices") {
+            Some(choices) => {
+                serde_json::from_value(choices.clone()).map_err(|_| "Choose two contestants and a judge.")?
+            }
+            None => session.choices.clone(),
+        };
+        if let Some(error) = draft.start_error(self) {
+            return Err(error);
+        }
+        let session = self.arena.session_mut(Some(ws));
+        session.choices = draft.choices;
+        session.prompt = draft.prompt;
+        crate::arena::start(self);
+        Ok(json!({"workspaceId":ws}))
+    }
+
+    fn manager_posts(&self, ws: &str) -> Reply {
+        if self.board.workspace.as_deref() != Some(ws) || self.board.error.is_some() {
+            return Err("Board unavailable or workspace changed.");
+        }
+        let feed = self.board.feed.as_ref().ok_or("No Board feed.")?;
+        let posts = feed
+            .posts
+            .iter()
+            .rev()
+            .take(50)
+            .map(|post| {
+                json!({
+                    "id": post.id,
+                    "parentId": post.parent_id,
+                    "author": post.author,
+                    "agentId": post.agent_id,
+                    "time": post.time,
+                    "text": post.text.chars().take(4000).collect::<String>()
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"workspaceId":ws,"posts":posts}))
+    }
+
+    pub(crate) fn answer_manager_board(&mut self) {
+        if let Some((id, ws)) = self.manager.pending_board.take() {
+            self.surface_reply(&id, self.manager_posts(&ws));
+        }
+    }
+
+    fn manager_accounts(&mut self, action: &str, p: &Value, id: &str) -> Reply {
+        let plugin = "paseo-subscriptions";
+        if !self.has_plugin(plugin) {
+            return Err("Subscriptions unavailable.");
+        }
+        match action {
+            "open" => {
+                self.open_view(ActiveView::Subscriptions);
+                Ok(json!({}))
+            }
+            "list" | "usage" | "routing" => {
+                self.surface_call(id, plugin, "subscriptions.state", json!({"refreshUsage":false}))
+            }
+            "switch" => {
+                let account = field(p, "accountId")?;
+                if let Some(agent) = p["agentId"].as_str() {
+                    if !self.agents.contains_key(agent) {
+                        return Err("Unknown agent.");
+                    }
+                    self.surface_call(
+                        id,
+                        plugin,
+                        "subscriptions.agents.account",
+                        json!({"agentId":agent,"accountId":account}),
+                    )
+                } else {
+                    self.surface_call(
+                        id,
+                        plugin,
+                        "subscriptions.accounts.default",
+                        json!({"accountId":account}),
+                    )
+                }
+            }
+            _ => Err("Unknown subscriptions action."),
+        }
+    }
+
+    fn surface_call(&mut self, id: &str, plugin: &str, method: &str, input: Value) -> Reply {
+        if self.manager.pending_surface.len() >= 32 {
+            return Err("Too many pending plugin calls.");
+        }
+        let call = u64::MAX - self.manager.next_call();
+        self.manager.pending_surface.insert(call, id.into());
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: plugin.into(),
+            method: method.into(),
+            input,
+            call,
+        });
+        Ok(Value::Null)
+    }
+
+    pub(crate) fn manager_surface_call(&self, plugin: &str, call: u64) -> bool {
+        matches!(plugin, crate::board::PLUGIN | "paseo-subscriptions")
+            && self.manager.pending_surface.contains_key(&call)
+    }
+
+    pub(crate) fn answer_manager_surface(&mut self, method: &str, call: u64, output: Result<Value, String>) {
+        let Some(id) = self.manager.pending_surface.remove(&call) else {
+            return;
+        };
+        let reply = match output {
+            Err(_) => Err("Plugin request failed."),
+            Ok(value) if method == "subscriptions.state" => account_summary(value),
+            Ok(value) if method == "post" => Ok(json!({
+                "postId": value["post"]["id"],
+                "failedDeliveries": value["failed"].as_array().map(Vec::len)
+            })),
+            Ok(value) => {
+                self.ask_accounts("subscriptions.state", json!({"refreshUsage":false}));
+                if value["failed"].as_array().is_some_and(|f| !f.is_empty()) {
+                    Err("Some account changes failed.")
+                } else {
+                    Ok(json!({}))
+                }
+            }
+        };
+        self.surface_reply(&id, reply);
+    }
+}
+
+pub(super) fn account_summary(value: Value) -> Reply {
+    let state: crate::plugins::SubscriptionsStateView =
+        serde_json::from_value(value).map_err(|_| "Invalid subscriptions state.")?;
+    let accounts = state
+        .accounts
+        .iter()
+        .map(|a| {
+            let windows = a
+                .usage
+                .iter()
+                .flat_map(|u| &u.windows)
+                .map(|w| json!({"label":w.label,"usedPercent":w.used_percent,"resetsAt":w.resets_at}))
+                .collect::<Vec<_>>();
+            json!({
+                "id": a.id,
+                "family": a.family,
+                "label": a.label,
+                "status": a.status,
+                "plan": a.plan,
+                "disabled": a.disabled,
+                "isDefault": a.is_default,
+                "limitedUntil": a.limited_until,
+                "ceilingHit": a.ceiling_hit,
+                "agentCount": a.agent_count,
+                "spent": a.spent,
+                "priority": a.priority,
+                "weight": a.weight,
+                "windows": windows
+            })
+        })
+        .collect::<Vec<_>>();
+    let agents = state
+        .agents
+        .iter()
+        .map(|a| {
+            json!({
+                "agentId": a.agent_id,
+                "accountId": a.account_id,
+                "pendingAccountId": a.pending_account_id,
+                "pinned": a.pinned
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "accounts": accounts,
+        "agents": agents,
+        "autoSwitch": state.auto_switch,
+        "strategy": state.routing_strategy
+    }))
+}

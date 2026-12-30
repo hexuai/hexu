@@ -1,3 +1,4 @@
+import { scheduleActionHandler } from "./schedules";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,6 @@ import {
   detachSubagentsAction,
   manageAgentAction,
   PARENT_AGENT_ID_LABEL,
-  scheduleActionHandler,
   workspaceActionHandler,
 } from "./agent-ops";
 import { inboxActionHandler, listInboxAction } from "./inbox";
@@ -116,7 +116,7 @@ function createFakePaseo(overrides: {
     createdAgents.push({ opts, workspaceId: wsId ?? null, id });
     return {
       id,
-      refresh: async () => agentMap.get(id) ?? null,
+      refresh: async () => agentMap.has(id) ? { agent: agentMap.get(id) } : null,
     };
   };
 
@@ -160,11 +160,11 @@ function createFakePaseo(overrides: {
     },
     agents: {
       list: async () => ({
-        entries: [...agentMap.values()],
+        entries: [...agentMap.values()].map(agent => ({ agent, project: null })),
         pageInfo: { hasMore: false },
       }),
       ref: (id: string) => ({
-        refresh: async () => agentMap.get(id) ?? null,
+        refresh: async () => agentMap.has(id) ? { agent: agentMap.get(id) } : null,
         update: async (patch: Record<string, unknown>) => {
           updatedAgents.push({ id, patch });
           const existing = agentMap.get(id);
@@ -805,6 +805,11 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(names).toContain("manager_memory_recall");
     expect(names).toContain("manager_plugins_set_enabled");
     expect(names).toContain("manager_ui_action");
+    for (const domain of ["terminal", "layout", "browser", "system", "subscriptions", "views", "schedule"]) {
+      const tool = "manager_" + domain + "_action";
+      expect(names).toContain(tool);
+      expect(prompt).toContain(tool);
+    }
     expect(names).toContain("manager_sortie_action");
   });
 
@@ -853,6 +858,10 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(handlers.has("manager.agents.manage")).toBe(true);
     expect(handlers.has("manager.workspaces.action")).toBe(true);
     expect(handlers.has("manager.schedules.action")).toBe(true);
+    for (const domain of ["terminals", "browser", "layout", "views", "system", "subscriptions"]) {
+      expect(handlers.has(`manager.${domain}.action`)).toBe(true);
+    }
+    expect(handlers.has("manager.ui.reply")).toBe(true);
     expect(handlers.has("manager.inbox.list")).toBe(true);
     expect(handlers.has("manager.inbox.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);
@@ -871,6 +880,14 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       { key: "favorite_theme", value: "Afterburner", category: "preference", tags: ["theme"] },
       { paseo: fake.paseo },
     );
+
+    for (const guard of [{}, { confirm: true, dryRun: true }]) {
+      const preview = await handlers.get("manager.memory.forget")!(
+        { key: "favorite_theme", ...guard },
+        { paseo: fake.paseo },
+      );
+      expect(preview).toMatchObject({ removed: false, totalCount: 1 });
+    }
 
     const openReq = {
       agentId: ensured.agentId,
@@ -968,7 +985,11 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
       ],
     });
 
+    const refused = await detachSubagentsAction(fake.paseo, store, bridge, { workspace: "xyz" });
+    expect(refused.ok).toBe(false);
+    expect(fake.detachedAgents).toEqual([]);
     const result = await detachSubagentsAction(fake.paseo, store, bridge, {
+      confirm: true,
       workspace: "xyz",
     });
     expect(result.ok).toBe(true);
@@ -1012,6 +1033,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
 
     // Disambiguating with "Core / xyz-api" resolves cleanly.
     const resolved = await detachSubagentsAction(fake.paseo, store, bridge, {
+      confirm: true,
       workspace: "Core / xyz-api",
     });
     expect(resolved.ok).toBe(true);
@@ -1047,6 +1069,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
 
     // Partial failure reporting when parent-a has one good child and one failing child.
     const partial = await detachSubagentsAction(fake.paseo, store, bridge, {
+      confirm: true,
       parentAgentId: "parent-a",
     });
     expect(partial.ok).toBe(false);
@@ -1057,6 +1080,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
 
     // Single subagent detach by title query.
     const byQuery = await detachSubagentsAction(fake.paseo, store, bridge, {
+      confirm: true,
       workspace: "alpha",
       query: "Lint worker",
     });
@@ -1073,6 +1097,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
       omitDetachMethod: true,
     });
     const fallbackRes = await detachSubagentsAction(fakeNoDetach.paseo, store, bridgeFallback, {
+      confirm: true,
       agentId: "child-fb",
     });
     expect(fallbackRes.ok).toBe(true);
@@ -1109,6 +1134,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     // Archive finished/idle agents in workspace xyz-work: archives a-idle, skips a-run and mgr-self.
     const archived = await bulkAgentAction(fake.paseo, store, bridge, {
       action: "archive",
+      confirm: true,
       workspace: "xyz-work",
     });
     expect(archived.ok).toBe(true);
@@ -1122,6 +1148,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     // Explicitly targeting Manager for archive or cancel is refused.
     const selfArchive = await bulkAgentAction(fake.paseo, store, bridge, {
       action: "archive",
+      confirm: true,
       agentId: "mgr-self",
       includeRunning: true,
     });
@@ -1131,6 +1158,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     // Cancel running agents in workspace xyz-work stops a-run only, never mgr-self.
     const cancelled = await bulkAgentAction(fake.paseo, store, bridge, {
       action: "cancel",
+      confirm: true,
       workspace: "xyz-work",
     });
     expect(cancelled.ok).toBe(true);
@@ -1515,8 +1543,17 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
     });
     expect(missingBehavior.ok).toBe(false);
 
+    const unconfirmed = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "respond_permission",
+      query: "Release script",
+      behavior: "allow",
+    });
+    expect(unconfirmed.ok).toBe(false);
+    expect(fake.permissionResponses).toEqual([]);
+
     const approved = await inboxActionHandler(fake.paseo, store, bridge, {
       action: "respond_permission",
+      confirm: true,
       query: "Release script",
       behavior: "allow",
     });
@@ -1530,6 +1567,7 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
     // 3. answer_question populates updatedInput.answers cleanly from answerText.
     const answered = await inboxActionHandler(fake.paseo, store, bridge, {
       action: "answer_question",
+      confirm: true,
       agentId: "a-q",
       answerText: "Incremental rollout",
     });
@@ -1568,6 +1606,7 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
 
     const archived = await inboxActionHandler(fake.paseo, store, bridge, {
       action: "archive_finished",
+      confirm: true,
       workspace: "xyz",
     });
     expect(archived.ok).toBe(true);

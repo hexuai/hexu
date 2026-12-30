@@ -293,7 +293,7 @@ impl Requests {
                 &request_id,
                 crate::manager::PLUGIN,
                 "manager.ui.actions.watch",
-                json!({}),
+                json!({ "replies": true }),
             ));
             self.manager = Some(BoardWatch { watch, request_id, subscription_id: None });
         }

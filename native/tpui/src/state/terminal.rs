@@ -538,6 +538,10 @@ impl AppState {
         } else {
             return false;
         };
+        self.preview_workspace_file(cwd, rel_path, line)
+    }
+
+    pub(crate) fn preview_workspace_file(&mut self, cwd: String, rel_path: String, line: Option<u32>) -> bool {
         if rel_path.is_empty() {
             return false;
         }
