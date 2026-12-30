@@ -302,13 +302,17 @@ pub struct GlassMaterial {
 }
 
 impl GlassMaterial {
-    pub fn desaturated(self) -> Self {
-        fn gray(color: Color32) -> Color32 {
+    pub fn desaturated(self, amount: f32) -> Self {
+        if amount == 0.0 {
+            return self;
+        }
+        let gray = |color: Color32| {
             let luma = (0.299 * f32::from(color.r())
                 + 0.587 * f32::from(color.g())
                 + 0.114 * f32::from(color.b())).round() as u8;
-            Color32::from_rgba_premultiplied(luma, luma, luma, color.a())
-        }
+            let channel = |c: u8| egui::lerp(f32::from(c)..=f32::from(luma), amount).round() as u8;
+            Color32::from_rgba_premultiplied(channel(color.r()), channel(color.g()), channel(color.b()), color.a())
+        };
         Self {
             aurora_base: gray(self.aurora_base),
             aurora_teal: gray(self.aurora_teal),

@@ -10,6 +10,35 @@ use egui::{Color32, Key, Modifiers, Pos2, Rect, Vec2};
 use std::time::Duration;
 
 #[test]
+fn zen_color_follows_the_shell_through_vibe_and_motion_changes() {
+    let (ctx, mut state) = quiet();
+    let palette = state.palette;
+    state.config.zen_mode = true;
+    for _ in 0..12 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let grey = motion::desaturation();
+    assert!(grey > 0.0 && grey < 1.0);
+    assert_eq!(state.palette, palette);
+    state.enter_vibe_mode(&ctx);
+    for _ in 0..80 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    assert!(state.vibe.active);
+    assert_eq!(motion::desaturation(), 1.0);
+    assert!(!state.zen_panels.moving(true));
+
+    state.config.zen_mode = false;
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(state.zen_panels.moving(false));
+    state.config.animate_interface = false;
+    run_pass(&ctx, &mut state, Vec::new());
+    assert_eq!(motion::desaturation(), 0.0);
+    assert!(!state.zen_panels.moving(false));
+    assert_eq!(state.palette, palette);
+}
+
+#[test]
 fn zen_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
     type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
     let (ctx, mut state) = test_ctx_and_state();

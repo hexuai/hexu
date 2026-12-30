@@ -72,8 +72,8 @@ fn make_uniforms(
     motion_on: bool,
     is_srgb: bool,
 ) -> GlassUniforms {
-    let calm = crate::motion::is_calm();
-    let g = if calm { g.desaturated() } else { g };
+    let grey = crate::motion::desaturation();
+    let g = g.desaturated(grey);
     let w = screen.width().max(1.0);
     let h = screen.height().max(1.0);
     let (px, py) = match pointer.filter(|_| motion_on) {
@@ -96,7 +96,7 @@ fn make_uniforms(
         view: [w, h, screen.min.x, screen.min.y],
         state: [px, py, f32::from(is_srgb), f32::from(motion_on)],
         card: card_vec,
-        metrics: [radius, style, f32::from(calm), 0.0],
+        metrics: [radius, style, grey, 0.0],
         base: gamma_rgb(g.aurora_base),
         teal: gamma_rgb(g.aurora_teal),
         cyan: gamma_rgb(g.aurora_cyan),
@@ -1722,23 +1722,37 @@ mod tests {
     }
 
     #[test]
+    fn zen_glass_shader_validates() {
+        use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
+
+        let module = wgsl::parse_str(include_str!("glass.wgsl")).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+    }
+
+    #[test]
     fn zen_glass_desaturates_liquid_glass_palette_and_enables_shader_grayscale() {
         let glass = GlassMaterial::liquid_glass();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
-        crate::motion::set_calm(false);
+        crate::motion::set_desaturation(0.0);
         let normal = make_uniforms(screen, glass, None, None, false, false);
         assert_ne!(normal.base[0], normal.base[2]);
         assert_eq!(normal.metrics[2], 0.0);
 
-        crate::motion::set_calm(true);
+        crate::motion::set_desaturation(0.5);
+        let middle = make_uniforms(screen, glass, None, None, false, false);
+        crate::motion::set_desaturation(1.0);
         let calm = make_uniforms(screen, glass, None, None, false, false);
-        crate::motion::set_calm(false);
+        crate::motion::set_desaturation(0.0);
         for [r, g, b, _] in [calm.base, calm.teal, calm.cyan, calm.emerald] {
             assert_eq!(r, g);
             assert_eq!(g, b);
         }
+        assert_eq!(middle.metrics[2], 0.5);
+        for i in 0..3 {
+            assert!((middle.base[i] - (normal.base[i] + calm.base[i]) * 0.5).abs() <= 0.5 / 255.0 + 1e-6);
+        }
         assert_eq!(calm.metrics[2], 1.0);
-        let gray = glass.desaturated();
+        let gray = glass.desaturated(1.0);
         for (before, after) in [
             (glass.tint_top, gray.tint_top),
             (glass.tint_bottom, gray.tint_bottom),
