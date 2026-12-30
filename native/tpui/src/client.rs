@@ -927,7 +927,8 @@ impl Requests {
             resume_seq: self.resume_seq,
             had_agents_snapshot: self.had_agents_snapshot,
             had_workspaces_snapshot: self.had_workspaces_snapshot,
-            aux_bootstrap_done: self.aux_bootstrap_done,
+            // Plugin availability can change while the directory journal is disconnected.
+            aux_bootstrap_done: self.aux_bootstrap_done & !(AUX_PLUGINS | AUX_SUBSCRIPTIONS | AUX_ALIASES),
             cached_agents: std::mem::take(&mut self.cached_agents),
             cached_workspaces: std::mem::take(&mut self.cached_workspaces),
             project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),
@@ -1182,16 +1183,30 @@ const AUX_SCHEDULES: u8 = 1 << 4;
 const AUX_SUBSCRIPTIONS: u8 = 1 << 5;
 const AUX_ALIASES: u8 = 1 << 6;
 
-fn mark_aux_plugin_rpc_done(requests: &mut Requests, plugin_id: &str, method: &str) {
-    match (plugin_id, method) {
-        ("paseo-subscriptions", "subscriptions.state") => {
-            requests.aux_bootstrap_done |= AUX_SUBSCRIPTIONS;
+fn plugin_bootstrap(requests: &mut Requests, plugins: &[PluginListItem]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (bit, id, method) in [
+        (AUX_SUBSCRIPTIONS, "paseo-subscriptions", "subscriptions.state"),
+        (AUX_ALIASES, "paseo-alias", "settings.aliases.read"),
+    ] {
+        if !plugins.iter().any(|plugin| plugin.is_running(id)) {
+            requests.aux_bootstrap_done &= !bit;
+            continue;
         }
-        ("paseo-alias", "settings.aliases.read") => {
-            requests.aux_bootstrap_done |= AUX_ALIASES;
+        if requests.aux_bootstrap_done & bit != 0 {
+            continue;
         }
-        _ => {}
+        requests.aux_bootstrap_done |= bit;
+        let request_id = next_req_id("prpc");
+        requests.plugin_rpcs.insert(request_id.clone(), PluginRpcRequest {
+            plugin_id: id.into(),
+            method: method.into(),
+            refresh_usage: false,
+        });
+        let input = if bit == AUX_SUBSCRIPTIONS { json!({ "refreshUsage": false }) } else { json!({}) };
+        out.push(build_plugin_rpc_invoke(&request_id, id, method, input));
     }
+    out
 }
 
 fn append_missing_aux_bootstrap(requests: &mut Requests, out: &mut Vec<String>, force_all: bool) {
@@ -1214,40 +1229,6 @@ fn append_missing_aux_bootstrap(requests: &mut Requests, out: &mut Vec<String>, 
             .schedules
             .insert(sched_req.clone(), ScheduleRequest::List);
         out.push(build_schedule_list(&sched_req));
-    }
-    if need(AUX_SUBSCRIPTIONS) {
-        let sub_req = next_req_id("prpc");
-        requests.plugin_rpcs.insert(
-            sub_req.clone(),
-            PluginRpcRequest {
-                plugin_id: "paseo-subscriptions".into(),
-                method: "subscriptions.state".into(),
-                refresh_usage: false,
-            },
-        );
-        out.push(build_plugin_rpc_invoke(
-            &sub_req,
-            "paseo-subscriptions",
-            "subscriptions.state",
-            json!({ "refreshUsage": false }),
-        ));
-    }
-    if need(AUX_ALIASES) {
-        let alias_req = next_req_id("prpc");
-        requests.plugin_rpcs.insert(
-            alias_req.clone(),
-            PluginRpcRequest {
-                plugin_id: "paseo-alias".into(),
-                method: "settings.aliases.read".into(),
-                refresh_usage: false,
-            },
-        );
-        out.push(build_plugin_rpc_invoke(
-            &alias_req,
-            "paseo-alias",
-            "settings.aliases.read",
-            json!({}),
-        ));
     }
 }
 
@@ -5476,7 +5457,9 @@ fn handle_inbound_session_value(
                 && let Some(list) = readable::<PluginListItem>(list_val)
             {
                 requests.aux_bootstrap_done |= AUX_PLUGINS;
+                let follow_ups = plugin_bootstrap(requests, &list);
                 emit(tx, ctx, DaemonEvent::PluginsListed(list));
+                return (!follow_ups.is_empty()).then_some(follow_ups);
             }
         }
         "plugin.catalog.get.response" => {
@@ -5536,7 +5519,6 @@ fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = requests.plugin_rpcs.remove(req_id) {
-                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 emit(
                     tx,
@@ -6851,7 +6833,6 @@ fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = req_id.and_then(|id| requests.plugin_rpcs.remove(id)) {
-                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 emit(
                     tx,
                     ctx,
@@ -7387,6 +7368,99 @@ mod tests {
         let text = json!({ "type": "session", "message": message }).to_string();
         let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
         (rx.try_iter().collect(), replies.unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn standard_websocket_uses_json_for_bootstrap_and_commands() {
+        use futures_util::{SinkExt, StreamExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = unbounded();
+        let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+        let test = async {
+            // No TP subprotocol confirmation. The second upgrade is plain WebSocket.
+            let accept = async || {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(stream).await.unwrap()
+            };
+            drop(accept().await);
+            let mut daemon = accept().await;
+            let hello = daemon.next().await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["type"], "hello");
+            let info = json!({
+                "type": "session", "message": { "type": "status", "payload": {
+                    "status": "server_info", "serverId": "standard", "features": {}
+                }}
+            });
+            daemon.send(Message::Text(info.to_string().into())).await.unwrap();
+            loop {
+                let message = daemon.next().await.unwrap().unwrap();
+                if message.is_ping() {
+                    continue;
+                }
+                let Message::Text(text) = message else { panic!("expected a JSON frame") };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["message"]["type"] == "plugin.list.request" {
+                    cmd_tx.send(UiCommand::CancelAgent { agent_id: "test-agent".into() }).unwrap();
+                }
+                if frame["message"]["agentId"] == "test-agent" {
+                    assert_eq!(frame["message"]["type"], "cancel_agent_request");
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), test).await.expect("a JSON command");
+        client.abort();
+    }
+
+    #[test]
+    fn standard_session_keeps_supported_features_without_extension_requests() {
+        let hello: Value = serde_json::from_str(&crate::protocol::build_hello("test", None, None)).unwrap();
+        for cap in ["agent_active_turn_behaviors", "provider_subagents", "project_updates", "plugin_timeline_items"] {
+            assert_eq!(hello["capabilities"][cap], true, "{cap}");
+        }
+        let mut requests = Requests { clipboard_sync_wanted: true, ..Default::default() };
+        let status = |features| json!({
+            "type": "status", "payload": { "status": "server_info", "serverId": "local", "features": features }
+        });
+        let (events, initial) = receive(&mut requests, &status(json!({
+            "providerOptionControls": true, "agentConfigApply": true, "pluginSubscriptions": true,
+            "networkTunnel": true, "uploadedImageAttachments": true, "terminal-palette-ownership": true
+        })));
+        let [DaemonEvent::Connected(info)] = events.as_slice() else { panic!("{events:?}") };
+        assert!(!info.is_turbopaseo_daemon());
+        assert_eq!(requests.turbopaseo_version, 0);
+        let f = info.features;
+        assert!(f.provider_option_controls && f.agent_config_apply && f.plugin_subscriptions);
+        assert!(f.network_tunnel && f.uploaded_image_attachments && f.terminal_palette_ownership);
+        assert!(!f.reverse_network_tunnel && !f.terminal_stream_resume && !f.database_compaction);
+        let initial = initial.join("\n");
+        assert!(initial.contains("plugin.list.request") && initial.contains("fetch_agents_request"));
+        assert!(!initial.contains("plugin.rpc.") && !initial.contains("clipboard.sync") && !initial.contains("lan."));
+        let list = |plugins| json!({ "type": "plugin.list.response", "payload": { "plugins": plugins } });
+        assert!(receive(&mut requests, &list(json!([]))).1.is_empty());
+        let plugins = list(json!([
+            { "id": "paseo-alias", "enabled": false, "status": "disabled" },
+            { "id": "paseo-subscriptions", "enabled": true, "status": "running" }
+        ]));
+        let (_, reads) = receive(&mut requests, &plugins);
+        assert_eq!(reads.len(), 1);
+        assert!(reads[0].contains("subscriptions.state"));
+        assert!(receive(&mut requests, &plugins).1.is_empty());
+
+        requests.forget_requests();
+        let (_, turbo) = receive(&mut requests, &status(json!({
+            "turbopaseo": 3, "clipboardSync": true, "lanPairing": true
+        })));
+        assert_eq!(requests.turbopaseo_version, 3);
+        assert!(turbo.iter().any(|m| m.contains("clipboard.sync.update")));
+        assert!(turbo.iter().any(|m| m.contains("lan.discovery.list.request")));
+        requests.forget_requests();
+        let (_, standard) = receive(&mut requests, &status(json!({})));
+        assert_eq!(requests.turbopaseo_version, 0);
+        assert!(standard.iter().all(|m| !m.contains("clipboard.sync")));
     }
 
     #[test]

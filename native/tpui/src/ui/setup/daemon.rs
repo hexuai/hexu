@@ -119,7 +119,7 @@ impl Daemon {
     /// Looks around the first time, and takes note of a change that has ended.
     pub(super) fn poll(&mut self, ctx: &egui::Context, state: &AppState) {
         self.shows_paseo = crate::local_diff::is_local_daemon(&state.daemon_url)
-            && matches!(&state.connection, ConnectionState::Connected(info) if info.features.turbopaseo == 0);
+            && matches!(&state.connection, ConnectionState::Connected(info) if !info.is_turbopaseo_daemon());
         let is_connected = matches!(state.connection, ConnectionState::Connected(_));
         let is_new = is_connected && !self.was_connected;
         self.was_connected = is_connected;
@@ -355,6 +355,10 @@ impl Daemon {
         let working = state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count();
         let content = |ui: &mut Ui| {
             ui.label(muted(p, "The daemon stops and another one starts. Projects, conversations and settings stay."));
+            if choice == Choice::Paseo {
+                ui.add_space(8.0);
+                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
+            }
             if working > 0 {
                 ui.add_space(4.0);
                 let verb = if working == 1 { "is" } else { "are" };

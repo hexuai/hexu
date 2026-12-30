@@ -484,6 +484,7 @@ describe("tp migrate", () => {
     const f1 = r1.findings.find((item) => item.id === "daemon.foreign_running")!;
     expect(f1.severity).toBe("blocker");
     expect(f1.source).toBe("Node.js Paseo");
+    expect(formatMigrateText(r1)).toContain("Unavailable on Standard Paseo");
     expect(f1.fixable).toBe(false);
 
     // With --include-daemon but WITHOUT --yes in non-interactive mode: skipped!

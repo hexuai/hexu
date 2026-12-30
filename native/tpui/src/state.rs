@@ -537,6 +537,8 @@ pub struct AppState {
 
     // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
     pub plugins: Vec<PluginListItem>,
+    pub plugins_listed: bool,
+    pub plugins_revision: u64,
     pub gallery: crate::plugins::Gallery,
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
@@ -877,6 +879,8 @@ impl AppState {
             open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
+            plugins_listed: false,
+            plugins_revision: 0,
             gallery: Default::default(),
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
@@ -1252,6 +1256,9 @@ impl AppState {
         self.active_view = view;
         self.enforce_active_view_enabled();
         self.changes.pane(crate::pane::Pane::Sidebar);
+        if !self.plugin_view_ready() {
+            return;
+        }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
                 self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
@@ -1499,6 +1506,8 @@ impl AppState {
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
         self.plugins.clear();
+        self.plugins_revision = self.plugins_revision.wrapping_add(1);
+        self.plugins_listed = false;
         self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.board = Default::default();

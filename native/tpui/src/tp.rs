@@ -583,6 +583,13 @@ impl MigrateReport {
     }
 }
 
+pub fn standard_paseo_notice() -> &'static str {
+    include_str!("../standard-paseo.ts")
+        .split('`')
+        .nth(1)
+        .expect("the shared Standard Paseo notice is a template literal")
+}
+
 /// Which local daemon implementation is installed or active on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DaemonRuntime {
@@ -926,7 +933,7 @@ pub fn resolve_active_runtime(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            return Some(if is_turbopaseo_binary(Path::new(exe)) {
+            return Some(if path_looks_like_turbopaseo(Path::new(exe)) {
                 DaemonRuntime::TurboPaseo
             } else {
                 DaemonRuntime::StandardPaseo

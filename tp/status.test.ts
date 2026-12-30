@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schema } from "./cli.ts";
@@ -24,7 +24,17 @@ import {
   probeDaemonHealth,
   readReleaseVersion,
 } from "./status.ts";
+import { STANDARD_PASEO_NOTICE } from "../native/tpui/standard-paseo.ts";
 import type { StatusReport } from "./status.ts";
+
+test("tp and TPUI read the same plain-text Standard Paseo warning", () => {
+  const source = readFileSync(new URL("../native/tpui/standard-paseo.ts", import.meta.url), "utf8");
+  const parts = source.split("`");
+  expect(parts).toHaveLength(3);
+  expect(parts[1].replace(/\r\n/g, "\n")).toBe(STANDARD_PASEO_NOTICE);
+  expect(STANDARD_PASEO_NOTICE).toContain("Reverse port forwarding");
+  expect(STANDARD_PASEO_NOTICE).toContain("Chat, workspaces, terminals, themes");
+});
 
 const tempDirs: string[] = [];
 
@@ -367,6 +377,20 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
     expect(text).toContain("runtime: 1/2 providers available, relay connected");
     expect(text).toContain("limits: memory 512M of 16.0G, swap 0, 4 cores, 4096 tasks, 2 workspaces (128M) (turbopaseo-100)");
     expect(text).toContain("service: paseo.service (systemd, enabled, active)");
+    expect(text).not.toContain(STANDARD_PASEO_NOTICE);
+    const format = (executable: string | null, running = true) =>
+      formatStatusText({ ...report, daemon: { ...detail, executable, running } }, { prefix: "/home/me/.local" });
+    for (const path of ["/usr/bin/node", "C:\\Program Files\\nodejs\\node.exe", "/usr/bin/paseo"]) {
+      expect(format(path)).toContain(STANDARD_PASEO_NOTICE);
+    }
+    expect(format("/usr/bin/node", false)).not.toContain(STANDARD_PASEO_NOTICE);
+    expect(format(null)).not.toContain(STANDARD_PASEO_NOTICE);
+    expect(format("/usr/bin/paseo-tp")).not.toContain(STANDARD_PASEO_NOTICE);
+    expect(format("/usr/bin/bun")).not.toContain(STANDARD_PASEO_NOTICE);
+    const unmanaged = formatStatusText({ ...report, path: null, daemon: null }, {
+      prefix: "/home/me/.local", unmanagedExecutable: "/usr/bin/node",
+    });
+    expect(unmanaged).toContain(STANDARD_PASEO_NOTICE);
   });
 
   test("falls back to reply.startedAt when OS metrics are unavailable and formats unresponsive & stopped states", async () => {

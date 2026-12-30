@@ -46,9 +46,7 @@ impl Default for AotFeed {
 
 impl AppState {
     pub fn has_plugin(&self, id: &str) -> bool {
-        self.plugins
-            .iter()
-            .any(|p| p.id == id && p.enabled && p.status == "running")
+        self.plugins.iter().any(|plugin| plugin.is_running(id))
     }
 
     pub const fn use_builtin_subscriptions(&self) -> bool {
@@ -139,6 +137,25 @@ impl AppState {
         self.config.effective_nested_workspaces()
             || (self.lists_compiled("nested-workspaces")
                 && self.aot_plugins.is_loaded("nested-workspaces"))
+    }
+
+    /// Check on navigation and inventory changes, including a switch to a daemon with no plugins.
+    pub(super) fn plugin_view_ready(&mut self) -> bool {
+        let id = match self.active_view {
+            ActiveView::Subscriptions => "paseo-subscriptions",
+            ActiveView::Aliases => "paseo-alias",
+            ActiveView::Cleanup => "paseo-cleanup",
+            _ => return true,
+        };
+        if !self.plugins_listed {
+            return false;
+        }
+        if self.has_plugin(id) {
+            return true;
+        }
+        self.active_view = ActiveView::Conversation;
+        self.show_toast(format!("Enable {id} in Settings → Plugins to open this page."));
+        false
     }
 
     /// Leaves any built-in plugin view that is currently disabled.

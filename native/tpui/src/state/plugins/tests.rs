@@ -758,6 +758,48 @@ fn account_switch_rows_name_the_accounts_and_the_cause() {
 }
 
 #[test]
+fn standard_paseo_waits_for_plugins_and_skips_remote_snapshots() {
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://remote.test:6770/ws".into(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    let ctx = egui::Context::default();
+    let send = |state: &mut AppState, event| {
+        events.send(event).unwrap();
+        state.drain_daemon_events(&ctx);
+    };
+    let server = |version| DaemonEvent::Connected(serde_json::from_value(json!({
+        "hostname": "remote.test", "features": {
+            "turbopaseo": version, "networkTunnel": true, "pluginSubscriptions": true
+        }
+    })).unwrap());
+    send(&mut state, server(0));
+    assert!(!state.is_remote_resources());
+    assert!(state.features().network_tunnel);
+    state.open_view(ActiveView::Subscriptions);
+    send(&mut state, DaemonEvent::PluginsListed(vec![]));
+    assert_ne!(state.active_view, ActiveView::Subscriptions);
+    assert!(!state.features().workspace_board);
+    assert!(!std::iter::from_fn(|| sent.try_recv().ok()).any(|cmd| matches!(cmd, UiCommand::PluginRpc { .. })));
+    let running = |id: &str| PluginListItem {
+        id: id.into(), enabled: true, status: "running".into(), ..Default::default()
+    };
+    send(&mut state, DaemonEvent::PluginsListed(vec![running("paseo-subscriptions"), running("workspace-board")]));
+    assert!(state.features().workspace_board);
+    assert!(!state.features().workspace_board_pins);
+    state.open_view(ActiveView::Subscriptions);
+    assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginRpc { method, .. }) if method == "subscriptions.state"));
+    state.subscriptions.show_composer_pill = true;
+    send(&mut state, server(3));
+    assert!(state.is_remote_resources());
+    send(&mut state, DaemonEvent::PluginsListed(vec![]));
+    assert_ne!(state.active_view, ActiveView::Subscriptions);
+    assert!(!state.subscriptions.show_composer_pill);
+}
+
+#[test]
 fn account_changes_made_by_the_plugin_are_fetched() {
     let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

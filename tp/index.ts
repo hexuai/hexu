@@ -45,8 +45,10 @@ import {
   detectServiceStatus,
   formatStatusText,
   readReleaseVersion,
+  standardPaseoWarning,
 } from "./status.ts";
 import type { StatusReport } from "./status.ts";
+import { readLocalDaemonPidInfo } from "./ws-client.ts";
 import { termAttach, termCapture, termKill, termList, termRun, termSend, termWait } from "./term.ts";
 import {
   buildUpdateCheckReport,
@@ -1002,6 +1004,11 @@ function prune(dryRun: boolean): void {
   result({ dry_run: dryRun, items, changed: !dryRun && items.length > 0 }, text || "no releases eligible for cleanup");
 }
 
+function unmanagedDaemonExecutable(home: string): string | null {
+  const lock = readLocalDaemonPidInfo(home);
+  return lock ? processExecutable(lock.pid) : null;
+}
+
 function doctor(home: string, flags: string[]): void {
   const config = daemonConfig(home);
   const issues: string[] = config.configError ? [config.configError] : [];
@@ -1064,7 +1071,8 @@ function doctor(home: string, flags: string[]): void {
     `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
     `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
     ...(worker_executable ? [`worker executable: ${worker_executable}`] : []),
-    ...(daemon ? [daemonText(daemon)] : []), ...issues, ...computerUseText(computerUse),
+    ...(daemon ? [daemonText(daemon)] : []), ...standardPaseoWarning(binary === undefined ? unmanagedDaemonExecutable(home) : executable),
+    ...issues, ...computerUseText(computerUse),
   ].join("\n"));
 }
 
@@ -1097,7 +1105,8 @@ async function status(directory: string, home: string[]): Promise<void> {
     service,
     daemon,
   };
-  result(statusReport, formatStatusText(statusReport, { prefix: PREFIX, uiDisplay }));
+  const unmanagedExecutable = binary === undefined ? unmanagedDaemonExecutable(directory) : null;
+  result(statusReport, formatStatusText(statusReport, { prefix: PREFIX, uiDisplay, unmanagedExecutable }));
   if (binary === undefined) note("install it with: tp install");
   else if (!daemon?.running) note("start the daemon with: tp start");
 }

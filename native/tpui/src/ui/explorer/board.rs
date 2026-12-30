@@ -51,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let hint = if state.features().workspace_board {
             "Select a workspace to see its posts."
         } else {
-            "Update the daemon to use the board."
+            "The workspace board needs a running board plugin and plugin subscriptions."
         };
         empty_state(ui, p, Icon::MessageSquare, "Messaging board", hint, None);
         return;
