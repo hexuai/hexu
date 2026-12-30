@@ -133,6 +133,16 @@ const TOUR_THEMES: [ThemeKind; 6] = [
     ThemeKind::Windows2000,
 ];
 
+/// [`TOUR_THEMES`] with the theme `own` of the window in the place of the plain light or dark one.
+fn tour_themes(own: ThemeKind) -> [ThemeKind; 6] {
+    let mut themes = TOUR_THEMES;
+    if !themes.contains(&own) {
+        let plain = if own.is_dark() { ThemeKind::PaseoDark } else { ThemeKind::Light };
+        themes = themes.map(|kind| if kind == plain { own } else { kind });
+    }
+    themes
+}
+
 const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
     match feature {
         Feature::Themes => &[],
@@ -626,7 +636,7 @@ impl Wizard {
 
             if active == Feature::Themes {
                 let current = self.draft.active_plugin_theme.is_none().then_some(self.draft.theme);
-                if let Some(kind) = super::settings::theme_grid(ui, p, &TOUR_THEMES, current) {
+                if let Some(kind) = super::settings::theme_grid(ui, p, &tour_themes(state.config.theme), current) {
                     self.draft.theme = kind;
                     self.draft.active_plugin_theme = None;
                 }
@@ -1608,6 +1618,16 @@ mod tests {
         tour.draft.theme = ThemeKind::VistaAero;
         assert!(send_key(&mut tour, &mut state, Key::Enter));
         assert_eq!(state.config.theme, ThemeKind::VistaAero);
+    }
+
+    #[test]
+    fn the_tour_offers_the_theme_of_the_window() {
+        for own in ThemeKind::ALL {
+            let themes = tour_themes(own);
+            assert_eq!(themes.iter().filter(|kind| **kind == own).count(), 1, "{own:?}");
+            let others = TOUR_THEMES.iter().filter(|kind| themes.contains(kind)).count();
+            assert!(others >= TOUR_THEMES.len() - 1, "{own:?} replaces one theme at most");
+        }
     }
 
     #[test]
