@@ -629,7 +629,8 @@ fn show_next_row(
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
-    if ctx.execution_jump.get() != Some(row.id)
+    let jumping = ctx.execution_jump.get() == Some(row.id);
+    if !jumping
         && row.last_height > 4.0
         && (top + row.last_height < clip.top() - 160.0 || top > clip.bottom() + 160.0)
     {
@@ -653,7 +654,7 @@ fn show_next_row(
             let above = ui.cursor().top();
             match execution_timeline::show(
                 ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons,
-                ctx.execution_jump.get() == Some(rows[i].id),
+                jumping,
             ) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);

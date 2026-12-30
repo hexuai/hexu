@@ -537,6 +537,9 @@ pub(crate) fn manager_classic(
     flat: Option<bool>,
     replay: Option<bool>,
 ) -> Result<serde_json::Value, &'static str> {
+    if !state.config.builtin_plugin_uis.use_agent_graph() {
+        return Err("Agent Graph is disabled.");
+    }
     if replay == Some(true) && state.graph.galaxy.span.0 >= state.graph.galaxy.span.1 {
         return Err("Open Agent Graph and wait for its history to load.");
     }

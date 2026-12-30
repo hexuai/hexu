@@ -1758,7 +1758,10 @@ pub(crate) fn manager_stage_review(
             if side == "old" { row.old_line_number == Some(line) } else { row.new_line_number == Some(line) }
         }))
         .ok_or("Line unavailable in the loaded workspace diff.")?;
-    let quote = crate::display::single_line_summary(&content.content, 300);
+    if content.content.len() > 2048 || content.content.contains(['\r', '\n']) {
+        return Err("The selected line does not fit in a review draft.");
+    }
+    let quote = &content.content;
     let reference = format!("Review {path}:{line} ({side})\n> {quote}\n\n{comment}");
     if state.composer_text.len() + reference.len() + 2 > 2048 {
         return Err("Review draft would exceed 2048 bytes.");

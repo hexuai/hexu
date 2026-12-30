@@ -20,6 +20,7 @@ test("every website section and scene has a current Manager coverage decision", 
   const features = new Map<string, string>();
   for (const [index, heading] of headings.entries()) {
     const title = normalize(heading[2]!.replace(/<[^>]*>/g, " "));
+    expect(features.has(title), "Duplicate website section " + title).toBe(false);
     const start = index === 0 ? 0 : heading.index;
     features.set(title, digest(main.slice(start, headings[index + 1]?.index)));
   }

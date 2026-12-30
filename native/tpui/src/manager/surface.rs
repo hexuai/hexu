@@ -591,7 +591,7 @@ impl AppState {
                         }
                         let text = field(p, "text")?;
                         if action == "review_send" {
-                            if !text.starts_with("Review ") || self.composer_text.trim() != text {
+                            if text.len() > 2048 || !text.starts_with("Review ") || self.composer_text.trim() != text {
                                 return Err("The current review draft differs from the confirmed text.");
                             }
                             if !self.pasted_images.is_empty() {

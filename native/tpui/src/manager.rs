@@ -6044,9 +6044,9 @@ mod tests {
         assert!(state.processes.qos_key.is_none());
         assert!(state.processes.qos_restore_requested());
         for input in [
-            json!({"action":"set_cpu_limit","percent":0}),
-            json!({"action":"set_cpu_limit","percent":null}),
-            json!({"action":"set_disk_limit","diskMode":"bad"}),
+            json!({"action":"set_cpu_limit","percent":0,"confirm":true}),
+            json!({"action":"set_cpu_limit","percent":null,"confirm":true}),
+            json!({"action":"set_disk_limit","diskMode":"bad","confirm":true}),
             json!({"action":"compact_database","mode":"vacuum","confirm":true}),
         ] { assert_eq!(send(&mut state, &mut rx, input)["ok"], false); }
     }
