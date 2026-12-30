@@ -48,7 +48,10 @@ pub const TASKS: RangeInclusive<usize> = 5..=500;
 /// Entries of the activity that are kept.
 const MAX_LOG: usize = 400;
 const MAX_ATTEMPTS_PER_TASK: usize = 128;
-const STORE_VERSION: u32 = 2;
+const STORE_VERSION: u32 = 3;
+
+mod replay;
+pub(crate) use replay::{ReplayFrame, ReplayHistory};
 
 pub type TaskId = u32;
 
@@ -237,6 +240,8 @@ pub struct Task {
     pub created: Option<i64>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub attempts: VecDeque<Attempt>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    status_history: VecDeque<(i64, Status)>,
     /// Set on a root.
     place: Option<Place>,
 }
@@ -266,6 +271,7 @@ impl Task {
             created: Some(now()),
             attempts: VecDeque::new(),
             ended: None,
+            status_history: VecDeque::new(),
             place: None,
         }
     }
@@ -278,7 +284,8 @@ impl Task {
     }
 
     fn reopen(&mut self) {
-        self.status = if self.children.is_empty() { Status::Open } else { Status::Blocked };
+        let status = if self.children.is_empty() { Status::Open } else { Status::Blocked };
+        self.set_status_at(status, now());
         self.candidates.clear();
         self.result = None;
         self.verdict = None;
@@ -286,7 +293,19 @@ impl Task {
         self.rejects = 0;
         self.error.clear();
         self.failed_chat = None;
-        self.ended = None;
+    }
+
+    /// Records scheduler transitions at the same resolution as attempts and activity.
+    fn set_status_at(&mut self, status: Status, at: i64) {
+        if self.status != status {
+            const MAX_TRANSITIONS: usize = 256;
+            if self.status_history.len() == MAX_TRANSITIONS {
+                self.status_history.pop_front();
+            }
+            self.status_history.push_back((at, status));
+        }
+        self.status = status;
+        self.ended = status.is_terminal().then_some(at);
     }
 
     pub fn place(&self) -> Option<&Place> {
@@ -1106,8 +1125,7 @@ impl Spydr {
 
     fn set_status(&mut self, id: TaskId, status: Status) {
         if let Some(task) = self.task(id) {
-            task.status = status;
-            task.ended = status.is_terminal().then(now);
+            task.set_status_at(status, now());
             self.touch();
         }
     }
@@ -1398,8 +1416,8 @@ impl Spydr {
     fn fail(&mut self, id: TaskId, error: &str) {
         self.drop_calls(&[id]);
         let Some(task) = self.task(id) else { return };
-        task.status = Status::Failed;
-        task.ended = Some(now());
+        let at = now();
+        task.set_status_at(Status::Failed, at);
         task.error = clip(error, MAX_ERROR);
         // The user could neither resume nor retry it.
         task.paused = false;
@@ -1410,8 +1428,7 @@ impl Spydr {
                 top = None;
                 break;
             }
-            task.status = Status::Failed;
-            task.ended = Some(now());
+            task.set_status_at(Status::Failed, at);
             task.error = clip(&format!("The subtask \"{origin}\" failed."), MAX_ERROR);
             task.paused = false;
             (top, above) = (above, task.parent);
@@ -2157,6 +2174,19 @@ mod tests {
         pub fn grow(&mut self, id: TaskId, titles: &[&str]) -> Vec<TaskId> {
             self.split(id, serde_json::from_str(&plan(titles)).unwrap());
             self.saved.tasks[&id].children.clone()
+        }
+
+        pub(crate) fn retime_test_run(&mut self, root: TaskId) {
+            for id in self.subtree(root) {
+                let task = self.saved.tasks.get_mut(&id).unwrap();
+                task.created = Some(if id == root { 100 } else { 200 });
+                task.status_history.clear();
+            }
+            for event in &mut self.saved.log {
+                event.at = if event.what == What::Submitted { 100 } else { 200 };
+            }
+            self.activity.take();
+            self.touch();
         }
 
         pub(crate) fn add_test_attempt(&mut self, id: TaskId, attempt: Attempt) {

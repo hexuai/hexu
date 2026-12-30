@@ -50,6 +50,10 @@ impl Look {
         self.roles[role as usize]
     }
 
+    pub(super) fn playhead(&self) -> Color32 {
+        self.p.status_text(self.p.accent_bright, self.p.surface1)
+    }
+
     pub(super) const fn task_role(&self, role: Role) -> role_style::Style {
         self.task_roles[role as usize]
     }

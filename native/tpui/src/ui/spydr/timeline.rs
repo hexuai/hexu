@@ -34,6 +34,7 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Span {
     task: TaskId,
     depth: usize,
@@ -58,15 +59,23 @@ pub(super) struct Projection {
     rows: Vec<Span>,
     axis: Option<Axis>,
     live: bool,
+    replay_rows: Option<(i64, Vec<Span>)>,
 }
 
 impl Projection {
+    pub(super) fn for_run(spydr: &Spydr, run: TaskId) -> Self {
+        let mut projection = Self::default();
+        projection.sync(spydr, run);
+        projection
+    }
+
     fn sync(&mut self, spydr: &Spydr, run: TaskId) {
         let key = (run, spydr.timeline_revision());
         if self.key == Some(key) {
             return;
         }
         self.key = Some(key);
+        self.replay_rows = None;
         self.rows = spans(spydr, run);
         self.axis = self
             .rows
@@ -239,8 +248,12 @@ struct Axis {
 
 impl Axis {
     fn x(self, track: Rect, time: i64) -> f32 {
+        self.x_elapsed(track, time.saturating_sub(self.start) as f64)
+    }
+
+    fn x_elapsed(self, track: Rect, elapsed: f64) -> f32 {
         let span = self.end.saturating_sub(self.start).max(1) as f64;
-        let fraction = (time.saturating_sub(self.start) as f64 / span).clamp(0.0, 1.0);
+        let fraction = (elapsed / span).clamp(0.0, 1.0);
         (track.left() + track.width() * fraction as f32)
             .round()
             .clamp(track.left(), track.right())
@@ -251,6 +264,12 @@ impl Axis {
         let left = self.x(track, start).min(track.right() - minimum);
         let right = self.x(track, end).max(left + minimum);
         Rect::from_min_max(pos2(left, track.top()), pos2(right, track.bottom()))
+    }
+
+    fn replay_bar(self, track: Rect, start: i64, end: i64, cursor: f64) -> Option<Rect> {
+        let bar = self.bar(track, start, end);
+        let head = self.x_elapsed(track, cursor);
+        (head > bar.left()).then(|| bar.with_max_x(bar.right().min(head)))
     }
 }
 
@@ -263,10 +282,9 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
     let p = &state.palette;
     let spydr = &state.spydr;
     let now = state.frame_now_secs;
-    ui.label(heading_text(p, "Execution Timeline"));
-    ui.add_space(8.0);
     projection.sync(spydr, run);
     let Some(mut axis) = projection.axis else {
+        ui.label(heading_text(p, "Execution Timeline"));
         ui.label(muted(p, "No tasks in this run."));
         return (None, None);
     };
@@ -277,8 +295,62 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
         crate::pane::changes_in_duration(wait);
     }
 
+    show_rows(ui, state, look, run, axis, &projection.rows, None)
+}
+
+pub(super) fn show_replay(
+    ui: &mut Ui, state: &AppState, look: &Look, run: TaskId,
+    play: &mut replay::Playback, at: i64, frame: &ReplayFrame,
+) -> (Option<TaskId>, Option<Action>) {
+    let (start, end) = play.bounds();
+    let cursor = play.position();
+    let projection = &mut play.timeline;
+    if projection.replay_rows.as_ref().is_none_or(|(key, _)| *key != at) {
+        let rows = projection.rows.iter().filter_map(|source| {
+            let task = frame.tasks.get(&source.task)?;
+            let mut row = *source;
+            if let Some((role, _)) = row.role {
+                if row.start > at || matches!(row.status, State::Queued) {
+                    return None;
+                }
+                if row.live || row.end > at {
+                    row.status = if role == Role::Reviewer { State::Reviewing } else { State::Running };
+                }
+            } else {
+                let role = frame.agents.get(&row.task).and_then(|agents| agents.first()).map(|agent| agent.role);
+                row.identity = role_style::task_role(task, role);
+                row.status = match (task.status, role) {
+                    (Status::Closed, _) => State::Completed,
+                    (Status::Failed, _) => State::Failed,
+                    (Status::AwaitingApproval, _) => State::Approval,
+                    (Status::Blocked, _) => State::Waiting,
+                    (Status::Reviewing, _) => State::Reviewing,
+                    (_, Some(Role::Reviewer)) => State::Reviewing,
+                    (_, Some(_)) => State::Running,
+                    _ => State::Queued,
+                };
+                row.start = task.created.unwrap_or(start);
+                row.end = task.ended.unwrap_or(end);
+                row.live = false;
+            }
+            Some(row)
+        }).collect();
+        projection.replay_rows = Some((at, rows));
+    }
+    let rows = &projection.replay_rows.as_ref().unwrap().1;
+    show_rows(ui, state, look, run, Axis { start, end }, rows, Some((cursor, frame)))
+}
+
+fn show_rows(
+    ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, axis: Axis, rows: &[Span], replay: Option<(f64, &ReplayFrame)>,
+) -> (Option<TaskId>, Option<Action>) {
+    let p = &state.palette;
+    let tasks = replay.map_or_else(|| state.spydr.tasks(), |(_, frame)| &frame.tasks);
+    let cursor = replay.map(|(cursor, _)| cursor);
+    let now = state.frame_now_secs;
+    ui.label(heading_text(p, "Execution Timeline"));
+    ui.add_space(8.0);
     let Axis { start, end } = axis;
-    let rows = &projection.rows;
     let (ruler, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_row(24.0)), Sense::hover());
     let mut picked = None;
     let mut action = None;
@@ -289,8 +361,10 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
         .auto_shrink([false, false])
         .show_rows(ui, height, rows.len(), |ui, shown| {
             for row in &rows[shown] {
-                let response = show_row(ui, look, axis, row, &spydr.tasks()[&row.task].title, now, height);
-                action = task_menu::show(ui, &response, state, row.task, row.chat).or(action.take());
+                let response = show_row(ui, look, axis, row, &tasks[&row.task].title, now, height, cursor);
+                if cursor.is_none() {
+                    action = task_menu::show(ui, &response, state, row.task, row.chat).or(action.take());
+                }
                 if response.clicked() {
                     picked = Some(row.task);
                 }
@@ -329,11 +403,18 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
         painter.text(pos2(x, ruler.center().y), anchor, duration(ms), ui_mono(10.0), p.foreground_muted);
     }
     painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, p.border));
+    if let Some(cursor) = cursor {
+        let track = Rect::from_x_y_ranges(left..=right, ruler.y_range());
+        let x = axis.x_elapsed(track, cursor);
+        let bottom = area.inner_rect.bottom().min(ui.clip_rect().bottom());
+        painter.vline(x, ruler.bottom()..=bottom, Stroke::new(1.0, look.playhead()));
+        painter.circle_filled(pos2(x, ruler.bottom()), 3.0, look.playhead());
+    }
 
     (picked, action)
 }
 
-fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, now: i64, height: f32) -> egui::Response {
+fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, now: i64, height: f32, cursor: Option<f64>) -> egui::Response {
     let p = &look.p;
     let width = (ui.available_width() - 12.0).max(1.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -343,9 +424,11 @@ fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, 
     crate::render_cache::record_widget(&response);
     crate::render_cache::record_tooltip_rect(rect);
     let (track_left, track_right) = split(rect);
-    let end = row.end_at(now);
-    let elapsed = end.saturating_sub(row.start);
-    let timing = duration(elapsed.saturating_mul(1000));
+    let end = row.end_at(if cursor.is_some() { axis.end } else { now });
+    let elapsed = cursor.map_or_else(|| end.saturating_sub(row.start) as f64, |cursor| {
+        (cursor.min(end.saturating_sub(axis.start) as f64) - row.start.saturating_sub(axis.start) as f64).max(0.0)
+    });
+    let timing = duration((elapsed * 1000.0) as i64);
     let (status, status_icon, accent) = row.status.style(p);
     let identity = look.task_role(row.identity);
     let role = row.role.map(|(role, seat)| match role {
@@ -390,8 +473,14 @@ fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, 
     );
     let track = Rect::from_min_max(pos2(track_left, cy - 6.0), pos2(track_right, cy + 6.0));
     painter.rect_filled(track, 4.0, p.foreground.gamma_multiply(0.06));
-    let bar = axis.bar(track, row.start, end);
-    painter.rect_filled(bar, identity.radius(bar), ink);
+    let bar = if let Some(cursor) = cursor {
+        axis.replay_bar(track, row.start, end, cursor)
+    } else {
+        Some(axis.bar(track, row.start, end))
+    };
+    if let Some(bar) = bar {
+        painter.rect_filled(bar, identity.radius(bar), ink);
+    }
     painter.text(
         rect.right_center(),
         Align2::RIGHT_CENTER,
@@ -509,6 +598,18 @@ mod tests {
         let bar = axis.bar(track, rows[1].start, rows[1].end_at(160));
         assert_eq!((bar.left(), bar.right()), (220.0, 320.0));
         assert_eq!(axis.bar(track, 160, 160).width(), 4.0);
+    }
+
+    #[test]
+    fn spydr_timeline_clips_at_a_fractional_playhead_and_keeps_finished_bars() {
+        let start = 1_800_000_000;
+        let axis = Axis { start, end: start + 100 };
+        let track = Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 12.0));
+        assert!(axis.replay_bar(track, start + 10, start + 25, 8.0).is_none());
+        let partial = axis.replay_bar(track, start + 10, start + 25, 12.5).unwrap();
+        assert_eq!((partial.left(), partial.right()), (120.0, 125.0));
+        let finished = axis.replay_bar(track, start + 10, start + 25, 55.0).unwrap();
+        assert_eq!((finished.left(), finished.right()), (120.0, 150.0));
     }
 
     #[test]
