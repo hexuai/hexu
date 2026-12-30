@@ -179,8 +179,8 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     ui,
                     p,
                     Icon::Monitor,
-                    "CUA is open in a split pane",
-                    "Use the split pane to view and control CUA, or bring it back here.",
+                    "Computer Use is open in a split pane",
+                    "Focus that pane, or bring it back here.",
                     Some(TextButton::new(ButtonKind::Primary, "Focus split pane")),
                 );
                 let move_here = ui
@@ -253,14 +253,16 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             + usize::from(cua)
             + usize::from(memory);
         let width = ui.available_width();
+        // Room for the one tab with a long name.
+        let long = if cua { ui_row(50.0) } else { 0.0 };
         let compact = width < match extra {
             0 => ui_row(440.0),
             1 if board => ui_row(505.0),
             1 => ui_row(560.0),
             _ => ui_row(600.0),
-        };
+        } + long;
         // Where not all names fit, no tab has one.
-        let icons = width < [260.0, 310.0, 400.0, 450.0, 500.0].map(ui_row)[extra.min(4)];
+        let icons = width < [260.0, 310.0, 400.0, 450.0, 500.0].map(ui_row)[extra.min(4)] + long;
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -282,7 +284,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
-            (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
+            (ExplorerTab::Cua, "Computer Use", 0, Icon::Monitor),
         ] {
             if tab == ExplorerTab::Memory && !memory
                 || tab == ExplorerTab::Subagents && !show_subagents
@@ -305,7 +307,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                     tip_owned.as_str()
                 }
                 ExplorerTab::Board => "Messaging board",
-                ExplorerTab::Cua => "CUA computer use",
+                ExplorerTab::Cua => "Screen, mouse and keyboard for agents",
                 _ => label,
             };
             let draggable = tab == ExplorerTab::Cua && state.cua_available();
@@ -456,7 +458,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             if state.explorer.active_tab == ExplorerTab::Cua
                 && state.cua_available()
                 && !cua_in_split
-                && IconButton::new(Icon::Columns2, "Open CUA in split pane")
+                && IconButton::new(Icon::Columns2, "Open Computer Use in split pane")
                     .show(ui, p)
                     .clicked()
             {
