@@ -2538,7 +2538,8 @@ mod tests {
         body.shock = 0.0;
         let view = Rect::from_min_size(Pos2::ZERO, app.size);
         let lens = camera(0.0).lens(view);
-        let scene = Scene { state: &app.state, graph: &mut graph, p: app.state.palette, view, lens };
+        let mut mode = GraphMode::Classic;
+        let scene = Scene { state: &app.state, graph: &mut graph, mode: &mut mode, p: app.state.palette, view, lens };
         let halves = [0.0, 0.5].map(|from| (scene.lens.sweep(from, from + 0.5, 28), Vec::new()));
         let draw = |at| {
             let mut canvas = Canvas::for_gpu(Picture::default());
