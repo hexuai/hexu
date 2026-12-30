@@ -22,7 +22,7 @@ Use the links in each row to compare changes to the same part of the system.
 
 | Area | Measurements |
 | --- | --- |
-| Frame costs | [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
@@ -31,6 +31,172 @@ Use the links in each row to compare changes to the same part of the system.
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Render pipeline and occlusion
+
+Retained pane coverage (`Pane::Page`, `Pane::Overlay`, `Pane::Chrome`, `Pane::Titlebar`), GPU-retained card meshes, exact triangle-overlap batch coalescing, back-to-front opaque occlusion culling (`egui-wgpu` and `egui_glow`), adapter-specialized shaders (`fs_main_gamma_fast`, `fs_main_gamma_sw`, and blend-free software solid pipelines), cached static Liquid Glass / Vista Aero backdrops, and `egui`/`epaint` hot-path cuts reduce both CPU preparation and render-pass cost across hardware GPU and CPU software fallback renderers without altering the appearance. No new persistent worker threads are added.
+
+### Inputs and counting
+
+Both builds use Linux Sortie, Rust 1.101.0, and `cargo build --release --locked --features bench` in `native/tpui` with identical `ghostty-vt` linkage. A is `e72cbe59`. B is this branch. All runs execute on the shared Ryzen 9 9950X host (Radeon RX 7900 XTX for hardware Vulkan/OpenGL, Mesa `llvmpipe` via `/usr/share/vulkan/icd.d/lvp_icd.json` for software Vulkan, and `LIBGL_ALWAYS_SOFTWARE=1` for software OpenGL) in alternating ABABAB order. Offscreen `--bench-render` runs use `TPUI_FRAMES=120` on all 37 scenes for Radeon and `TPUI_FRAMES=40` on 10 representative scenes for `llvmpipe`. Windowed `glow` runs use Xvfb (`1280x820`, dark theme, custom titlebar, isolated config with VSync, motion, and FPS HUD off) with `TPUI_SCRIPT="warm=1.0,hover=3.0,view.Settings=0.8,hover=3.0"`. macOS and Windows were not tested.
+
+CPU preparation and pass intervals remain separate; do not add them. Each cell shows A → B taking the median across the 3 alternating runs for p50/p95/p99 (other columns are p50). Strict speedup checks follow the same rule as [Full frames by screen](#full-frames-by-screen): the slowest candidate run beats the fastest baseline run and the median delta exceeds the larger within-build spread (requiring time, instructions, and cycles for CPU; pass time independently for GPU/software pass; excluding `Statistics`).
+
+| Mode | Order | Peak RSS in KiB, A → B |
+| --- | --- | --- |
+| Radeon with retained GPU panes (37 scenes, 120 frames) | ABABAB | 804280, 649416, 630380 → 551596, 688380, 876648 |
+| Radeon with CPU shapes (`TPUI_BENCH_SHAPES=1`, 37 scenes, 120 frames) | ABABAB | 328720, 664552, 425204 → 580136, 274928, 285520 |
+| Software Vulkan `llvmpipe` with retained GPU panes (10 scenes, 40 frames) | ABABAB | 221396, 216776, 217860 → 255788, 246400, 229728 |
+| Software Vulkan `llvmpipe` with CPU shapes (10 scenes, 40 frames) | ABABAB | 208084, 210068, 217264 → 227932, 218904, 218924 |
+| Windowed OpenGL `glow` on GPU (`warm+hover` Home & Settings) | ABABAB | 142392, 144864, 144376 → 144080, 143592, 141744 |
+| Windowed OpenGL `glow` software (`LIBGL_ALWAYS_SOFTWARE=1`) | ABABAB | 188228, 187600, 188572 → 187748, 189712, 188496 |
+
+### Summary across modes
+
+- **Radeon with retained GPU panes (37 scenes):** 36/36 non-Statistics scenes pass the strict GPU pass check and 9/36 pass the strict CPU check. Total CPU p50 drops 26.7% (`6,155 → 4,511 µs`, geomean -27.9%), instructions drop 36.9% (`37.1M → 23.4M`, geomean -37.8%), cycles drop 29.1% (`29.3M → 20.8M`), ordinary mesh upload bytes drop 61.5% (`3.35 MB → 1.29 MB`), allocations drop 28.3% (`21,485 → 15,396`), and GPU pass p50 drops 13.1% (`691 → 600 µs`; `Sidebar` -30.5%, `Diff` -30.2%, `Home` -25.1%, `Split` -17.6%, `Conversation` -15.3%). Retained pages exceed 50% CPU reduction (`Settings` -72.4%, `Skills` -68.1%, `Map` -65.9%, `Sweep` -59.8%, `Yolo` -57.7%, `BetterPaseoTasks` -51.0%).
+- **Radeon with CPU shapes (`TPUI_BENCH_SHAPES=1`, 37 scenes):** 35/36 pass the strict GPU pass check and 18/36 pass the strict CPU check. Total CPU p50 drops 31.1% (`6,879 → 4,737 µs`, geomean -33.1%), instructions drop 40.1% (`53.6M → 32.1M`, geomean -43.4%), cycles drop 33.5% (`33.3M → 22.1M`), allocations drop 33.0% (`24,842 → 16,648`), and GPU pass p50 drops 9.1% (`685 → 622 µs`).
+- **Software Vulkan `llvmpipe` with CPU shapes (10 scenes):** 9/10 pass the strict software pass check. Total software rasterizer pass p50 drops 37.5% (`28,377 → 17,750 µs`, geomean -39.0%; `Diff` -56.9%, `Home` -51.2%, `Sidebar` -50.2%, `Explorer.Files` -41.4%, `Split` -37.9%), CPU preparation p50 drops 32.1% (`3,406 → 2,312 µs`), cycles drop 31.5%, and allocations drop 40.3%.
+- **Software Vulkan `llvmpipe` with retained GPU panes (10 scenes):** Total pass p50 drops 24.6% (`26,516 → 20,001 µs`, geomean -25.3%; `Diff` -50.9%, `Sidebar` -38.2%, `Home` -33.4%, `BetterPaseoTasks` -24.0%), CPU p50 drops 16.5% (`2,840 → 2,371 µs`; `Settings` -61.4%, `BetterPaseoTasks` -42.9%), instructions drop 27.1%, mesh bytes drop 69.6%, and allocations drop 35.1%.
+- **Windowed OpenGL `glow`:** On GPU, Home hover total frame p50 drops 54.1% (`481/946/1066 → 221/393/568 µs`, layout -57.0%, cycles -57.5%) and Settings hover drops 16.7% (`947/1602/2145 → 788/1149/1399 µs`, cycles -28.5%). On software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`), Home hover drops 22.9% (`1180/1430/1862 → 910/1215/1342 µs`, cycles -33.1%) and Settings hover drops 2.3% at p50 / 12.6% at p95 (`2540/3310/3440 → 2481/2892/3764 µs`, cycles -6.5%).
+
+### Radeon with retained GPU panes (`e72cbe59` → candidate)
+
+| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VistaAero | 359/1527/1929 → 216/483/864 | 23/23/23 → 19/20/20 | 1063038 → 945108 | 1643395 → 1017286 | 84624 → 52856 | 791 → 572 |
+| Spydr | 307/697/1289 → 272/1363/2502 | 19/19/20 → 18/18/18 | 1298358 → 1161700 | 1412121 → 1315630 | 146092 → 131084 | 914 → 913 |
+| LiquidGlass | 272/1248/1876 → 239/1160/1544 | 21/22/22 → 19/19/20 | 1083769 → 997217 | 1341263 → 1099307 | 101720 → 52792 | 801 → 619 |
+| Settings | 253/357/451 → 70/679/911 | 22/22/22 → 20/20/20 | 2128232 → 424116 | 1219000 → 309072 | 214016 → 7376 | 908 → 209 |
+| BetterPaseoTasks | 239/403/962 → 117/1252/2065 | 17/18/18 → 16/17/17 | 1717604 → 425183 | 1194156 → 515913 | 245984 → 7376 | 967 → 316 |
+| Arena | 237/698/1001 → 245/946/1316 | 18/19/19 → 16/16/17 | 1180005 → 982902 | 1131643 → 1201037 | 111272 → 91680 | 1324 → 1386 |
+| Skills | 235/458/825 → 75/394/524 | 16/16/16 → 14/14/14 | 1244991 → 397741 | 1160112 → 312539 | 157736 → 7376 | 750 → 231 |
+| Statistics | 229/363/521 → 60/497/586 | 16/16/16 → 14/15/15 | 2205005 → 385660 | 1111266 → 251094 | 167944 → 7376 | 1205 → 364 |
+| NewWorkspace | 222/725/1094 → 173/637/1426 | 20/20/20 → 18/18/19 | 1092167 → 958294 | 1072168 → 809505 | 108820 → 93084 | 689 → 576 |
+| Diff | 219/315/392 → 166/392/472 | 46/47/47 → 32/33/33 | 1811211 → 919731 | 1068165 → 770885 | 146200 → 41880 | 774 → 468 |
+| Sweep | 211/505/1033 → 85/585/863 | 16/16/16 → 14/14/14 | 1431119 → 366634 | 1049563 → 368579 | 168464 → 7376 | 641 → 217 |
+| Yolo | 206/1110/1475 → 87/372/776 | 15/15/15 → 13/13/13 | 904825 → 352500 | 964685 → 391272 | 86932 → 7376 | 506 → 216 |
+| Vibe | 203/740/1044 → 179/621/857 | 59/59/60 → 56/57/57 | 848864 → 829880 | 950161 → 816951 | 191932 → 191932 | 526 → 458 |
+| Map | 198/329/374 → 68/274/987 | 14/14/15 → 13/13/13 | 1208072 → 368860 | 939886 → 272753 | 155344 → 7376 | 433 → 246 |
+| AgentGraph | 181/315/445 → 156/335/432 | 18/18/18 → 16/16/17 | 890768 → 795708 | 895052 → 731280 | 125972 → 110444 | 839 → 1459 |
+| Split | 151/292/337 → 162/276/365 | 20/21/21 → 17/17/17 | 1008495 → 877987 | 727118 → 755151 | 32160 → 7936 | 552 → 459 |
+| Aliases | 141/510/1103 → 103/339/793 | 14/14/14 → 12/13/13 | 737780 → 349011 | 641320 → 457090 | 68824 → 7376 | 419 → 214 |
+| Explorer.Tasks | 138/243/262 → 130/245/295 | 16/17/18 → 15/15/15 | 864583 → 749012 | 644688 → 600374 | 51208 → 30576 | 463 → 383 |
+| BugReports | 137/667/1060 → 78/269/633 | 14/14/15 → 12/12/13 | 842516 → 363564 | 646250 → 337647 | 96376 → 7376 | 453 → 251 |
+| Schedules | 137/433/777 → 69/214/603 | 13/14/14 → 12/12/13 | 594676 → 347489 | 614566 → 286968 | 44248 → 7376 | 463 → 244 |
+| Explorer.Board | 134/226/254 → 116/228/333 | 17/17/18 → 15/15/15 | 894141 → 779664 | 635530 → 534474 | 51208 → 30576 | 483 → 407 |
+| Subscriptions | 133/730/1169 → 89/262/603 | 13/14/14 → 12/12/12 | 610453 → 351213 | 588595 → 386759 | 38568 → 7376 | 357 → 252 |
+| Explorer.Changes | 132/231/255 → 130/269/347 | 17/17/18 → 15/15/15 | 894949 → 780634 | 612846 → 607123 | 51208 → 30576 | 483 → 407 |
+| Explorer.Files | 130/246/317 → 130/250/312 | 17/18/18 → 15/15/16 | 894623 → 779677 | 608083 → 615497 | 51208 → 30576 | 483 → 407 |
+| Explorer.Cua | 128/220/251 → 133/237/303 | 17/17/18 → 15/15/15 | 897317 → 784034 | 587428 → 616323 | 51208 → 30576 | 483 → 407 |
+| ImportSessions | 128/336/823 → 72/155/807 | 13/14/14 → 12/12/12 | 569240 → 347141 | 572149 → 315000 | 44240 → 7376 | 328 → 226 |
+| Explorer.Sortie | 126/227/270 → 114/232/300 | 16/17/17 → 15/15/15 | 861854 → 747377 | 614996 → 527183 | 51208 → 30576 | 463 → 383 |
+| Explorer.Memory | 123/222/263 → 128/220/271 | 16/17/17 → 15/15/15 | 861959 → 747369 | 604487 → 604402 | 51208 → 30576 | 463 → 383 |
+| Explorer.Disk | 118/204/237 → 128/238/265 | 17/17/18 → 15/15/15 | 893079 → 779635 | 579174 → 619983 | 51208 → 30576 | 484 → 408 |
+| Conversation | 118/217/248 → 133/234/273 | 20/20/21 → 17/17/17 | 910646 → 776922 | 576298 → 651038 | 70488 → 49856 | 472 → 397 |
+| Explorer.Subagents | 116/201/240 → 132/224/270 | 16/17/17 → 15/15/15 | 861365 → 748088 | 548013 → 641843 | 51208 → 30576 | 463 → 383 |
+| Explorer.Processes | 115/203/237 → 137/255/313 | 17/17/18 → 15/15/15 | 892874 → 779633 | 564324 → 637769 | 51208 → 30576 | 484 → 408 |
+| Sidebar | 93/204/315 → 110/245/304 | 19/20/20 → 13/14/14 | 676789 → 591473 | 443273 → 505158 | 58528 → 44144 | 359 → 307 |
+| Browser | 85/171/222 → 51/135/163 | 14/14/14 → 12/12/12 | 673325 → 362687 | 394400 → 211817 | 62800 → 7376 | 358 → 208 |
+| Processes | 79/104/187 → 54/149/226 | 14/14/14 → 12/12/13 | 647034 → 357428 | 374058 → 224448 | 55976 → 7376 | 357 → 211 |
+| Terminal | 65/161/171 → 52/128/157 | 13/13/13 → 12/12/12 | 507901 → 356597 | 293095 → 216345 | 34712 → 7376 | 301 → 208 |
+| Home | 56/121/176 → 52/133/152 | 16/17/17 → 12/12/12 | 440932 → 361037 | 251834 → 222622 | 22320 → 7936 | 246 → 193 |
+
+### Radeon with CPU shapes (`e72cbe59` → candidate)
+
+| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LiquidGlass | 373/604/743 → 204/614/1028 | 20/21/21 → 19/20/20 | 1763709 → 1058637 | 1799429 → 966455 | 400764 → 400996 | 991 → 654 |
+| Vibe | 353/660/997 → 432/796/1042 | 37/37/37 → 36/37/37 | 3607603 → 3586248 | 1804403 → 2108956 | 792420 → 792420 | 744 → 1045 |
+| Statistics | 329/946/1482 → 62/145/163 | 17/17/18 → 13/14/14 | 2391699 → 424827 | 1642473 → 270167 | 272400 → 150192 | 1686 → 214 |
+| Settings | 316/409/458 → 137/466/555 | 22/23/23 → 21/21/21 | 2928712 → 748817 | 1547270 → 680540 | 523328 → 523328 | 994 → 271 |
+| BetterPaseoTasks | 292/565/1034 → 145/680/1120 | 18/18/19 → 17/18/18 | 1907668 → 601173 | 1426520 → 643170 | 351064 → 351064 | 1116 → 496 |
+| Diff | 269/353/383 → 218/276/487 | 46/46/47 → 42/44/44 | 2434378 → 1914717 | 1371795 → 1068964 | 406916 → 406916 | 926 → 767 |
+| VistaAero | 241/378/541 → 180/391/476 | 20/21/21 → 19/19/19 | 1729088 → 1015598 | 1181418 → 836899 | 361452 → 361684 | 912 → 678 |
+| Spydr | 234/532/805 → 180/244/307 | 20/20/21 → 19/19/19 | 1485965 → 1217178 | 1137393 → 861821 | 251172 → 251172 | 946 → 1351 |
+| Map | 227/390/552 → 87/229/699 | 15/15/15 → 14/14/15 | 1387569 → 505297 | 1065149 → 382432 | 260424 → 260424 | 599 → 259 |
+| Sweep | 223/561/1187 → 87/280/696 | 17/17/17 → 16/16/17 | 1611760 → 511276 | 1079101 → 387297 | 273544 → 273544 | 724 → 260 |
+| Split | 213/310/346 → 160/247/264 | 21/21/21 → 17/19/20 | 1825953 → 1243661 | 1034030 → 812649 | 315396 → 315396 | 819 → 595 |
+| Arena | 186/310/482 → 197/352/506 | 19/19/19 → 17/17/18 | 1360118 → 1045832 | 885577 → 926637 | 216352 → 216352 | 822 → 1205 |
+| Skills | 183/386/813 → 134/435/658 | 17/17/17 → 16/16/17 | 1423290 → 819605 | 901431 → 634687 | 262816 → 262816 | 799 → 436 |
+| NewWorkspace | 183/347/495 → 156/290/453 | 20/21/21 → 20/20/20 | 1279910 → 1012536 | 869280 → 738009 | 216612 → 216612 | 791 → 659 |
+| Conversation | 179/254/313 → 135/211/239 | 20/21/21 → 17/19/20 | 1497829 → 947658 | 863640 → 630819 | 294164 → 294164 | 610 → 416 |
+| Explorer.Files | 175/251/340 → 149/241/285 | 17/17/18 → 15/16/16 | 1454985 → 976864 | 843234 → 705427 | 308052 → 308052 | 602 → 427 |
+| Explorer.Memory | 173/235/290 → 129/178/282 | 17/18/18 → 14/16/16 | 1476343 → 956774 | 846252 → 612710 | 297588 → 297588 | 598 → 417 |
+| Explorer.Disk | 173/244/273 → 131/170/264 | 17/17/18 → 14/16/16 | 1455426 → 966788 | 838017 → 624646 | 290340 → 290340 | 601 → 428 |
+| Explorer.Processes | 173/259/297 → 137/224/259 | 17/17/18 → 14/16/16 | 1454762 → 966989 | 839305 → 658445 | 290340 → 290340 | 601 → 428 |
+| Explorer.Changes | 172/237/269 → 141/252/301 | 17/17/17 → 14/16/16 | 1449585 → 973017 | 831269 → 666717 | 300804 → 300804 | 600 → 427 |
+| Explorer.Board | 172/253/321 → 131/191/234 | 17/17/18 → 14/16/16 | 1456682 → 966269 | 832873 → 620265 | 290444 → 290444 | 600 → 427 |
+| Explorer.Tasks | 172/224/277 → 132/191/241 | 17/17/18 → 14/16/16 | 1454955 → 965250 | 835928 → 623759 | 310092 → 310092 | 594 → 417 |
+| Explorer.Subagents | 171/207/290 → 140/242/268 | 17/17/18 → 14/16/16 | 1473059 → 956343 | 828801 → 656154 | 295820 → 295820 | 598 → 417 |
+| Explorer.Cua | 170/206/252 → 127/160/207 | 17/17/18 → 14/16/16 | 1459802 → 970503 | 822756 → 606052 | 288052 → 288052 | 608 → 429 |
+| Explorer.Sortie | 167/196/237 → 125/153/183 | 17/17/18 → 14/16/16 | 1454542 → 953464 | 815554 → 594746 | 292804 → 292804 | 592 → 417 |
+| AgentGraph | 158/283/551 → 108/153/214 | 18/18/19 → 18/18/18 | 1072076 → 849926 | 725772 → 508685 | 231052 → 231052 | 576 → 486 |
+| BugReports | 137/278/1105 → 80/148/317 | 15/15/16 → 14/15/15 | 1024685 → 456795 | 637747 → 338714 | 201456 → 201456 | 458 → 220 |
+| Yolo | 134/221/248 → 77/133/243 | 16/16/16 → 15/15/15 | 1096586 → 446500 | 630869 → 317893 | 192012 → 192012 | 549 → 216 |
+| Aliases | 126/225/247 → 80/312/426 | 15/15/15 → 14/14/14 | 924887 → 442928 | 574597 → 332131 | 173904 → 173904 | 445 → 218 |
+| Schedules | 123/502/1169 → 75/107/118 | 14/14/15 → 14/14/14 | 775691 → 424884 | 584093 → 307528 | 149328 → 149328 | 691 → 330 |
+| ImportSessions | 111/243/336 → 68/101/203 | 14/14/14 → 13/14/14 | 751126 → 424921 | 506110 → 284164 | 149320 → 149320 | 402 → 257 |
+| Sidebar | 106/172/258 → 82/165/257 | 17/17/17 → 17/17/17 | 943129 → 606245 | 502647 → 365454 | 131128 → 131128 | 389 → 298 |
+| Browser | 104/183/208 → 64/70/160 | 14/15/15 → 13/13/13 | 866748 → 436056 | 490296 → 283654 | 170592 → 170592 | 403 → 214 |
+| Subscriptions | 101/148/327 → 63/69/84 | 14/14/14 → 14/14/14 | 800303 → 426468 | 463986 → 267853 | 143648 → 143648 | 411 → 218 |
+| Processes | 100/120/199 → 64/146/173 | 14/14/15 → 14/14/14 | 829351 → 434652 | 466531 → 283996 | 161056 → 161056 | 399 → 219 |
+| Terminal | 86/89/123 → 60/66/151 | 14/14/14 → 13/13/13 | 699171 → 412651 | 396669 → 261381 | 142504 → 142504 | 348 → 212 |
+| Home | 77/82/168 → 62/95/160 | 17/17/17 → 17/17/17 | 629944 → 441593 | 356572 → 269406 | 125704 → 125704 | 298 → 220 |
+
+### Software Vulkan `llvmpipe` on host (`e72cbe59` → candidate)
+
+Both stages run on CPU; Pass µs is the software Vulkan rasterizer interval.
+
+#### `llvmpipe` with CPU shapes
+
+| Scene | CPU µs | Pass µs | Instructions | Cycles | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Settings | 505/652/889 → 317/518/892 | 3590/4501/5622 → 2970/3962/4054 | 2803263 → 2419810 | 2511783 → 1576388 | 989 → 272 |
+| BetterPaseoTasks | 426/579/1449 → 201/594/670 | 2691/3143/8239 → 1735/2690/3651 | 1811731 → 978365 | 2155780 → 1069348 | 843 → 254 |
+| Diff | 411/678/892 → 295/488/594 | 4393/5096/6732 → 1895/2363/2894 | 2282459 → 2613390 | 2066857 → 1523266 | 927 → 767 |
+| Split | 402/593/760 → 303/478/537 | 3021/4006/5156 → 1876/2792/3037 | 1726439 → 1971761 | 2037248 → 1617995 | 819 → 614 |
+| Explorer.Files | 377/557/1253 → 228/321/492 | 2804/3603/5097 → 1643/2388/4426 | 1355252 → 1428272 | 1919295 → 1172515 | 600 → 434 |
+| LiquidGlass | 348/460/536 → 231/317/380 | 2837/3381/5059 → 2042/2721/4175 | 1645133 → 1423511 | 1750908 → 1184947 | 707 → 413 |
+| Conversation | 324/429/463 → 245/364/504 | 2903/3299/4740 → 1942/2674/4042 | 1444839 → 1416635 | 1731988 → 1251479 | 646 → 426 |
+| VistaAero | 315/407/554 → 215/271/322 | 2615/3865/6864 → 1908/2579/3388 | 1539704 → 1401187 | 1576606 → 1095242 | 659 → 395 |
+| Sidebar | 170/328/528 → 157/295/388 | 1785/3458/4189 → 890/1211/1471 | 877579 → 990604 | 859861 → 756417 | 390 → 304 |
+| Home | 128/214/274 → 119/144/161 | 1737/2110/3026 → 848/1085/2634 | 562409 → 687851 | 682238 → 605865 | 298 → 224 |
+
+#### `llvmpipe` with retained GPU panes
+
+| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Settings | 552/721/728 → 213/863/1672 | 3491/4026/5281 → 2991/3674/3801 | 2000406 → 465349 | 2799825 → 1127827 | 214016 → 7376 | 903 → 211 |
+| Diff | 446/637/803 → 332/667/793 | 4271/5006/5502 → 2096/2888/3343 | 1688258 → 997968 | 2229887 → 1773995 | 146200 → 41880 | 775 → 477 |
+| VistaAero | 325/456/720 → 278/424/477 | 2645/3959/4943 → 2150/2793/4581 | 888700 → 841224 | 1634710 → 1406443 | 84624 → 52856 | 508 → 388 |
+| BetterPaseoTasks | 302/460/525 → 173/694/902 | 2575/3039/5119 → 1956/2659/3066 | 1630973 → 464859 | 1544388 → 870702 | 245984 → 7376 | 801 → 232 |
+| LiquidGlass | 277/436/673 → 327/476/573 | 2674/3204/4786 → 2342/2865/5563 | 989193 → 1102850 | 1374954 → 1732134 | 101720 → 52792 | 587 → 469 |
+| Split | 243/565/799 → 253/402/468 | 2737/3203/4861 → 2389/3025/3589 | 956985 → 1047488 | 1303966 → 1359972 | 32160 → 7936 | 548 → 519 |
+| Explorer.Files | 231/298/331 → 282/424/630 | 2407/2808/4451 → 2003/2906/3651 | 804244 → 903460 | 1237835 → 1432245 | 51208 → 30576 | 465 → 451 |
+| Conversation | 209/309/933 → 268/395/440 | 2584/2962/4807 → 2071/3031/4893 | 878919 → 995857 | 1062687 → 1368700 | 70488 → 49856 | 513 → 444 |
+| Sidebar | 149/319/387 → 140/342/449 | 1694/2106/2769 → 1046/1673/3135 | 603296 → 691240 | 764677 → 708413 | 72160 → 57776 | 359 → 311 |
+| Home | 106/118/143 → 106/139/184 | 1438/2106/3838 → 958/1247/2998 | 390737 → 390472 | 540943 → 567249 | 22320 → 7936 | 246 → 198 |
+
+### Windowed OpenGL `glow` (`e72cbe59` → candidate)
+
+| Renderer | Scene | Total frame µs | Layout µs | Cycles |
+| --- | --- | ---: | ---: | ---: |
+| `glow` GPU | Home hover | 481/946/1066 → 221/393/568 | 249/453/521 → 107/217/302 | 2694583 → 1144895 |
+| `glow` GPU | Settings hover | 947/1602/2145 → 788/1149/1399 | 420/749/1011 → 331/533/652 | 4292669 → 3069475 |
+| `glow` SW (`LIBGL_ALWAYS_SOFTWARE=1`) | Home hover | 1180/1430/1862 → 910/1215/1342 | 389/477/615 → 303/400/423 | 10725873 → 7172613 |
+| `glow` SW (`LIBGL_ALWAYS_SOFTWARE=1`) | Settings hover | 2540/3310/3440 → 2481/2892/3764 | 581/775/887 → 526/647/986 | 16104551 → 15051725 |
+
+### Parity and rejected variants
+
+- **Exactness:** `--bench-digest` produces identical SHA-256 `b7f1821c2f697431a0ea55f48623f532daacdd558f0b71a5f14736ef59e75a1b` across both release builds in the same minute. All 18/18 `kept` vs `anew` PNG pairs across `wgpu` (dark, light, Vista Aero, Liquid Glass, extra views, `llvmpipe`) and `glow` (GPU and software OpenGL) match byte-for-byte (`AE = 0`). All new unit tests (`exact_batch_coalescing_merges_interleaved_icons_and_preserves_overlapping_order`, `coalesce_cpu_meshes_merges_disjoint_and_keeps_overlapping_order`, `pane_chrome_and_titlebar_retain_and_invalidate_on_key_change`, `cached_backdrop_matches_analytical_shader_pixels`, `occlude::tests::*`, and `subtract_occluders_never_drops_unhit_strips_when_cap_is_reached`) were verified to fail on planted faults.
+- **Rejected — hardware GPU `solid_pipeline` (`blend: None` at 4,096 px²):** Regressed Radeon GPU pass +85% to +144% from RADV color-buffer flushes and pipeline-state invalidation; restricted to `DeviceType::Cpu`.
+- **Rejected — runtime `uv == 0` branch inside hardware GPU `fs_main_gamma_fast`:** Helped `llvmpipe` -14% but regressed Radeon GPU pass +9% (+3.4 µs); split into branchless `fs_main_gamma_fast` for hardware GPUs and `fs_main_gamma_sw` for CPU adapters.
+- **Rejected — scissor-strip `subtract_occluders` on all dynamic meshes:** Regressed Radeon pass +10% and `llvmpipe` +37%; restricted to `is_fully_occluded` on small dynamic meshes plus `subtract_occluders` only on large (`>= 120,000 px²`, `<= 256` indices) dynamic backgrounds on CPU adapters.
+- **Rejected — disabling dynamic occlusion culling on hardware GPUs:** Saved ~2% CPU preparation on GPU panes but regressed Radeon GPU pass +35% on `Home` (`24.5 → 33.0 µs`) and +36% on `Sidebar` (`26.7 → 36.2 µs`); retained with a 48-index hardware scan cap.
+- **Rejected — lowering `STILL` from `4` to `2`:** Increased `Split` instructions +10% from repeated `fold()` uploads during hover sweeps.
+- **Rejected — lowering `scan_sw_solid_runs` threshold from `4,096` to `1,024 px²`:** Added +11% CPU instructions on `Home` `llvmpipe` from excess pipeline switches.
+- **Rejected — clearing `ScrollArea` `state.vel[d]` on `stick_to_end` / clamp:** Cut 15 conversation/explorer scenes by 35%–50% in `bench-fast` but shifted `chat.*` and `find` by 1 px after `settle()` in `--bench-digest`; reverted to preserve exact digest parity.
+- **Rejected — retaining `ActiveView::NewWorkspace` in `Pane::Page`:** Regressed `NewWorkspace` instructions +8.3% (`1,162k → 1,259k`) because its composer schedules `motion::next_frame` every frame (`Page: due: 60`); reverted.
 
 ## Spydr run counts and activity
 

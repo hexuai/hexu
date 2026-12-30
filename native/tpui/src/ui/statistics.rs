@@ -81,6 +81,23 @@ pub struct StatisticsPage {
     shown: Option<Shown>,
 }
 
+impl StatisticsPage {
+    /// Retention key covering all user-visible controls and filters on the statistics page.
+    pub fn view_key(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        (self.filter.range as u8).hash(&mut h);
+        for (part, value) in &self.filter.only {
+            (*part as u8).hash(&mut h);
+            value.hash(&mut h);
+        }
+        (self.metric as u8).hash(&mut h);
+        (self.part as u8).hash(&mut h);
+        self.show_all.hash(&mut h);
+        h.finish()
+    }
+}
+
 struct Shown {
     key: Key,
     report: Report,

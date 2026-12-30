@@ -496,6 +496,15 @@ pub fn settle(id: Id, key: u64, target: Rect) -> Rect {
     MOTION.with_borrow_mut(|m| m.glide(id, key, target, false))
 }
 
+/// Whether `settle(id, key, ..)` will glide on this pass (either `key` changed or slack remains).
+pub fn is_settling(id: Id, key: u64) -> bool {
+    MOTION.with_borrow(|m| {
+        m.on && m.glides.iter().find(|g| g.id == id).is_some_and(|g| {
+            g.key != key || g.shown != g.target || g.from.is_some()
+        })
+    })
+}
+
 /// Current widget hover-fill intensity.
 pub fn hover(id: Id, hot: bool) -> f32 {
     MOTION.with_borrow_mut(|m| m.hover(id, hot))

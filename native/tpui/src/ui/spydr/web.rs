@@ -341,6 +341,7 @@ impl Stage {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         // A task under the pointer must not stop the wheel, but a panel on top does.
+        crate::pane::wheel(free, true);
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|at| free.contains(*at));
         if let Some(at) = pointer.filter(|_| resp.contains_pointer()) {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));

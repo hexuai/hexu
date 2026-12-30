@@ -1537,6 +1537,25 @@ impl Tessellator {
         };
 
         if start_new_mesh {
+            if transform == TSTransform::IDENTITY
+                && let Shape::Mesh(mesh) = shape
+            {
+                profiling::scope!("mesh");
+                if self.options.validate_meshes && !mesh.is_valid() {
+                    debug_assert!(false, "Invalid Mesh in Shape::Mesh");
+                    return;
+                }
+                if self.options.coarse_tessellation_culling && !mesh.intersects_bounds(clip_rect) {
+                    return;
+                }
+                if !mesh.is_empty() {
+                    out_primitives.push(ClippedPrimitive {
+                        clip_rect,
+                        primitive: Primitive::Mesh((*mesh).clone()),
+                    });
+                }
+                return;
+            }
             out_primitives.push(ClippedPrimitive {
                 clip_rect,
                 primitive: Primitive::Mesh(Mesh::default()),
@@ -1598,7 +1617,7 @@ impl Tessellator {
                 // note: `append` still checks if the mesh is valid if extra asserts are enabled.
 
                 if self.options.coarse_tessellation_culling
-                    && !self.clip_rect.intersects(mesh.calc_bounds())
+                    && !mesh.intersects_bounds(self.clip_rect)
                 {
                     return;
                 }

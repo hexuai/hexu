@@ -111,19 +111,98 @@ struct GlassCallback {
     uniforms: GlassUniforms,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BackdropKey {
+    size_px: [u32; 2],
+    style_bits: u32,
+    base: [u32; 4],
+    teal: [u32; 4],
+    cyan: [u32; 4],
+    emerald: [u32; 4],
+}
+
+impl BackdropKey {
+    fn from(size_px: [u32; 2], u: &GlassUniforms) -> Self {
+        Self {
+            size_px,
+            style_bits: u.metrics[1].to_bits(),
+            base: u.base.map(f32::to_bits),
+            teal: u.teal.map(f32::to_bits),
+            cyan: u.cyan.map(f32::to_bits),
+            emerald: u.emerald.map(f32::to_bits),
+        }
+    }
+}
+
+struct CachedBackdrop {
+    key: BackdropKey,
+    _texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
 struct GlassPipeline {
     pipeline: wgpu::RenderPipeline,
+    bake_pipeline: wgpu::RenderPipeline,
+    cached_pipeline: wgpu::RenderPipeline,
+    cached_rim_pipeline: wgpu::RenderPipeline,
+    cached_tex_layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     stride: u64,
-    bindings: [wgpu::BindGroup; 2],
+    bindings: [wgpu::BindGroup; 3],
+    cached: Option<CachedBackdrop>,
 }
 
 impl GlassPipeline {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("glass.wgsl"));
+        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(256);
+        let size = size_of::<GlassUniforms>() as u64;
+        let stride = size.div_ceil(align) * align;
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Liquid Glass uniforms"),
+            size: stride * 3,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Liquid Glass uniform layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(size),
+                },
+                count: None,
+            }],
+        });
+        let cached_tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Liquid Glass cached backdrop layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            }],
+        });
+        let base_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Liquid Glass base layout"),
+            bind_group_layouts: &[Some(&uniform_layout)],
+            immediate_size: 0,
+        });
+        let cached_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Liquid Glass cached layout"),
+            bind_group_layouts: &[Some(&uniform_layout), Some(&cached_tex_layout)],
+            immediate_size: 0,
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Liquid Glass backdrop"),
-            layout: None,
+            layout: Some(&base_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vertex"),
@@ -146,20 +225,85 @@ impl GlassPipeline {
             multiview_mask: None,
             cache: None,
         });
-        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(256);
-        let size = size_of::<GlassUniforms>() as u64;
-        let stride = size.div_ceil(align) * align;
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Liquid Glass uniforms"),
-            size: stride * 2,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let bake_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Liquid Glass bake backdrop"),
+            layout: Some(&base_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
         });
-        let layout = pipeline.get_bind_group_layout(0);
+        let cached_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Liquid Glass cached backdrop"),
+            layout: Some(&cached_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment_cached"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let cached_rim_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Liquid Glass cached rim"),
+            layout: Some(&cached_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment_rim_cached"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let bind = |slot: u64| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &layout,
+                layout: &uniform_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -170,13 +314,87 @@ impl GlassPipeline {
                 }],
             })
         };
-        let bindings = [bind(0), bind(1)];
+        let bindings = [bind(0), bind(1), bind(2)];
         Self {
             pipeline,
+            bake_pipeline,
+            cached_pipeline,
+            cached_rim_pipeline,
+            cached_tex_layout,
             uniform,
             stride,
             bindings,
+            cached: None,
         }
+    }
+
+    fn ensure_backdrop(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size_px: [u32; 2],
+        uniforms: &GlassUniforms,
+    ) {
+        if size_px[0] == 0 || size_px[1] == 0 {
+            return;
+        }
+        let key = BackdropKey::from(size_px, uniforms);
+        if self.cached.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Liquid Glass static backdrop"),
+            size: wgpu::Extent3d {
+                width: size_px[0],
+                height: size_px[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Liquid Glass static backdrop bind group"),
+            layout: &self.cached_tex_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        // Bake static gamma-space backdrop (no pointer caustic, no linear conversion).
+        let static_u = GlassUniforms {
+            state: [-1.0, -1.0, 0.0, 0.0],
+            card: [0.0; 4],
+            ..*uniforms
+        };
+        queue.write_buffer(&self.uniform, self.stride * 2, bytemuck::bytes_of(&static_u));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Liquid Glass static backdrop bake"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.bake_pipeline);
+        pass.set_bind_group(0, &self.bindings[2], &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        self.cached = Some(CachedBackdrop {
+            key,
+            _texture: texture,
+            bind_group,
+        });
     }
 }
 
@@ -215,8 +433,8 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _: &egui_wgpu::ScreenDescriptor,
-        _: &mut wgpu::CommandEncoder,
+        screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let gpu = resources
@@ -224,6 +442,7 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
             .or_insert_with(|| GlassPipeline::new(device, self.format));
         let offset = (self.slot as u64) * gpu.stride;
         queue.write_buffer(&gpu.uniform, offset, bytemuck::bytes_of(&self.uniforms));
+        gpu.ensure_backdrop(device, queue, encoder, screen.size_in_pixels, &self.uniforms);
         Vec::new()
     }
 
@@ -234,8 +453,34 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
         resources: &egui_wgpu::CallbackResources,
     ) {
         if let Some(gpu) = resources.get::<GlassPipeline>() {
-            pass.set_pipeline(&gpu.pipeline);
-            pass.set_bind_group(0, &gpu.bindings[self.slot], &[]);
+            let vp = info.viewport_in_pixels();
+            let cached_match = gpu.cached.as_ref().filter(|cached| {
+                cached.key.size_px == info.screen_size_px
+                    && vp.left_px == 0
+                    && vp.top_px == 0
+                    && vp.width_px == info.screen_size_px[0] as i32
+                    && vp.height_px == info.screen_size_px[1] as i32
+            });
+            if self.slot == 0
+                && self.uniforms.card[2] <= 0.0
+                && let Some(cached) = cached_match
+            {
+                pass.set_pipeline(&gpu.cached_pipeline);
+                pass.set_bind_group(0, &gpu.bindings[0], &[]);
+                pass.set_bind_group(1, &cached.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+                return;
+            }
+            if self.uniforms.card[2] > 0.0
+                && let Some(cached) = cached_match
+            {
+                pass.set_pipeline(&gpu.cached_rim_pipeline);
+                pass.set_bind_group(0, &gpu.bindings[self.slot], &[]);
+                pass.set_bind_group(1, &cached.bind_group, &[]);
+            } else {
+                pass.set_pipeline(&gpu.pipeline);
+                pass.set_bind_group(0, &gpu.bindings[self.slot], &[]);
+            }
             if self.slot == 1 && let Some(strips) = rim_strips(&info, &self.uniforms) {
                 for [left, top, right, bottom] in strips {
                     if left < right && top < bottom {
@@ -605,22 +850,62 @@ pub fn code_plate_color(p: &Palette) -> Option<Color32> {
 
 /// Paints the main content card's translucent glass backdrop + subtle top optical sheen.
 pub fn paint_frosted_card_bg(painter: &Painter, card: Rect, radius: f32, p: &Palette, g: GlassMaterial) {
+    type Key = ([u32; 4], u32, Color32, Color32, u8, u32, bool);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(Key, Arc<Mesh>, Option<Arc<Mesh>>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let ctx = painter.ctx();
+    let feathering = ctx.tessellation_options(|o| o.feathering);
     let base = with_alpha(p.surface0, g.card_alpha);
-    let cr = CornerRadius::same(radius.round() as u8);
-    painter.rect_filled(card, cr, base);
-    let (sheen_h, strength) = match g.kind {
-        GlassKind::VistaAero => (card.height().min(72.0), 0.55),
-        GlassKind::LiquidGlass => (card.height().min(56.0), 0.72),
+    let kind_tag = match g.kind {
+        GlassKind::VistaAero => 0u8,
+        GlassKind::LiquidGlass => 1u8,
     };
-    if sheen_h > 4.0 {
-        let top_band = Rect::from_min_size(card.min, Vec2::new(card.width(), sheen_h));
-        let mesh = rounded_top_gradient_mesh(
-            top_band,
-            radius,
-            g.tint_top.gamma_multiply(strength),
-            Color32::TRANSPARENT,
-        );
-        painter.add(Shape::mesh(mesh));
+    let key: Key = (
+        [
+            card.min.x.to_bits(),
+            card.min.y.to_bits(),
+            card.max.x.to_bits(),
+            card.max.y.to_bits(),
+        ],
+        radius.to_bits(),
+        base,
+        g.tint_top,
+        kind_tag,
+        ctx.pixels_per_point().to_bits(),
+        feathering,
+    );
+    let (base_mesh, sheen_mesh) = CACHE.with_borrow_mut(|slot| {
+        if let Some((k, bm, sm)) = slot.as_ref()
+            && *k == key
+        {
+            return (Arc::clone(bm), sm.clone());
+        }
+        let cr = CornerRadius::same(radius.round() as u8);
+        let bm = Arc::new(crate::ui::widgets::tessellated(
+            ctx,
+            Shape::rect_filled(card, cr, base),
+        ));
+        let (sheen_h, strength) = match g.kind {
+            GlassKind::VistaAero => (card.height().min(72.0), 0.55),
+            GlassKind::LiquidGlass => (card.height().min(56.0), 0.72),
+        };
+        let sm = (sheen_h > 4.0).then(|| {
+            let top_band = Rect::from_min_size(card.min, Vec2::new(card.width(), sheen_h));
+            Arc::new(rounded_top_gradient_mesh(
+                top_band,
+                radius,
+                g.tint_top.gamma_multiply(strength),
+                Color32::TRANSPARENT,
+            ))
+        });
+        *slot = Some((key, Arc::clone(&bm), sm.clone()));
+        (bm, sm)
+    });
+    painter.add(Shape::Mesh(base_mesh));
+    if let Some(sm) = sheen_mesh {
+        painter.add(Shape::Mesh(sm));
     }
 }
 
@@ -1769,6 +2054,45 @@ mod tests {
         let l_mid = aurora_sample(0.5, 0.5, liquid);
         assert!(v_mid.r() < 80 && v_mid.b() < 120, "Vista Aero should stay deep sapphire: {v_mid:?}");
         assert!(l_mid.r() > 180 && l_mid.g() > 190 && l_mid.b() > 210, "Liquid Glass should stay luminous: {l_mid:?}");
+    }
+
+    #[test]
+    fn cached_backdrop_matches_analytical_shader_pixels() {
+        use crate::ui::shader::offscreen;
+        let Some(render) = offscreen::render_state() else { return };
+        let size = Vec2::new(320.0, 200.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let format = render.target_format;
+        for material in [GlassMaterial::vista_aero(), GlassMaterial::liquid_glass()] {
+            for pointer in [None, Some(Pos2::new(140.0, 90.0))] {
+                let uniforms = make_uniforms(screen, material, None, pointer, true, format.is_srgb());
+                let draw = |slot: usize| {
+                    let ctx = egui::Context::default();
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let out = ctx.run_ui(input, |ui| {
+                        let cb = GlassCallback { format, slot, uniforms };
+                        ui.painter().add(egui_wgpu::Callback::new_paint_callback(screen, cb));
+                    });
+                    offscreen::pixels(&ctx, &render, out, size, wgpu::Color::BLACK)
+                };
+                // Slot 0 uses `cached_pipeline` (pre-baked Rgba8Unorm); slot 1 with card.z <= 0
+                // runs the analytical `pipeline` directly on the full viewport.
+                let cached = draw(0);
+                let analytical = draw(1);
+                let max_diff = cached
+                    .iter()
+                    .zip(&analytical)
+                    .map(|(&a, &b)| a.abs_diff(b))
+                    .max()
+                    .unwrap_or(0);
+                let limit = if pointer.is_some() { 1 } else { 0 };
+                assert!(
+                    max_diff <= limit,
+                    "{:?} pointer={pointer:?}: max channel diff {max_diff} > {limit}",
+                    material.kind
+                );
+            }
+        }
     }
 
     #[test]

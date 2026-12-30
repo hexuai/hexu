@@ -49,52 +49,53 @@ pub fn hit_test(
     profiling::function_scope!();
 
     let search_radius_sq = search_radius * search_radius;
-
-    // Transform the position into the local coordinate space of each layer:
-    let pos_in_layers: HashMap<LayerId, Pos2> = layer_to_global
-        .iter()
-        .map(|(layer_id, to_global)| (*layer_id, to_global.inverse() * pos))
-        .collect();
+    let has_transforms = !layer_to_global.is_empty();
 
     let mut closest_dist_sq = f32::INFINITY;
     let mut closest_hit = None;
 
     // First pass: find the few widgets close to the given position, sorted back-to-front.
-    let mut close: Vec<WidgetRect> = layer_order
-        .iter()
-        .filter(|layer| layer.order.allow_interaction())
-        .flat_map(|&layer_id| widgets.get_layer(layer_id))
-        .filter(|&w| {
+    // Hoist the layer-transform lookup once per layer instead of per widget.
+    let mut close: Vec<WidgetRect> = Vec::new();
+    for &layer_id in layer_order {
+        if !layer_id.order.allow_interaction() {
+            continue;
+        }
+        let pos_in_layer = if has_transforms {
+            layer_to_global
+                .get(&layer_id)
+                .map_or(pos, |to_global| to_global.inverse() * pos)
+        } else {
+            pos
+        };
+        for w in widgets.get_layer(layer_id) {
             if w.interact_rect.is_negative() || w.rect.any_nan() || w.interact_rect.any_nan() {
-                return false;
+                continue;
             }
-
-            let pos_in_layer = pos_in_layers.get(&w.layer_id).copied().unwrap_or(pos);
-            // TODO(emilk): we should probably do the distance testing in global space instead
             let dist_sq = w.interact_rect.distance_sq_to_pos(pos_in_layer);
-
             // In tie, pick last = topmost.
             if dist_sq <= closest_dist_sq {
                 closest_dist_sq = dist_sq;
                 closest_hit = Some(w);
             }
-
-            dist_sq <= search_radius_sq
-        })
-        .copied()
-        .collect();
-
-    // Transform to global coordinates:
-    for hit in &mut close {
-        if let Some(to_global) = layer_to_global.get(&hit.layer_id).copied() {
-            *hit = hit.transform(to_global);
+            if dist_sq <= search_radius_sq {
+                close.push(*w);
+            }
         }
     }
 
-    // Protect against bad input and transforms.
-    // NOTE: `Rect::intersect` scrubs NaNs (`f32::max(NAN, x) == x`),
-    // so `interact_rect` can be finite even when `rect` is not.
-    close.retain(|w| !w.rect.any_nan() && !w.interact_rect.any_nan());
+    // Transform to global coordinates only when any layer has a transform:
+    if has_transforms {
+        for hit in &mut close {
+            if let Some(to_global) = layer_to_global.get(&hit.layer_id).copied() {
+                *hit = hit.transform(to_global);
+            }
+        }
+        // Protect against bad input and transforms.
+        // NOTE: `Rect::intersect` scrubs NaNs (`f32::max(NAN, x) == x`),
+        // so `interact_rect` can be finite even when `rect` is not.
+        close.retain(|w| !w.rect.any_nan() && !w.interact_rect.any_nan());
+    }
 
     // When using layer transforms it is common to stack layers close to each other.
     // For instance, you may have a resize-separator on a panel, with two
@@ -117,22 +118,31 @@ pub fn hit_test(
     // but if the pointer is at the edge of a layer, we might include widgets in
     // a layer behind it.
 
-    let mut included_layers: ahash::HashSet<LayerId> = Default::default();
+    let mut included_layers: Vec<LayerId> = Vec::new();
     for hit in close.iter().rev() {
-        included_layers.insert(hit.layer_id);
+        if !included_layers.contains(&hit.layer_id) {
+            included_layers.push(hit.layer_id);
+        }
         let hit_covers_search_area = contains_circle(hit.interact_rect, pos, search_radius);
         if hit_covers_search_area {
             break; // nothing behind this layer could ever be interacted with
         }
     }
 
-    close.retain(|hit| included_layers.contains(&hit.layer_id));
+    if included_layers.len() == 1 {
+        let only = included_layers[0];
+        close.retain(|hit| hit.layer_id == only);
+    } else if !included_layers.is_empty() {
+        close.retain(|hit| included_layers.contains(&hit.layer_id));
+    }
 
     // If a widget is disabled, treat it as if it isn't sensing anything.
     // This simplifies the code in `hit_test_on_close` so it doesn't have to check
     // the `enabled` flag everywhere:
+    let mut any_disabled = false;
     for w in &mut close {
         if !w.enabled {
+            any_disabled = true;
             w.sense -= Sense::CLICK;
             w.sense -= Sense::DRAG;
         }
@@ -141,19 +151,21 @@ pub fn hit_test(
     // Find widgets which are hidden behind another widget and discard them.
     // This is the case when a widget fully contains another widget and is on a different layer.
     // It prevents "hovering through" widgets when there is a clickable widget behind.
-
-    let mut hidden = IdSet::default();
-    for (i, current) in close.iter().enumerate().rev() {
-        for next in &close[i + 1..] {
-            if next.interact_rect.contains_rect(current.interact_rect)
-                && current.layer_id != next.layer_id
-            {
-                hidden.insert(current.id);
+    if included_layers.len() > 1 {
+        let mut hidden = IdSet::default();
+        for (i, current) in close.iter().enumerate().rev() {
+            for next in &close[i + 1..] {
+                if next.interact_rect.contains_rect(current.interact_rect)
+                    && current.layer_id != next.layer_id
+                {
+                    hidden.insert(current.id);
+                }
             }
         }
+        if !hidden.is_empty() {
+            close.retain(|c| !hidden.contains(&c.id));
+        }
     }
-
-    close.retain(|c| !hidden.contains(&c.id));
 
     let mut hits = hit_test_on_close(&close, pos);
 
@@ -165,8 +177,8 @@ pub fn hit_test(
 
     hits.close = close;
 
-    {
-        // Undo the to_global-transform we applied earlier,
+    if has_transforms || any_disabled {
+        // Undo the to_global-transform and disabled-sense edits we applied earlier,
         // go back to local layer-coordinates:
 
         let restore_widget_rect = |w: &mut WidgetRect| {

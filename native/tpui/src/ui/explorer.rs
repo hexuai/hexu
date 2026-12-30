@@ -1837,22 +1837,35 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         let can_scroll = ui.data(|d| d.get_temp(can_scroll_id)).unwrap_or(true);
                         scroll_with_key(ui, ui.available_height() - sub_bar_height(), can_scroll);
-                        show_single_file_diff(
-                            ui,
-                            &p,
-                            files,
-                            file_idx,
-                            diff_version,
-                            view,
-                            code_font_size,
-                            &mut close,
-                            &mut open_file,
-                            &mut navigate_idx,
-                            &mut review,
-                        );
+                        let diff_key = {
+                            use std::hash::{Hash as _, Hasher as _};
+                            let mut h = crate::ui::widgets::FxHasher::default();
+                            file_idx.hash(&mut h);
+                            diff_version.hash(&mut h);
+                            (view.diff_mode as u8).hash(&mut h);
+                            view.reviewed_version.hash(&mut h);
+                            code_font_size.to_bits().hash(&mut h);
+                            h.finish()
+                        };
+                        let shown = pane::show_with_key(ui, Pane::Overlay, diff_key, ui.max_rect(), |ui| {
+                            show_single_file_diff(
+                                ui,
+                                &p,
+                                files,
+                                file_idx,
+                                diff_version,
+                                view,
+                                code_font_size,
+                                &mut close,
+                                &mut open_file,
+                                &mut navigate_idx,
+                                &mut review,
+                            );
+                            let shown = ui.data(|d| d.get_temp::<bool>(Id::unique(CAN_SCROLL)).unwrap_or(true));
+                            f32::from(u8::from(shown))
+                        }) > 0.5;
                         // The tree behind the popup writes the same value in each frame.
                         ui.data_mut(|d| {
-                            let shown = d.get_temp::<bool>(Id::unique(CAN_SCROLL)).unwrap_or(true);
                             d.insert_temp(can_scroll_id, shown);
                         });
                     });
