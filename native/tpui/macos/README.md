@@ -16,6 +16,6 @@ Check **View** toggles both side panels, palette, file finder, and composer focu
 
 ## SDK-free cross-build verification
 
-On Linux, install Zig 0.17.1, LLVM with `llvm-ar`, CMake, Python 3, and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. From the repo root, run `bash native/tpui/macos/cross-build.sh tpui aarch64-apple-darwin`. Pass `tp` for the CLI or `x86_64-apple-darwin` for Intel.
+On Linux, install Zig 0.17.1, LLVM with `llvm-ar` and `llvm-objcopy`, CMake, Python 3, and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. From the repo root, run `bash native/tpui/macos/cross-build.sh tpui aarch64-apple-darwin`. Pass `tp` for the CLI or `x86_64-apple-darwin` for Intel.
 
 The script uses Zig's Darwin headers and generates linker stubs from the locked Cargo dependencies. Run [TPUI macOS check](../../../.github/workflows/tpui-check-macos.yml) with `sdk_free_product` set to `tp` or `tpui` to verify the candidate on Apple silicon and Intel before shipping it.

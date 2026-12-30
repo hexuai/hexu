@@ -110,7 +110,7 @@ jobs:
       - name: Install the Linux tools and target
         shell: bash
         run: |
-          if ! test -x /usr/lib/llvm-18/bin/llvm-ar || ! command -v cmake >/dev/null; then
+          if ! test -x /usr/lib/llvm-18/bin/llvm-ar || ! test -x /usr/lib/llvm-18/bin/llvm-objcopy || ! command -v cmake >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends llvm-18 cmake
           fi

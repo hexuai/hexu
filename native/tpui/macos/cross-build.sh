@@ -49,9 +49,28 @@ download include/assert.h a9756802e5eb04f7873e26ad031a834206035a3e7637932741b4b6
 download include/string.h f435df8bae793efd6cfd6b85d55ffca7d0fb0b24bdff06f13fe8bebaf5261051
 
 cargo fetch --locked --target "$target" --manifest-path "$manifest"
-if [[ "$product" == tpui && -z "${TPUI_GHOSTTY_PREFIX:-}" ]]; then
-    make tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" TPUI_ZIG_TARGET="$ZIG_TARGET"
-    export TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt-$cpu"
+if [[ "$product" == tpui ]]; then
+    if [[ -z "${TPUI_GHOSTTY_PREFIX:-}" ]]; then
+        make tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" TPUI_ZIG_TARGET="$ZIG_TARGET"
+    fi
+    ghostty=$(cd "${TPUI_GHOSTTY_PREFIX:-$root/builds/ghostty-vt-$cpu}" && pwd)
+    export TPUI_GHOSTTY_PREFIX="$tools/ghostty"
+    mkdir -p "$TPUI_GHOSTTY_PREFIX/lib"
+    ln -sfn "$ghostty/include" "$TPUI_GHOSTTY_PREFIX/include"
+    (
+        cd "$TPUI_GHOSTTY_PREFIX/lib"
+        cp "$ghostty/lib/libghostty-vt.a" libghostty-vt.a.tmp
+        llvm-ar x libghostty-vt.a.tmp compiler_rt.o
+        # Ghostty provides its own memset. Keep compiler-rt's copy as a weak fallback.
+        llvm-objcopy --weaken-symbol _memset compiler_rt.o
+        llvm-ar rcs libghostty-vt.a.tmp compiler_rt.o
+        rm compiler_rt.o
+        if cmp -s libghostty-vt.a.tmp libghostty-vt.a; then
+            rm libghostty-vt.a.tmp
+        else
+            mv libghostty-vt.a.tmp libghostty-vt.a
+        fi
+    )
 fi
 sdk="$tools/stubs"
 python3 "$tools/apple_stubs.py" generate --arch "$arch" --out "$sdk" --libsystem "$libsystem" \
