@@ -235,6 +235,7 @@ impl AppState {
                     }
                 }
                 DaemonEvent::Connected(info) => {
+                    self.pairing.hide();
                     self.command_center.conversation_search.reset_connection();
                     let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
                     if host_changed {
@@ -336,6 +337,8 @@ impl AppState {
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
+                    self.pairing.hide();
+                    self.daemon_status = None;
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
                     if was_connecting
                         && let Some((relay_url, relay_pw)) = self.pending_relay_fallback.take()
@@ -498,7 +501,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::DaemonStatus(st) => {
+                    if st.relay.as_ref().is_some_and(|relay| !relay.enabled) {
+                        self.pairing.hide();
+                    }
                     self.daemon_status = Some(st);
+                    self.changes.pane(crate::pane::Pane::Conversation);
                 }
                 DaemonEvent::LanDiscoveryUpdated {
                     peers,

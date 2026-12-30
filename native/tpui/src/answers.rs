@@ -89,6 +89,11 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::PairingOffer(generation) => {
+                if self.pairing.receive(generation, output) {
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                }
+            }
             Ask::CheckPluginUpdates => {
                 if !std::mem::take(&mut self.gallery.checking) {
                     return;

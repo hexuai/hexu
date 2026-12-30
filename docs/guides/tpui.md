@@ -87,6 +87,8 @@ Open TPUI or run `tpui` if it is on your `PATH`. The default endpoint is `ws://1
 
 TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar to check the connection and see the UI build and available daemon version. If the local daemon does not respond, check its [status and logs](daemon.md#diagnostics).
 
+To [pair another device](daemon.md#pair-another-device), open **Settings → Connection** and select **Show pairing QR code**. Scan the code or choose **Copy pairing link**. TPUI hides the code when you leave Connection and excludes pairing links from outbound clipboard sync.
+
 ### Daemon compatibility
 
 TPUI connects to upstream Standard Paseo over JSON WebSocket. Check **Settings → Connection** for the running daemon’s capabilities. TPUI enables extensions when the daemon advertises them.

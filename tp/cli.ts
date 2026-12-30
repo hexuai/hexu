@@ -36,6 +36,7 @@ type Command = {
     | { media_type: string };
 };
 
+const RELAY: Arg = { name: "--relay", type: "boolean", description: "enable relay pairing without prompting" };
 const HOME: Arg = { name: "--home", type: "path", description: "Paseo directory of the daemon, instead of ~/.paseo" };
 const HOST_ARG: Arg = { name: "--host", type: "string", description: "Paseo daemon endpoint (ws://, wss://, host:port, or unix socket)" };
 const WORKSPACE: Arg = { name: "--workspace", type: "string", description: "filter or target a workspace ID" };
@@ -331,6 +332,24 @@ export const COMMANDS: Command[] = [
     args: [],
     errors: ["io", "locked"],
     output: { cardinality: "single", fields: [{ name: "path", type: "string" }, CHANGED] },
+  },
+  {
+    name: "pair",
+    description: "Show the daemon pairing QR code and link",
+    notes: "Anyone with the QR code or link can access the daemon. Choose either --home or --host. Use --relay only if you want to enable relay pairing.",
+    examples: ["tp pair", "tp pair --relay", "tp pair --host localhost:6779 --json"],
+    effects: "idempotent",
+    args: [HOME, HOST_ARG, RELAY],
+    errors: ["not_found", "io", "daemon"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "relayEnabled", type: "boolean" },
+        { name: "url", type: "string" },
+        { name: "qr", type: "string", nullable: true },
+        { name: "connectionUri", type: "string", nullable: true },
+      ],
+    },
   },
   {
     name: "status",
@@ -955,6 +974,7 @@ export function outputFormat(): "text" | "json" {
 /** Parses arguments in any order and sets output format before any failure. */
 export function parse(argv: string[]): Invocation {
   const local = [
+    RELAY,
     HOME,
     HOST_ARG,
     WORKSPACE,
@@ -1106,6 +1126,9 @@ export function parse(argv: string[]): Invocation {
     const key = option.name.slice(2);
     if (value !== undefined || !(key in args)) args[key] = value;
   }
+  if (command.name === "pair" && args.home !== undefined && args.host !== undefined) {
+    fail("usage", "choose either --home or --host");
+  }
   if (command.name === "update") {
     for (const target of ["tp", "ui", "daemon"]) {
       if (args["only-" + target] !== "true") continue;
@@ -1114,6 +1137,15 @@ export function parse(argv: string[]): Invocation {
     }
   }
   return { command: command.name, args, words: extraWords };
+}
+
+export function pairArgs(args: Invocation["args"], output: "text" | "json"): string[] {
+  const flags = ["pair"];
+  if (args.home !== undefined) flags.push("--home", args.home);
+  if (args.host !== undefined) flags.push("--host", args.host);
+  if (args.relay === "true") flags.push("--relay");
+  if (output === "json") flags.push("--json");
+  return flags;
 }
 
 /** The command in `tp start --help`, ignoring trailing arguments. */
