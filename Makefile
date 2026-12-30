@@ -132,6 +132,7 @@ help:
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
 	@echo "make tpui-exe         it as one program in $(DIST_DIR) (on Windows, with Visual Studio)"
+	@echo "make tpui-cross-windows  MSVC x64 release on Linux (with the CI cross toolchain)"
 	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
@@ -707,6 +708,16 @@ tpui-exe: tpui
 	cp "$(BUILD_DIR)/tpui/tpui.exe" "$(TPUI_PACKAGE).exe"
 	cp "$(BUILD_DIR)/tpui/tpui-licenses.txt" "$(TPUI_PACKAGE)-licenses.txt"
 	$(call sha256_beside,$(TPUI_PACKAGE).exe)
+
+.PHONY: tpui-cross-windows
+# Zig cannot supply the Windows C and C++ headers to the pinned Ghostty build on Linux.
+tpui-cross-windows:
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" \
+	  $(CARGO) xwin build --release --locked --target x86_64-pc-windows-msvc --bin tpui
+	mkdir -p "$(DIST_DIR)"
+	cp "$(TPUI_TARGET)/x86_64-pc-windows-msvc/release/tpui.exe" "$(DIST_DIR)/tpui-windows-x64.exe"
+	bash scripts/ci-verify-cross.sh x86_64-pc-windows-msvc "$(DIST_DIR)/tpui-windows-x64.exe" gui
+	$(call sha256_beside,$(DIST_DIR)/tpui-windows-x64.exe)
 
 # A release has one file for each program: tp, paseo-tp and, on Linux, tpui.
 dist: porffor-dist

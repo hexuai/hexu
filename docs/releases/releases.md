@@ -13,6 +13,7 @@
 | Full / daemon | `v<paseo-version>[-tp][-N]` | `paseo/packages/server/package.json` | [Porffor](../../.github/workflows/porffor-release.yml) | Rust `tp`, patched Porffor `paseo-tp`, bundled plugins and `tpui` with installed-daemon and parity checks | `--latest` |
 
 Linux x64 and Windows x64 gate publish. macOS jobs set `continue-on-error: true`; `publish-macos` attaches macOS files afterward.
+Dedicated Windows CLI and TPUI releases cross-compile with cargo-xwin on Linux Sortie. The dedicated Windows TPUI executable omits the built-in terminal while the pinned Ghostty build requires a native Windows toolchain.
 
 ## How clients resolve updates
 
