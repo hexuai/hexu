@@ -242,6 +242,26 @@ impl TpUpdatesState {
             && (self.daemon_updated_since_restart || local.report.daemon_needs_restart())
     }
 
+    /// Cached local TurboPaseo daemon detection (`Some(tag)` when `tp` sees a running
+    /// TurboPaseo daemon, with `None` for the tag if the running process predates an update).
+    pub(crate) fn running_turbopaseo_daemon(&self) -> Option<Option<&str>> {
+        let local = self.local()?;
+        if !local.report.runs_turbopaseo() {
+            return None;
+        }
+        let tag = (!self.daemon_needs_restart())
+            .then(|| {
+                local
+                    .report
+                    .tag
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+            })
+            .flatten();
+        Some(tag)
+    }
+
     /// Test helper: injects a progress/done channel for deterministic unit tests.
     #[cfg(test)]
     fn attach_update_channel(&mut self) -> crossbeam_channel::Sender<UpdateEvent> {
@@ -261,6 +281,11 @@ fn inspect_local_tp() -> Result<TpUpdateSnapshot, Trouble> {
     Ok(TpUpdateSnapshot { local, check, checked_at })
 }
 
+pub(super) fn available(build: Build<'_>, state: &TpUpdatesState) -> bool {
+    build.update_ready || matches!(build.status, ReleaseStatus::Available { .. } | ReleaseStatus::Installed { .. })
+        || state.update_check().is_some_and(|check| check.as_ref().is_ok_and(|c| c.update_available))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui::settings) fn show(
     ui: &mut Ui,
@@ -273,16 +298,17 @@ pub(in crate::ui::settings) fn show(
 ) {
     tp_updates.ensure_checked(ui.ctx());
 
-    let subtitle = "Check for and install updates for TPUI and the local TurboPaseo daemon.";
-    section_heading(ui, p, "Updates", subtitle);
+    let subtitle = "Manage this app and the local daemon separately.";
+    super::group_heading(ui, p, super::Icon::CircleArrowUp, "Updates", subtitle);
     show_tpui_card(ui, config, p, build, tp_updates, action);
 
     section_gap(ui);
-    section_heading(
+    super::group_heading(
         ui,
         p,
+        super::Icon::Server,
         "TurboPaseo daemon",
-        "Update the daemon of this computer (paseo-tp) and its launcher (tp).",
+        "Update the local daemon (paseo-tp) and its launcher (tp).",
     );
     show_daemon_card(ui, p, tp_updates, action);
     show_restart_confirm_dialog(ui, p, tp_updates, local_agents);

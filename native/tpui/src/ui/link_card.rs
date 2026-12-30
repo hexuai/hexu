@@ -2,9 +2,9 @@
 
 use crate::browser::linked_file_if;
 use crate::diff_cache::language_of;
+use crate::display::{home_relative, plural, relative_time};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::highlighted_source;
-use crate::state::{home_relative, plural, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_px};
 use crate::ui::processes::format_memory;
 use crate::ui::widgets::{

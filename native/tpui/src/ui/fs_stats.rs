@@ -1,6 +1,7 @@
 //! Filesystem, kernel storage I/O, and Git worktree telemetry tab inside Resources.
 
 use crate::clipboard::write_clipboard_text;
+use crate::display::{home_relative, plural, relative_time};
 use crate::fs_stats::{
     BcachefsStats, BtrfsStats, DeviceRate, Ext4Stats, F2fsStats, FsDetail, FsHealth, FsPerfSample,
     FsSpace, HealthLevel, MountedFs, NfsStats, WorktreeEntry, WorktreeLink, WorktreeSummary,
@@ -8,7 +9,7 @@ use crate::fs_stats::{
     sparkline_bars,
 };
 use crate::icons::Icon;
-use crate::state::{AppState, home_relative, plural, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, format_memory, format_rate};

@@ -1,9 +1,10 @@
 mod usage;
 
 use crate::browser::{open_external_file, open_link};
+use crate::display::{home_relative, plural};
 use crate::icons::Icon;
 use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
-use crate::state::{AppState, home_relative, plural};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::format_tokens;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};

@@ -974,7 +974,7 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
     let usage = perf::popup_usage_snapshot(daemon_target, REFRESH, &ctx);
     let known = |value: Option<String>| value.unwrap_or_else(|| "Unknown".into());
     let ping = match (&state.connection, state.rtt) {
-        (ConnectionState::Connected(_), Some(rtt)) => crate::state::format_latency(rtt),
+        (ConnectionState::Connected(_), Some(rtt)) => crate::display::format_latency(rtt),
         (ConnectionState::Connected(_), None) => "Unknown".into(),
         _ => "Offline".into(),
     };

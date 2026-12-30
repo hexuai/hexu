@@ -42,9 +42,17 @@ const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
 
 type Result<T> = std::result::Result<T, String>;
 
+/// The embedded release tag if this binary was built from a tagged TurboPaseo release.
+pub fn release_tag() -> Option<&'static str> {
+    TAG.map(str::trim).filter(|tag| !tag.is_empty())
+}
+
 /// The version to show. Releases of the same Paseo version differ only in their tag.
 pub fn version() -> &'static str {
-    TAG.and_then(|tag| tag.strip_prefix('v')).unwrap_or(env!("CARGO_PKG_VERSION"))
+    release_tag()
+        .map(|tag| tag.strip_prefix('v').unwrap_or(tag))
+        .filter(|tag| !tag.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Base URL for GitHub releases (`TPUI_GITHUB` override in tests).

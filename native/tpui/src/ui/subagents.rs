@@ -1,9 +1,10 @@
 //! The pills above the message box that link an agent to the subagents it started and back.
 
+use crate::display::{plural, relative_time};
 use crate::motion;
 use crate::icons::Icon;
 use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
-use crate::state::{AppState, plural, relative_time};
+use crate::state::AppState;
 use crate::subagents::parent_id;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -453,7 +454,7 @@ pub fn provider_child_row_indented(
         } else if desc.provider.trim().is_empty() {
             std::borrow::Cow::Borrowed("Internal")
         } else {
-            crate::state::provider_label_cow(desc.provider.trim())
+            crate::display::provider_label_cow(desc.provider.trim())
         };
         let tag_color = if desc.is_swarm() { state_color(p, status, under) } else { p.foreground_extra_muted };
         let font = ui_font(Weight::Medium, 11.0);
@@ -502,7 +503,7 @@ pub fn provider_child_row_indented(
         } else {
             std::borrow::Cow::Owned(format!(
                 "{} subagent",
-                crate::state::provider_label_cow(desc.provider.trim())
+                crate::display::provider_label_cow(desc.provider.trim())
             ))
         };
         match desc.swarm_model() {

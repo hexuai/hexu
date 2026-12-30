@@ -332,6 +332,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 if unread > 0 {
                     paint_unread_corner_badge(ui, p, button.rect, unread);
                 }
+                button.widget_info(|| tab_widget_info(ui.is_enabled(), active, label, unread));
                 button
             };
             if draggable {
@@ -540,6 +541,16 @@ fn paint_unread_corner_badge(ui: &Ui, p: &Palette, icon_rect: Rect, unread: usiz
     paint_unread(ui, p, rect, galley);
 }
 
+fn tab_widget_info(enabled: bool, active: bool, label: &str, unread: usize) -> egui::WidgetInfo {
+    let spoken = if unread > 0 {
+        let noun = if unread == 1 { "message" } else { "messages" };
+        format!("{label}, {unread} new {noun}")
+    } else {
+        label.to_owned()
+    };
+    egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, active, spoken)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tab_button(
     ui: &mut Ui,
@@ -590,15 +601,7 @@ fn tab_button(
         let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &galley));
         ui.painter().galley(at, galley, p.foreground_extra_muted);
     }
-    resp.widget_info(|| {
-        let spoken = if unread > 0 {
-            let noun = if unread == 1 { "message" } else { "messages" };
-            format!("{label}, {unread} new {noun}")
-        } else {
-            label.to_owned()
-        };
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, spoken)
-    });
+    resp.widget_info(|| tab_widget_info(ui.is_enabled(), active, label, unread));
     resp
 }
 
@@ -4398,6 +4401,84 @@ mod tests {
                     "{mode:?}: expected syntax-highlighted tokens for {needle:?}, got {distinct:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn explorer_tab_strip_never_overflows_panel_bounds() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+        for width in [310.0_f32, 340.0, 360.0, 440.0] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut state = crate::ui::tests::test_ctx_and_state().1;
+            state.selected_workspace_id = Some("w".into());
+            state.show_right_explorer = true;
+            state.right_explorer_width = width;
+            state.explorer.active_tab = ExplorerTab::Files;
+            state.connection = ConnectionState::Connected(
+                serde_json::from_value(serde_json::json!({
+                    "features": { "workspaceBoard": true }
+                }))
+                .unwrap(),
+            );
+            state.sync_board(true);
+            let watch = state.board.watch();
+            state.board.receive(
+                watch,
+                Ok(serde_json::from_value(serde_json::json!({
+                    "posts": [{ "id": 1, "author": "Tests", "text": "Initial" }],
+                    "members": []
+                }))
+                .unwrap()),
+            );
+            state.board.mark_read();
+            let watch = state.board.watch();
+            state.board.receive(
+                watch,
+                Ok(serde_json::from_value(serde_json::json!({
+                    "posts": [
+                        { "id": 1, "author": "Tests", "text": "Initial" },
+                        { "id": 2, "author": "Tests", "text": "Unread" }
+                    ],
+                    "members": []
+                }))
+                .unwrap()),
+            );
+
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            let tree = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accessibility tree");
+            let mut saw_board = false;
+            let mut saw_refresh = false;
+            for (_, node) in &tree.nodes {
+                let Some(label) = node.label() else { continue };
+                let Some(bounds) = node.bounds() else { continue };
+                if matches!(
+                    label,
+                    "Files" | "Changes" | "Tasks" | "Disk" | "Processes" | "Board, 1 new message" | "Refresh"
+                ) {
+                    assert!(
+                        bounds.x1 <= f64::from(screen.right()) + 0.5,
+                        "width={width}: {label:?} overflowed right edge: {bounds:?}"
+                    );
+                    assert!(
+                        bounds.x0 >= f64::from(screen.right() - width) - 1.0,
+                        "width={width}: {label:?} overflowed left edge: {bounds:?}"
+                    );
+                    saw_board |= label == "Board, 1 new message";
+                    saw_refresh |= label == "Refresh";
+                }
+            }
+            assert!(saw_board, "width={width}: missing accessible Board unread tab");
+            assert!(saw_refresh, "width={width}: missing Refresh button");
         }
     }
 }

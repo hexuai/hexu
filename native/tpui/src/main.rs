@@ -28,6 +28,7 @@ mod dictation;
 mod diff_cache;
 mod diff_highlight;
 mod diff_stream;
+mod display;
 mod file_dialog;
 #[cfg(target_os = "linux")]
 mod flatpak_portal;

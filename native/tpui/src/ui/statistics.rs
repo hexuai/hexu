@@ -1,10 +1,9 @@
 //! The Statistics page: tokens, cost, requests and written lines of all agents on this computer.
 
+use crate::display::{home_relative, model_name, provider_name, relative_time};
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
-use crate::state::{
-    ActiveView, AppState, home_relative, model_name, provider_name, relative_time,
-};
+use crate::state::{ActiveView, AppState};
 use crate::statistics::Data;
 use crate::statistics::prices::Prices;
 use crate::statistics::report::{

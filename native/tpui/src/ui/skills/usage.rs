@@ -1,9 +1,10 @@
 //! The Usage view of the Skills page: which skills agents read, and how much text each one has.
 
 use super::file_buttons;
+use crate::display::{home_relative, plural, provider_label_cow};
 use crate::icons::Icon;
 use crate::skills::{Library, RecentRead, SkillStats, UsageOrder, UsagePeriod, UsageStats};
-use crate::state::{AgentEntry, home_relative, plural, provider_label_cow};
+use crate::state::AgentEntry;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::format_tokens;
 use crate::ui::plugins::list_card;

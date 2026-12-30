@@ -3,6 +3,10 @@
 
 use crate::client::UiCommand;
 use crate::compaction;
+use crate::display::{
+    error_text, head, home_relative, model_name, plural, provider_name, relative_time,
+    single_line_summary,
+};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::MdStyle;
 use crate::protocol::{
@@ -10,10 +14,7 @@ use crate::protocol::{
     ToolCallDetail, thinking_label,
 };
 use crate::session::{recall, remember, remember_flag};
-use crate::state::{
-    AgentEntry, AppState, TimelineRow, TimelineRowKind, error_text,
-    home_relative, model_name, plural, provider_name, relative_time,
-};
+use crate::state::{AgentEntry, AppState, TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::usage_tone;
 use crate::ui::explorer::show_source;
@@ -27,12 +28,12 @@ use crate::ui::timeline::{
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
-    head, ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
-    single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
+    tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,

@@ -5,16 +5,14 @@
 
 use crate::ask::RenameTarget;
 use crate::compaction;
+use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{
-    AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
-    plural, provider_name, relative_time,
-};
+use crate::state::{AgentEntry, AppState, TimelineRowKind};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
@@ -1845,7 +1843,7 @@ fn paint_tab_preview_card(
         .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS);
     let status_badge = if let Some(secs) = quiet_secs {
         Some((
-            format!("Quiet {}", crate::state::format_duration_secs((secs / 60) * 60)),
+            format!("Quiet {}", crate::display::format_duration_secs((secs / 60) * 60)),
             p.dot_warning,
         ))
     } else {
@@ -1907,7 +1905,7 @@ fn paint_tab_preview_card(
         extra_tags.push((
             format!(
                 "No activity for {} · inspect or Stop",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             ),
             p.dot_warning,
         ));
@@ -2419,7 +2417,7 @@ fn show_group_chip(
             } else {
                 group.name.trim()
             },
-            crate::state::plural(visible_members.len(), "tab")
+            crate::display::plural(visible_members.len(), "tab")
         );
         tooltip(resp, p, &tip, None);
     }
@@ -2492,7 +2490,7 @@ fn paint_group_hover_card(
         p.foreground,
     );
     let most_urgent = super::subagents::busy_parts(&statuses).into_iter().next();
-    let summary = most_urgent.map_or_else(|| crate::state::plural(members.len(), "tab"), |(_, text)| text);
+    let summary = most_urgent.map_or_else(|| crate::display::plural(members.len(), "tab"), |(_, text)| text);
     let summary_color = p.foreground_muted;
     let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
     painter.galley(

@@ -1,13 +1,14 @@
 use crate::client::UiCommand;
 use crate::config::WorkspaceIsolation;
+use crate::display::{
+    home_relative, is_cloud_provider, provider_label, provider_name, relative_time,
+    single_line_summary, unlisted_model_name,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{
-    AppState, WorkspacePlacement, home_relative, is_cloud_provider, provider_label, provider_name,
-    relative_time, unlisted_model_name,
-};
+use crate::state::{AppState, WorkspacePlacement};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
@@ -25,7 +26,7 @@ use crate::ui::widgets::{
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
     message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, search_field,
-    segmented_control, select, single_line_summary, text_field, tooltip,
+    segmented_control, select, text_field, tooltip,
 };
 use egui::{Align, Layout, Pos2, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;

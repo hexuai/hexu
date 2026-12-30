@@ -2,9 +2,10 @@
 //! uses a banked reset.
 
 use crate::accounts::{AccountDialog, AccountTask, LONGEST_NAME, SIGN_IN_FAMILIES};
+use crate::display::{clock_time, provider_label};
 use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{LoginView, SubscriptionAccount, UsageResets};
-use crate::state::{AppState, clock_time, provider_label};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font};
 use crate::ui::plugins::time_until;
 use crate::ui::widgets::{

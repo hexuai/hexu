@@ -1,7 +1,7 @@
+use crate::display::{error_text, home_relative};
 use crate::highlight::{LineHighlighter, Tokens, append_line, is_ready, prepare, tokens};
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{error_text, home_relative};
 use crate::theme::{Palette, ui_font};
 use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;

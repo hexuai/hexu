@@ -3,9 +3,10 @@
 
 mod art;
 
+use crate::display::relative_time;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::{AppState, relative_time};
+use crate::state::AppState;
 use crate::theme::ui_font;
 use crate::ui::question::asked;
 use crate::ui::widgets::{paint_icon, truncated_galley};

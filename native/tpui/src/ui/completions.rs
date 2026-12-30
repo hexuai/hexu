@@ -2,8 +2,9 @@
 //! files and sessions after an `@`.
 
 use crate::answers::{FileHit, SlashCommand};
+use crate::display::provider_name_cow;
 use crate::icons::{FileIcon, Icon};
-use crate::state::{AgentEntry, AppState, provider_name_cow};
+use crate::state::{AgentEntry, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{

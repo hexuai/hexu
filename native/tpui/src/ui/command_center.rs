@@ -1,19 +1,20 @@
 use crate::ask::Ask;
 use crate::client::UiCommand;
+use crate::display::{model_name, relative_time, single_line_summary};
 use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind, model_name, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
+    put_line_edit, row_galley_top, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1112,11 +1113,11 @@ impl Item {
                 if dir.is_empty() {
                     ws.name_beside_title().to_owned()
                 } else {
-                    crate::state::home_relative(std::path::Path::new(dir))
+                    crate::display::home_relative(std::path::Path::new(dir))
                 }
             }),
             Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state.agents.get(id).map(|entry| {
-                let provider = crate::state::provider_name(&state.providers, &entry.snapshot.provider);
+                let provider = crate::display::provider_name(&state.providers, &entry.snapshot.provider);
                 match entry.snapshot.model.as_deref() {
                     Some(m) if !m.is_empty() => {
                         format!(
@@ -1137,7 +1138,7 @@ impl Item {
             Self::Command(cmd) => match cmd {
                 Command::CopyWorkspacePath => state
                     .selected_directory()
-                    .map(|d| crate::state::home_relative(std::path::Path::new(d))),
+                    .map(|d| crate::display::home_relative(std::path::Path::new(d))),
                 Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => None,
                 _ => None,
             },
@@ -3703,7 +3704,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                 write_clipboard_text(ctx, &dir);
                 state.show_toast(format!(
                     "Copied {}",
-                    crate::state::home_relative(std::path::Path::new(&dir))
+                    crate::display::home_relative(std::path::Path::new(&dir))
                 ));
             }
         }

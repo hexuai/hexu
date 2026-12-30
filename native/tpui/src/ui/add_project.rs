@@ -1,9 +1,10 @@
 //! The Add project dialog: a folder on the daemon's machine, a clone, or a new folder.
 
 use crate::client::UiCommand;
+use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::protocol::GithubRepoItem;
-use crate::state::{AddProjectState, AddProjectTab, AppState, home_relative};
+use crate::state::{AddProjectState, AddProjectTab, AppState};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::new_workspace::{KnownProject, known_projects};

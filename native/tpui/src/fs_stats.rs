@@ -2501,7 +2501,7 @@ pub fn classify_btrfs_health(b: &BtrfsStats, psi: Option<&PsiIo>) -> FsHealth {
         return FsHealth::crit("Device errors", format!("{} device I/O or checksum errors", b.device_errors));
     }
     if b.missing_devices > 0 {
-        return FsHealth::crit("Degraded", format!("{} missing", crate::state::plural(b.missing_devices, "pool device")));
+        return FsHealth::crit("Degraded", format!("{} missing", crate::display::plural(b.missing_devices, "pool device")));
     }
     if cur_ms >= 500 || last_ms >= 500 {
         return FsHealth::crit("Thrashing", format!("Commit latency {}", format_duration_ms(cur_ms.max(last_ms))));

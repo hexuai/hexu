@@ -1,4 +1,7 @@
 use crate::config::{AgentStepsLevel, ChatDisplay, ContentWidthPreset};
+use crate::display::{
+    SUMMARY_LENGTH, format_duration_secs, home_relative, model_name, plural, single_line_summary,
+};
 use crate::flow;
 use crate::motion;
 use crate::pane::{self, Pane, Part};
@@ -11,8 +14,7 @@ use crate::protocol::{
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
     ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, QUIET_WORKING_THRESHOLD_SECS,
-    Reading, RemoteImageState, TimelineRow, TimelineRowKind, UserImage, format_duration_secs,
-    home_relative, model_name, open_key, plural, reading_key,
+    Reading, RemoteImageState, TimelineRow, TimelineRowKind, UserImage, open_key, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::{
@@ -28,11 +30,11 @@ use crate::ui::settings;
 use crate::ui::subagents::state_color;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
+    CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
     confirm_removal, context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
-    row_galley_top, scroll_with_key, single_line_summary, tooltip, wrapped_galley, paint_pulsing_text,
+    row_galley_top, scroll_with_key, tooltip, wrapped_galley, paint_pulsing_text,
     menu_caption, menu_separator, truncated_galley,
 };
 use egui::{
@@ -1077,7 +1079,7 @@ fn show_provider_subagent_timeline(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
+            .map(|id| format!("{} subagent", crate::display::provider_label_cow(id)))
             .unwrap_or_else(|| "Internal subagent".to_owned())
     };
     let about = if desc.as_ref().is_some_and(ProviderSubagentDescriptor::is_swarm) {
