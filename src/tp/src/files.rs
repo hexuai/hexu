@@ -168,6 +168,21 @@ fn rename_scanned(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether a process runs the program at `p`, also one that hides what it runs. The system refuses to
+/// open such a file for writing.
+pub fn busy(p: &Path) -> bool {
+    #[cfg(unix)]
+    if p.metadata()
+        .is_ok_and(|m| m.permissions().mode() & 0o111 == 0)
+    {
+        return false;
+    }
+    OpenOptions::new().write(true).open(p).is_err_and(|e| {
+        // The second is a sharing violation of Windows.
+        e.kind() == io::ErrorKind::ExecutableFileBusy
+            || cfg!(windows) && e.raw_os_error() == Some(32)
+    })
+}
 pub fn alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
@@ -377,6 +392,19 @@ mod tests {
         );
         assert_eq!(read(p).unwrap(), "original");
         assert_eq!(list(tmp.path()).len(), 1);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_is_busy_while_it_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prog = tmp.path().join("prog");
+        fs::copy("/usr/bin/sleep", &prog).unwrap();
+        assert!(!busy(&prog));
+        let mut child = Command::new(&prog).arg("30").spawn().unwrap();
+        assert!(busy(&prog));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!busy(&prog) && !busy(&tmp.path().join("none")));
     }
     #[test]
     fn released_kernel_lock_beats_a_reused_pid_but_respects_legacy_owners() {

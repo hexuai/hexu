@@ -301,6 +301,12 @@ pub struct Ui {
     external: bool,
 }
 impl Ui {
+    /// The release tag, or a name made from the file for a program that came another way.
+    fn version(&self) -> String {
+        self.tag.clone().unwrap_or_else(|| {
+            sha(&self.path).map_or("unknown".into(), |s| format!("build-{}", &s[..12]))
+        })
+    }
     fn digest(&self, p: &Paths) -> Option<String> {
         if cfg!(target_os = "macos") {
             return read(p.opt.join("tpui-macos.json"))
@@ -381,7 +387,9 @@ pub fn installed_ui(p: &Paths) -> Option<Ui> {
     }
     None
 }
-fn self_update(c: &Cli, exe: &Path, tag: &str, net: Net) -> Result<bool> {
+/// Replaces tp by the release `tag`. The present one is kept, and comes back if the new one does not
+/// work in its place.
+fn self_update(c: &Cli, p: &Paths, exe: &Path, tag: &str, net: Net) -> Result<bool> {
     let name = tp_asset();
     let sum = net.checksum(tag, &name)?;
     if sum == sha(exe)? {
@@ -393,13 +401,139 @@ fn self_update(c: &Cli, exe: &Path, tag: &str, net: Net) -> Result<bool> {
     if sha(&staged)? != sum {
         return Err(error("checksum", "checksum mismatch for tp"));
     }
-    let output = files::run(Command::new(&staged).arg("--version"), 10);
-    if !output.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == tag)
-    {
-        return Err(error("io", "downloaded tp failed its version check"));
+    if let Err(e) = versions::probe(&staged, Some(tag)) {
+        versions::skip(p, versions::TP, tag, None, &e)?;
+        return Err(error(
+            "io",
+            format!("downloaded tp failed its version check: {e}"),
+        ));
     }
+    versions::keep(p, versions::TP, VERSION, exe)?;
     files::replace(&staged, exe, true)?;
+    if let Err(e) = versions::probe(exe, Some(tag)) {
+        return Err(undo_tp(p, exe, tag, &e));
+    }
+    versions::unskip(p, versions::TP)?;
+    versions::prune(p, versions::TP, tag);
     Ok(true)
+}
+/// Puts this tp back in place of the release `tag`, which does not work.
+fn undo_tp(p: &Paths, exe: &Path, tag: &str, reason: &str) -> Error {
+    let back = versions::earlier(p, versions::TP, tag, Some(VERSION))
+        .ok_or_else(|| error("not_found", "it was not kept"))
+        .and_then(|k| versions::restore(&k.path, exe))
+        .and_then(|_| versions::skip(p, versions::TP, tag, Some(VERSION), reason));
+    match back {
+        Ok(()) => error(
+            "io",
+            format!("{tag} does not work here ({reason}). Rolled back to tp {VERSION}"),
+        )
+        .hint("updates leave it out; to try it again: tp update --only tp"),
+        Err(e) => error(
+            "io",
+            format!(
+                "{tag} does not work here ({reason}), and tp {VERSION} did not come back: {}",
+                e.message
+            ),
+        )
+        .hint("install tp again with install.sh"),
+    }
+}
+/// `tp rollback --only tp`
+pub fn rollback_tp(c: &Cli, p: &Paths) -> Result {
+    let exe = env::current_exe()?;
+    let back = versions::earlier(p, versions::TP, VERSION, c.get("tag"))
+        .ok_or_else(|| none_kept(p, c, "tp"))?;
+    if let Err(e) = versions::probe(&back.path, None) {
+        return Err(error(
+            "io",
+            format!("tp {} does not work here: {e}", back.version),
+        ));
+    }
+    versions::keep(p, versions::TP, VERSION, &exe)?;
+    versions::restore(&back.path, &exe)?;
+    left_by_hand(p, versions::TP, Some(VERSION), &back.version)?;
+    versions::prune(p, versions::TP, &back.version);
+    rolled_back(c, "tp", &back.version)
+}
+/// `tp rollback --only tpui`
+pub fn rollback_ui(c: &Cli, p: &Paths) -> Result {
+    let ui = installed_ui(p).ok_or_else(|| {
+        error("not_found", "tpui is not installed").hint("run: tp update --only tpui")
+    })?;
+    let current = ui.version();
+    let back = versions::earlier(p, versions::UI, &current, c.get("tag"))
+        .ok_or_else(|| none_kept(p, c, "tpui"))?;
+    let image = back.path.extension().is_some_and(|e| e == "AppImage");
+    let program = if back.path.is_dir() {
+        back.path.join("Contents/MacOS/TPUI")
+    } else {
+        back.path.clone()
+    };
+    if !ui_helper(&program, None, image) {
+        return Err(error(
+            "io",
+            format!("tpui {} does not start here", back.version),
+        ));
+    }
+    versions::keep(p, versions::UI, &current, &ui.path)?;
+    #[cfg(target_os = "macos")]
+    if back.path.is_dir() {
+        mac::restore(p, &back.path, &ui.path, &back.version)?;
+        left_by_hand(p, versions::UI, Some(&current), &back.version)?;
+        versions::prune(p, versions::UI, &back.version);
+        return rolled_back(c, "tpui", &back.version);
+    }
+    let dir = ui.path.parent().unwrap();
+    let path = if ui.external {
+        ui.path.clone()
+    } else {
+        dir.join(back.path.file_name().unwrap())
+    };
+    let stage = tempfile::tempdir_in(dir)?;
+    let staged = stage.path().join("tpui");
+    fs::copy(&back.path, &staged)?;
+    versions::forget_ui(p)?;
+    place_ui(p, &staged, &path, ui.external, image, &back.version)?;
+    left_by_hand(p, versions::UI, Some(&current), &back.version)?;
+    versions::prune(p, versions::UI, &back.version);
+    rolled_back(c, "tpui", &back.version)
+}
+fn none_kept(p: &Paths, c: &Cli, tool: &str) -> Error {
+    let kept = versions::kept(p, tool);
+    let e = error(
+        "not_found",
+        c.get("tag")
+            .map_or(format!("no earlier version of {tool}"), |t| {
+                format!("no kept version of {tool} matches {t}")
+            }),
+    );
+    if kept.is_empty() {
+        return e;
+    }
+    e.hint(format!(
+        "kept: {}",
+        kept.iter()
+            .map(|k| k.version.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+/// A version that the user left does not come back by itself. One that they went to may update again.
+fn left_by_hand(p: &Paths, tool: &str, left: Option<&str>, now: &str) -> Result {
+    if versions::is_skipped(p, tool, now) {
+        return versions::unskip(p, tool);
+    }
+    match left {
+        Some(left) => versions::skip(p, tool, left, Some(now), install::BY_HAND),
+        None => Ok(()),
+    }
+}
+fn rolled_back(c: &Cli, tool: &str, version: &str) -> Result {
+    c.emit(
+        json!({"directory":null,"tool":tool,"tag":version,"active":true,"rollback":false,"changed":true}),
+        format!("active {tool}: {version}"),
+    )
 }
 fn ui_helper(program: &Path, dir: Option<&Path>, image: bool) -> bool {
     let mut cmd = Command::new(program);
@@ -462,7 +596,7 @@ fn update_ui(c: &Cli, p: &Paths, tag: &str, image: bool, required: bool) -> Resu
     }
     let external = ui.as_ref().is_some_and(|u| u.external) && !c.has("appimage");
     let path = if external {
-        ui.unwrap().path
+        ui.as_ref().unwrap().path.clone()
     } else {
         p.release()
             .unwrap_or_else(|| p.opt.join("tpui"))
@@ -480,12 +614,47 @@ fn update_ui(c: &Cli, p: &Paths, tag: &str, image: bool, required: bool) -> Resu
     let staged = stage.path().join(stored);
     asset(c, tag, name, &sum, &staged)?;
     if !ui_helper(&staged, None, image) {
+        let old = ui.as_ref().map(Ui::version);
+        versions::skip(p, versions::UI, tag, old.as_deref(), "it did not start")?;
         return Err(error("io", format!("downloaded {name} did not start")));
     }
-    files::replace(&staged, &path, false)?;
+    if let Some(ui) = &ui {
+        keep_ui(p, ui, tag)?
+    }
+    place_ui(p, &staged, &path, external, image, tag)?;
+    versions::prune(p, versions::UI, tag);
+    Ok(true)
+}
+/// Keeps the present tpui before the release `tag` takes its place, and has tpui go back to it if the
+/// new one ends before it has shown a window.
+fn keep_ui(p: &Paths, ui: &Ui, tag: &str) -> Result {
+    let old = ui.version();
+    if old == tag {
+        return Ok(());
+    }
+    versions::keep(p, versions::UI, &old, &ui.path)?;
+    if versions::is_skipped(p, versions::UI, tag) {
+        versions::unskip(p, versions::UI)?
+    }
+    if ui.external {
+        return Ok(());
+    }
+    versions::expect_ui(p, tag, &old)
+}
+fn place_ui(
+    p: &Paths,
+    staged: &Path,
+    path: &Path,
+    external: bool,
+    image: bool,
+    tag: &str,
+) -> Result {
+    let dir = path.parent().unwrap();
+    // On Windows the present one may run, and leaves when it ends.
+    files::replace(staged, path, true)?;
     if !external {
         if !cfg!(windows) {
-            ui_helper(&path, Some(dir), image);
+            ui_helper(path, Some(dir), image);
             let other = dir.join(if image { "tpui" } else { "tpui.AppImage" });
             if other.is_file() {
                 fs::remove_file(other)?
@@ -494,7 +663,7 @@ fn update_ui(c: &Cli, p: &Paths, tag: &str, image: bool, required: bool) -> Resu
         private(&dir.join(".tp-tpui-tag"), format!("{tag}\n"))?;
         p.link_ui()?;
     }
-    Ok(true)
+    Ok(())
 }
 fn transcribe(c: &Cli, dir: &Path) {
     let manifest = dir.join("transcribe.json");
@@ -642,8 +811,20 @@ fn install(c: &Cli, p: &Paths, t: &Tags, image: bool, include_ui: bool) -> Resul
     {
         return Err(error("io", format!("{name} could not unpack itself")));
     }
-    if install::release_bin(&files).is_none() {
+    let Some(program) = install::release_bin(&files) else {
         return Err(error("not_found", format!("{name} holds no paseo-tp{EXE}")));
+    };
+    if !files::run(Command::new(program).arg("--version"), 60).is_ok_and(|o| o.status.success()) {
+        if local.is_none() {
+            versions::skip(
+                p,
+                versions::DAEMON,
+                &t.tag,
+                p.tag().as_deref(),
+                "its program did not start",
+            )?
+        }
+        return Err(error("io", format!("{name} did not start here")));
     }
     if let Some((a, stored)) = spec.filter(|_| ui) {
         let target = files.join(stored);
@@ -658,21 +839,8 @@ fn install(c: &Cli, p: &Paths, t: &Tags, image: bool, include_ui: bool) -> Resul
                 "left out tpui, which does not run here: it needs glibc 2.28 or newer"
             })
         }
-    } else if !include_ui
-        && let Some(prev) = p.release()
-        && let Some(exe) = install::ui_bin(&prev)
-    {
-        fs::copy(&exe, files.join(exe.file_name().unwrap()))?;
-        for file in [
-            ".tp-tpui-tag",
-            "tpui.desktop",
-            "turbopaseo.desktop",
-            "tpui.png",
-        ] {
-            if prev.join(file).exists() {
-                fs::copy(prev.join(file), files.join(file))?;
-            }
-        }
+    } else if !include_ui && let Some(prev) = p.release() {
+        install::carry_ui(&prev, &files)?
     }
     let package = read(files.join("package.json"))
         .and_then(|s| serde_json::from_str::<Json>(&s).ok())
@@ -692,13 +860,75 @@ fn install(c: &Cli, p: &Paths, t: &Tags, image: bool, include_ui: bool) -> Resul
     }
     private(&files.join(".tp-tag"), format!("{}\n", t.tag))?;
     files::sync_tree(&files)?;
+    // The new release can bring another desktop client.
+    if let Some(new) = install::ui_bin(&files)
+        && let Some(old) = installed_ui(p).filter(|u| !u.external && u.path.is_file())
+        && sha(&new)? != sha(&old.path)?
+    {
+        keep_ui(
+            p,
+            &old,
+            files::tag(files.join(".tp-tpui-tag"))
+                .as_deref()
+                .unwrap_or(&t.tag),
+        )?;
+    }
     fs::rename(files, p.opt.join(&release))?;
     fs::remove_dir_all(stage)?;
     p.activate(&release)?;
+    if versions::is_skipped(p, versions::DAEMON, &t.tag) {
+        versions::unskip(p, versions::DAEMON)?
+    }
+    tidy(c, p);
     if cfg!(target_os = "macos") && spec.is_some() && local.is_none() {
         ui = update_ui(c, p, &t.ui, false, false)?
     }
     Ok((true, ui))
+}
+/// Deletes what is older than the last versions kept. The update stands if that does not work.
+fn tidy(c: &Cli, p: &Paths) {
+    match install::retain(p, versions::KEEP, false) {
+        Ok(gone) => {
+            for j in gone {
+                c.note(format!("removed the old release {}", j.s("directory")))
+            }
+        }
+        Err(e) => warn(format!("kept all old releases: {}", e.message)),
+    }
+    if let Some(ui) = installed_ui(p) {
+        versions::prune(p, versions::UI, &ui.version())
+    }
+}
+/// Leaves releases out that did not start here before, or that the user went back from. Naming the
+/// component installs them all the same.
+fn hold(p: &Paths, t: &mut Tags) -> Vec<String> {
+    let mut held = vec![];
+    let mut leave = |tool: &str, tag: &str| {
+        let Some(j) = versions::skipped(p, tool).filter(|j| j["tag"] == tag) else {
+            return false;
+        };
+        held.push(format!(
+            "left {tool} as it is: {tag} is skipped ({}). To install it: tp update --only {tool}",
+            j.s("reason")
+        ));
+        true
+    };
+    if let Some(tag) = &t.tp
+        && leave(versions::TP, tag)
+    {
+        t.tp = None
+    }
+    if let Some(current) = p.tag().filter(|c| *c != t.tag)
+        && leave(versions::DAEMON, &t.tag)
+    {
+        t.tag = current
+    }
+    if let Some(current) = installed_ui(p).and_then(|u| u.tag).filter(|c| *c != t.ui)
+        && leave(versions::UI, &t.ui)
+    {
+        t.ui = current
+    }
+    held
 }
 fn check(c: &Cli, p: &Paths, t: &Tags, net: Net, only: Option<&str>, image: bool) -> Result {
     let daemon = only.is_none_or(|s| s == "paseo-tp");
@@ -742,6 +972,11 @@ fn check(c: &Cli, p: &Paths, t: &Tags, net: Net, only: Option<&str>, image: bool
         "tpui_update_available": ui_change,
         "update_available": any,
         "only": only,
+        "skipped": {
+            "tp": versions::skipped(p, versions::TP),
+            "paseo-tp": versions::skipped(p, versions::DAEMON),
+            "tpui": versions::skipped(p, versions::UI),
+        },
     });
     let mut lines = vec![match only {
         Some("tp") => format!("latest tp release: {}", t.tag),
@@ -816,7 +1051,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
             .has("check")
             .then(|| Instant::now() + Duration::from_millis(950)),
     };
-    let tags = if let Some(f) = c.get("file") {
+    let mut tags = if let Some(f) = c.get("file") {
         let tag = format!(
             "local:{}",
             Path::new(f)
@@ -837,6 +1072,11 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
             ui_asset(image).filter(|_| ui).map(|s| s.0),
         )?
     };
+    if !installing && only.is_none() {
+        for line in hold(p, &mut tags) {
+            c.note(line)
+        }
+    }
     if c.has("check") {
         return check(c, p, &tags, net, only, image);
     }
@@ -849,14 +1089,22 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     {
         let exe = env::current_exe()?;
         let lock = p.lock()?;
-        tp_changed = self_update(c, &exe, tag, net)?;
+        tp_changed = self_update(c, p, &exe, tag, net)?;
         drop(lock);
         if tp_changed && only.is_none() {
-            let status = Command::new(exe)
+            let run = Command::new(&exe)
                 .args(env::args_os().skip(1))
                 .env("TP_UPDATED", tag)
-                .status()?;
-            process::exit(status.code().unwrap_or(1))
+                .status();
+            let reason = match run {
+                Ok(status) if !versions::crashed(status) => {
+                    process::exit(status.code().unwrap_or(1))
+                }
+                Ok(status) => format!("it ended with {status}"),
+                Err(e) => e.to_string(),
+            };
+            let _lock = p.lock()?;
+            return Err(undo_tp(p, &exe, tag, &reason));
         }
     }
     let _lock = p.lock()?;

@@ -192,7 +192,7 @@ mod releases {
         io::{BufRead, BufReader, Write},
     };
     const TAG: &str = "tp-v900.1.2-3";
-    const SCRIPT: &str = "#!/bin/sh\necho tp-v900.1.2-3\n";
+    const SCRIPT: &str = "#!/bin/sh\n[ \"$1\" = schema ] && echo '{\"version\":\"tp-v900.1.2-3\"}' || echo tp-v900.1.2-3\n";
     fn serve(l: TcpListener, count: usize, program: &str, checksum: &str) {
         for _ in 0..count {
             let (mut stream, _) = l.accept().unwrap();
