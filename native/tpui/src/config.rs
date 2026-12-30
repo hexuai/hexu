@@ -1226,7 +1226,8 @@ pub struct AppConfig {
     /// Shows the overview card beside the conversation where there is room.
     #[serde(default = "default_true")]
     pub show_overview: bool,
-    /// Shows the app in shades of grey, without animations and effects.
+    /// Shows the app in the E-ink theme and in shades of grey, without animations and effects. The
+    /// chosen theme stays saved.
     #[serde(default)]
     pub zen_mode: bool,
     /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].

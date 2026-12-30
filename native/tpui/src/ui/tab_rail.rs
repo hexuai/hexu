@@ -204,7 +204,7 @@ pub(super) fn show_tab_rail(
         let zen = if state.config.zen_mode {
             IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
         } else {
-            IconButton::new(Icon::Leaf, "Zen mode. Shades of grey and gentle transitions.")
+            IconButton::new(Icon::Leaf, "Zen mode. Ink on paper and gentle transitions.")
         };
         let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
         if zen

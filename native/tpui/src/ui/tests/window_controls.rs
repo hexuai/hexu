@@ -19,7 +19,7 @@ fn zen_color_follows_the_shell_through_vibe_and_motion_changes() {
     }
     let grey = motion::desaturation();
     assert!(grey > 0.0 && grey < 1.0);
-    assert_eq!(state.palette, palette);
+    assert_eq!(state.palette, theme::Palette::for_theme(theme::ThemeKind::EInk));
     state.enter_vibe_mode(&ctx);
     for _ in 0..80 {
         run_pass(&ctx, &mut state, Vec::new());
@@ -122,6 +122,8 @@ fn zen_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
     assert!(!ctx.global_style().visuals.text_cursor.blink);
     // A theme sets the style anew.
     state.set_theme(&ctx, theme::ThemeKind::Midnight);
+    // The message about it fades in and out.
+    state.toast = None;
     assert!(is_still(&mut state));
     assert!(!ctx.global_style().visuals.text_cursor.blink);
     state.config.zen_mode = false;

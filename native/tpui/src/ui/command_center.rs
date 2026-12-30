@@ -3807,12 +3807,16 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Item::Theme(kind) => {
             state.set_theme(ctx, kind);
-            state.show_toast(format!("Theme: {}", kind.name()));
+            if !state.config.zen_mode {
+                state.show_toast(format!("Theme: {}", kind.name()));
+            }
             return;
         }
         Item::PluginTheme { id, name, .. } => {
             state.set_plugin_theme(ctx, id);
-            state.show_toast(format!("Theme: {name}"));
+            if !state.config.zen_mode {
+                state.show_toast(format!("Theme: {name}"));
+            }
             return;
         }
         Item::Command(command) => command,
@@ -4017,7 +4021,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::CycleTheme => {
             let next = state.theme.next();
             state.set_theme(ctx, next);
-            state.show_toast(format!("Theme: {}", next.name()));
+            if !state.config.zen_mode {
+                state.show_toast(format!("Theme: {}", next.name()));
+            }
         }
         Command::Density(density) => {
             state.config.density = density;

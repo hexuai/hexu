@@ -11,6 +11,7 @@ mod tab_actions;
 mod titles;
 mod window_controls;
 mod workspaces;
+mod zen_theme;
 
 use crate::config::AppConfig;
 use crate::motion;

@@ -122,6 +122,14 @@ impl AppState {
         self.config.active_plugin_theme = None;
         self.config.save();
         self.sync_theme(ctx);
+        self.tell_zen_keeps_theme(kind.name());
+    }
+
+    /// Zen mode keeps its own look, so a theme picked meanwhile shows only afterwards.
+    fn tell_zen_keeps_theme(&mut self, name: &str) {
+        if self.config.zen_mode {
+            self.show_toast(format!("{name} is saved. It shows when you leave Zen mode."));
+        }
     }
 
     /// Applies `kind` visually without touching `self.theme` or `self.config`.
@@ -185,15 +193,18 @@ impl AppState {
     }
 
     /// Keeps the colours in step with the picked theme, the system appearance and the loaded
-    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded.
+    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded. Zen mode
+    /// shows E-ink instead of the picked theme, which stays as it is saved. A preview goes before both.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         let effective_theme = match &self.command_center.preview_theme {
             Some(PreviewTheme::Builtin(kind)) => *kind,
+            None if self.config.zen_mode => ThemeKind::EInk,
             _ => self.theme,
         };
         let plugin_id = match &self.command_center.preview_theme {
             Some(PreviewTheme::Builtin(_)) => None,
             Some(PreviewTheme::Plugin(id)) => Some(id.as_str()),
+            None if self.config.zen_mode => None,
             None => self.config.active_plugin_theme.as_deref(),
         };
         let plugin_theme = plugin_id.and_then(|id| {
@@ -215,7 +226,9 @@ impl AppState {
                 Palette::for_theme_resolved(effective_theme, system_dark),
             ),
         };
-        if crate::motion::is_on() && self.applied_theme.is_some() {
+        // Nothing moves in Zen mode, but a frame there must not mix two themes either.
+        let whole_frames = crate::motion::is_on() || crate::motion::is_calm() || self.config.zen_mode;
+        if whole_frames && self.applied_theme.is_some() {
             self.next_look = Some((name.to_owned(), palette));
             ctx.request_repaint();
         } else {
@@ -238,8 +251,11 @@ impl AppState {
 
     pub fn set_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
         self.command_center.preview_theme = None;
+        let name = self.aot_plugins.all_themes().into_iter().find(|(_, theme)| theme.id == id).map(|(_, theme)| theme.name);
+        let name = name.unwrap_or_else(|| id.clone());
         self.config.active_plugin_theme = Some(id);
         self.config.save();
         self.sync_theme(ctx);
+        self.tell_zen_keeps_theme(&name);
     }
 }

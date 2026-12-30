@@ -3543,7 +3543,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     let zen = if state.config.zen_mode {
         IconButton::new(Icon::Leaf, "Leave Zen mode").small().active(true)
     } else {
-        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey and gentle transitions.").small()
+        IconButton::new(Icon::Leaf, "Zen mode. Ink on paper and gentle transitions.").small()
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));
