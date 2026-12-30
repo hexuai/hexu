@@ -28,7 +28,45 @@ enum MiddleStep {
     },
 }
 
-pub(crate) fn diff_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<LineOp> {
+// The two search fronts can close a gap of at most two edits per depth.
+fn can_search(old: &[&str], new: &[&str]) -> bool {
+    !old.is_empty() && !new.is_empty() && old.len().abs_diff(new.len()) <= 2 * MAX_MYERS_HALF_D
+}
+
+/// Return None when all lines can be emitted as removals followed by additions.
+/// Only equality across the two sides matters, so new-only lines share a sentinel.
+fn search_input(old: &[&str], new: &[&str]) -> Option<(Vec<usize>, Vec<usize>)> {
+    if !can_search(old, new) {
+        return None;
+    }
+    let mut ids = HashMap::with_capacity(old.len());
+    let a = old
+        .iter()
+        .map(|&line| {
+            let next = ids.len();
+            *ids.entry(line).or_insert(next)
+        })
+        .collect();
+    let mut shared = 0;
+    let b = new
+        .iter()
+        .map(|&line| match ids.get(line) {
+            Some(&id) => {
+                shared += 1;
+                id
+            }
+            None => usize::MAX,
+        })
+        .collect();
+    // At most this many pairs can align, even if we ignore their order.
+    let pairs = old.len().min(shared);
+    if pairs == 0 || old.len() + new.len() - 2 * pairs > 2 * MAX_MYERS_HALF_D {
+        return None;
+    }
+    Some((a, b))
+}
+
+fn matching_ends(old: &[&str], new: &[&str]) -> (usize, usize) {
     let mut prefix = 0;
     while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;
@@ -41,32 +79,32 @@ pub(crate) fn diff_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<LineOp>
         suffix += 1;
     }
 
-    let mut ops = Vec::with_capacity(old.len().max(new.len()));
+    (prefix, suffix)
+}
+
+pub(crate) fn diff_line_ops(old: &[&str], new: &[&str]) -> Vec<LineOp> {
+    let (prefix, suffix) = matching_ends(old, new);
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+    let mut ops = Vec::with_capacity(old.len() + new_mid.len());
     for i in 0..prefix {
         ops.push(LineOp::Equal(i, i));
     }
 
-    let old_mid = &old[prefix..old.len() - suffix];
-    let new_mid = &new[prefix..new.len() - suffix];
-    if old_mid.is_empty() {
-        for j in 0..new_mid.len() {
-            ops.push(LineOp::Insert(prefix + j));
-        }
-    } else if new_mid.is_empty() {
-        for i in 0..old_mid.len() {
-            ops.push(LineOp::Delete(prefix + i));
-        }
+    if let Some((a, b)) = search_input(old_mid, new_mid) {
+        myers_rec(
+            &a,
+            &b,
+            prefix,
+            prefix,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut ops,
+        );
+        normalize_line_ops(&mut ops[prefix..]);
     } else {
-        let mut ids: HashMap<&'a str, u32> = HashMap::with_capacity(old_mid.len() + new_mid.len());
-        let mut intern = |line: &'a str| -> u32 {
-            let next = ids.len() as u32;
-            *ids.entry(line).or_insert(next)
-        };
-        let a: Vec<u32> = old_mid.iter().map(|&l| intern(l)).collect();
-        let b: Vec<u32> = new_mid.iter().map(|&l| intern(l)).collect();
-        let mut vf = Vec::new();
-        let mut vb = Vec::new();
-        myers_rec(&a, &b, prefix, prefix, &mut vf, &mut vb, &mut ops);
+        ops.extend((prefix..old.len() - suffix).map(LineOp::Delete));
+        ops.extend((prefix..new.len() - suffix).map(LineOp::Insert));
     }
 
     let old_suf = old.len() - suffix;
@@ -74,13 +112,12 @@ pub(crate) fn diff_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<LineOp>
     for k in 0..suffix {
         ops.push(LineOp::Equal(old_suf + k, new_suf + k));
     }
-    normalize_line_ops(&mut ops);
     ops
 }
 
 fn myers_rec(
-    a: &[u32],
-    b: &[u32],
+    a: &[usize],
+    b: &[usize],
     a_off: usize,
     b_off: usize,
     vf: &mut Vec<isize>,
@@ -115,7 +152,7 @@ fn myers_rec(
         for i in 0..a_mid.len() {
             ops.push(LineOp::Delete(a_mid_off + i));
         }
-    } else if let Some(step) = find_middle_snake(a_mid, b_mid, vf, vb) {
+    } else if let Some((_, step)) = find_middle_snake(a_mid, b_mid, MAX_MYERS_HALF_D, vf, vb) {
         match step {
             MiddleStep::Forward {
                 prev_x,
@@ -196,23 +233,26 @@ fn myers_rec(
     }
 }
 
-/// Linear-space Myers middle-snake search. Caller trims common prefix/suffix, so `a[0] != b[0]`
+#[cfg(test)]
+thread_local! {
+    static SEARCH_DEPTHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns the edit distance and middle step of the linear-space Myers search.
+/// Caller trims common prefix/suffix, so `a[0] != b[0]`
 /// and `a[n - 1] != b[m - 1]`. Every stored diagonal coordinate stays within `[0..=n] x [0..=m]`.
-fn find_middle_snake(
-    a: &[u32],
-    b: &[u32],
+fn find_middle_snake<T: Eq>(
+    a: &[T],
+    b: &[T],
+    limit: usize,
     vf: &mut Vec<isize>,
     vb: &mut Vec<isize>,
-) -> Option<MiddleStep> {
+) -> Option<(usize, MiddleStep)> {
     let n = a.len() as isize;
     let m = b.len() as isize;
     let delta = n - m;
     let odd = (delta & 1) != 0;
-    let max_d = a
-        .len()
-        .saturating_add(b.len())
-        .div_ceil(2)
-        .min(MAX_MYERS_HALF_D) as isize;
+    let max_d = a.len().saturating_add(b.len()).div_ceil(2).min(limit) as isize;
     let off = max_d + 1;
     let needed = (2 * max_d + 3) as usize;
     if vf.len() < needed {
@@ -226,6 +266,8 @@ fn find_middle_snake(
     vb[off as usize] = n;
 
     for d in 1..=max_d {
+        #[cfg(test)]
+        SEARCH_DEPTHS.set(SEARCH_DEPTHS.get() + 1);
         let mut k = -d;
         while k <= d {
             let down = (k < d)
@@ -265,14 +307,17 @@ fn find_middle_snake(
                 if c >= -(d - 1) && c <= d - 1 {
                     let xr = vb[(c + off) as usize];
                     if xr <= n && x >= xr {
-                        return Some(MiddleStep::Forward {
-                            prev_x: prev_x as usize,
-                            prev_y: prev_y as usize,
-                            x0: x0 as usize,
-                            y0: y0 as usize,
-                            x: x as usize,
-                            y: y as usize,
-                        });
+                        return Some((
+                            2 * d as usize - 1,
+                            MiddleStep::Forward {
+                                prev_x: prev_x as usize,
+                                prev_y: prev_y as usize,
+                                x0: x0 as usize,
+                                y0: y0 as usize,
+                                x: x as usize,
+                                y: y as usize,
+                            },
+                        ));
                     }
                 }
             }
@@ -317,14 +362,17 @@ fn find_middle_snake(
             if !odd && k >= -d && k <= d {
                 let xf = vf[(k + off) as usize];
                 if xf >= 0 && xf >= x {
-                    return Some(MiddleStep::Reverse {
-                        x: x as usize,
-                        y: y as usize,
-                        x_end: x_end as usize,
-                        y_end: y_end as usize,
-                        next_x: next_x as usize,
-                        next_y: next_y as usize,
-                    });
+                    return Some((
+                        2 * d as usize,
+                        MiddleStep::Reverse {
+                            x: x as usize,
+                            y: y as usize,
+                            x_end: x_end as usize,
+                            y_end: y_end as usize,
+                            next_x: next_x as usize,
+                            next_y: next_y as usize,
+                        },
+                    ));
                 }
             }
             c += 2;
@@ -353,110 +401,127 @@ fn normalize_line_ops(ops: &mut [LineOp]) {
     }
 }
 
-fn myers_count_rec(
-    a: &[u32],
-    b: &[u32],
-    vf: &mut Vec<isize>,
-    vb: &mut Vec<isize>,
-    added: &mut usize,
-    removed: &mut usize,
-) {
-    let mut prefix = 0;
-    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < a.len() - prefix
-        && suffix < b.len() - prefix
-        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let a_mid = &a[prefix..a.len() - suffix];
-    let b_mid = &b[prefix..b.len() - suffix];
-
-    if a_mid.is_empty() {
-        *added += b_mid.len();
-    } else if b_mid.is_empty() {
-        *removed += a_mid.len();
-    } else if let Some(step) = find_middle_snake(a_mid, b_mid, vf, vb) {
-        match step {
-            MiddleStep::Forward {
-                prev_x,
-                prev_y,
-                x0,
-                x,
-                y,
-                ..
-            } => {
-                myers_count_rec(&a_mid[..prev_x], &b_mid[..prev_y], vf, vb, added, removed);
-                if x0 > prev_x {
-                    *removed += 1;
-                } else {
-                    *added += 1;
-                }
-                myers_count_rec(&a_mid[x..], &b_mid[y..], vf, vb, added, removed);
-            }
-            MiddleStep::Reverse {
-                x,
-                y,
-                x_end,
-                next_x,
-                next_y,
-                ..
-            } => {
-                myers_count_rec(&a_mid[..x], &b_mid[..y], vf, vb, added, removed);
-                if next_x > x_end {
-                    *removed += 1;
-                } else {
-                    *added += 1;
-                }
-                myers_count_rec(&a_mid[next_x..], &b_mid[next_y..], vf, vb, added, removed);
-            }
-        }
-    } else {
-        *removed += a_mid.len();
-        *added += b_mid.len();
-    }
+/// Skip matching blocks only up to line boundaries. Remaining partial lines
+/// and differences in line endings still go through the normal line comparison.
+fn changed_text<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
+    const BLOCK: usize = 64;
+    let prefix = old
+        .as_bytes()
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(new.as_bytes().as_chunks::<BLOCK>().0)
+        .take_while(|(a, b)| a == b)
+        .count()
+        * BLOCK;
+    let start = old.as_bytes()[..prefix]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .map_or(0, |i| i + 1);
+    let (old, new) = (&old[start..], &new[start..]);
+    let suffix = old
+        .as_bytes()
+        .as_rchunks::<BLOCK>()
+        .1
+        .iter()
+        .rev()
+        .zip(new.as_bytes().as_rchunks::<BLOCK>().1.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        * BLOCK;
+    let end = old.as_bytes()[old.len() - suffix..]
+        .iter()
+        .position(|&c| c == b'\n')
+        .map_or(0, |i| suffix - i - 1);
+    (&old[..old.len() - end], &new[..new.len() - end])
 }
 
 /// Counts additions and deletions between two versions of a file.
 pub(crate) fn unified_diff_stats(old: &str, new: &str) -> (usize, usize) {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
+    if old == new {
+        return (0, 0);
     }
-    let mut suffix = 0;
-    while suffix < old_lines.len() - prefix
-        && suffix < new_lines.len() - prefix
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
+    fn split(text: &str) -> Vec<&str> {
+        let count = text.as_bytes().iter().filter(|&&b| b == b'\n').count()
+            + usize::from(!text.is_empty() && !text.ends_with('\n'));
+        let mut lines = Vec::with_capacity(count);
+        lines.extend(text.lines());
+        lines
     }
-    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
-    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
-    if old_mid.is_empty() {
-        return (new_mid.len(), 0);
+    let (old, new) = changed_text(old, new);
+    let old = split(old);
+    let new = split(new);
+    let (prefix, suffix) = matching_ends(&old, &new);
+    let old = &old[prefix..old.len() - suffix];
+    let new = &new[prefix..new.len() - suffix];
+    let fallback = (new.len(), old.len());
+    if !can_search(old, new) {
+        return fallback;
     }
-    if new_mid.is_empty() {
-        return (0, old_mid.len());
-    }
-    let mut ids: HashMap<&str, u32> = HashMap::with_capacity(old_mid.len() + new_mid.len());
-    let mut intern = |line| -> u32 {
-        let next = ids.len() as u32;
-        *ids.entry(line).or_insert(next)
+    let (mut vf, mut vb) = (Vec::new(), Vec::new());
+    // Avoid interning sparse edits of up to eight lines.
+    let found = find_middle_snake(old, new, 4, &mut vf, &mut vb).or_else(|| {
+        let (a, b) = search_input(old, new)?;
+        find_middle_snake(&a, &b, MAX_MYERS_HALF_D, &mut vf, &mut vb)
+    });
+    let Some((edits, _)) = found else {
+        return fallback;
     };
-    let a: Vec<u32> = old_mid.iter().map(|&l| intern(l)).collect();
-    let b: Vec<u32> = new_mid.iter().map(|&l| intern(l)).collect();
-    let mut vf = Vec::new();
-    let mut vb = Vec::new();
-    let (mut added, mut removed) = (0, 0);
-    myers_count_rec(&a, &b, &mut vf, &mut vb, &mut added, &mut removed);
-    (added, removed)
+    // Each aligned pair uses two lines and contributes zero edits.
+    let pairs = (old.len() + new.len() - edits) / 2;
+    (new.len() - pairs, old.len() - pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_skip_the_full_search() {
+        let n = 1_200;
+        let mut old = vec!["before"; n];
+        let mut new = vec!["after"; n];
+        for shared in [false, true] {
+            if shared {
+                old[n / 2] = "same";
+                new[n / 2] = "same";
+            }
+            SEARCH_DEPTHS.set(0);
+            let ops = diff_line_ops(&old, &new);
+            assert_eq!(SEARCH_DEPTHS.get(), 0);
+            assert!(
+                ops.iter()
+                    .copied()
+                    .eq((0..n).map(LineOp::Delete).chain((0..n).map(LineOp::Insert)))
+            );
+            assert_eq!(unified_diff_stats(&old.join("\n"), &new.join("\n")), (n, n));
+            assert!(SEARCH_DEPTHS.get() <= 4);
+        }
+    }
+
+    #[test]
+    fn length_gap_at_the_limit_still_matches() {
+        let limit = 2 * MAX_MYERS_HALF_D;
+        for gap in [limit - 1, limit, limit + 1] {
+            let mut new = vec!["other"; gap + 1];
+            new[1] = "same";
+            let text = new.join("\n");
+            let stats = if gap <= limit { (gap, 0) } else { (gap + 1, 1) };
+            assert_eq!(unified_diff_stats("same", &text), stats);
+            assert_eq!(unified_diff_stats(&text, "same"), (stats.1, stats.0));
+            let ops = diff_line_ops(&["same"], &new);
+            assert_eq!(ops.contains(&LineOp::Equal(0, 1)), gap <= limit);
+        }
+    }
+
+    #[test]
+    fn small_edit_splits_only_a_few_lines() {
+        let edge = "同じ\r\n".repeat(10_000);
+        let old = format!("{edge}before\r\n{edge}");
+        let new = format!("{edge}after\nextra\n{edge}");
+        let (a, b) = changed_text(&old, &new);
+        assert!(a.len() + b.len() < 320);
+        assert_eq!(unified_diff_stats(&old, &new), (2, 1));
+        assert_eq!(unified_diff_stats("x\n\r\ny\n", "x\r\n\ny"), (0, 0));
+    }
 }

@@ -608,6 +608,24 @@ pub fn button_at(layout: &TitlebarLayout, pos: Pos2) -> Option<WindowButton> {
         .map(|slot| slot.kind)
 }
 
+/// Computes a retention key for [`crate::pane::Pane::Titlebar`] covering all titlebar inputs.
+fn titlebar_key(state: &AppState, window: Rect, bar_h: f32, look: WindowLook) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = crate::ui::widgets::FxHasher::default();
+    (look.bare, look.focused, look.maximized, look.fullscreen).hash(&mut h);
+    window.min.x.to_bits().hash(&mut h);
+    window.min.y.to_bits().hash(&mut h);
+    window.max.x.to_bits().hash(&mut h);
+    window.max.y.to_bits().hash(&mut h);
+    bar_h.to_bits().hash(&mut h);
+    super::window_title(state).hash(&mut h);
+    state.palette.glass.is_some().hash(&mut h);
+    state.palette.dark.hash(&mut h);
+    state.palette.surface_sidebar.hash(&mut h);
+    state.palette.foreground.hash(&mut h);
+    h.finish()
+}
+
 /// Draws the custom titlebar and outer resize chrome, returning the remaining client `Ui`.
 pub fn show(ui: &mut Ui, state: &AppState) -> Ui {
     let look = LOOK.get();
@@ -622,13 +640,23 @@ pub fn show(ui: &mut Ui, state: &AppState) -> Ui {
     let can_resize = look.can_resize();
     let layout = titlebar_layout(window, visual, bar_h, can_resize);
 
-    paint_window_frame(ui.painter(), window, layout.bar, &p, visual, look);
-    show_drag_and_menu(ui, &p, layout.drag_rect, look);
-    if can_resize {
-        show_resize_edges(ui, window);
-    }
-    show_caption_buttons(ui, &p, &layout, visual, look);
-    paint_title_and_mark(ui.painter(), state, &p, &layout, visual, look);
+    let paint_bar = |ui: &mut Ui| {
+        paint_window_frame(ui.painter(), window, layout.bar, &p, visual, look);
+        show_drag_and_menu(ui, &p, layout.drag_rect, look);
+        if can_resize {
+            show_resize_edges(ui, window);
+        }
+        show_caption_buttons(ui, &p, &layout, visual, look);
+        paint_title_and_mark(ui.painter(), state, &p, &layout, visual, look);
+    };
+
+    // Always route through `Pane::Titlebar` so `ui` auto-IDs stay identical when a popup opens
+    // (`Panes::begin` automatically bypasses retention while any popup is open).
+    let key = titlebar_key(state, window, bar_h, look);
+    crate::pane::show_with_key(ui, crate::pane::Pane::Titlebar, key, window, |ui| {
+        paint_bar(ui);
+        0.0
+    });
 
     ui.new_child(
         egui::UiBuilder::new()

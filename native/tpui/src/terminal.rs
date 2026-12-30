@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::slice;
@@ -271,7 +272,32 @@ pub struct Cell {
     pub foreground: u32,
     pub background: u32,
     pub flags: u8,
-    pub text: String,
+    pub text: Cow<'static, str>,
+}
+
+/// Ghostty lends its bytes only during the callback. Share the common single-byte cells.
+fn cell_text(bytes: &[u8]) -> Cow<'static, str> {
+    const ASCII: [u8; 128] = {
+        let mut bytes = [0; 128];
+        let mut i = 0;
+        while i < bytes.len() {
+            bytes[i] = i as u8;
+            i += 1;
+        }
+        bytes
+    };
+    match bytes {
+        [] => Cow::Borrowed(""),
+        &[byte] if byte.is_ascii() => {
+            const CHARS: &str = match str::from_utf8(&ASCII) {
+                Ok(s) => s,
+                Err(_) => unreachable!(),
+            };
+            let i = usize::from(byte);
+            Cow::Borrowed(&CHARS[i..=i])
+        }
+        _ => Cow::Owned(String::from_utf8_lossy(bytes).into_owned()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -657,8 +683,7 @@ impl Terminal {
         ) {
             // The bridge borrows the cell bytes for the duration of this call.
             let cells = unsafe { &mut *context.cast::<Vec<Cell>>() };
-            let text =
-                String::from_utf8_lossy(unsafe { slice::from_raw_parts(text, len) }).into_owned();
+            let text = cell_text(unsafe { slice::from_raw_parts(text, len) });
             cells.push(Cell {
                 x,
                 y,
@@ -710,7 +735,10 @@ impl Terminal {
             });
         }
 
-        let mut frame = Frame::default();
+        let mut frame = Frame {
+            cells: Vec::with_capacity(usize::from(self.rows) * usize::from(self.cols)),
+            ..Frame::default()
+        };
         let (mut x, mut y, mut style) = (-1, -1, 0);
         unsafe {
             tpui_vt_render(
@@ -988,6 +1016,25 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_screen_needs_no_owned_cell_strings() {
+        let mut terminal = Terminal::new(50, 200).unwrap();
+        terminal.write(&[b'x'; 10_000]);
+        let frame = terminal.render();
+        assert_eq!(frame.cells.len(), 10_000);
+        assert!(frame.cells.iter().all(|cell| matches!(cell.text, Cow::Borrowed("x"))));
+    }
+
+    #[test]
+    fn cell_text_preserves_all_bytes_and_multibyte_graphemes() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(cell_text(&[byte]), String::from_utf8_lossy(&[byte]));
+        }
+        for text in ["", "e\u{301}", "🎉", "👩🏽‍💻"] {
+            assert_eq!(cell_text(text.as_bytes()), text);
+        }
+    }
 
     #[test]
     fn ghostty_renders_split_utf8_and_formats_selection() {

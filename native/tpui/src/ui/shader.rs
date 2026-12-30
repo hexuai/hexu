@@ -61,6 +61,30 @@ impl Shader {
 
     pub fn pipeline(&self, entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]) -> wgpu::RenderPipeline {
         let format = self.render.target_format;
+        self.pipeline_with_fragment(
+            entry,
+            if format.is_srgb() { "fs_main_linear_framebuffer" } else { "fs_main_gamma_framebuffer" },
+            buffers,
+        )
+    }
+
+    /// Fast color-only pipeline (`fs_main_gamma_fast` on hardware GPUs, `fs_main_gamma_sw` on
+    /// software rasterizers to discard transparent empty texels) for non-sRGB targets when
+    /// greyscale is off.
+    pub fn fast_pipeline(&self, entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]) -> Option<wgpu::RenderPipeline> {
+        let format = self.render.target_format;
+        let is_sw = self.render.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        let frag = if is_sw { "fs_main_gamma_sw" } else { "fs_main_gamma_fast" };
+        (!format.is_srgb()).then(|| self.pipeline_with_fragment(entry, frag, buffers))
+    }
+
+    fn pipeline_with_fragment(
+        &self,
+        entry: &str,
+        fragment: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout>],
+    ) -> wgpu::RenderPipeline {
+        let format = self.render.target_format;
         self.render.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
             layout: Some(&self.layout),
@@ -72,7 +96,7 @@ impl Shader {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &self.module,
-                entry_point: Some(if format.is_srgb() { "fs_main_linear_framebuffer" } else { "fs_main_gamma_framebuffer" }),
+                entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,

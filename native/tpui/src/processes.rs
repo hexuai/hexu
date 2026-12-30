@@ -1317,7 +1317,7 @@ fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
 #[derive(Default)]
 struct SamplingState {
     policy: Option<Arc<qos::Policy>>,
-    restore: bool,
+    restore: Option<&'static str>,
     shutdown: bool,
     active: bool,
     collect_history: bool,
@@ -1424,12 +1424,25 @@ impl ProcessMonitor {
         &self.hostname
     }
 
-    pub fn set_qos(&mut self, policy: Option<qos::Policy>, ctx: &egui::Context) {
+    pub fn set_qos(&mut self, policy: qos::Policy, ctx: &egui::Context) {
+        self.configure_qos(Some(policy), None, ctx);
+    }
+
+    pub fn stop_qos(&mut self, reason: &'static str, ctx: &egui::Context) {
+        self.configure_qos(None, Some(reason), ctx);
+    }
+
+    fn configure_qos(
+        &mut self,
+        policy: Option<qos::Policy>,
+        restore: Option<&'static str>,
+        ctx: &egui::Context,
+    ) {
         let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         if policy.is_some() && state.policy.as_deref() == policy.as_ref() {
             return;
         }
-        state.restore |= policy.is_none();
+        state.restore = state.restore.or(restore);
         state.policy = policy.map(Arc::new);
         state.refresh = true;
         drop(state);
@@ -1442,7 +1455,7 @@ impl ProcessMonitor {
     #[cfg(test)]
     pub(crate) fn qos_restore_requested(&self) -> bool {
         let state = self.signal.state.lock().unwrap();
-        state.restore && state.policy.is_none()
+        state.restore.is_some() && state.policy.is_none()
     }
 
     pub fn poll_qos(&mut self) -> bool {
@@ -1461,7 +1474,12 @@ impl ProcessMonitor {
             return;
         }
         if self.worker.is_some() {
-            self.signal.state.lock().unwrap_or_else(PoisonError::into_inner).restore = true;
+            self.signal
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .restore
+                .get_or_insert("Startup recovery");
             self.signal.changed.notify_one();
         } else {
             self.start_sampler(ctx);
@@ -1932,20 +1950,19 @@ fn sample_while_active(
             ctx.request_repaint();
         }
     };
-    engine.reset("startup recovery");
+    engine.reset("Left over from an earlier start");
     publish(&engine.report);
     loop {
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         let paused = !state.active;
         let mut state = signal
             .changed
-            .wait_while(state, |s| !s.active && s.policy.is_none() && !s.restore && !s.shutdown)
+            .wait_while(state, |s| !s.active && s.policy.is_none() && s.restore.is_none() && !s.shutdown)
             .unwrap_or_else(PoisonError::into_inner);
-        if state.shutdown || state.restore {
-            let shutdown = state.shutdown;
-            state.restore = false;
+        let shutdown = state.shutdown;
+        if let Some(reason) = shutdown.then_some("TPUI closed").or_else(|| state.restore.take()) {
             drop(state);
-            engine.reset(if shutdown { "TPUI exit" } else { "disabled or disconnected" });
+            engine.reset(reason);
             if shutdown { return Ok(()); }
             publish(&engine.report);
             continue;
@@ -1961,11 +1978,11 @@ fn sample_while_active(
         let (warm, snapshot) = read()?;
         let policy = {
             let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.restore || state.shutdown { continue; }
+            if state.restore.is_some() || state.shutdown { continue; }
             state.policy.clone()
         };
         if warm && let Some(policy) = policy {
-            engine.sample(&snapshot, &policy);
+            engine.sample(&snapshot, &policy, collect_history);
             publish(&engine.report);
         }
         if warm && active && (refresh || collect_history || snapshot != sent)
@@ -1979,7 +1996,7 @@ fn sample_while_active(
         drop(
             signal
                 .changed
-                .wait_timeout_while(state, pause, |s| (s.active || s.policy.is_some()) && !s.refresh && !s.shutdown && !s.restore)
+                .wait_timeout_while(state, pause, |s| (s.active || s.policy.is_some()) && !s.refresh && !s.shutdown && s.restore.is_none())
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
@@ -1988,6 +2005,41 @@ fn sample_while_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recurring_background_qos_reports_do_not_show_toasts() {
+        let ctx = egui::Context::default();
+        let mut app = crate::state::AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        app.connection = crate::state::ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: app.processes.hostname().to_owned(),
+            ..Default::default()
+        });
+        app.config.experimental_resource_qos = true;
+        app.config.auto_optimize = true;
+        for error in [
+            Some(qos::CPU_LIMIT_NOTICE),
+            Some(qos::CPU_LIMIT_NOTICE),
+            None,
+            Some(qos::CPU_LIMIT_NOTICE),
+            Some("QoS unavailable"),
+            Some("QoS unavailable"),
+        ] {
+            let report = qos::Report { error: error.map(str::to_owned), ..Default::default() };
+            let signal = &app.processes.signal;
+            *signal.report.lock().unwrap() = Some(report);
+            signal.report_pending.store(true, Ordering::Release);
+            app.sync_resource_qos(&ctx);
+            assert_eq!(app.processes.qos.error.as_deref(), error);
+            assert!(app.toast.is_none());
+        }
+    }
 
     fn process(parent: u32, own: u64, ended_children: u64, env: &str, command: &str) -> Known {
         let (name, args) = parse_command(command.replace(' ', "\0").as_bytes(), "comm");

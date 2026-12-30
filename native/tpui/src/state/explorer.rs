@@ -405,14 +405,18 @@ impl ExplorerState {
         {
             return;
         }
-        let mut snapshot = self.file_tree.clone();
+        let mut snapshot = std::mem::take(&mut self.file_tree);
         snapshot.clear_loading();
         self.file_tree_lru.retain(|(c, _)| c != &self.current_cwd);
         self.file_tree_lru.insert(0, (self.current_cwd.clone(), snapshot));
         self.file_tree_lru.truncate(MAX_EXPLORER_WORKSPACE_CACHES);
     }
 
-    fn save_diff_lru(&mut self, ignore_whitespace: bool) {
+    fn save_diff_lru(
+        &mut self,
+        ignore_whitespace: bool,
+        snapshot: impl FnOnce(&mut Vec<ParsedDiffFile>) -> Vec<ParsedDiffFile>,
+    ) {
         let Some(compare) = self.diff_compare.clone() else {
             return;
         };
@@ -424,7 +428,7 @@ impl ExplorerState {
         });
         self.diff_lru.insert(
             0,
-            (self.current_cwd.clone(), compare, ignore_whitespace, self.diff_files.clone()),
+            (self.current_cwd.clone(), compare, ignore_whitespace, snapshot(&mut self.diff_files)),
         );
         self.diff_lru.truncate(6);
     }
@@ -635,7 +639,8 @@ impl AppState {
         if self.explorer.diff_scope == scope {
             return;
         }
-        self.explorer.save_diff_lru(self.config.hide_whitespace);
+        // All and Uncommitted can resolve to the same live comparison.
+        self.explorer.save_diff_lru(self.config.hide_whitespace, |files| files.clone());
         self.explorer.diff_scope = scope;
         self.sync_explorer_for_selected();
     }
@@ -658,13 +663,13 @@ impl AppState {
                     diff_scope: previous.diff_scope,
                 });
             }
-            self.explorer.save_diff_lru(ignore_whitespace);
+            let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
+            self.explorer.save_diff_lru(ignore_whitespace, std::mem::take);
             self.explorer.save_file_tree_lru();
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
             let mut file_tree_lru = std::mem::take(&mut self.explorer.file_tree_lru);
             let diff_version = self.explorer.diff_version.wrapping_add(1);
             let diff_epoch = self.explorer.next_diff_epoch();
-            let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
             let saved = self.workspace_panels.remove(&cwd);
             let next_tab = saved.as_ref().map_or(self.explorer.active_tab, |s| s.tab);
             let next_scope = saved.as_ref().map_or(
@@ -792,7 +797,7 @@ impl AppState {
                                 self.send_cmd(UiCommand::ReleaseDiff);
                             }
                             if self.explorer.diff_compare.is_some() {
-                                self.explorer.save_diff_lru(ignore_whitespace);
+                                self.explorer.save_diff_lru(ignore_whitespace, std::mem::take);
                                 self.explorer.diff_files.clear();
                                 self.explorer.diff_index.clear();
                                 self.explorer.diff_compare = None;
@@ -836,7 +841,7 @@ impl AppState {
                     return;
                 }
                 if self.explorer.diff_compare.as_ref() != Some(&compare) {
-                    self.explorer.save_diff_lru(ignore_whitespace);
+                    self.explorer.save_diff_lru(ignore_whitespace, std::mem::take);
                     self.explorer.diff_files.clear();
                     self.explorer.diff_index.clear();
                     self.explorer.diff_error = None;

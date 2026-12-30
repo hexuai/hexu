@@ -391,7 +391,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
-                    self.stop_resource_qos(ctx);
+                    self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -408,6 +408,9 @@ impl AppState {
                     if self.add_project.busy.take().is_some() {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
+                    }
+                    if let Some((call, _)) = self.sortie_confirmation.take() {
+                        self.answer_plugin("sortie".into(), call, Err("Paseo disconnected".into()));
                     }
                     for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";

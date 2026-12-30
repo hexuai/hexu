@@ -6,9 +6,15 @@
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback` plus
   `Context::reschedule_repaints`, which let `frame_pacer.rs` pace continuous repaint delays and
   cancel stale waits immediately when Max FPS changes without replacing `eframe`'s callback.
+- `egui` batches retained widget registration in `WidgetRects::insert_batch` (one layer lookup and
+  pre-reserved capacity per pane), collapses `Context::create_widget` to a single context write lock,
+  skips `used_ids` tracking in `Context::create_widgets` when neither clash warnings nor focus queries
+  need it, and hoists per-layer transforms out of the per-widget loop in `hit_test`.
 - `epaint` keeps the plan that `harfrust` shapes a script in a face with, up to 32 for a face. It made one
   for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32. The
-  background of a text leaves out the space that a row wraps at.
+  background of a text leaves out the space that a row wraps at. `Mesh::intersects_bounds` early-outs on
+  vertex 0, and `Tessellator::tessellate_clipped_shape` fast-paths identity-transformed `Shape::Mesh`
+  values without re-running path tessellation.
 - `epaint` keeps the auto-hinter's measurements of a font at up to 8 locations for all sizes; it measured again at
   each change of size. It also keeps up to 256 hinted outlines of a font, because a glyph is mostly drawn at more
   than one position within a pixel. The outlines are the same.
@@ -19,9 +25,18 @@
   bar in it would otherwise be highlighted anew whenever the panel is painted. A tooltip that waits for the
   pointer to rest asks for the frame it may come in, not for every frame until then. One that is refused
   because another is still open asks for the next frame.
-- Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
-  text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
-  of its own.
+- Both renderers get `set_greyscale` (and `egui-wgpu` exposes `is_greyscale`), which makes the fragment
+  shader draw every mesh in shades of grey: text, icons, pictures, browser pages and plugins alike. Zen mode
+  uses it. egui has no hook for a shader of its own.
+- `egui-wgpu` adds specialized non-greyscale gamma fragment shaders (`fs_main_gamma_fast` for hardware GPUs,
+  `fs_main_gamma_sw` with zero-texel discard and `sw_solid_pipeline` for CPU rasterizers), shared-pass state
+  tracking (`EguiPass`) across `CallbackTrait::keeps_egui_pipeline` callbacks, a combined dynamic
+  vertex/index upload buffer, and conservative back-to-front opaque occlusion culling
+  ([`occlude.rs`](egui-wgpu/src/occlude.rs)).
+- `egui_glow` adds conservative back-to-front opaque occlusion culling ([`occlude.rs`](egui_glow/src/occlude.rs))
+  and a blend-free solid shader program ([`solid_vertex.glsl`](egui_glow/src/shader/solid_vertex.glsl),
+  [`solid_fragment.glsl`](egui_glow/src/shader/solid_fragment.glsl)) for large flat opaque fills on software
+  OpenGL renderers.
 - `egui-wgpu` can paint on a thread of its own ([`threaded.rs`](egui-wgpu/src/threaded.rs)), so that the UI
   thread does not wait for the driver. `main.rs` turns it on for Linux with `winit::use_thread`.
 - `egui-wgpu` draws a focused window without waiting for the Wayland compositor when vsync is off. Otherwise

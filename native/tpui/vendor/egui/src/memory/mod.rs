@@ -672,8 +672,20 @@ impl Focus {
         self.id_previous_frame == Some(id)
     }
 
+    #[inline]
+    pub(crate) fn wants_all_used_ids(&self) -> bool {
+        self.focus_direction.is_cardinal()
+    }
+
+    #[inline]
+    pub(crate) fn tracked_focus_id(&self) -> Option<Id> {
+        self.focused_widget.map(|w| w.id)
+    }
+
     pub(crate) fn ignore_focus(&mut self, id: Id) {
-        self.focus_widgets_cache.remove(&id);
+        if !self.focus_widgets_cache.is_empty() {
+            self.focus_widgets_cache.remove(&id);
+        }
         if self.focused() == Some(id) {
             self.focused_widget = None;
         }

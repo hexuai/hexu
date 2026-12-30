@@ -43,7 +43,8 @@ pub enum TimelineRowKind {
         name: String,
         status: String,
         summary: String,
-        detail: Option<ToolCallDetail>,
+        // Keep the many optional detail fields out of the stride of every timeline row.
+        detail: Option<Box<ToolCallDetail>>,
         error: Option<String>,
         timing: ToolTiming,
         /// Lines added and removed, for edits.
@@ -382,7 +383,7 @@ impl AgentTimeline {
                         self.running_tool_rows.push(idx);
                     }
                     self.extracted_tasks
-                        .observe_tool_call(idx, call_id, name, detail.as_ref());
+                        .observe_tool_call(idx, call_id, name, detail.as_deref());
                 }
                 TimelineRowKind::Todo { items } if !items.is_empty() => {
                     self.latest_todo_row = Some(idx);
@@ -417,7 +418,7 @@ impl AgentTimeline {
             if !is_tool_running_status(status) {
                 continue;
             }
-            if is_shell_tool_call(name, detail.as_ref()) {
+            if is_shell_tool_call(name, detail.as_deref()) {
                 return Some(row);
             }
             if fallback.is_none() {
@@ -609,11 +610,12 @@ impl AgentTimeline {
         self.loaded = true;
         self.error = None;
         if !self.meanwhile.is_empty() {
-            let pending = self.meanwhile.clone();
+            let pending = std::mem::take(&mut self.meanwhile);
             let was_fetching = std::mem::replace(&mut self.fetching, false);
-            for live in pending {
-                self.push_live(live);
+            for live in &pending {
+                self.push_live(live.clone());
             }
+            self.meanwhile = pending;
             self.fetching = was_fetching;
         }
         self.restore_view(agent_id);
@@ -694,49 +696,49 @@ impl AgentTimeline {
             }
             return;
         }
-        let mut old_by_id: HashMap<u64, TimelineRow> = HashMap::with_capacity(old.len());
-        let mut old_user_images: Vec<(String, Vec<UserImage>)> = Vec::new();
-        for row in old {
-            if let TimelineRowKind::User { text, images, .. } = &row.kind
+        // Keep the old payloads in their original allocation during reconciliation.
+        let mut old_by_id = HashMap::with_capacity(old.len());
+        let mut old_user_images = Vec::new();
+        for (index, row) in old.iter().enumerate() {
+            if let TimelineRowKind::User { images, .. } = &row.kind
                 && !images.is_empty()
             {
-                old_user_images.push((text.clone(), images.clone()));
+                old_user_images.push(index);
             }
-            old_by_id.insert(row.id, row);
+            old_by_id.insert(row.id, index);
         }
         for row in &mut self.rows {
-            if let Some(before) = old_by_id.remove(&row.id) {
+            if let Some(index) = old_by_id.remove(&row.id) {
+                let before = &mut old[index];
                 row.last_height = before.last_height;
-                if let TimelineRowKind::Assistant { md, .. } = &row.kind
-                    && matches!(&before.kind, TimelineRowKind::Assistant { md: old, .. } if old.source == md.source)
-                {
-                    row.kind = before.kind;
-                } else if let TimelineRowKind::Reasoning { md, .. } = &row.kind
-                    && matches!(&before.kind, TimelineRowKind::Reasoning { md: old, .. } if old.source == md.source)
-                {
-                    row.kind = before.kind;
-                } else if let (
-                    TimelineRowKind::User { images, .. },
-                    TimelineRowKind::User { images: prev, .. },
-                ) = (&mut row.kind, &before.kind)
-                {
-                    merge_user_images(images, prev);
-                } else if let (
-                    TimelineRowKind::ToolCall { timing, .. },
-                    TimelineRowKind::ToolCall { timing: old, .. },
-                ) = (&mut row.kind, &before.kind)
-                {
-                    timing.start_ms = old.start_ms.or(timing.start_ms);
-                    timing.last_update_ms = timing.last_update_ms.or(old.last_update_ms);
-                    timing.finish_ms = old.finish_ms.or(timing.finish_ms);
+                match (&mut row.kind, &before.kind) {
+                    (TimelineRowKind::Assistant { md, .. }, TimelineRowKind::Assistant { md: prior, .. })
+                    | (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: prior, .. })
+                        if prior.source == md.source =>
+                    {
+                        std::mem::swap(&mut row.kind, &mut before.kind);
+                    }
+                    (TimelineRowKind::User { images, .. }, TimelineRowKind::User { images: prev, .. }) => {
+                        merge_user_images(images, prev);
+                    }
+                    (TimelineRowKind::ToolCall { timing, .. }, TimelineRowKind::ToolCall { timing: prior, .. }) => {
+                        timing.start_ms = prior.start_ms.or(timing.start_ms);
+                        timing.last_update_ms = timing.last_update_ms.or(prior.last_update_ms);
+                        timing.finish_ms = prior.finish_ms.or(timing.finish_ms);
+                    }
+                    _ => {}
                 }
             } else if let TimelineRowKind::User { text, images, .. } = &mut row.kind
-                && let Some(pos) = old_user_images.iter().position(|(t, _)| t == text)
+                && let Some(pos) = old_user_images.iter().position(|&i| {
+                    matches!(&old[i].kind, TimelineRowKind::User { text: prev, .. } if prev == text)
+                })
+                && let TimelineRowKind::User { images: prev, .. } = &old[old_user_images.remove(pos)].kind
             {
-                let (_, prev) = old_user_images.remove(pos);
-                merge_user_images(images, &prev);
+                merge_user_images(images, prev);
             }
         }
+        drop(old);
+        drop(old_by_id);
         self.rebuild_indices();
         self.end = page.end;
         self.loaded_start = page_start;
@@ -779,11 +781,14 @@ impl AgentTimeline {
 
     /// Adds an entry the agent just wrote, unless it is shown already.
     pub(super) fn push_live(&mut self, live: LiveItem) {
+        if !self.loaded {
+            if self.fetching {
+                self.meanwhile.push(live);
+            }
+            return;
+        }
         if self.fetching {
             self.meanwhile.push(live.clone());
-        }
-        if !self.loaded {
-            return;
         }
         let seq = live.at.as_ref().map(|at| at.seq);
         if let Some(at) = live.at {
@@ -1011,7 +1016,7 @@ impl AgentTimeline {
                     self.running_tool_rows.push(idx);
                 }
                 self.extracted_tasks
-                    .observe_tool_call(idx, call_id, name, detail.as_ref());
+                    .observe_tool_call(idx, call_id, name, detail.as_deref());
             }
             TimelineRowKind::Todo { items } if !items.is_empty() => {
                 self.latest_todo_row = Some(idx);
@@ -1190,10 +1195,9 @@ impl AgentTimeline {
                         changed |= *sum != summary;
                         *sum = summary;
                     }
-                    if let Some(new_stats) = diff_stats {
+                    if let (Some(new_stats), Some(mut curr)) = (diff_stats, detail) {
                         *stats = new_stats;
-                        let mut next = detail;
-                        if let (Some(prev), Some(curr)) = (det.as_ref(), next.as_mut())
+                        if let Some(prev) = det.as_deref()
                             && curr.kind == "sub_agent"
                         {
                             if curr.description.as_deref().is_none_or(str::is_empty) {
@@ -1206,8 +1210,13 @@ impl AgentTimeline {
                                 curr.child_session_id.clone_from(&prev.child_session_id);
                             }
                         }
-                        changed |= *det != next;
-                        *det = next;
+                        if let Some(prev) = det.as_deref_mut() {
+                            changed |= *prev != curr;
+                            *prev = curr;
+                        } else {
+                            changed = true;
+                            *det = Some(Box::new(curr));
+                        }
                     }
                     if error.is_some() {
                         changed |= *err != error;
@@ -1215,23 +1224,17 @@ impl AgentTimeline {
                     }
                     timing.observe(st, at_ms, changed);
                     let now_running = is_tool_running_status(st);
-                    let updated_name = shown.clone();
-                    let updated_detail = det.clone();
+                    self.extracted_tasks.observe_tool_call(existing_idx, &call_id, shown, det.as_deref());
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
-                    if now_running {
-                        if !self.running_tool_rows.contains(&existing_idx) {
-                            let pos = self.running_tool_rows.partition_point(|&i| i < existing_idx);
+                    match self.running_tool_rows.binary_search(&existing_idx) {
+                        Err(pos) if now_running => {
                             self.running_tool_rows.insert(pos, existing_idx);
                         }
-                    } else {
-                        self.running_tool_rows.retain(|&i| i != existing_idx);
+                        Ok(pos) if !now_running => {
+                            self.running_tool_rows.remove(pos);
+                        }
+                        _ => {}
                     }
-                    self.extracted_tasks.observe_tool_call(
-                        existing_idx,
-                        &call_id,
-                        &updated_name,
-                        updated_detail.as_ref(),
-                    );
                     return;
                 }
                 let mut timing = ToolTiming::default();
@@ -1241,7 +1244,7 @@ impl AgentTimeline {
                     name: label,
                     status,
                     summary,
-                    detail,
+                    detail: detail.map(Box::new),
                     error,
                     timing,
                     diff_stats: diff_stats.unwrap_or_default(),

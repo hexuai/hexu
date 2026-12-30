@@ -2,6 +2,7 @@
 
 use crate::ask::Ask;
 use crate::icons::Icon;
+use crate::markdown::RowCursor;
 use crate::state::{AgentTimeline, AppState, TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
@@ -30,6 +31,45 @@ struct Hit {
     nth: usize,
 }
 
+/// One record per matching message. Its hits end just before `end` in search order.
+struct RowHits {
+    index: usize,
+    row: u64,
+    end: usize,
+}
+
+#[derive(Default)]
+struct Hits(Vec<RowHits>);
+
+impl Hits {
+    fn len(&self) -> usize {
+        self.0.last().map_or(0, |row| row.end)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn start(&self, index: usize) -> usize {
+        self.0[..index].last().map_or(0, |row| row.end)
+    }
+
+    fn get(&self, at: usize) -> Option<Hit> {
+        let i = self.0.partition_point(|row| row.end <= at);
+        Some(Hit { row: self.0.get(i)?.row, nth: at - self.start(i) })
+    }
+
+    fn position(&self, hit: Hit) -> Option<usize> {
+        self.0.iter().enumerate().find_map(|(i, row)| {
+            if row.row != hit.row {
+                return None;
+            }
+            let at = self.start(i) + hit.nth;
+            (at < row.end).then_some(at)
+        })
+    }
+}
+
 /// What the matches were looked for in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Searched {
@@ -53,9 +93,7 @@ pub struct Find {
     pub query: String,
     /// Focuses the Find bar and selects its text.
     pub focus: bool,
-    hits: Vec<Hit>,
-    /// Row indices in `tl.rows` that matched `searched.query`, enabling prefix-narrowed re-scans.
-    matched_rows: Vec<usize>,
+    hits: Hits,
     at: usize,
     searched: Option<(Searched, Instant)>,
     /// Scrolls to the current match.
@@ -76,7 +114,13 @@ pub struct Find {
 
 /// The number of times `needle`, folded by [`fold`], is in `text`.
 pub fn count(text: &str, needle: &[char]) -> usize {
-    if text.is_ascii() { count_ascii(text.as_bytes(), needle) } else { matches(text.chars(), needle).len() }
+    if text.is_ascii() {
+        count_ascii(text.as_bytes(), needle)
+    } else if let [c] = needle {
+        text.chars().filter(|&ch| lower(ch) == *c).count()
+    } else {
+        matches(text.chars(), needle).len()
+    }
 }
 
 /// As many as [`matches`] finds, without a folded copy of the text.
@@ -94,11 +138,23 @@ fn count_ascii(text: &[u8], needle: &[char]) -> usize {
         return 0;
     }
     if nlen == 1 {
+        if text.len() >= 128 {
+            let lower = memchr::memchr_iter(first_lo, text).count();
+            return if first_lo == first_hi { lower } else { lower + memchr::memchr_iter(first_hi, text).count() };
+        }
         return text.iter().filter(|&&b| b == first_lo || b == first_hi).count();
     }
     let mut found = 0usize;
-    let mut i = 0usize;
     let limit = text.len() - nlen;
+    // Skip a long unmatched prefix once. Dense matches can then advance in place.
+    let mut i = if limit >= 128 {
+        let Some(first) = memchr::memchr2(first_lo, first_hi, &text[..=limit]) else {
+            return 0;
+        };
+        first
+    } else {
+        0
+    };
     while i <= limit {
         let b = text[i];
         if (b == first_lo || b == first_hi)
@@ -179,10 +235,9 @@ fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
 fn hits_in(
     rows: &mut [TimelineRow],
     needle: &[char],
-    narrow: Option<&[usize]>,
-) -> (Vec<Hit>, Vec<usize>) {
-    let mut hits = Vec::new();
-    let mut matched_rows = Vec::new();
+    narrow: Option<&Hits>,
+) -> Hits {
+    let mut hits = Hits::default();
     let mut scratch = String::new();
     let mut visit = |idx: usize, row: &mut TimelineRow| {
         let found = match &mut row.kind {
@@ -195,14 +250,13 @@ fn hits_in(
             _ => 0,
         };
         if found > 0 {
-            matched_rows.push(idx);
-            hits.extend((0..found).map(|nth| Hit { row: row.id, nth }));
+            hits.0.push(RowHits { index: idx, row: row.id, end: hits.len() + found });
         }
     };
     if let Some(indices) = narrow {
-        for &idx in indices {
-            if let Some(row) = rows.get_mut(idx) {
-                visit(idx, row);
+        for hit in &indices.0 {
+            if let Some(row) = rows.get_mut(hit.index) {
+                visit(hit.index, row);
             }
         }
     } else {
@@ -210,7 +264,7 @@ fn hits_in(
             visit(idx, row);
         }
     }
-    (hits, matched_rows)
+    hits
 }
 
 impl Find {
@@ -271,16 +325,14 @@ impl Find {
                 && now.query.is_ascii()
                 && now.query.as_bytes()[..s.query.len()].eq_ignore_ascii_case(s.query.as_bytes())
         });
-        let current = self.hits.get(self.at).copied().filter(|_| same);
-        let (hits, matched_rows) = hits_in(
+        let current = self.hits.get(self.at).filter(|_| same);
+        self.hits = hits_in(
             &mut tl.rows,
             &fold(&self.query),
-            can_narrow.then_some(self.matched_rows.as_slice()),
+            can_narrow.then_some(&self.hits),
         );
-        self.hits = hits;
-        self.matched_rows = matched_rows;
         self.searched = Some((now, Instant::now()));
-        if let Some(at) = current.and_then(|hit| self.hits.iter().position(|h| *h == hit)) {
+        if let Some(at) = current.and_then(|hit| self.hits.position(hit)) {
             // Older messages came in above.
             self.at = at;
             if self.wants_older && at > 0 {
@@ -291,10 +343,8 @@ impl Find {
             return;
         }
         // First match at/below here, else closest above (matches follow row order).
-        let from = tl.rows.iter().position(|row| Some(row.id) == self.first_row).unwrap_or(0);
-        let above: usize = tl.rows[..from].iter().fold(0, |at, row| {
-            at + self.hits[at..].iter().take_while(|hit| hit.row == row.id).count()
-        });
+        let from = self.first_row.and_then(|id| tl.rows.iter().position(|row| row.id == id)).unwrap_or(0);
+        let above = self.hits.start(self.hits.0.partition_point(|row| row.index < from));
         self.at = above.min(self.hits.len().saturating_sub(1));
         self.go = !self.hits.is_empty();
     }
@@ -365,7 +415,7 @@ pub fn begin(find: &Find, p: &Palette) {
         needle: fold(&find.query),
         fill: MATCH.gamma_multiply(if p.dark { 0.28 } else { 0.42 }),
         current_fill: CURRENT_MATCH.gamma_multiply(if p.dark { 0.6 } else { 0.8 }),
-        current: find.hits.get(find.at).copied(),
+        current: find.hits.get(find.at),
         row: None,
         seen: 0,
         at: None,
@@ -421,22 +471,43 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
         return;
     };
     with(|m| {
+        // Only the target row needs a match ordinal and exact position outside the view.
+        let clip = ui.clip_rect().expand(160.0);
+        let target = m.current.is_some_and(|hit| Some(hit.row) == m.row);
+        if !target && !clip.intersects(galley.rect.translate(origin.to_vec2())) {
+            return;
+        }
         let mut shapes = Vec::new();
         let mut covered = Vec::new();
+        let mut rows = RowCursor::new(galley);
+        let mut chars = galley.text().char_indices();
+        let mut next = 0;
+        let mut sections = galley.job.sections.as_slice();
         for start in matches_str(galley.text(), &m.needle) {
+            let byte = chars.nth(start - next).expect("match in galley text").0;
+            next = start + 1;
+            while sections.first().is_some_and(|s| s.byte_range.end.0 <= byte) {
+                sections = &sections[1..];
+            }
+            let has_fill = sections.iter()
+                .find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
+                .is_some_and(|s| s.format.background != Color32::TRANSPARENT);
             let hit = m.row.map(|row| Hit { row, nth: m.seen });
             m.seen += 1;
             let is_current = hit.is_some() && hit == m.current;
-            for part in crate::markdown::row_parts(galley, start..start + m.needle.len()) {
+            for part in rows.parts(start..start + m.needle.len()) {
                 let rect = part.0.translate(origin.to_vec2()).expand2(Vec2::new(1.0, 0.0));
+                if is_current && m.at.is_none_or(|(_, exact)| !exact) {
+                    m.at = Some((rect, true));
+                }
+                if !clip.intersects(rect) {
+                    continue;
+                }
                 let fill = if is_current { m.current_fill } else { m.fill };
-                if has_fill(galley, start) {
+                if has_fill {
                     covered.push((start, rect, fill));
                 } else {
                     shapes.push(Shape::rect_filled(rect, CornerRadius::same(2), fill));
-                }
-                if is_current && m.at.is_none_or(|(_, exact)| !exact) {
-                    m.at = Some((rect, true));
                 }
             }
         }
@@ -457,23 +528,18 @@ fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect,
         section.format.background = Color32::TRANSPARENT;
     }
     let text = ui.painter().layout_job(job);
+    let mut original = RowCursor::new(galley);
+    let mut plain = RowCursor::new(&text);
     for &(start, rect, fill) in covered {
         ui.painter().rect_filled(rect, CornerRadius::same(2), fill);
-        let place = |galley: &Galley| {
-            let first = crate::markdown::row_parts(galley, start..start + length).next();
+        let place = |rows: &mut RowCursor<'_>| {
+            let first = rows.parts(start..start + length).next();
             first.map_or(Vec2::ZERO, |(part, _)| part.min.to_vec2())
         };
         // Rows that start with inline code are moved a little.
-        let at = origin + place(galley) - place(&text);
+        let at = origin + place(&mut original) - place(&mut plain);
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, text.clone(), Color32::PLACEHOLDER);
     }
-}
-
-/// Whether the character at `index` stands on a fill of its own.
-fn has_fill(galley: &Galley, index: usize) -> bool {
-    let byte = galley.text().char_indices().nth(index).map_or(0, |(byte, _)| byte);
-    let at = galley.job.sections.iter().find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0);
-    at.is_some_and(|s| s.format.background != Color32::TRANSPARENT)
 }
 
 // ---- The bar ----
@@ -764,6 +830,27 @@ mod tests {
     }
 
     #[test]
+    fn offscreen_marks_only_locate_the_navigation_target() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut find = Find { open: true, query: "x".into(), ..Default::default() };
+        find.search("a", &mut timeline(vec![user(1, "x x"), user(2, "x x")]));
+        find.step(true, 0);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap("x x".into(), egui::FontId::default(), Color32::WHITE);
+            let origin = Pos2::new(0.0, ui.clip_rect().bottom() + 500.0);
+            begin(&find, &state.palette);
+            enter_row(Some(2));
+            mark(ui, slot(ui), origin, &galley);
+            assert_eq!(with(|m| m.seen), Some(0));
+            enter_row(Some(1));
+            mark(ui, slot(ui), origin, &galley);
+            let (rect, exact) = end().unwrap();
+            assert!(exact && rect.left() > origin.x && rect.top() >= origin.y);
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn matches_ignore_case_and_do_not_overlap() {
         assert_eq!(count("Test the TEST", &fold("test")), 2);
         assert_eq!(count("aaaa", &fold("aa")), 2);
@@ -783,19 +870,53 @@ mod tests {
     }
 
     #[test]
+    fn dense_matches_store_one_entry_per_message() {
+        let mut rows = [user(1, &"Ab".repeat(100_000)), user(2, "nothing"), user(3, "AB aa")];
+        let all = hits_in(&mut rows, &fold("a"), None);
+        assert_eq!(all.0.len(), 2);
+        assert_eq!(all.len(), 100_003);
+        assert_eq!(all.get(99_999), Some(Hit { row: 1, nth: 99_999 }));
+        assert_eq!(all.get(100_000), Some(Hit { row: 3, nth: 0 }));
+        assert_eq!(all.get(all.len()), None);
+        let narrowed = hits_in(&mut rows, &fold("Ab"), Some(&all));
+        assert_eq!(narrowed.len(), 100_001);
+        assert_eq!(narrowed.position(Hit { row: 3, nth: 0 }), Some(100_000));
+        assert_eq!(narrowed.position(Hit { row: 1, nth: 100_000 }), None);
+        assert_eq!(narrowed.position(Hit { row: 3, nth: 1 }), None);
+    }
+
+    #[test]
+    fn counting_long_text_agrees_with_marking() {
+        for n in [31, 32, 63, 64, 127, 128, 129, 512] {
+            for text in ["Aa.".repeat(n), "KİiK".repeat(n), "x".repeat(n)] {
+                for query in ["a", "Aa", ".", "i", "K", "x", "xx", "ø"] {
+                    let needle = fold(query);
+                    assert_eq!(count(&text, &needle), matches_str(&text, &needle).len());
+                }
+            }
+        }
+        let at_end = format!("{}TeST", "x".repeat(512));
+        assert_eq!(count(&at_end, &fold("test")), 1);
+        assert_eq!(count(&at_end, &fold("tests")), 0);
+    }
+
+    #[test]
     fn a_reply_is_searched_as_it_reads() {
         let text = "## Fix\n\nA **fix** for `fix`.\n\n- fix\n\n```sh\nfix\n```\n\n| fix |\n|---|\n| fix |";
-        let hits = hits_in(&mut [reply(1, text), user(2, "fix")], &fold("fix"), None).0;
-        assert_eq!(hits.iter().filter(|hit| hit.row == 1).count(), 7);
-        assert_eq!(hits.last(), Some(&Hit { row: 2, nth: 0 }));
-        assert!(hits_in(&mut [reply(1, "a **b** c")], &fold("**"), None).0.is_empty(), "markup is not text");
+        let hits = hits_in(&mut [reply(1, text), user(2, "fix")], &fold("fix"), None);
+        assert_eq!(hits.len(), 8);
+        for nth in 0..7 {
+            assert_eq!(hits.get(nth), Some(Hit { row: 1, nth }));
+        }
+        assert_eq!(hits.get(7), Some(Hit { row: 2, nth: 0 }));
+        assert!(hits_in(&mut [reply(1, "a **b** c")], &fold("**"), None).is_empty(), "markup is not text");
     }
 
     #[test]
     fn sent_code_is_searched_as_rendered() {
         let mut rows = [user(1, "Try `hello`:\n\n```bash\nhello\n```")];
-        assert_eq!(hits_in(&mut rows, &fold("hello"), None).0.len(), 2);
-        assert!(hits_in(&mut rows, &fold("`"), None).0.is_empty());
+        assert_eq!(hits_in(&mut rows, &fold("hello"), None).len(), 2);
+        assert!(hits_in(&mut rows, &fold("`"), None).is_empty());
     }
 
     #[test]
@@ -830,6 +951,6 @@ mod tests {
         tl.rows.insert(0, user(2, "x x x"));
         find.search("a", &mut tl);
         assert!(!find.wants_older);
-        assert_eq!(find.hits[find.at], Hit { row: 2, nth: 2 });
+        assert_eq!(find.hits.get(find.at), Some(Hit { row: 2, nth: 2 }));
     }
 }

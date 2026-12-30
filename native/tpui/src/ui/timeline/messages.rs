@@ -448,6 +448,11 @@ pub(super) fn show_message_footer(
     }
     child.add_space(4.0);
 
+    let details = ctx.opts.rich_turn_footer && latest && !ctx.live
+        && (!measured || metrics.iter().all(|m| m.label.eq_ignore_ascii_case("Model")));
+    if !details && !ui.clip_rect().intersects(row.expand(160.0)) {
+        return;
+    }
     let mut parts = vec![(None, time.to_owned())];
     if let Some(secs) = worked_secs.filter(|secs| *secs > 0)
         && !(measured && metrics.iter().any(|metric| metric.label.eq_ignore_ascii_case("Elapsed")))
@@ -457,8 +462,6 @@ pub(super) fn show_message_footer(
     if measured {
         parts.extend(summary_metrics(ctx, metrics).filter(|(_, text)| !text.is_empty()));
     }
-    let details = ctx.opts.rich_turn_footer && latest && !ctx.live
-        && (!measured || metrics.iter().all(|m| m.label.eq_ignore_ascii_case("Model")));
     if details && !measured && let Some(model) = &ctx.model {
         parts.push((ctx.provider.map(Icon::for_provider), model.clone()));
         parts.extend(ctx.thinking.clone().map(|thinking| (None, thinking)));

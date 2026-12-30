@@ -21,7 +21,6 @@ import {
   IconButton,
   SectionTitle,
   Note,
-  RowGroup,
   EmptyState,
 } from "./controls";
 import { unreachable, FailureNotice } from "./failure-notice";
@@ -263,6 +262,36 @@ function Sessions({
     : workspaceId
     ? "Sessions"
     : "Sortie sessions";
+  const compactHeader = !shown && !terminalAction && (workspaceId !== "" || layout.compact);
+  const actions = !terminalAction ? (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {!shown ? (
+        <IconButton
+          theme={theme}
+          icon="Globe"
+          label="Open Sortie Manager"
+          onPress={openManager}
+          disabled={openingManager}
+        />
+      ) : null}
+      <IconButton
+        theme={theme}
+        icon="RefreshCw"
+        label={loading ? "Refreshing sessions" : "Refresh sessions"}
+        onPress={refresh}
+        disabled={loading}
+      />
+      {!shown && (!workspaceId || workspace?.git) ? (
+        <Button
+          theme={theme}
+          kind="primary"
+          icon="Plus"
+          title="Launch"
+          onPress={() => setTerminalAction("launch")}
+        />
+      ) : null}
+    </View>
+  ) : null;
   const position = `page ${currentPage + 1} of ${pageCount}`;
 
   return (
@@ -280,7 +309,7 @@ function Sessions({
           width: "100%",
           maxWidth: 880,
           alignSelf: "center",
-          padding: layout.compact ? 16 : 24,
+          padding: workspaceId ? 10 : layout.compact ? 14 : 24,
           gap: 18,
         }}
       >
@@ -312,40 +341,14 @@ function Sessions({
                 numberOfLines={shown ? 2 : 1}
                 style={{
                   color,
-                  fontSize: theme.fontSize?.lg ?? 17,
+                  fontSize: workspaceId ? 17 : 21,
                   fontWeight: "600",
                 }}
               >
                 {title}
               </Text>
             </View>
-            {!terminalAction && !shown ? (
-              <IconButton
-                theme={theme}
-                icon="Globe"
-                label="Open Sortie Manager"
-                onPress={openManager}
-                disabled={openingManager}
-              />
-            ) : null}
-            {!terminalAction ? (
-              <IconButton
-                theme={theme}
-                icon="RefreshCw"
-                label={loading ? "Refreshing sessions" : "Refresh sessions"}
-                onPress={refresh}
-                disabled={loading}
-              />
-            ) : null}
-            {!terminalAction && !shown && (!workspaceId || workspace?.git) ? (
-              <Button
-                theme={theme}
-                kind="primary"
-                icon="Plus"
-                title="Launch"
-                onPress={() => setTerminalAction("launch")}
-              />
-            ) : null}
+            {!compactHeader ? actions : null}
           </View>
           <Text
             accessibilityLiveRegion="polite"
@@ -355,6 +358,7 @@ function Sessions({
               .filter(Boolean)
               .join(" · ")}
           </Text>
+          {compactHeader ? actions : null}
           {error ? (
             <FailureNotice failure={error} theme={theme} onRetry={refresh} />
           ) : null}
@@ -455,9 +459,11 @@ function Sessions({
                 icon="Server"
                 title="No Sortie sessions"
                 detail={
-                  workspaceId
-                    ? "None run on this workspace’s branch."
-                    : "None run on this host."
+                  workspaceId && !workspace?.git
+                    ? "Open a Git workspace to launch a machine."
+                    : workspaceId
+                    ? "Launch a machine to run this branch remotely."
+                    : "Choose Launch to run a Git workspace on a remote machine."
                 }
               />
             )}
@@ -480,24 +486,21 @@ function Sessions({
             {groups.map((group) => (
               <View key={group.title} style={{ gap: 6 }}>
                 <SectionTitle theme={theme}>{group.title}</SectionTitle>
-                <RowGroup
-                  theme={theme}
-                  rows={group.rows.map((session) => (
-                    <SessionRow
-                      key={session.id}
-                      theme={theme}
-                      session={session}
-                      load={load?.machines.find(
-                        (machine) => machine.id === session.id
-                      )}
-                      showRepo={!workspaceId}
-                      rowRef={(row) => {
-                        cards.current[session.id] = row;
-                      }}
-                      onPress={() => openSession(session)}
-                    />
-                  ))}
-                />
+                {group.rows.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    theme={theme}
+                    session={session}
+                    load={loadFailure ? undefined : load?.machines.find(
+                      (machine) => machine.id === session.id
+                    )}
+                    showRepo={!workspaceId}
+                    rowRef={(row) => {
+                      cards.current[session.id] = row;
+                    }}
+                    onPress={() => openSession(session)}
+                  />
+                ))}
               </View>
             ))}
             {pageCount > 1 ? (

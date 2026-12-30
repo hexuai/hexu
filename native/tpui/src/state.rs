@@ -401,6 +401,7 @@ pub struct AppState {
     pub tab_order: BTreeMap<String, Vec<String>>,
     /// Agent tabs explicitly closed by the user; cleared when the agent is re-selected.
     pub closed_tabs: HashSet<String>,
+    pub(crate) spydr_tabs: BTreeSet<String>,
     pub tab_groups: TabGroupsState,
     pub split_layout: Option<SplitLayout>,
     /// The layouts of the daemons that are not shown, by `host_key`.
@@ -564,6 +565,7 @@ pub struct AppState {
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
     /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    sortie_confirmation: Option<(u64, serde_json::Value)>,
     aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
@@ -788,6 +790,7 @@ impl AppState {
             open_tabs: Vec::new(),
             tab_order: BTreeMap::new(),
             closed_tabs: HashSet::new(),
+            spydr_tabs: BTreeSet::new(),
             tab_groups: TabGroupsState::default(),
             split_layout: None,
             host_layouts: BTreeMap::new(),
@@ -909,6 +912,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
+            sortie_confirmation: None,
             aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
@@ -1264,6 +1268,20 @@ impl AppState {
         self.statistics = statistics;
     }
 
+    pub(crate) fn has_spydr_tab(&self) -> bool {
+        self.config.builtin_plugin_uis.use_spydr()
+            && self.selected_workspace_id.as_ref().is_some_and(|id| self.spydr_tabs.contains(id))
+    }
+
+    pub(crate) fn close_spydr_tab(&mut self) {
+        if let Some(id) = &self.selected_workspace_id {
+            self.spydr_tabs.remove(id);
+        }
+        if self.active_view == ActiveView::Spydr {
+            self.open_view(ActiveView::Conversation);
+        }
+    }
+
     /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
@@ -1274,8 +1292,14 @@ impl AppState {
         }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
-                self.spydr.view.clear_workspace();
-                self.spydr.view.pending_workspace = None;
+                let already_open = self.has_spydr_tab();
+                if let Some(id) = &self.selected_workspace_id {
+                    self.spydr_tabs.insert(id.clone());
+                }
+                if !already_open {
+                    self.spydr.view.clear_workspace();
+                    self.spydr.view.pending_workspace = None;
+                }
                 return;
             }
             ActiveView::Arena => {
@@ -1433,6 +1457,7 @@ impl AppState {
         self.daemon_status = None;
         self.arena.disconnected();
         self.spydr.disconnected();
+        self.spydr_tabs.clear();
         self.bug_reports.disconnected();
         self.unanswered.clear();
         self.pending_control_requests.clear();

@@ -241,12 +241,28 @@ export function EmptyState({
   detail: string;
 }) {
   return (
-    <View style={{ alignItems: "center", gap: 6, paddingVertical: 32 }}>
-      <Icon name={icon} size={20} color={theme.colors.foregroundMuted} />
+    <View
+      style={{
+        alignItems: "center",
+        gap: 10,
+        padding: 24,
+        borderRadius: 10,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <Icon name={icon} size={28} color={theme.colors.accent} />
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>
         {title}
       </Text>
-      <Note theme={theme}>{detail}</Note>
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: small(theme),
+          textAlign: "center",
+        }}
+      >
+        {detail}
+      </Text>
     </View>
   );
 }

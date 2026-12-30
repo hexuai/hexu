@@ -717,15 +717,12 @@ impl SidebarTree {
 
         if include_empty {
             let focus = state.active_focus_set();
+            let occupied = occupied_projects(state.workspaces.values());
             for prj in state.empty_projects.iter().filter(|prj| focus.is_none_or(|set| set.members.contains(&prj.project_id))) {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
                 if group_map.contains_key(&prj.project_id)
                     || (!norm_dir.is_empty() && group_map.contains_key(&norm_dir))
-                    || state.workspaces.values().any(|ws| {
-                        ws.project_id.as_deref() == Some(prj.project_id.as_str())
-                            || (!norm_dir.is_empty()
-                                && ws.project_root_path.as_deref().is_some_and(|p| normalize_folder_path_cow(p) == norm_dir))
-                    })
+                    || occupied(&prj.project_id, &norm_dir)
                 {
                     continue;
                 }
@@ -1663,6 +1660,27 @@ pub(crate) struct WorkspaceProjects<'a> {
     pub(crate) unowned: Vec<&'a String>,
 }
 
+/// Pinned and filtered workspaces also disqualify an empty project. Index them once,
+/// only if a project makes it past the visible groups.
+fn occupied_projects<'a>(
+    workspaces: impl Iterator<Item = &'a WorkspaceDescriptor>,
+) -> impl Fn(&str, &str) -> bool {
+    let index = std::cell::LazyCell::new(move || {
+        let mut ids = HashSet::new();
+        let mut roots = HashSet::new();
+        for ws in workspaces {
+            if let Some(id) = ws.project_id.as_deref() {
+                ids.insert(id);
+            }
+            if let Some(path) = ws.project_root_path.as_deref() {
+                roots.insert(normalize_folder_path_cow(path));
+            }
+        }
+        (ids, roots)
+    });
+    move |id, root| index.0.contains(id) || (!root.is_empty() && index.1.contains(root))
+}
+
 /// Depth-first directory containment nesting matching the Paseo `nested-workspaces` plugin.
 fn nest_projects(projects: &[ProjectGroup<'_>]) -> Vec<(usize, u8)> {
     let mut scopes: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
@@ -2268,6 +2286,23 @@ mod tests {
         let pinned = [("Pinned", 0), ("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)];
         // The other workspace is alone in its project now, which takes one row.
         assert_eq!(rows, [&pinned[..], &[("ws_wt", 0), ("a3", 1)]].concat());
+    }
+
+    #[test]
+    fn empty_projects_scan_hidden_workspaces_only_once() {
+        let workspaces = [
+            WorkspaceDescriptor { project_id: Some("hidden".into()), ..Default::default() },
+            WorkspaceDescriptor { project_root_path: Some(r"C:\work\app\".into()), ..Default::default() },
+            WorkspaceDescriptor { project_root_path: Some("/".into()), ..Default::default() },
+        ];
+        let visits = std::cell::Cell::new(0);
+        let occupied = occupied_projects(workspaces.iter().inspect(|_| visits.set(visits.get() + 1)));
+        assert_eq!(visits.get(), 0);
+        assert!(occupied("hidden", ""));
+        assert!(occupied("other", "C:/work/app"));
+        assert!(!occupied("other", ""));
+        assert!(!occupied("C:/work/app", "hidden"));
+        assert_eq!(visits.get(), workspaces.len());
     }
 
     #[test]

@@ -126,6 +126,7 @@ pub(super) fn show_rows(
     let mut cur_y = ui.cursor().top();
     let mut skipped_space = 0.0_f32;
     let turn_header_h = ui_row(TOOL_ROW_HEIGHT);
+    let estimates = Estimates::new(avail_w, turn_header_h, &ctx.opts);
     const COLD_ROWS_PER_FRAME: usize = if cfg!(test) { 16 } else { 8 };
     const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
     let cold_start = std::time::Instant::now();
@@ -231,16 +232,16 @@ pub(super) fn show_rows(
         let cold_offscreen = last_h == 0.0
             && can_cull_cold
             && (row_top > clip.bottom() + 160.0 || row_top < clip.top() - 160.0);
-        let cold_budget_left = i >= tail_start
-            || (measure_offscreen
+        let estimate = cold_offscreen && i < tail_start
+            && !(measure_offscreen
                 && !aside
                 && cold_measured < COLD_ROWS_PER_FRAME
                 && (is_untimed() || cold_start.elapsed() < COLD_ROW_BUDGET));
         let (cull_h, precomputed_shown, is_cold_skip) = if last_h > 4.0 {
             (last_h, None, false)
-        } else if cold_offscreen && !cold_budget_left {
+        } else if estimate {
             let shown = grouped_row_count(rows, i, ctx);
-            let height = estimated_row_height(rows, i, shown, avail_w, &ctx.opts);
+            let height = estimates.height(&rows[i..i + shown]);
             let is_above = row_top + height < clip.top() - 160.0;
             if aside && (is_above || row_top > clip.bottom() + 160.0) {
                 if is_above && cold.len() == COLD_ROWS_PER_FRAME {
@@ -424,75 +425,95 @@ fn is_untimed() -> bool {
     cfg!(test)
 }
 
-/// O(1) height estimate for an unmeasured offscreen row, so that the first frame of a large cached
-/// conversation shapes only the rows in view.
-fn estimated_row_height(
-    rows: &[TimelineRow],
-    i: usize,
-    shown: usize,
-    avail_w: f32,
-    opts: &TimelineOpts,
-) -> f32 {
-    let row_h = ui_row(TOOL_ROW_HEIGHT);
-    if shown > 1 {
-        let expanded = rows[i..i + shown]
-            .iter()
-            .filter(|r| matches!(r.kind, TimelineRowKind::ToolCall { expanded: true, .. }))
-            .count();
-        return row_h + expanded as f32 * 96.0;
+/// Dimensions shared by all unmeasured rows in one layout pass.
+struct Estimates {
+    row_h: f32,
+    line_h: f32,
+    bubble_w: f32,
+    bubble_chars: f32,
+    chars: f32,
+    expand_reasoning: bool,
+}
+
+impl Estimates {
+    fn new(avail_w: f32, row_h: f32, opts: &TimelineOpts) -> Self {
+        let bubble_w = user_bubble_width(avail_w, opts.user_bubble_percent);
+        let chars = (avail_w / (opts.content_font_size * 0.56).max(6.0)).max(20.0);
+        Self {
+            row_h,
+            line_h: (opts.content_font_size * 1.45).max(16.0),
+            bubble_w,
+            bubble_chars: (chars * (bubble_w / avail_w.max(1.0))).max(16.0),
+            chars,
+            expand_reasoning: opts.auto_expand_reasoning,
+        }
     }
-    let line_h = (opts.content_font_size * 1.45).max(16.0);
-    let chars_per_line = (avail_w / (opts.content_font_size * 0.56).max(6.0)).max(20.0);
-    let estimate_text = |text: &str, width_ratio: f32| -> f32 {
-        let cpl = (chars_per_line * width_ratio).max(16.0);
-        let mut lines = 0usize;
-        for line in text.split('\n') {
-            lines += (line.len() as f32 / cpl).ceil().max(1.0) as usize;
+
+    fn text(&self, text: &str, chars: f32) -> f32 {
+        let mut lines = 0;
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', text.as_bytes()).chain([text.len()]) {
+            let bytes = (end - start) as f32;
+            lines += if bytes <= chars { 1 } else { (bytes / chars).ceil() as usize };
             if lines >= 120 {
                 break;
             }
+            start = end + 1;
         }
-        lines.max(1) as f32 * line_h
-    };
-    match &rows[i].kind {
-        TimelineRowKind::User { text, images, .. } => {
-            let bubble_w = user_bubble_width(avail_w, opts.user_bubble_percent);
-            let body = if text.is_empty() { 0.0 } else { estimate_text(text, bubble_w / avail_w.max(1.0)) };
-            let img_h = if images.is_empty() {
-                0.0
-            } else if images.len() == 1 {
-                160.0 + if text.is_empty() { 0.0 } else { 8.0 }
-            } else {
-                let per_row = (bubble_w / 140.0).floor().max(1.0) as usize;
-                let img_rows = images.len().div_ceil(per_row);
-                img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
-            };
-            body + img_h + 26.0 + FOOTER_HEIGHT
+        lines as f32 * self.line_h
+    }
+
+    fn height(&self, rows: &[TimelineRow]) -> f32 {
+        let row_h = self.row_h;
+        if rows.len() > 1 {
+            let expanded = rows
+                .iter()
+                .filter(|r| matches!(r.kind, TimelineRowKind::ToolCall { expanded: true, .. }))
+                .count();
+            return row_h + expanded as f32 * 96.0;
         }
-        TimelineRowKind::Assistant { md, .. } => {
-            let img_h = md.image_block_count().min(4) as f32 * 360.0;
-            (estimate_text(&md.source, 1.0) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
-        }
-        TimelineRowKind::Reasoning { md, expanded } => {
-            if *expanded || opts.auto_expand_reasoning {
-                row_h + estimate_text(&md.source, 0.95) + 12.0
-            } else {
-                row_h
+        match &rows[0].kind {
+            TimelineRowKind::User { text, images, .. } => {
+                let body = if text.is_empty() { 0.0 } else { self.text(text, self.bubble_chars) };
+                let img_h = if images.is_empty() {
+                    0.0
+                } else if images.len() == 1 {
+                    160.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                } else {
+                    let per_row = (self.bubble_w / 140.0).floor().max(1.0) as usize;
+                    let img_rows = images.len().div_ceil(per_row);
+                    img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                };
+                body + img_h + 26.0 + FOOTER_HEIGHT
             }
+            TimelineRowKind::Assistant { md, .. } => {
+                let img_h = md.image_block_count().min(4) as f32 * 360.0;
+                (self.text(&md.source, self.chars) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
+            }
+            TimelineRowKind::Reasoning { md, expanded } => {
+                if *expanded || self.expand_reasoning {
+                    row_h + self.text(&md.source, self.chars * 0.95) + 12.0
+                } else {
+                    row_h
+                }
+            }
+            TimelineRowKind::ToolCall { expanded, .. } => {
+                if *expanded { row_h + 120.0 } else { row_h }
+            }
+            TimelineRowKind::Todo { items } => (36.0 + items.len() as f32 * 24.0).max(48.0),
+            TimelineRowKind::Error { message } | TimelineRowKind::Notification { message, .. } => {
+                (self.text(message, self.chars * 0.9) + 24.0).max(40.0)
+            }
+            TimelineRowKind::Marker { .. } => 28.0,
         }
-        TimelineRowKind::ToolCall { expanded, .. } => {
-            if *expanded { row_h + 120.0 } else { row_h }
-        }
-        TimelineRowKind::Todo { items } => (36.0 + items.len() as f32 * 24.0).max(48.0),
-        TimelineRowKind::Error { message } | TimelineRowKind::Notification { message, .. } => {
-            (estimate_text(message, 0.9) + 24.0).max(40.0)
-        }
-        TimelineRowKind::Marker { .. } => 28.0,
     }
 }
 
 /// Number of consecutive rows consumed by a non-nested row at `i` (matches `show_next_row`).
 fn grouped_row_count(rows: &[TimelineRow], i: usize, ctx: &RowContext<'_>) -> usize {
+    if !matches!(rows[i].kind, TimelineRowKind::ToolCall { .. }) {
+        return 1;
+    }
     let selected = ctx.execution_selection.get();
     let groupable = |row: &&TimelineRow| {
         selected != Some(row.id) && (!ctx.opts.rich_turn_footer || row.turn_metrics.is_empty())
@@ -778,6 +799,25 @@ mod tests {
     use super::super::tests::tool_row;
     use crate::config::ContentWidthPreset;
     use serde_json::json;
+
+    #[test]
+    fn text_estimates_keep_empty_lines_and_stop_after_120_wrapped_lines() {
+        let estimates = Estimates {
+            row_h: 24.0, line_h: 18.5, bubble_w: 100.0, bubble_chars: 16.0, chars: 20.0, expand_reasoning: false,
+        };
+        for chars in [16.0, 18.75, 32.0, 127.1] {
+            for text in ["", "\n", "x\r\ny\n", &"a\n".repeat(150), &"α日🙂".repeat(500)] {
+                let mut count = 0;
+                for line in text.split('\n') {
+                    count += (line.len() as f32 / chars).ceil().max(1.0) as usize;
+                    if count >= 120 {
+                        break;
+                    }
+                }
+                assert_eq!(estimates.text(text, chars), count as f32 * estimates.line_h);
+            }
+        }
+    }
 
     #[test]
     fn a_folded_turn_shows_all_messages_it_ended_with() {

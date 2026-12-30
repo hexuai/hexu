@@ -5,12 +5,14 @@ use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::state::{AppState, OnAgents, WorkspacePanel};
 use crate::tabs_layout::{SplitLayout, TabGroupsState};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HostLayout {
     pub tabs: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub spydr_tabs: BTreeSet<String>,
     pub tab_order: BTreeMap<String, Vec<String>>,
     /// Sorted, so that an unchanged session is not written again.
     pub closed_tabs: Vec<String>,
@@ -24,6 +26,7 @@ pub struct HostLayout {
 impl HostLayout {
     pub fn is_blank(&self) -> bool {
         self.tabs.is_empty()
+            && self.spydr_tabs.is_empty()
             && self.closed_tabs.is_empty()
             && self.tab_groups.groups.is_empty()
             && self.tab_groups.pinned_tabs().is_empty()
@@ -59,6 +62,7 @@ impl AppState {
         closed_tabs.sort_unstable();
         HostLayout {
             tabs: self.open_tabs.clone(),
+            spydr_tabs: self.spydr_tabs.clone(),
             tab_order: self.tab_order.clone(),
             closed_tabs,
             tab_groups: self.tab_groups.clone(),
@@ -84,6 +88,7 @@ impl AppState {
             return;
         };
         self.open_tabs = layout.tabs;
+        self.spydr_tabs = layout.spydr_tabs;
         self.tab_order = layout.tab_order;
         self.closed_tabs = layout.closed_tabs.into_iter().collect();
         self.tab_groups = layout.tab_groups;

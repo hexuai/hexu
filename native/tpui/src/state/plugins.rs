@@ -604,6 +604,17 @@ impl AppState {
                     call: Some(call),
                 } => {
                     let plugin_id = plugin_id.to_owned();
+                    if plugin_id == "sortie" && method == "terminals.start"
+                        && matches!(input["action"].as_str(), Some("stop" | "release" | "sync"))
+                    {
+                        if self.sortie_confirmation.is_some() {
+                            self.answer_plugin(plugin_id, call, Err("Another Sortie action needs confirmation.".into()));
+                        } else {
+                            self.sortie_confirmation = Some((call, input));
+                            ctx.request_repaint();
+                        }
+                        continue;
+                    }
                     let request = UiCommand::PluginCall { plugin_id: plugin_id.clone(), method, input, call };
                     self.ask_for_plugin(&plugin_id, call, request);
                 }
@@ -1157,5 +1168,41 @@ impl AppState {
             }
             _ => {}
         }
+    }
+}
+
+impl AppState {
+    pub(crate) fn confirm_sortie(&mut self, ctx: &egui::Context) -> bool {
+        use crate::ui::widgets::{ButtonKind, TextButton, confirm_dialog};
+
+        let Some((_, input)) = &self.sortie_confirmation else { return false };
+        let (label, warning) = match input["action"].as_str() {
+            Some("release") => ("Release machine", "This may permanently delete the machine, files and cloud conversation."),
+            Some("sync") => ("Sync workspace", "Upload the workspace to ~/sortie-sync. Matching files will be overwritten. Check for secrets first."),
+            _ => ("Stop workload", "The machine and its files will remain available."),
+        };
+        let id = input["sessionId"].as_str().unwrap_or_default();
+        let answer = if self.lists_compiled("sortie") && self.open_aot_screen_id() == Some(("sortie", "sessions")) {
+            confirm_dialog(ctx, &self.palette, "sortie_confirm", 420., label, |ui| {
+                ui.strong(id);
+                ui.label(warning);
+            }, TextButton::new(ButtonKind::Danger, label))
+        } else {
+            Some(false)
+        };
+        if let Some(yes) = answer {
+            let (call, input) = self.sortie_confirmation.take().unwrap();
+            ctx.request_repaint();
+            if yes {
+                self.ask_for_plugin("sortie", call, UiCommand::PluginCall {
+                    plugin_id: "sortie".into(), method: "terminals.start".into(), input, call,
+                });
+            } else {
+                self.answer_plugin("sortie".into(), call, Ok(json!({
+                    "title": "", "error": null
+                })));
+            }
+        }
+        true
     }
 }

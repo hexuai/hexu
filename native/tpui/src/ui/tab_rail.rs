@@ -8,7 +8,7 @@ use crate::theme::{Palette, ui_row};
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
 use crate::ui::{
-    CARD_MARGIN, across, arena, browser, overview, palette_keys, tabs, terminal, vibe, widgets,
+    CARD_MARGIN, across, arena, browser, overview, palette_keys, spydr, tabs, terminal, vibe, widgets,
 };
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -24,6 +24,61 @@ pub(super) fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Computes a retention key for [`Pane::Chrome`] covering every state read by `show_tab_rail`.
+pub(super) fn chrome_rail_key(
+    state: &AppState,
+    tabs_on_left: bool,
+    width: f32,
+    chrome: f32,
+    shell_right: f32,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = widgets::FxHasher::default();
+    std::mem::discriminant(&state.active_view).hash(&mut h);
+    state.selected_agent_id.hash(&mut h);
+    state.selected_workspace_id.hash(&mut h);
+    state.show_left_sidebar.hash(&mut h);
+    state.show_right_explorer.hash(&mut h);
+    state.focus_mode.hash(&mut h);
+    tabs_on_left.hash(&mut h);
+    state.is_split().hash(&mut h);
+    state.block_details.is_some().hash(&mut h);
+    overview::is_open(state).hash(&mut h);
+    state.update_ready.hash(&mut h);
+    state.yolo_mode.hash(&mut h);
+    state.vibe.is_running().hash(&mut h);
+    state.config.zen_mode.hash(&mut h);
+    state.command_center.open.hash(&mut h);
+    state.browser.handle.is_some().hash(&mut h);
+    state.browser.tabs.len().hash(&mut h);
+    state.browser.selected_tab_id.hash(&mut h);
+    for tab in &state.browser.tabs {
+        tab.browser_id.hash(&mut h);
+        tab.title.hash(&mut h);
+        tab.url.hash(&mut h);
+    }
+    state.terminal_tabs.entries.len().hash(&mut h);
+    state.terminal_tabs.selected.hash(&mut h);
+    state.terminal_tabs.creating.hash(&mut h);
+    for entry in &state.terminal_tabs.entries {
+        entry.id.hash(&mut h);
+        entry.name.hash(&mut h);
+    }
+    state.config.builtin_plugin_uis.use_agent_arena().hash(&mut h);
+    state
+        .arena
+        .is_pinned_for_active(state.selected_workspace_id.as_deref())
+        .hash(&mut h);
+    state.has_spydr_tab().hash(&mut h);
+    matches!(state.connection, ConnectionState::Connected(_)).hash(&mut h);
+    state.selected_directory().hash(&mut h);
+    state.open_tabs.len().hash(&mut h);
+    width.to_bits().hash(&mut h);
+    chrome.to_bits().hash(&mut h);
+    shell_right.to_bits().hash(&mut h);
+    h.finish()
+}
+
 /// Paint-order index where tabs start (after buttons).
 pub(super) fn show_tab_rail(
     ui: &mut Ui,
@@ -31,13 +86,13 @@ pub(super) fn show_tab_rail(
     p: &Palette,
     tabs_on_left: bool,
     shell_right: f32,
+    id: egui::Id,
 ) -> egui::layers::ShapeIdx {
     let chrome = state.zen_panels.visibility();
     let flying = chrome > 0.0 && chrome < 1.0;
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
-    let id = ui.scope_id();
     let mut left = bar.left() + 8.0;
     let panel_controls = (chrome < 1.0).then(|| motion::mark(ui));
     let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || chrome == 0.0;
@@ -318,16 +373,24 @@ pub(super) fn show_tab_rail(
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let arenas = arena::rail(ui, state, room);
+    let spydrs = if tabs_on_left {
+        Default::default()
+    } else {
+        spydr::rail(ui, state, room - arenas.width)
+    };
+    let tools_width = arenas.width + spydrs.width;
     let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
     let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
-    let browsers = browser::rail(ui, state, room - arenas.width, agents_and_terminals);
-    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width, agents);
+    let browsers = browser::rail(ui, state, room - tools_width, agents_and_terminals);
+    let terminals = terminal::rail(ui, state, room - tools_width - browsers.width, agents);
     let reserve = terminals.width + browsers.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
+    spydr::show_rail(ui, state, p, arena_right, &spydrs, cy);
+    let tools_right = arena_right + spydrs.width;
     let agent_right = if tabs_on_left {
-        arena_right
+        tools_right
     } else {
-        let span = arena_right..=right - NEW_TAB_WIDTH - reserve;
+        let span = tools_right..=right - NEW_TAB_WIDTH - reserve;
         if chrome < 1.0 {
             pane::paint_direct(|| tabs::show_tabs(ui, state, p, bar, span, cy))
         } else {
