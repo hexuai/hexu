@@ -147,6 +147,7 @@ jobs:
         run: |
           printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 OPT_LEVEL=0 >> "$GITHUB_ENV"
           # The dependencies come from the cache, so those can be optimized.
+          mkdir -p ~/.cargo # not on a Mac
           printf '[profile.release.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
           # Where CI is set, cargo builds incrementally only with this variable. A profile cannot ask for it.
           printf 'CARGO_INCREMENTAL=1\n' >> "$GITHUB_ENV"
@@ -276,8 +277,10 @@ jobs:
           mount="$RUNNER_TEMP/dmg"
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
           test "$(readlink "$mount/Applications")" = /Applications
-          app="$mount/TPUI.app"
+          app="$mount/TurboPaseo.app"
           codesign --verify --strict --deep "$app"
+          test "$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")" = "TurboPaseo"
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "TurboPaseo"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
           lipo "$app/Contents/MacOS/TPUI" -verify_arch arm64 x86_64
           for arch in arm64 x86_64; do
@@ -292,19 +295,19 @@ jobs:
           swift native/tpui/macos/window-check.swift
           screencapture -x "$RUNNER_TEMP/tpui.png" || true
           pkill -f "$app/Contents/MacOS/TPUI"
-          ditto "$app" /Applications/TPUI.app
+          ditto "$app" /Applications/TurboPaseo.app
           hdiutil detach -quiet "$mount"
       - name: Verify that the app updates itself
         if: runner.os == 'macOS'
         run: |
-          exe=/Applications/TPUI.app/Contents/MacOS/TPUI
+          exe=/Applications/TurboPaseo.app/Contents/MacOS/TPUI
           before=$(stat -f %i "$exe")
           node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
           test "$(stat -f %i "$exe")" != "$before"
-          codesign --verify --strict --deep /Applications/TPUI.app
+          codesign --verify --strict --deep /Applications/TurboPaseo.app
           swift native/tpui/macos/window-check.swift
           screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
-          test ! -e /Applications/.TPUI.app.update
+          test ! -e /Applications/.TurboPaseo.app.update
           pkill -f "$exe"
       - name: Build and verify the program for Windows
         if: runner.os == 'Windows'

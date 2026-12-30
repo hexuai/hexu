@@ -10,7 +10,7 @@ Linux x64 / macOS (alongside Paseo): `curl -fsSL https://raw.githubusercontent.c
 
 The script installs `tp`, which installs the latest release from [releases](https://github.com/maci0/turbopaseo/releases); both verify `.sha256` assets. Under `~/.local` (or `TP_PREFIX`), installs to `opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows) and `bin/paseo`. Linux/Windows x64 also install [tpui](tpui.md) (`bin/tpui` + Linux desktop entry; `bin/tpui.cmd` Windows; pass `--appimage` on Linux x64 to use the AppImage instead of the raw binary).
 
-macOS 13+: `install.sh` installs/updates `TPUI.app` in `~/Applications` or `/Applications` (falling back to newest release with macOS assets, or erroring after installing `tp`+daemon if none exist). `tp update` updates installed `TPUI.app` (`tp update --only tpui` installs/updates from `tpui-macos.dmg`); `tp remove` keeps it.
+macOS 13+: `install.sh` installs or updates `TurboPaseo.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable), migrating any existing `TPUI.app` (falling back to newest release with macOS assets, or erroring after installing `tp`+daemon if none exist). `tp update` updates installed `TurboPaseo.app` or migrates `TPUI.app` (`tp update --only tpui` installs/updates from `tpui-macos.dmg`); `tp remove` keeps it.
 
 - `tp-<host>` / `paseo-tp-<host>`: static on Linux; launcher (`tp`) and daemon/`paseo-tp`/`paseo` CLI.
 - `tpui-linux-x64`: needs glibc 2.28+ and system graphics driver.
