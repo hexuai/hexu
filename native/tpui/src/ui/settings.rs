@@ -779,15 +779,24 @@ fn show_appearance_section(
                 let selected =
                     config.active_plugin_theme.is_none() && config.theme == kind;
                 let card_w = left(col + 1) - left(col) - GAP;
-                let preview: &[Palette] = if kind == ThemeKind::Auto {
-                    &[
-                        Palette::for_theme(ThemeKind::Light),
-                        Palette::for_theme(ThemeKind::PaseoDark),
-                    ]
-                } else {
-                    &[Palette::for_theme(kind)]
+                let preview = |ui: &Ui, rect: Rect| {
+                    let paint = || {
+                        let colors: &[Palette] = if kind == ThemeKind::Auto {
+                            &[Palette::for_theme(ThemeKind::Light), Palette::for_theme(ThemeKind::PaseoDark)]
+                        } else {
+                            &[Palette::for_theme(kind)]
+                        };
+                        paint_previews(ui, rect, colors);
+                    };
+                    let id = egui::Id::unique(("settings preview", kind));
+                    let part = crate::pane::Part {
+                        place: rect,
+                        live: !ui.is_enabled() || ui.painter().opacity() != 1.0,
+                        ..crate::pane::Part::new(crate::pane::Pane::Appearance, id)
+                    };
+                    crate::pane::slot(ui, part, paint);
                 };
-                if theme_card(ui, kind.name(), preview, selected, card_w, p).clicked() && !selected
+                if theme_choice(ui, kind.name(), selected, card_w, p, preview).clicked() && !selected
                 {
                     config.theme = kind;
                     config.active_plugin_theme = None;
@@ -863,8 +872,7 @@ fn show_appearance_section(
                 for (col, &preset) in row.iter().enumerate() {
                     let selected = config.terminal_theme == preset;
                     let card_w = left(col + 1) - left(col) - GAP;
-                    let preview = TerminalPalette::resolve(preset, p);
-                    if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
+                    if terminal_theme_card(ui, preset, selected, card_w, p).clicked()
                         && !selected
                     {
                         config.terminal_theme = preset;
@@ -966,6 +974,28 @@ pub(super) fn theme_card(
     width: f32,
     p: &Palette,
 ) -> egui::Response {
+    theme_choice(ui, name, selected, width, p, |ui, rect| paint_previews(ui, rect, colors))
+}
+
+fn paint_previews(ui: &Ui, preview: Rect, colors: &[Palette]) {
+    let share = preview.width() / colors.len() as f32;
+    for (index, colors) in colors.iter().enumerate() {
+        let part = Rect::from_min_size(
+            preview.min + Vec2::new(share * index as f32, 0.0),
+            Vec2::new(share, preview.height()),
+        );
+        paint_theme_preview(&ui.painter_at(part), preview, colors);
+    }
+}
+
+fn theme_choice(
+    ui: &mut Ui,
+    name: &str,
+    selected: bool,
+    width: f32,
+    p: &Palette,
+    paint: impl FnOnce(&Ui, Rect),
+) -> egui::Response {
     const PREVIEW_H: f32 = 68.0;
     let label_h = ui_row(34.0);
     let (rect, resp) =
@@ -982,13 +1012,8 @@ pub(super) fn theme_card(
     );
 
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
-    let share = width / colors.len() as f32;
-    for (index, colors) in colors.iter().enumerate() {
-        let part = Rect::from_min_size(
-            preview.min + Vec2::new(share * index as f32, 0.0),
-            Vec2::new(share, PREVIEW_H),
-        );
-        paint_theme_preview(&ui.painter_at(part), preview, colors);
+    if ui.is_rect_visible(preview) {
+        paint(ui, preview);
     }
     ui.painter().hline(
         rect.x_range().shrink(1.0),
@@ -1039,7 +1064,6 @@ pub(super) fn theme_card(
 fn terminal_theme_card(
     ui: &mut Ui,
     preset: TerminalTheme,
-    term: &TerminalPalette,
     selected: bool,
     width: f32,
     p: &Palette,
@@ -1057,7 +1081,9 @@ fn terminal_theme_card(
     );
 
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
-    paint_terminal_theme_preview(&ui.painter_at(preview), preview, term);
+    if ui.is_rect_visible(preview) {
+        paint_terminal_theme_preview(&ui.painter_at(preview), preview, &TerminalPalette::resolve(preset, p));
+    }
     ui.painter().hline(
         rect.x_range().shrink(1.0),
         preview.bottom() - 0.5,

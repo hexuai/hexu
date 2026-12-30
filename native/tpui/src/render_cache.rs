@@ -1928,6 +1928,14 @@ pub fn finish_full_frame(
     state.render_cache.baked_gen = state.render_cache.baked_gen.wrapping_add(1);
 }
 
+/// Preserve clip boundaries and draw order when replaying triangles through egui.
+pub(crate) fn mesh_shapes(primitives: Vec<ClippedPrimitive>) -> impl Iterator<Item = ClippedShape> {
+    primitives.into_iter().filter_map(|p| match p.primitive {
+        Primitive::Mesh(mesh) => Some(ClippedShape::new(p.clip_rect, Shape::mesh(mesh))),
+        Primitive::Callback(_) | Primitive::Clear(_) => None,
+    })
+}
+
 /// The frame drawn so far as finished triangles, each clipped to where it shows.
 pub fn picture(ctx: &egui::Context, screen: Rect) -> Vec<(Rect, Shape)> {
     let layers = ordered_layers(ctx);

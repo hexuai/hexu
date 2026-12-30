@@ -319,6 +319,7 @@ impl PaseoApp {
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
         pane::use_gpu(cc.wgpu_render_state.clone());
+        state.panes = pane::Panes::for_renderer();
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
             ui::glass::set_target_format(&cc.egui_ctx, render.target_format);

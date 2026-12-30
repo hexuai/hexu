@@ -3236,6 +3236,28 @@ mod tests {
     }
 
     #[test]
+    fn settings_paints_only_visible_previews_and_reuses_them() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.open_view(ActiveView::Settings);
+        let mut show = |height| {
+            crate::pane::take_counts();
+            let mut input = raw_input(Vec::new());
+            input.screen_rect = Some(input.screen_rect.unwrap().with_max_y(height));
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            crate::pane::take_counts().get("Appearance painted").copied().unwrap_or(0)
+        };
+        for height in [460.0, 600.0, 460.0] {
+            let count = show(height);
+            assert!(count > 0 && count < ThemeKind::ALL.len() as u32, "{count} previews at height {height}");
+            for _ in 0..6 {
+                show(height);
+            }
+            assert_eq!(show(height), 0);
+        }
+    }
+
+    #[test]
     fn composer_keeps_focus_across_idle_passes_while_agent_runs() {
         let (ctx, mut state) = test_ctx_and_state();
         state.focus_composer = true;

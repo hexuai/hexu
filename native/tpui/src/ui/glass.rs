@@ -165,6 +165,26 @@ impl GlassPipeline {
     }
 }
 
+/// Exclude the rectangle where the rounded card shader always discards. Keep the original
+/// viewport so the backdrop and the rim sample the same UVs, even on a partial redraw.
+fn rim_strips(info: &egui::PaintCallbackInfo, uniforms: &GlassUniforms) -> Option<[[u32; 4]; 4]> {
+    let view = info.viewport_in_pixels();
+    let clip = info.clip_rect_in_pixels();
+    let [w, h, x, y] = uniforms.view;
+    let [cx, cy, half_w, half_h] = uniforms.card;
+    // Past both the corner radius and the shader's 2.4 point cutoff, with a pixel to spare.
+    let inset = uniforms.metrics[0].max(2.4);
+    let span = |origin: i32, pixels: i32, size: f32, center: f32, half: f32, start: i32, len: i32| {
+        let point = |at: f32| origin as f32 + at * (pixels as f32 / size);
+        let left = (point(center - half + inset).ceil() as i32 + 1).max(start);
+        let right = (point(center + half - inset).floor() as i32 - 1).min(start + len);
+        (left < right).then_some([start, left, right, start + len].map(|v| v as u32))
+    };
+    let [l, x0, x1, r] = span(view.left_px, view.width_px, w, cx - x, half_w, clip.left_px, clip.width_px)?;
+    let [t, y0, y1, b] = span(view.top_px, view.height_px, h, cy - y, half_h, clip.top_px, clip.height_px)?;
+    Some([[l, t, r, y0], [l, y1, r, b], [l, y0, x0, y1], [x1, y0, r, y1]])
+}
+
 impl egui_wgpu::CallbackTrait for GlassCallback {
     fn note(&self, info: &egui::PaintCallbackInfo, notes: &mut egui_wgpu::damage::Notes<'_>) -> bool {
         let area = egui_wgpu::damage::pixels(info.clip_rect, info.pixels_per_point);
@@ -194,14 +214,23 @@ impl egui_wgpu::CallbackTrait for GlassCallback {
 
     fn paint(
         &self,
-        _: egui::PaintCallbackInfo,
+        info: egui::PaintCallbackInfo,
         pass: &mut wgpu::RenderPass<'static>,
         resources: &egui_wgpu::CallbackResources,
     ) {
         if let Some(gpu) = resources.get::<GlassPipeline>() {
             pass.set_pipeline(&gpu.pipeline);
             pass.set_bind_group(0, &gpu.bindings[self.slot], &[]);
-            pass.draw(0..3, 0..1);
+            if self.slot == 1 && let Some(strips) = rim_strips(&info, &self.uniforms) {
+                for [left, top, right, bottom] in strips {
+                    if left < right && top < bottom {
+                        pass.set_scissor_rect(left, top, right - left, bottom - top);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+            } else {
+                pass.draw(0..3, 0..1);
+            }
         }
     }
 }
@@ -1439,6 +1468,54 @@ pub fn paint_preview_aurora(painter: &Painter, rect: Rect, radius: CornerRadius,
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
+
+    #[test]
+    fn the_rim_skips_the_interior_and_keeps_the_same_pixels() {
+        use crate::ui::shader::offscreen;
+        let Some(render) = offscreen::render_state() else { return };
+        let size = Vec2::new(640.0, 400.0);
+        for scale in [1.0, 1.25, 1.75] {
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, size / scale);
+            let card = screen.shrink(14.25);
+            let full = card.expand(1.0);
+            let damage = full.with_max_y(full.center().y).with_min_x(full.center().x);
+            for material in [GlassMaterial::vista_aero(), GlassMaterial::liquid_glass()] {
+                let format = render.target_format;
+                let uniforms = make_uniforms(screen, material, Some((card, 10.0)), Some(card.min), true, format.is_srgb());
+                for clip_rect in [full, damage] {
+                    let info = egui::PaintCallbackInfo {
+                        viewport: screen, clip_rect, pixels_per_point: scale, screen_size_px: [640, 400],
+                    };
+                    let clip = info.clip_rect_in_pixels();
+                    let strips = rim_strips(&info, &uniforms).unwrap();
+                    let area: u32 = strips.iter().map(|[l, t, r, b]| (r - l) * (b - t)).sum();
+                    assert!(area * 3 < (clip.width_px * clip.height_px) as u32);
+                    let draw = |slot| {
+                        let input = egui::RawInput {
+                            screen_rect: Some(screen),
+                            viewports: std::iter::once((
+                                egui::ViewportId::ROOT,
+                                egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() },
+                            )).collect(),
+                            ..Default::default()
+                        };
+                        let out = ctx.run_ui(input, |ui| {
+                            let cb = GlassCallback { format, slot, uniforms };
+                            ui.painter_at(clip_rect).add(egui_wgpu::Callback::new_paint_callback(screen, cb));
+                        });
+                        assert_eq!(out.pixels_per_point, scale);
+                        offscreen::pixels(&ctx, &render, out, size, wgpu::Color::BLACK)
+                    };
+                    // Both slots use the same shader. Slot zero draws the whole clip.
+                    let reference = draw(0);
+                    let actual = draw(1);
+                    assert!(reference.chunks_exact(4).any(|p| p[0] != 0));
+                    assert!(actual == reference, "scale {scale}, clip {clip_rect:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn glass_rect_mesh_stays_within_bounds_and_vertex_budget() {

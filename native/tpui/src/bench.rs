@@ -673,7 +673,8 @@ impl App {
         config.show_fps_hud &= !NONE_RUNS.load(Relaxed);
         config.show_cpu_use &= !NONE_RUNS.load(Relaxed);
         let client = Some(DaemonClientHandle { cmd_tx, event_rx });
-        let state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text_rendering, client, config);
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text_rendering, client, config);
+        state.panes = crate::pane::Panes::for_renderer();
         Self { ctx, state, daemon, time: 1.0 }
     }
 
