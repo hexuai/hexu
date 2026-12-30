@@ -12,6 +12,12 @@
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
 
+## Settings plugin list
+
+The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.
+
+On a four-core Linux Sortie VM, the previous list built 63 named controls for 16 daemon plugins and 1,055 for 512 on each Settings pass (700 × 1,600 AccessKit harness, ten debug passes averaging 2.52 and 32.97 ms). These timings cover the debug harness only. The [visible-card test](../../native/tpui/src/ui/plugin_settings.rs) bounds work with 512 plugins. The screenshot cache holds six textures of at most 1,600 × 1,000 pixels, with up to two decodes in flight.
+
 ## Daemon latency with a large heap
 
 Linux patch `35` forks a child to mark heaps >32 MB and sweeps in ~0.5 ms slices (no full stop-the-world marks).

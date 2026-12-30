@@ -1258,13 +1258,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ConnectionState::Connecting(url) => (ConnectionTone::Connecting, url.clone()),
         ConnectionState::Disconnected(reason) => (ConnectionTone::Offline, reason.clone()),
     };
-    let aot_statuses = state.aot_plugins.status_views();
-    let aot_themes: Vec<_> = state
-        .aot_plugins
-        .all_themes()
-        .into_iter()
-        .filter(|(pid, _)| state.lists_compiled(pid))
-        .collect();
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
     let previous_terminal_theme = state.config.terminal_theme;
@@ -1323,8 +1316,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
-            aot_statuses: &aot_statuses,
-            aot_themes: &aot_themes,
+            aot: &state.aot_plugins,
         },
         settings::LanConnectionView {
             supported: features.lan_pairing,
@@ -1384,7 +1376,27 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 state.gallery.error = None;
                 state.ask(crate::ask::Ask::InstallPlugin(source));
             }
-            settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
+            settings::PluginAction::CheckUpdates => {
+                state.send_cmd(UiCommand::PluginList);
+                state.gallery.error = None;
+                if features.plugin_registry && !state.gallery.loading {
+                    state.gallery.loading = true;
+                    state.ask(crate::ask::Ask::PluginRegistry);
+                }
+                if features.plugin_source_updates && !state.gallery.checking {
+                    state.gallery.checking = true;
+                    state.ask(crate::ask::Ask::CheckPluginUpdates);
+                }
+            }
+            settings::PluginAction::Update(id) => {
+                if features.plugin_source_updates && !state.gallery.busy()
+                    && let Some(proposal) = state.gallery.proposal(&id).cloned()
+                {
+                    state.gallery.updating = Some(id.clone());
+                    state.gallery.error = None;
+                    state.ask(crate::ask::Ask::UpdatePlugin { id, proposal });
+                }
+            }
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {
                     state.send_cmd(UiCommand::PluginEnable { plugin_id });
@@ -1412,6 +1424,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             }
             settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
                 state.open_aot_screen(plugin_id, screen_id);
+            }
+            settings::PluginAction::ConfigureComputerUse => {
+                if state.cua_available() {
+                    state.open_view(ActiveView::Conversation);
+                    state.open_cua_explorer();
+                }
             }
             settings::PluginAction::OpenPage(view) => state.open_view(view),
             settings::PluginAction::ApplyPluginTheme(theme) => {

@@ -4108,7 +4108,7 @@ impl AppState {
             .filter(|p| p.enabled && !p.path.is_empty())
             .filter_map(|p| {
                 let dir = std::path::PathBuf::from(&p.path);
-                crate::plugin_aot::find_client_entry(&dir).map(|_| (p.id.clone(), dir))
+                self.gallery.files.entries.get(&p.id).filter(|local| local.code).map(|_| (p.id.clone(), dir))
             })
             .collect();
         if targets.is_empty() {
@@ -5896,6 +5896,9 @@ impl AppState {
         max_events: usize,
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx);
+        if self.gallery.poll(ctx) {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
         if had_local {
             self.changes.everything();
         }
@@ -7538,6 +7541,9 @@ impl AppState {
                 }
 
                 DaemonEvent::PluginsListed(list) => {
+                    self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                     self.plugins = list;
                     for sub in std::mem::take(&mut self.aot_subs_lost) {
                         self.aot_subs.remove(&sub);
@@ -7545,6 +7551,8 @@ impl AppState {
                 }
                 DaemonEvent::PluginCatalogLoaded(list) => {
                     self.plugin_catalog = list;
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                 }
                 DaemonEvent::PluginLogsLoaded { plugin_id, entries } => {
                     self.plugin_logs.insert(plugin_id, entries);
