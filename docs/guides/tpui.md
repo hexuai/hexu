@@ -298,7 +298,8 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 3. [**Run options**](../images/screenshots/tpui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
 4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
 5. Switch from **Activity** to **Execution Timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
-6. Select task/arrows for results, reviews, chats (`Enter` opens root from web with no selection). Approve or return with feedback. `N` starts draft.
+6. Select a task or use the arrows for results, reviews and chats. In **Web** view, press `Enter` with no selection to open the root task.
+7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 

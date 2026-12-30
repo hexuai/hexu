@@ -21,7 +21,7 @@ export const demos = {
   graph: "Message pulses travel between agents in an orbiting galaxy",
   arena: "Two agents duel over checkout performance as a third judges their answers",
   spydr: "Launch a checkout review in Spydr, follow four parallel tasks and approve the combined result",
-  "spydr-timeline": "Open Spydr from the workspace tabs and switch from Activity to the Execution Timeline for a shipping review",
+  "spydr-timeline": "Open Spydr, switch from Activity to Execution Timeline and right-click the shipping review to see its task menu",
   sortie: "Follow fleet load, open a Libvirt machine to inspect its hardware and network, then locate Open Sortie Manager",
   triage: "Investigate a crash, review the issue, request a fix and inspect the changes before opening a pull request",
   resources: "Inspect the starred Paseo row, filter Auto-optimize decisions and restore a workspace process",

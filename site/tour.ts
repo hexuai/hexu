@@ -78,10 +78,10 @@ export const tour: Chapter[] = [
     label: "Spydr",
     slug: "spydr",
     title: "Trace a Spydr run",
-    summary: "Open the workspace tab and switch from Activity to Execution Timeline. Compare nested tasks and the time spent on each worker and review attempt. The tab returns with your session in either tab layout.",
+    summary: "Open the workspace tab and switch from Activity to Execution Timeline. Compare nested tasks and the time spent on each worker and review attempt. Right-click a task to inspect the result or open its chat.",
     guide: "tpui.md#spydr",
     steps: [
-      { label: "Activity and Execution Timeline", slug: "execution-timeline", seconds: 13, demo: "spydr-timeline" },
+      { label: "Timeline and task menus", slug: "execution-timeline", seconds: 16, demo: "spydr-timeline" },
       { label: "Run options and vertical tabs", slug: "run-options", seconds: 5, shot: "tpui-spydr-launch", alt: "The compact Spydr form beside the vertical tabs, with split depth, worker counts and task limits expanded" },
     ],
   },
