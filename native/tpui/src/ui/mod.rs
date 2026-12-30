@@ -2639,6 +2639,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             state.close_command_center(ctx);
         } else {
             state.restore_theme_preview(ctx);
+            // A menu would stay open below the palette.
+            egui::Popup::close_all(ctx);
             state.command_center.open_with_scope(scope);
         }
     } else if close_palette {
@@ -3180,6 +3182,24 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(!crate::markdown::is_file_preview_open(&ctx));
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    }
+
+    #[test]
+    fn the_palette_closes_an_open_menu() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui::Popup::open_id(&ctx, egui::Id::new("a menu"));
+        let ctrl_k = egui::Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let raw = raw_input(vec![egui::Event::ModifiersChanged(Modifiers::COMMAND), ctrl_k]);
+        let output = ctx.run_ui(raw, |ui| handle_shortcuts(ui.ctx(), &mut state));
+        output.drop_without_applying_deltas();
+        assert!(state.command_center.open);
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]
