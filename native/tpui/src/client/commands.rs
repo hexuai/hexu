@@ -249,6 +249,7 @@ pub enum UiCommand {
         cols: u16,
         colors: crate::protocol::TerminalColors,
         quick: Option<crate::protocol::QuickTerminalTarget>,
+        install: Option<crate::microvm::install::TerminalCommand>,
     },
     CloseTerminal { terminal_id: String },
     /// Follows a terminal in place of the one that the same dock followed before.
@@ -484,8 +485,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             return ScheduleRequest::Logs(schedule_id).failed(NOT_CONNECTED);
         }
         UiCommand::SaveSchedule(_) => return ScheduleRequest::Save.failed(NOT_CONNECTED),
-        UiCommand::CreateTerminal { cwd, quick, .. } => {
-            DaemonEvent::TerminalCreated { cwd, quick, result: Err(error()) }
+        UiCommand::CreateTerminal { cwd, quick, install, .. } => {
+            DaemonEvent::TerminalCreated { cwd, quick, installer: install.map(|run| run.token), result: Err(error()) }
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
         UiCommand::PrefetchFilesRoot(cwd) => DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(error()) },

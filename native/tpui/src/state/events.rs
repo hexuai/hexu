@@ -112,6 +112,7 @@ impl AppState {
         if had_local {
             self.changes.everything();
         }
+        had_local |= self.poll_microvm_install(ctx);
         had_local |= self.poll_port_forward_events(ctx);
         had_local |= self.poll_timeline_cache(ctx, max_budget);
         self.compacting.learn();
@@ -402,6 +403,7 @@ impl AppState {
                         self.terminal_tabs.error =
                             Some("The connection dropped before the terminal started".into());
                     }
+                    self.microvm_install_disconnected(ctx);
                     self.terminal_tabs.listed = false;
                     self.quick_terminal.disconnect();
                     self.yolo_approved.clear();
@@ -2127,7 +2129,24 @@ impl AppState {
                         self.terminal_tabs.error = Some(error);
                     }
                 }
-                DaemonEvent::TerminalCreated { cwd, quick, result } => {
+                DaemonEvent::TerminalCreated { installer: Some(token), result, .. } => {
+                    let workspace = self.microvm_install_created(ctx, &token, &result);
+                    if workspace.is_some() && workspace == self.terminal_tabs.workspace {
+                        match result {
+                            Ok(terminal) => {
+                                if self.active_view == ActiveView::Terminal {
+                                    self.terminal_tabs.selected = Some(terminal.id.clone());
+                                }
+                                if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
+                                    self.terminal_tabs.entries.push(terminal);
+                                }
+                            }
+                            Err(error) => self.terminal_tabs.error = Some(error),
+                        }
+                    }
+                    self.poll_microvm_install(ctx);
+                }
+                DaemonEvent::TerminalCreated { cwd, quick, installer: None, result } => {
                     if let Some(quick) = &quick {
                         self.quick_terminal.created(quick, &result);
                     }
@@ -2179,6 +2198,7 @@ impl AppState {
                 }
                 DaemonEvent::TerminalClosed { terminal_id, success } => {
                     if success {
+                        self.microvm_install_terminal_closed(ctx, &terminal_id);
                         self.remove_terminal_tab(&terminal_id);
                     } else if self.terminal_tabs.entries.iter().any(|t| t.id == terminal_id) {
                         self.show_toast(Toast::failed("Could not close the terminal"));
@@ -2212,6 +2232,7 @@ impl AppState {
                             }
                             _ => {
                                 if let Some(id) = id {
+                                    self.microvm_install_terminal_closed(ctx, &id);
                                     self.remove_terminal_tab(&id);
                                 }
                             }

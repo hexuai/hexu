@@ -710,6 +710,7 @@ impl AppState {
                 cols: 80,
                 colors,
                 quick: None,
+                install: None,
             });
         }
     }
