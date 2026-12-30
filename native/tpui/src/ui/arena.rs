@@ -72,7 +72,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         name: None,
         split_content: None,
         split_pane_id: None,
-        move_targets: Vec::new(),
     };
     match rail.show(ui, state, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
         Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
@@ -88,7 +87,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             _,
             Action::Rename(_)
             | Action::Split(_)
-            | Action::OpenInSplit
             | Action::MoveToPane(_)
             | Action::ShowOnlyPane
             | Action::CloseSplitPane(_),
@@ -168,7 +166,7 @@ fn fighter_names(providers: &[ProviderSnapshotEntry], choices: [&ModelChoice; 2]
     }
     match (&a.model, &b.model) {
         (Some(first), Some(second)) if first != second => {
-            [first, second].map(|id| model_name(providers, &a.provider, id).to_owned())
+            [first, second].map(|id| model_name(providers, &a.provider, id).into_owned())
         }
         _ => ["A", "B"].map(|letter| format!("{} {letter}", provider(a))),
     }
@@ -579,9 +577,11 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
         select(ui, p, "provider", text(0), style(0, 260.), |ui| {
             provider = provider_menu(ui, p, providers, &choice.provider);
         });
-        select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
-            model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
-        });
+        if !choice.provider.is_empty() {
+            select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
+                model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
+            });
+        }
         let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {
             choice.model = model;

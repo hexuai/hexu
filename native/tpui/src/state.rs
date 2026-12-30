@@ -470,6 +470,7 @@ pub struct AppState {
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
+    pub frame_pacer: crate::frame_pacer::SharedFramePacer,
     pub render_cache: crate::render_cache::RetainedFrameCache,
     pub panes: crate::pane::Panes,
     /// Cached wall-clock Unix seconds for the current frame.
@@ -609,7 +610,6 @@ pub struct AppState {
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
     pub update_status: crate::releases::ReleaseStatus,
-    pub update_note: Option<String>,
     pub check_updates_requested: bool,
     pub install_update_requested: bool,
     pub tp_updates: crate::ui::settings::updates::TpUpdatesState,
@@ -659,6 +659,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -687,7 +688,7 @@ impl AppState {
             changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(theme),
-            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme == ThemeKind::Windows2000),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme.has_classic_font()),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,
@@ -813,6 +814,7 @@ impl AppState {
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
+            frame_pacer: crate::frame_pacer::SharedFramePacer::new(max_fps),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
             panes: crate::pane::Panes::default(),
             frame_now_secs: jiff::Timestamp::now().as_second(),
@@ -908,7 +910,6 @@ impl AppState {
             update_ready: false,
             updates_itself: false,
             update_status: crate::releases::ReleaseStatus::Idle,
-            update_note: None,
             check_updates_requested: false,
             install_update_requested: false,
             tp_updates: crate::ui::settings::updates::TpUpdatesState::default(),

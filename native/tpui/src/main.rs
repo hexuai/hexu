@@ -146,13 +146,13 @@ impl StartupPreload {
     fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
-        let win2k = theme == ThemeKind::Windows2000;
+        let is_classic = theme.has_classic_font();
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let mut fonts = theme::fonts_of(win2k);
+                let mut fonts = theme::fonts_of(is_classic);
                 mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
@@ -213,7 +213,6 @@ struct PaseoApp {
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
     first_ui_finished: bool,
-    frame_pacer: frame_pacer::SharedFramePacer,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
 }
@@ -256,7 +255,7 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        if theme_kind == ThemeKind::Windows2000 {
+        if theme_kind.has_classic_font() {
             win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
         } else {
             text_rendering.apply_to(&mut fonts);
@@ -341,9 +340,8 @@ impl PaseoApp {
         // promoted.
         perf::set_frame_threads_realtime(state.config.vsync);
         perf::promote_ui_thread_realtime();
-        let frame_pacer = frame_pacer::SharedFramePacer::new(state.config.max_fps);
         {
-            let pacer = frame_pacer.clone();
+            let pacer = state.frame_pacer.clone();
             cc.egui_ctx.map_request_repaint_callback(move |mut info| {
                 info.delay = pacer.pace_delay(info.delay);
                 info
@@ -371,7 +369,6 @@ impl PaseoApp {
             first_ui_started: false,
             shown_at: None,
             first_ui_finished: false,
-            frame_pacer,
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
         }
@@ -424,9 +421,6 @@ impl PaseoApp {
             if self.state.update_status != releases.status {
                 self.state.update_status.clone_from(&releases.status);
             }
-            if self.state.update_note != releases.note {
-                self.state.update_note.clone_from(&releases.note);
-            }
         }
         if !self.state.takes_restart(paused) {
             return;
@@ -453,9 +447,29 @@ fn with_vsync(
     eframe::egui_wgpu::SurfaceConfig { present_mode, ..surface }
 }
 
+/// Returns the updated surface config when `vsync` differs from `surface`, or `None` if already in sync.
+fn vsync_surface_update(
+    surface: Option<eframe::egui_wgpu::SurfaceConfig>,
+    vsync: bool,
+) -> Option<eframe::egui_wgpu::SurfaceConfig> {
+    let surface = surface?;
+    let wanted = with_vsync(surface, vsync);
+    (wanted != surface).then_some(wanted)
+}
+
+/// Applies `vsync` to `frame`'s wgpu surface configuration on the current frame.
+fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
+    let Some(wanted) = vsync_surface_update(frame.wgpu_surface_config(), vsync) else {
+        return false;
+    };
+    frame.set_wgpu_surface_config(wanted);
+    perf::set_frame_threads_realtime(vsync);
+    true
+}
+
 impl eframe::App for PaseoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.frame_pacer.begin_frame();
+        self.state.frame_pacer.begin_frame();
         if self.state.palette.win2k {
             win2k::steer_scroll_bars(ctx, input);
         }
@@ -488,14 +502,6 @@ impl eframe::App for PaseoApp {
             startup_perf::mark("first_ui_start");
         }
         self.shown_at = Some(ui.input(|i| i.time));
-        if let Some(surface) = frame.wgpu_surface_config() {
-            let vsync = self.state.config.vsync;
-            let wanted = with_vsync(surface, vsync);
-            if wanted != surface {
-                frame.set_wgpu_surface_config(wanted);
-                perf::set_frame_threads_realtime(vsync);
-            }
-        }
         crash::set_page(self.state.active_view);
         #[cfg(target_os = "ios")]
         ios_host::poll(&mut self.state);
@@ -516,7 +522,11 @@ impl eframe::App for PaseoApp {
         }
         #[cfg(not(target_os = "ios"))]
         ui::render_app(ui, &mut self.state);
-        self.frame_pacer.set_max_fps(self.state.config.max_fps);
+        // Sync after UI runs so VSync and Max FPS changes apply on this exact frame before paint.
+        self.state.sync_max_fps(&self.ctx);
+        if sync_vsync(frame, self.state.config.vsync) {
+            self.state.on_vsync_changed(&self.ctx);
+        }
         #[cfg(not(target_os = "ios"))]
         self.poll_update();
         if let Some(session) = &mut self.session
@@ -1275,9 +1285,11 @@ fn main() -> eframe::Result {
     let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     wgpu_setup.instance_descriptor.backends =
         eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    let default_wgpu = eframe::egui_wgpu::WgpuConfiguration::default();
     let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
         wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
-        ..Default::default()
+        surface: with_vsync(default_wgpu.surface, config.vsync),
+        ..default_wgpu
     };
 
     let options = eframe::NativeOptions {
@@ -1336,7 +1348,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod vsync_tests {
-    use super::with_vsync;
+    use super::{vsync_surface_update, with_vsync};
     use eframe::{egui_wgpu::SurfaceConfig, wgpu::PresentMode};
 
     #[test]
@@ -1348,5 +1360,22 @@ mod vsync_tests {
         let off = with_vsync(surface, false);
         assert_eq!(off, SurfaceConfig { present_mode: PresentMode::AutoNoVsync, ..surface });
         assert_eq!(with_vsync(off, true), surface);
+    }
+
+    #[test]
+    fn toggling_vsync_updates_surface_config_on_the_same_frame() {
+        let mut surface = Some(SurfaceConfig::LOW_LATENCY);
+        assert_eq!(vsync_surface_update(surface, true), None);
+
+        // User toggles VSync off during render_app -> update applies before this frame paints.
+        let updated = vsync_surface_update(surface, false).expect("expected surface update");
+        assert_eq!(updated.present_mode, PresentMode::AutoNoVsync);
+        surface = Some(updated);
+        assert_eq!(vsync_surface_update(surface, false), None);
+
+        // User toggles VSync back on -> update applies on the same frame.
+        let updated = vsync_surface_update(surface, true).expect("expected surface update");
+        assert_eq!(updated.present_mode, PresentMode::AutoVsync);
+        assert_eq!(vsync_surface_update(None, false), None);
     }
 }

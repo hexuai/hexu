@@ -1,7 +1,7 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::display::{plural, provider_entry_name};
-use crate::icons::{BrandIcon, Icon};
+use crate::icons::Icon;
 use crate::protocol::{
     DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
 };
@@ -9,7 +9,7 @@ use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
-    muted, notice, paint_brand_icon, paint_icon, select, text_field, toggle_switch,
+    muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -302,8 +302,8 @@ fn show_workspace_sandbox_section(
     draft: &mut Option<WorkspaceSandboxLimitsDraft>,
 ) -> Option<Value> {
     section_gap(ui);
-    let about = "Everything a workspace starts is kept together, so that archiving ends all of it.";
-    section_heading(ui, p, "Workspace limits", about);
+    let about = "Archiving a workspace stops its grouped agents, terminals and scripts.";
+    crate::ui::settings::group_heading(ui, p, Icon::Gauge, "Workspace limits", about);
     rows(ui, p, |rows| {
         rows.separate();
         let has_limits = ws.enforces_resource_limits != Some(false);
@@ -394,7 +394,7 @@ fn show_workspace_sandbox_section(
 
         if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
             rows.ui.add_space(12.0);
-            notice(rows.ui, rows.p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(rows.ui, rows.p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         if draft.is_some() {
@@ -455,15 +455,20 @@ fn show_workspace_sandbox_section(
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
     let DaemonView { connected, config, providers, drafts } = daemon;
     let Some(config) = config else {
+        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
         return None;
     };
 
-    let has_agents = config.agent_shell.is_some()
+    let has_agents = (level == crate::config::SettingsLevel::Expert && config.agent_shell.is_some())
         || config.resume_on_startup.is_some()
         || config.idle_runtime_cleanup.is_some()
         || config.auto_archive_after_merge.is_some();
     let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
+    if !has_agents && level < crate::config::SettingsLevel::Expert {
+        notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
+        return None;
+    }
     if !has_agents && !has_prompt && config.tools.is_none() {
         let why = "This daemon has no settings for running agents. Update Paseo to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
@@ -479,7 +484,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     let mut patch = None;
     if has_agents {
         gap(ui);
-        section_heading(ui, p, "Running agents", "These settings affect everyone using this daemon.");
+        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
             if level == crate::config::SettingsLevel::Expert
                 && let Some(saved) = &mut config.agent_shell
@@ -514,7 +519,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.auto_archive_after_merge,
                 "Archive merged workspaces",
-                "Archives a clean workspace once its pull request is merged.",
+                "Archive a clean workspace once its pull request is merged.",
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
         });
@@ -531,7 +536,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.default_system_prompt,
                 "Paseo system prompt",
-                "Tells agents they run in Paseo and how to use enabled tools, including progress reporting.",
+                "Tell agents they run in Paseo and how to use enabled tools, including progress reporting.",
                 |on| json!({ "defaultSystemPrompt": on }),
             );
             if let Some(saved) = &mut config.append_system_prompt {
@@ -607,7 +612,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
 
     if !providers.is_empty() {
         gap(ui);
-        section_heading(ui, p, "Providers", "Choose which providers can start new agents.");
+        crate::ui::settings::group_heading(ui, p, Icon::Blocks, "Providers", "Choose which providers can start new agents.");
         let changed = rows(ui, p, |rows| {
             for entry in providers {
                 rows.separate();
@@ -623,10 +628,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                         toggled = toggle_switch(ui, p, &mut on, &name);
                     });
                     let center = egui::Pos2::new(row.left() + 9.0, text.center().y);
-                    match BrandIcon::for_provider(&entry.provider) {
-                        Some(brand) => paint_brand_icon(ui, brand, center, 18.0),
-                        None => paint_icon(ui, Icon::for_provider(&entry.provider), center, 18.0, p.foreground_muted),
-                    }
+                    paint_provider(ui, p, &entry.provider, center, 18.0);
                 });
                 if toggled {
                     entry.enabled = Some(on);
