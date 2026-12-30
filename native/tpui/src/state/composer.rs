@@ -530,6 +530,7 @@ impl AppState {
             self.auto_approve_agent_permissions(&id);
         }
         let draft = &mut self.new_workspace;
+        draft.clear_profile();
         draft.title.clear();
         draft.branch_name.clear();
         draft.ref_name = None;
@@ -607,6 +608,8 @@ impl AppState {
         let client_message_id = self.new_message_id();
         self.new_workspace_sent_prompt = Some((prompt, client_message_id.clone()));
         let params = CreateAgentParams {
+            profile_name: self.new_workspace.profile.as_ref().map(|profile| profile.name.clone()),
+            system_prompt: self.new_workspace.profile.as_ref().and_then(|profile| profile.system_prompt.clone()),
             provider: self.new_workspace.provider.clone(),
             cwd: cwd.clone(),
             workspace_id: self.new_workspace.workspace_id.clone(),

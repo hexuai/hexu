@@ -406,7 +406,9 @@ pub enum DaemonEvent {
     },
     PluginNotification(PluginNotification),
     DaemonConfigLoaded(DaemonConfig),
+    DaemonConfigSaved { config: DaemonConfig, profiles: bool },
     DaemonConfigSaveFailed {
+        profiles: bool,
         error: String,
     },
     PermissionRespondFailed {

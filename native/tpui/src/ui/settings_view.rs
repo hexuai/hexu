@@ -25,6 +25,9 @@ pub(super) fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::
 }
 
 pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let profile_controls = state.daemon_drafts.profiles.controls_key()
+        .filter(|_| state.supports_profiles())
+        .and_then(|key| state.ensure_provider_controls_loaded(key, &Default::default()));
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
             let proto = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
@@ -87,6 +90,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let clipboard_sync_summary = state
         .clipboard_sync
         .summary_text(&state.config.clipboard_sync, features.clipboard_sync);
+    let supports_profiles = state.supports_profiles();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -104,6 +108,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         &mut state.tp_updates,
         daemon_settings::DaemonView {
+            supports_profiles,
+            profile_controls,
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
             providers: &mut state.providers,

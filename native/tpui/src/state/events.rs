@@ -72,6 +72,22 @@ fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, O
 }
 
 impl AppState {
+    fn receive_daemon_config(&mut self, config: crate::protocol::DaemonConfig) {
+        self.confirmed_daemon_config = Some(config.clone());
+        if self.pending_daemon_config_saves == 0 {
+            self.daemon_config = Some(config);
+        } else if let Some(visible) = &mut self.daemon_config {
+            // Keep the list current while unrelated settings have optimistic edits.
+            visible.agent_profiles = config.agent_profiles;
+        }
+        self.profile_revision += 1;
+        if self.voice_models.loaded && !self.voice_models.loading {
+            self.voice_models.loading = true;
+            self.voice_models.last_poll = Some(Instant::now());
+            self.send_cmd(UiCommand::ListLocalSpeechModels);
+        }
+    }
+
     /// Drains daemon events within a time budget, so that bursts of streaming tokens never delay
     /// typing, clicks or scrolling.
     pub fn drain_daemon_events(&mut self, ctx: &egui::Context) -> bool {
@@ -607,26 +623,25 @@ impl AppState {
                         self.skills.refresh(ctx, false);
                     }
                 }
-                DaemonEvent::DaemonConfigLoaded(config) => {
-                    self.confirmed_daemon_config = Some(config.clone());
-                    self.pending_daemon_config_saves =
-                        self.pending_daemon_config_saves.saturating_sub(1);
-                    if self.pending_daemon_config_saves == 0 {
-                        self.daemon_config = Some(config);
+                DaemonEvent::DaemonConfigLoaded(config) => self.receive_daemon_config(config),
+                DaemonEvent::DaemonConfigSaved { config, profiles } => {
+                    self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_sub(1);
+                    if profiles {
+                        self.daemon_drafts.profiles.finish(None);
                     }
-                    if self.voice_models.loaded && !self.voice_models.loading {
-                        self.voice_models.loading = true;
-                        self.voice_models.last_poll = Some(Instant::now());
-                        self.send_cmd(UiCommand::ListLocalSpeechModels);
-                    }
+                    self.receive_daemon_config(config);
                 }
-                DaemonEvent::DaemonConfigSaveFailed { error } => {
+                DaemonEvent::DaemonConfigSaveFailed { profiles, error } => {
+                    if profiles {
+                        self.daemon_drafts.profiles.finish(Some(error.clone()));
+                    }
                     self.pending_daemon_config_saves =
                         self.pending_daemon_config_saves.saturating_sub(1);
                     if self.pending_daemon_config_saves == 0
                         && let Some(confirmed) = self.confirmed_daemon_config.clone()
                     {
                         self.daemon_config = Some(confirmed);
+                        self.profile_revision += 1;
                     }
                     self.show_toast(format!("Settings not saved: {error}"));
                 }
@@ -727,6 +742,8 @@ impl AppState {
                             p.provider == self.new_workspace.provider && p.enabled != Some(false)
                         })
                     {
+                        self.new_workspace.clear_profile();
+                        self.new_workspace.mode_id = None;
                         self.new_workspace.provider = first_enabled.provider.clone();
                         self.new_workspace.model = None;
                         self.new_workspace.thinking_option_id = None;
@@ -734,6 +751,7 @@ impl AppState {
                         self.new_workspace.subscription_account_id = None;
                     }
                     self.providers = list;
+                    self.profile_revision += 1;
                     self.provider_controls_cache.clear();
                     self.provider_controls_order.clear();
                     self.provider_controls_in_flight.clear();

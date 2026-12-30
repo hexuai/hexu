@@ -60,8 +60,16 @@ fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<
     Ok(payload.get(key).and_then(readable).unwrap_or_default())
 }
 
-fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
-    match payload.get("config").map(DaemonConfig::deserialize) {
+fn emit_daemon_config(payload: &Value, save: Option<bool>, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    let config = payload.get("config").map(DaemonConfig::deserialize);
+    if let Some(profiles) = save {
+        let event = match config {
+            Some(Ok(config)) => DaemonEvent::DaemonConfigSaved { config: config.normalize(), profiles },
+            _ => DaemonEvent::DaemonConfigSaveFailed { profiles, error: "Invalid settings response".into() },
+        };
+        return emit(tx, ctx, event);
+    }
+    match config {
         Some(Ok(config)) => emit(tx, ctx, DaemonEvent::DaemonConfigLoaded(config.normalize())),
         Some(Err(err)) => log::warn!(target: super::LOG_TARGET, "cannot read the settings of the daemon: {err}"),
         None => {}
@@ -303,7 +311,7 @@ pub(super) fn handle_inbound_session_value(
             } else if status_kind == "plugin_catalog_changed" {
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
-                emit_daemon_config(payload, tx, ctx);
+                emit_daemon_config(payload, None, tx, ctx);
             }
         }
         "file.upload.response" => {
@@ -383,11 +391,10 @@ pub(super) fn handle_inbound_session_value(
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
-            if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
-                requests.daemon_config_sets.remove(req_id);
-            }
+            let save = payload.get("requestId").and_then(Value::as_str)
+                .and_then(|id| requests.daemon_config_sets.remove(id));
             requests.aux_bootstrap_done |= AUX_DAEMON_CONFIG;
-            emit_daemon_config(payload, tx, ctx);
+            emit_daemon_config(payload, save, tx, ctx);
         }
         "cancel_agent_response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str);
@@ -2023,8 +2030,8 @@ pub(super) fn handle_inbound_session_value(
                         error: reason,
                     },
                 );
-            } else if req_id.is_some_and(|id| requests.daemon_config_sets.remove(id)) {
-                emit(tx, ctx, DaemonEvent::DaemonConfigSaveFailed { error: reason });
+            } else if let Some(profiles) = req_id.and_then(|id| requests.daemon_config_sets.remove(id)) {
+                emit(tx, ctx, DaemonEvent::DaemonConfigSaveFailed { profiles, error: reason });
                 return Some(vec![
                     build_get_daemon_config(&next_req_id("dcfg")),
                     build_get_providers_snapshot(&next_req_id("prov")),

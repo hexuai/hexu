@@ -84,6 +84,8 @@ pub struct ServerFeatures {
     /// Daemon supports `agent.config.apply.request`.
     #[serde(default)]
     pub agent_config_apply: bool,
+    #[serde(default)]
+    pub agent_profiles: bool,
     /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
     #[serde(default)]
     pub network_tunnel: bool,
@@ -107,10 +109,47 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<serde_json::Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_values: Option<serde_json::Map<String, Value>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl AgentProfile {
+    pub fn options(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.options.as_ref().or(self.feature_values.as_ref())
+    }
+}
+
+pub const LAUNCH_PROFILE_KEY: &str = "tpui.launchProfile";
+
 /// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DaemonConfig {
+    pub agent_profiles: Vec<AgentProfile>,
     pub git: Option<GitSettings>,
     pub worktrees: Option<WorktreeSettings>,
     pub tools: Option<ToolSettings>,
@@ -3901,6 +3940,8 @@ pub fn build_delete_agent(request_id: &str, agent_id: &str) -> String {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateAgentParams {
+    pub system_prompt: Option<String>,
+    pub profile_name: Option<String>,
     pub provider: String,
     pub cwd: String,
     pub workspace_id: Option<String>,
@@ -3942,6 +3983,9 @@ impl CreateAgentParams {
         if let Some(account) = self.subscription_account_id.as_ref().filter(|id| !id.trim().is_empty()) {
             metadata.insert("subscriptions.account".into(), json!(account));
         }
+        if let Some(name) = &self.profile_name {
+            metadata.insert(LAUNCH_PROFILE_KEY.into(), json!(name));
+        }
         if let Some(on) = self.daybreak {
             metadata.insert(DAYBREAK_KEY.into(), json!(on));
         }
@@ -3962,6 +4006,9 @@ pub fn build_create_agent_with_key(
         "provider": params.provider,
         "cwd": params.cwd,
     });
+    if let Some(prompt) = &params.system_prompt {
+        config["systemPrompt"] = json!(prompt);
+    }
     if let Some(ref m) = params.model {
         config["model"] = json!(m);
     }
@@ -4167,6 +4214,9 @@ pub fn build_workspace_create_with_key(
             "provider": ag.provider,
             "cwd": ag.cwd,
         });
+        if let Some(prompt) = &ag.system_prompt {
+            config["systemPrompt"] = json!(prompt);
+        }
         if let Some(ref m) = ag.model {
             config["model"] = json!(m);
         }
@@ -4449,13 +4499,20 @@ pub fn build_apply_agent_options_for_provider(
 ) -> String {
     let mut options = serde_json::Map::new();
     options.insert(key.to_owned(), value.clone());
+    build_apply_agent_config(request_id, agent_id, &json!({ "options": options }), expected_provider)
+}
+
+pub fn build_apply_agent_config(
+    request_id: &str,
+    agent_id: &str,
+    config: &Value,
+    expected_provider: Option<&str>,
+) -> String {
     let mut msg = json!({
         "type": "agent.config.apply.request",
         "requestId": request_id,
         "agentId": agent_id,
-        "config": {
-            "options": Value::Object(options)
-        }
+        "config": config
     });
     if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
         msg["expectedProvider"] = json!(provider);
@@ -5069,6 +5126,24 @@ mod tests {
     }
 
     #[test]
+    fn profiles_preserve_extensions_and_read_legacy_options() {
+        let old: DaemonConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(old.agent_profiles.is_empty());
+        let features: ServerFeatures = serde_json::from_value(json!({})).unwrap();
+        assert!(!features.agent_profiles);
+        let features: ServerFeatures = serde_json::from_value(json!({"agentProfiles":true})).unwrap();
+        assert!(features.agent_profiles);
+        let profiles = json!([
+            {"id":"p","provider":"local","name":"Review","featureValues":{"flag":true},"future":{"a":1}},
+            {"id":"q","provider":"local","name":"Write","featureValues":{"flag":true},"options":{}}
+        ]);
+        let config: DaemonConfig = serde_json::from_value(json!({"agentProfiles":profiles})).unwrap();
+        assert_eq!(config.agent_profiles[0].options().unwrap()["flag"], true);
+        assert!(config.agent_profiles[1].options().unwrap().is_empty());
+        assert_eq!(json!(config.agent_profiles), profiles);
+    }
+
+    #[test]
     fn parses_server_features_and_builds_provider_switch_request() {
         let info: ServerInfo = serde_json::from_value(json!({
             "serverId": "srv-1",
@@ -5162,6 +5237,8 @@ mod tests {
         let raw = build_create_agent(
             "create-1",
             &CreateAgentParams {
+                system_prompt: None,
+                profile_name: None,
                 provider: "claude".into(),
                 cwd: "/repo".into(),
                 workspace_id: None,
@@ -5196,6 +5273,8 @@ mod tests {
         let bare: Value = serde_json::from_str(&build_create_agent(
             "create-2",
             &CreateAgentParams {
+                system_prompt: None,
+                profile_name: None,
                 provider: "claude".into(),
                 cwd: "/repo".into(),
                 workspace_id: None,
@@ -5718,6 +5797,8 @@ mod tests {
         let create_raw = build_create_agent(
             "c1",
             &CreateAgentParams {
+                system_prompt: None,
+                profile_name: None,
                 provider: "codex".into(),
                 cwd: "/repo".into(),
                 workspace_id: Some("ws-1".into()),

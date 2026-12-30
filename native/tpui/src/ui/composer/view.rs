@@ -159,6 +159,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut trigger_cancel = false;
     let mut staged_action: Option<StagedSwitchAction> = None;
     let mut new_provider: Option<String> = None;
+    let mut picked_profile = None;
     let mut new_model: Option<Option<String>> = None;
     let mut new_mode: Option<String> = None;
     let mut new_thinking: Option<Option<String>> = None;
@@ -409,6 +410,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             daybreak,
                             aot_selects: &aot_selects,
                         },
+                        state.supports_profiles().then_some((&*state, &mut picked_profile)),
                         &mut new_provider,
                         &mut new_model,
                         &mut new_thinking,
@@ -552,6 +554,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(StagedSwitchAction::Cancel) => state.clear_staged_provider_switch(&agent_id),
         Some(StagedSwitchAction::SwitchNow) => state.switch_provider_now(&agent_id),
         None => {}
+    }
+    match picked_profile {
+        Some(super::profiles::Pick::Profile(id)) => state.apply_agent_profile(&agent_id, &id),
+        Some(super::profiles::Pick::Manage) => super::profiles::manage(state),
+        _ => {}
     }
     if let Some(provider_id) = new_provider {
         state.stage_provider_switch(&agent_id, provider_id);
