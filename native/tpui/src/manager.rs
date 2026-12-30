@@ -6767,4 +6767,64 @@ mod tests {
             assert_eq!(state.quick_terminal.open_id().is_some(), open && cfg!(tpui_ghostty));
         }
     }
+
+    #[test]
+    fn manager_subscriptions_preserves_public_errors_and_fallbacks() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: "paseo-subscriptions".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        let switch = json!({"domain":"subscriptions","action":"switch","accountId":"work","confirm":true});
+        let list = json!({"domain":"subscriptions","action":"list"});
+        let mut answer = |payload, expected_method, result| {
+            assert!(state.apply_manager_action(&ctx, &request(payload)));
+            let UiCommand::PluginCall { method, call, .. } = rx.try_recv().unwrap() else {
+                panic!("Missing subscription plugin call");
+            };
+            assert_eq!(method, expected_method);
+            state.answer_manager_surface(&ctx, &method, call, result);
+            let reply = response(&mut rx);
+            assert_eq!(reply["ok"], false);
+            reply["message"].as_str().unwrap().to_owned()
+        };
+        for (raw, message) in [
+            (
+                "opaque-label is disabled. Enable it before making it the default.\n    at setDefault (/opt/paseo/service.ts:7034:17)",
+                "The account is disabled. Enable it before making it the default.",
+            ),
+            (
+                "\x1b[31mHTTP 401\x1b[0m\nAuthorization: Bearer opaque-value\nSet-Cookie: sid=private",
+                "HTTP 401",
+            ),
+            ("Provider refused opaque-credential.", "Plugin request failed."),
+            ("    \n    at switch (/opt/paseo/service.ts:1:2)", "Plugin request failed."),
+        ] {
+            assert_eq!(
+                answer(switch.clone(), "subscriptions.accounts.default", Err(raw.into())),
+                message,
+            );
+        }
+        for (failed, message) in [
+            (
+                json!([{"error": "Provider refused opaque-credential."},
+                       {"error": "Switch cooldown active; retry in 45s."}]),
+                "Switch cooldown active; retry in 45s.",
+            ),
+            (json!([{"error": "   "}]), "Some account changes failed."),
+        ] {
+            assert_eq!(
+                answer(switch.clone(), "subscriptions.accounts.default", Ok(json!({"failed": failed}))),
+                message,
+            );
+        }
+        let offline = "Plugin is not available: paseo-subscriptions";
+        assert_eq!(
+            answer(list, "subscriptions.state", Err(offline.into())),
+            offline,
+        );
+    }
 }

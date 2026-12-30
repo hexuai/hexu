@@ -13,6 +13,61 @@ import {
 } from "../shared/contracts";
 
 export const MAX_MEMORY_ENTRIES = 200;
+export const OPEN_REQUESTS_KEY = "open-requests";
+export const MEMORY_SUMMARY_OPEN_REQUESTS_MAX_CHARS = 4000;
+export const MEMORY_SUMMARY_NOTE_MAX_CHARS = 500;
+export const MEMORY_SUMMARY_CUT_MARKER = "… (cut, use manager_memory_recall)";
+export const MEMORY_SUMMARY_TOTAL_MAX_CHARS = 8000;
+
+function normalizeLineBreaks(text: string): string {
+  return text.replace(/\r\n?|\u2028|\u2029/g, "\n");
+}
+
+function sanitizeInline(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function truncateValue(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const keep = Math.max(0, maxChars - MEMORY_SUMMARY_CUT_MARKER.length);
+  return `${value.slice(0, keep)}${MEMORY_SUMMARY_CUT_MARKER}`;
+}
+
+function formatIndentedBlock(header: string, value: string): string {
+  const lines = value.split("\n").map((line) => (line.length > 0 ? `  | ${line}` : "  |"));
+  return `${header}\n${lines.join("\n")}`;
+}
+
+function formatOpenRequestsEntry(
+  header: string,
+  rawValue: string,
+  maxTotalChars: number,
+): string {
+  const normalized = normalizeLineBreaks(rawValue);
+  const value = truncateValue(normalized, MEMORY_SUMMARY_OPEN_REQUESTS_MAX_CHARS);
+  const formatted = formatIndentedBlock(header, value);
+  if (formatted.length <= maxTotalChars) {
+    return formatted;
+  }
+
+  // Many short lines can expand past maxTotalChars once each line is prefixed.
+  const lines = formatted.split("\n");
+  const kept: string[] = [];
+  let len = 0;
+  const suffix = `\n  | ${MEMORY_SUMMARY_CUT_MARKER}`;
+  for (const line of lines) {
+    const addition = (kept.length === 0 ? 0 : 1) + line.length;
+    if (len + addition + suffix.length > maxTotalChars) {
+      break;
+    }
+    kept.push(line);
+    len += addition;
+  }
+  if (kept.length === 0) {
+    return `${header}${suffix}`.slice(0, maxTotalChars);
+  }
+  return `${kept.join("\n")}${suffix}`;
+}
 
 export function normalizeManagerName(raw?: string | null): string {
   const collapsed = (raw ?? "").replace(/\s+/g, " ").trim();
@@ -512,13 +567,54 @@ export class ManagerStore {
     });
   }
 
-  async buildMemorySummary(limit = 12): Promise<string[]> {
-    if (limit <= 0) return [];
-    const { entries } = await this.listMemories({ limit });
-    return entries.map((item) => {
-      const tagText = item.tags.length > 0 ? ` [${item.tags.join(", ")}]` : "";
-      const compactValue = item.value.replace(/\s+/g, " ").slice(0, 180);
-      return `- (${item.category}) ${item.key}${tagText}: ${compactValue}`;
-    });
+  async buildMemorySummary(
+    limit = 12,
+    options: { maxTotalChars?: number } = {},
+  ): Promise<string[]> {
+    const maxTotalChars = options.maxTotalChars ?? MEMORY_SUMMARY_TOTAL_MAX_CHARS;
+    if (limit <= 0 || maxTotalChars <= 0) return [];
+
+    const all = await this.loadMemories();
+    if (all.length === 0) return [];
+    const sorted = [...all].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    const openRequests = sorted.find((item) => item.key === OPEN_REQUESTS_KEY);
+    const others = openRequests
+      ? sorted.filter((item) => item.key !== OPEN_REQUESTS_KEY)
+      : sorted;
+
+    const result: string[] = [];
+    let usedChars = 0;
+
+    if (openRequests) {
+      const header = formatMemoryHeader(openRequests);
+      const entry = formatOpenRequestsEntry(header, openRequests.value, maxTotalChars);
+      result.push(entry);
+      usedChars = entry.length;
+    }
+
+    for (const item of others) {
+      if (result.length >= limit) break;
+      const header = formatMemoryHeader(item);
+      const compactValue = sanitizeInline(item.value);
+      const value = truncateValue(compactValue, MEMORY_SUMMARY_NOTE_MAX_CHARS);
+      const entry = `${header} ${value}`;
+      const separator = result.length > 0 ? 1 : 0;
+      if (usedChars + separator + entry.length > maxTotalChars) {
+        break;
+      }
+      result.push(entry);
+      usedChars += separator + entry.length;
+    }
+
+    return result;
   }
+}
+
+function formatMemoryHeader(item: MemoryEntry): string {
+  const safeCategory = sanitizeInline(item.category);
+  const safeKey = sanitizeInline(item.key);
+  const safeTags = item.tags.map(sanitizeInline).filter(Boolean);
+  const tagText = safeTags.length > 0 ? ` [${safeTags.join(", ")}]` : "";
+  return `- (${safeCategory}) ${safeKey}${tagText}:`;
 }

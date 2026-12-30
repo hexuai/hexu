@@ -2,5 +2,9 @@
   "id": "cua-driver",
   "name": "Computer Use",
   "description": "Let agents use this computer or a desktop of their own, watch their screen and take control.",
+  "managerSummary": {
+    "id": "cua-driver",
+    "description": "Computer Use target, driver, private desktop, and takeover status."
+  },
   "requirements": { "paseo": ">=0.23.0" }
 }

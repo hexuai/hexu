@@ -195,6 +195,8 @@ Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of th
 
 Manager can inspect current settings, open **Execution timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
+Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
+
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
 
 ### Agent profiles
@@ -415,7 +417,31 @@ Checks on startup, in the background for `tp` CLI crashes, and on local daemon r
 
 ### Stroll
 
-**Stroll** (`Ctrl+Shift+P`): running agents walk promenade, idle doze on bench, finished wait with balloon; click opens.
+**Stroll** (`Ctrl+Shift+P`) shows every agent on a promenade by the sea. Click an agent to open its chat. A ring marks the chat you came from.
+
+| Agent | On the promenade |
+| --- | --- |
+| Running | Walks. A bubble shows each new tool call of a loaded chat, or the progress the agent reports. Two who meet stop to greet. |
+| Subagent of a running agent | Follows its parent |
+| Needs input | Waves |
+| Finished | Waits with a balloon. Rockets in the project's color go up if it finishes while you watch. |
+| Failed | Stands under a rain cloud |
+| Out of quota | Queues for ice cream |
+| Idle | Dozes on a bench |
+
+The dog walks with a running agent and chases the pigeons, and the guitarist plays while anyone works. Click the cat, dog, guitarist, boat, balloon, pigeons, sea, or night sky to get a reaction.
+
+Sky and light follow the local time, and the moon shows its real phase.
+
+| Input | Effect |
+| --- | --- |
+| `←` `→`, wheel, or dragging the sun or moon | Change the hour |
+| `T` | Step through dawn, noon, dusk, midnight, and live time |
+| `R` | Return to live time |
+| `F` | Fireworks |
+| `Esc` | Go back |
+
+With **Settings → Appearance → Motion** off, the scene stands still and `F` does nothing.
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/tpui-stroll.png)
 

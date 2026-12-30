@@ -2,6 +2,7 @@ import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./context";
 import { z } from "zod";
+import subscriptionErrors from "../shared/subscription-errors.json";
 import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";
 import { agentTarget, preview, workspaceTarget } from "./targets";
@@ -184,6 +185,28 @@ const summary = z.object({
   ),
 });
 
+function subscriptionError(raw: string | undefined): string {
+  const fallback = "Subscriptions unavailable or request refused.";
+  // Older clients can send unsanitized errors. Use the same public messages as TPUI.
+  const line = raw
+    ?.split("\n")
+    .map((line) => line.trim())
+    .find(Boolean)
+    ?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/^Error: /, "")
+    .trim();
+  if (!line) return fallback;
+  if (subscriptionErrors.exact.includes(line)) return line;
+  for (const [prefix, reason] of subscriptionErrors.prefixes) {
+    if (line === reason || line.startsWith(prefix)) return reason;
+  }
+  for (const [suffix, reason] of subscriptionErrors.suffixes) {
+    if (line === reason || line.endsWith(suffix)) return reason;
+  }
+  if (/^HTTP [45]\d{2}$|^Switch cooldown active; retry in \d{1,4}s\.$/.test(line)) return line;
+  return fallback;
+}
+
 export async function subscriptions(
   paseo: PaseoApi,
   bridge: UiBridge,
@@ -209,7 +232,7 @@ export async function subscriptions(
       ok: result.ok,
       message: result.ok
         ? "Subscriptions request accepted."
-        : "Subscriptions unavailable or request refused.",
+        : subscriptionError(result.message),
     };
   const parsed = summary.safeParse(result.data);
   if (!parsed.success) return { ok: false, message: "Invalid subscriptions summary." };

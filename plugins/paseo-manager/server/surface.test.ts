@@ -503,6 +503,63 @@ describe("views, diagnostics and subscriptions", () => {
         .requiresConfirmation,
     ).toBe(true);
   });
+  test("returns public subscription reasons and falls back for unknown details", async () => {
+    const fail = async (message: string, action: "switch" | "list" = "switch") => {
+      const { api, bridge, unsubscribe } = setup();
+      unsubscribe();
+      bridge.subscribe({
+        replies: true,
+        signal: new AbortController().signal,
+        push: async (event) => {
+          if (event.type !== "action") return;
+          bridge.requests.reply(event.action.id, { ok: false, message });
+        },
+      });
+      const tool = surfaceTools(bridge).find((tool) => tool.name === "manager_subscriptions_action")!;
+      const result = await tool.execute(tool.input.parse({ action, accountId: "work", confirm: true }), {
+        paseo: api,
+      } as Parameters<typeof tool.execute>[1]);
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.text!)).toEqual(result.structuredContent);
+      return result.structuredContent;
+    };
+
+    for (const [raw, reason] of [
+      ["That account no longer exists.", "That account no longer exists."],
+      ["Already active on opaque-credential.", "The requested account is already active."],
+      ["private-provider agents don't use accounts managed by this plugin.",
+        "This agent's provider doesn't use accounts managed by this plugin."],
+      ["Switch cooldown active; retry in 45s.", "Switch cooldown active; retry in 45s."],
+      ["Refresh token expired; sign in again.", "Refresh token expired; sign in again."],
+      ["Error: opaque-account-label is disabled. Enable it before making it the default.\n    at switch (/app/service.ts:1:2)",
+        "The account is disabled. Enable it before making it the default."],
+      ["\x1b[31mError: HTTP 401\x1b[0m\nAuthorization: Bearer opaque-value\nSet-Cookie: sid=private",
+        "HTTP 401"],
+      ["Some account changes failed.", "Some account changes failed."],
+    ]) {
+      expect(await fail(raw)).toEqual({ ok: false, message: reason });
+      expect(await fail(reason)).toEqual({ ok: false, message: reason });
+    }
+
+    const offline = "Plugin is not available: paseo-subscriptions";
+    expect(await fail(offline, "list")).toEqual({ ok: false, message: offline });
+
+    for (const raw of [
+      "",
+      "   \n    at switch (/app/service.ts:1:2)",
+      "Plugin request failed.",
+      "Failed to refresh with abc123.",
+      'Authorization: "Bearer partial\\\"secret"\nSet-Cookie: sid=private',
+      "That account no longer exists. Cookie: sid=private",
+      "https://service.example/?credential=private",
+      "Switch cooldown active; retry in 123456789s.",
+    ]) {
+      expect(await fail(raw)).toEqual({
+        ok: false,
+        message: "Subscriptions unavailable or request refused.",
+      });
+    }
+  });
   test("a confirmed Sortie release preview never starts a terminal", async () => {
     const result = await runSortieAction(
       {
@@ -530,7 +587,12 @@ describe("Resources", () => {
     const { api, bridge, events } = setup();
     const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;
     for (const args of [
-      { action: "summary" }, { action: "inspect", offset: 50 }, { action: "refresh" },
+      { action: "summary" },
+      { action: "inspect", offset: 50 },
+      { action: "inspect", section: "processes", sortBy: "memory", sortOrder: "desc", query: "python", agentId: "a", workspaceId: "w", limit: 10, cursor: "10" },
+      { action: "inspect", section: "workspaces", sortBy: "workspace", sortOrder: "asc" },
+      { action: "inspect", section: "suggestions", sortBy: "cpu" },
+      { action: "refresh" },
       { action: "set_auto_optimize", enabled: false, confirm: true },
       { action: "set_agent_priority", priority: "background", agentId: "a", confirm: true },
       { action: "set_cpu_limit", percent: null, confirm: true }, { action: "set_cpu_limit", percent: 80, confirm: true },
@@ -539,12 +601,15 @@ describe("Resources", () => {
       const input = resourceAction.input.parse(args);
       expect((await resources(api, bridge, input)).data).toEqual({ ...args, domain: "resources" });
     }
-    expect(events.length).toBe(8);
+    expect(events.length).toBe(11);
     expect(tool.input).toBe(resourceAction.input);
     for (const bad of [
       { action: "set_cpu_limit", percent: 0 }, { action: "stop_process", pid: 1 },
       { action: "set_agent_priority", priority: "super" }, { action: "clean_scratch", confirm: "true" },
       { action: "stop_process", dryRun: "false" }, { action: "stop_process", started: 123 },
+      { action: "inspect", section: "unknown" }, { action: "inspect", sortBy: "pid" },
+      { action: "inspect", sortOrder: "up" }, { action: "inspect", cursor: "abc" },
+      { action: "inspect", limit: 51 },
     ]) expect(resourceAction.input.safeParse(bad).success).toBe(false);
   });
 
