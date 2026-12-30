@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,7 +11,9 @@ import {
   isNewerTag,
   legacyMacAppPath,
   macAppTarget,
+  newerTpRelease,
   normalizeUpdateTarget,
+  replaceTp,
   resolveReleaseTags,
   selectLatestDaemonRelease,
   selectLatestUiRelease,
@@ -21,7 +23,7 @@ import {
   windowsUiShimTarget,
 } from "./updates.ts";
 import type { GitHubRelease } from "./updates.ts";
-import { parse } from "./cli.ts";
+import { parse, schema } from "./cli.ts";
 
 const tempRoots: string[] = [];
 
@@ -257,9 +259,90 @@ describe("detectInstalledUi", () => {
   });
 });
 
+describe("standalone CLI releases", () => {
+  test("orders versions and rebuilds numerically and keeps host assets on their own tracks", () => {
+    expect(isNewerTag("tp-v1.0.0", "v0.23.0-tp-12")).toBe(true);
+    expect(isNewerTag("tp-v1.0.0", "v9.0.0-tp-12")).toBe(true);
+    expect(isNewerTag("tp-v1.0.1", "tp-v1.0.0")).toBe(true);
+    expect(isNewerTag("tp-v1.0.0-10", "tp-v1.0.0-2")).toBe(true);
+    expect(newerTpRelease("tp-v1.0.0", "1.0.0")).toBe(false);
+    expect(newerTpRelease("tp-v1.0.0-1", "1.0.0")).toBe(true);
+    expect(newerTpRelease("tp-v1.0.0", "tp-v1.0.1")).toBe(false);
+    expect(newerTpRelease("v9.1.0-tp-1", "tp-v1.0.0")).toBe(false);
+
+    const tpAsset = "tp-linux-x64";
+    const uiAsset = "tpui-linux-x64";
+    const daemonAssets = ["paseo-tp-linux-x64", tpAsset];
+    const assets = [...daemonAssets, uiAsset].map((name) => ({ name }));
+    const releases = [
+      { tag_name: "tp-v1.0.2", assets, draft: true },
+      { tag_name: "tp-v1.0.3", assets, prerelease: true },
+      { tag_name: "tp-v1.0.4-0", assets },
+      { tag_name: "tp-v1.0.5", assets: [{ name: "tp-darwin-x64" }] },
+      { tag_name: "tp-v1.0.1", assets },
+      { tag_name: "tpui-v1.0.0", assets },
+      { tag_name: "tp-v1.0.0", assets },
+      { tag_name: "v0.23.2-tp-1", assets },
+    ];
+    expect(resolveReleaseTags({ releases, tpAsset, uiAsset, daemonAssets })).toEqual({
+      tpTag: "tp-v1.0.1", uiTag: "tpui-v1.0.0", daemonTag: "v0.23.2-tp-1",
+    });
+    expect(resolveReleaseTags({ fallbackLatest: "tp-v1.0.0", daemonAssets }).daemonTag).toBeUndefined();
+  });
+
+  test("component shortcuts work with --check and reject conflicting selections", () => {
+    for (const target of ["tp", "ui", "daemon"]) {
+      const flag = "--only-" + target;
+      expect(parse(["update", "--check", flag]).args.only).toBe(target);
+      expect(JSON.stringify(schema(["update"]))).toContain(flag);
+    }
+    expect(() => parse(["update", "--only-tp", "--only-daemon"])).toThrow("only one");
+    expect(() => parse(["upgrade", "--only-tp", "--only", "ui"])).toThrow("only one");
+  });
+
+  test("checks the selected CLI release and refuses a downgrade despite different checksums", () => {
+    const input = {
+      latestTag: "v0.23.2-tp-1", latestTpTag: "tp-v1.0.1", latestUiTag: "tpui-v1.0.2",
+      currentTag: undefined, tpVersion: "tp-v1.0.0", hasPaseo: false,
+      selfSha256: "old", remoteTpSha256: "new", installedUi: undefined, remoteUiSha256: "new-ui",
+      uiSupported: true, only: normalizeUpdateTarget(parse(["update", "--only-tp"]).args.only),
+    };
+    const report = buildUpdateCheckReport(input);
+    expect(report.tp_tag).toBe(input.latestTpTag);
+    expect(report.tp_update_available).toBe(true);
+    expect(report.paseo_update_available).toBe(false);
+    expect(report.tpui_update_available).toBe(false);
+    expect(formatUpdateCheckText(report)).toContain("tp-v1.0.0 -> tp-v1.0.1");
+    expect(buildUpdateCheckReport({ ...input, only: undefined }).tp_update_available).toBe(true);
+    expect(buildUpdateCheckReport({ ...input, tpVersion: "tp-v1.0.2" }).update_available).toBe(false);
+    expect(buildUpdateCheckReport({ ...input, latestTpTag: undefined }).update_available).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("self-update verifies the checksum and version before an atomic rename", () => {
+    const dir = makeRoot();
+    const self = join(dir, "tp");
+    const old = join(dir, "original");
+    writeFileSync(self, "old");
+    linkSync(self, old);
+    const tag = "tp-v1.0.1";
+    const good = Buffer.from('#!/bin/sh\n[ "$1" = --version ] || exit 2\necho tp-v1.0.1\n');
+    const bad = Buffer.from("#!/bin/sh\nexit 1\n");
+    expect(() => replaceTp(self, good, "wrong", tag)).toThrow("checksum");
+    expect(() => replaceTp(self, bad, sha256Bytes(bad), tag)).toThrow("version");
+    expect(() => replaceTp(self, good, sha256Bytes(good), "tp-v1.0.2")).toThrow("version");
+    expect(readFileSync(self, "utf8")).toBe("old");
+    expect(readdirSync(dir).sort()).toEqual(["original", "tp"]);
+    replaceTp(self, good, sha256Bytes(good), tag);
+    expect(readFileSync(self)).toEqual(good);
+    expect(readFileSync(old, "utf8")).toBe("old");
+    expect(readdirSync(dir).sort()).toEqual(["original", "tp"]);
+  });
+});
+
 describe("buildUpdateCheckReport and CLI parsing", () => {
   test("computes per-component availability and respects --only filters", () => {
     const full = buildUpdateCheckReport({
+      latestTpTag: "tp-v1.0.0",
       latestTag: "v0.23.0-tp-9",
       currentTag: "v0.23.0-tp-8",
       tpVersion: "v0.23.0-tp-8",

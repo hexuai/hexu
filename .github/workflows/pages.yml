@@ -1,17 +1,14 @@
 name: Website
 
-# Builds site/ with the pictures and numbers of docs/ and README.md. It is published from main, and
-# again after a release, because the page links the files of the latest one. The release workflow also
-# runs for pull requests and main, which release nothing: only a tag starts with "v" or
-# "tpui-v".
+# Refresh download links after tag builds on all three release tracks.
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['site/**', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   workflow_run:
-    workflows: ['Porffor release', 'TPUI release']
+    workflows: ['Porffor release', 'TPUI release', 'TP release']
     types: [completed]
   workflow_dispatch:
 
@@ -23,12 +20,12 @@ permissions:
 concurrency:
   group: >-
     pages-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && !startsWith(github.event.workflow_run.head_branch, 'tpui-v') && github.run_id
+    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && !startsWith(github.event.workflow_run.head_branch, 'tpui-v') && !startsWith(github.event.workflow_run.head_branch, 'tp-v') && github.run_id
     || 'publish' }}
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v'))
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v') || startsWith(github.event.workflow_run.head_branch, 'tp-v'))
     runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:

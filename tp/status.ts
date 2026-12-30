@@ -70,6 +70,7 @@ export interface StatusReport {
   link: string;
   link_target: string | null;
   tpui: string | null;
+  tpui_tag?: string | null;
   home: string;
   configured_endpoint: string;
   service: ServiceStatus | null;
@@ -710,7 +711,7 @@ export function formatStatusText(
   ];
   const shownUi = opts.uiDisplay ?? report.tpui;
   if (shownUi !== null) {
-    lines.push(`tpui: ${shownUi}`);
+    lines.push(`tpui: ${report.tpui_tag ? report.tpui_tag + " in " : ""}${shownUi}`);
   }
   lines.push(`home: ${report.home}`);
 

@@ -188,9 +188,15 @@ FORCE:
 # tp is compiled directly by Porffor from its TypeScript entry point.
 tp: $(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)
 
-$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts porffor-compiler FORCE
+tp/version.ts: tp/VERSION FORCE
+	version=$$(tr -d '\r\n' < "$<"); \
+	tag=$$(git -C "$(ROOT)" describe --tags --exact-match --match 'tp-v*' 2>/dev/null || true); \
+	if [ "$$GITHUB_REF_TYPE" = tag ]; then tag=$$GITHUB_REF_NAME; fi; \
+	if printf '%s\n' "$$tag" | grep -Eq '^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$$'; then version=$$tag; fi; \
+	printf 'export const VERSION = "%s";\n' "$$version" > "$@"
+
+$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts tp/version.ts porffor-compiler FORCE
 	mkdir -p "$(BUILD_DIR)"
-	printf 'export const VERSION = "%s";\n' "$$(git -C "$(ROOT)" describe --tags --always 2>/dev/null || echo unknown)" > "$(ROOT)/tp/version.ts"
 	$(PORF) native $(PORFFOR_OPT) "$<" -o "$@"
 
 tp-check: tp
