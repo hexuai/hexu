@@ -168,6 +168,8 @@ export const spydrDraftSchema = z.object({
 export type SpydrDraft = z.infer<typeof spydrDraftSchema>;
 
 export const spydrStateSnapshotSchema = z.object({
+  workspaceTabOpen: z.boolean().optional(),
+  timelineOpen: z.boolean().optional(),
   enabled: z.boolean().default(true),
   elsewhere: z.boolean().default(false),
   screen: z.enum(["run", "new", "settings"]).default("run"),
@@ -202,7 +204,23 @@ export const uiStateSnapshotSchema = z.object({
   settingsLevel: z.string().default("standard"),
   managerPinned: z.boolean().default(true),
   managerName: z.string().default(DEFAULT_MANAGER_NAME),
-  daemonUrl: z.string().default(""),
+  daemonUrl: z.string().optional().transform(() => ""),
+  zenMode: z.boolean().optional(),
+  vibeMinimized: z.boolean().optional(),
+  tabsOnLeft: z.boolean().optional(),
+  tabGroups: z.array(z.object({
+    id: z.string(), name: z.string(), collapsed: z.boolean(), members: z.array(z.string()),
+  })).optional(),
+  resources: z.object({
+    view: z.string(), qosAvailable: z.boolean(), autoOptimize: z.boolean(),
+  }).optional(),
+  daemon: z.object({
+    serverId: z.string(), hostname: z.string(), version: z.string(), local: z.boolean(),
+    turboPaseo: z.boolean(), tpManaged: z.boolean().nullable(),
+  }).optional(),
+  installedPlugins: z.array(z.object({
+    id: z.string(), name: z.string().nullable(), enabled: z.boolean(), status: z.string(),
+  })).optional(),
   spydr: spydrStateSnapshotSchema.nullable().optional().default(null),
   updatedAt: z.string().optional(),
 });

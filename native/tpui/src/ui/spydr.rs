@@ -185,6 +185,15 @@ impl View {
         self.screen = Screen::Run;
     }
 
+    pub(crate) fn open_timeline(&mut self, run: TaskId) {
+        self.open_run(Some(run));
+        self.timeline = true;
+    }
+
+    pub(crate) fn timeline_open(&self) -> bool {
+        self.screen == Screen::Run && self.timeline
+    }
+
     pub(crate) const fn screen_key(&self) -> &'static str {
         match self.screen {
             Screen::Run => "run",

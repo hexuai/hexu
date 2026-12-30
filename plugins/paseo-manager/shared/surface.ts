@@ -163,6 +163,8 @@ export const viewsAction = defineRpc({
     action: z.enum([
       "sweep",
       "sweep_list",
+      "auto_optimize",
+      "spydr_timeline",
       "keep",
       "snooze",
       "open_workspace",
@@ -185,6 +187,7 @@ export const viewsAction = defineRpc({
         "files",
         "git",
         "processes",
+        "resources",
         "memory",
         "board",
         "tasks",

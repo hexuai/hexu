@@ -2,6 +2,48 @@ import type { SettingsGuideEntry } from "../shared/contracts";
 
 export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
   {
+    id: "views",
+    title: "Workspace views and settings levels",
+    category: "navigation",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: "settingsLevel / tabsOnLeft / splitPaneGap",
+    cli: null,
+    shortcut: "Ctrl+K",
+    summary:
+      "Use horizontal or vertical tabs, tab groups and split panes. Arena compares answers with a judge. Settings levels are Simple, Standard, Expert and Experimental. Open named views with manager_ui_action open_view. Plugin views depend on installed plugins.",
+    tags: ["conversation", "new_workspace", "tasks", "schedules", "processes", "skills", "subscriptions", "aliases", "cleanup", "yolo", "settings", "agent_graph", "arena", "spydr", "terminal", "browser", "statistics", "map", "sweep", "import_sessions", "bug_reports"],
+  },
+  {
+    id: "resource-qos",
+    title: "Resources and Auto-optimize",
+    category: "system",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: "experimentalResourceQos / autoOptimize / agentPriorities",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Enable Resource QoS on a supported host. Auto-optimize lets background agents yield CPU and disk time under pressure. Open its decision log in Resources with manager_views_action auto_optimize.",
+    tags: ["processes", "qos", "priority", "auto-optimize", "log"],
+  },
+  {
+    id: "tp-config",
+    title: "Daemon limits, workspace sandbox and mounts",
+    category: "system",
+    settingsSection: "local_daemon",
+    pingTarget: null,
+    configPath: null,
+    configKey: "memory / swap / cpu / tasks / sandbox / tmp-mount / var-tmp-mount / cache-mount / scratch-mount / npm-mount / ugit / worktrees-root / workspace-sandbox / workspace-memory / workspace-swap / workspace-cpu / workspace-tasks",
+    cli: "tp config list --json",
+    shortcut: null,
+    summary:
+      "Check the active host, daemon version and tp management with manager_context_snapshot. On a verified local daemon, manager_list_settings with daemon scope returns tp config values, defaults and restart requirements. For ugit distinguish configured auto from the effective boolean.",
+    tags: ["tp", "config", "limits", "daemon", "mounts", "git"],
+  },
+  {
     id: "appearance-theme",
     title: "Theme & Appearance",
     category: "display",
@@ -80,7 +122,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     configPath: "~/.config/tpui/config.json",
     configKey: "density / sidebarSort / sidebarTrailing / workspaceNames / nestedWorkspaces / bundleWorkspaces / sidebarShowAgents / listSubagents / managerPinned / managerName",
     cli: null,
-    shortcut: "Ctrl+B (toggle sidebar) | Cmd+Space (macOS) or Alt+Space (Linux/Windows) to ask Manager",
+    shortcut: "Ctrl+B (toggle sidebar) | Hold Ctrl+Space anywhere for Manager dictation",
     summary:
       "Configure density preset (Compact, Default, Comfortable), workspace grouping and sorting, trailing detail, nested projects, subagent listing, pinning the Manager chat at the top of the left sidebar and side-tab rail, and customizing the Manager's display name (default: Manager).",
     tags: ["sidebar", "workspaces", "sort", "group", "pin", "manager", "name", "rename", "subagents", "nested", "density", "compact"],
@@ -208,7 +250,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: null,
     summary:
-      "Split tasks into a hierarchical web or tree of subtasks worked, reviewed, and synthesized by parallel agents. Configure splitting depth, subtask bounds, concurrency, multi-worker merge mode (best or reconcile), root approval, and per-role model presets (Highest quality, Best value, Auto mix, Independent review, Single model) inside Spydr settings.",
+      "Open the Spydr workspace tab to split work into parallel subtasks. Select a run and click Timeline for the Execution Timeline. Click a bar for task details. Configure depth, concurrency, merging, root approval and role presets in Spydr settings.",
     tags: ["spydr", "decompose", "subtasks", "multi-agent", "web", "tree", "presets", "workers", "concurrency", "orchestrator"],
   },
   {
@@ -311,7 +353,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
   },
   {
     id: "explorer-panels",
-    title: "Right Explorer Panels (Files, Changes, Disk, Processes, Subagents, Board, Sortie, Computer Use)",
+    title: "Explorer tabs",
     category: "navigation",
     settingsSection: null,
     pingTarget: null,
@@ -320,8 +362,8 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Toggle right Explorer panel in top bar",
     summary:
-      "Inspect workspace files, git diffs, disk usage, running processes, subagents, Workspace Board, Sortie sessions, and Computer Use targets.",
-    tags: ["explorer", "files", "changes", "diff", "disk", "processes", "subagents", "board", "sortie", "cua"],
+      "Use manager_views_action explorer for Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Sortie sessions and Computer Use (CUA).",
+    tags: ["explorer", "files", "changes", "diff", "disk", "processes", "subagents", "board", "memory", "tasks", "sortie", "cua"],
   },
   {
     id: "command-palette-shortcuts",
@@ -413,7 +455,7 @@ export function searchSettingsGuide(options: {
         score += 20;
         matched = true;
       }
-      if (keyLower.includes(token) || cliLower.includes(token)) {
+      if (keyLower.replace(/[-_]/g, "").includes(token.replace(/[-_]/g, "")) || cliLower.includes(token)) {
         score += 18;
         matched = true;
       }

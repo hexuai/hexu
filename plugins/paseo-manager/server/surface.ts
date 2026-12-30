@@ -94,7 +94,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_views_action",
-      "Inspect sweep_list then keep, snooze, open_workspace or archive. Open arena, arena_inspect or arena_launch with prompt and optional choices in contestant, contestant, judge order. Select explorer tab, open_file by relative path and line, board_read or board_post text, vibe, minimize_vibe, zen, bug_triage or cases. Confirm archive, arena_launch and board_post.",
+      "Inspect sweep_list then keep, snooze, open_workspace or archive. Open arena, arena_inspect or arena_launch with prompt and optional choices in contestant, contestant, judge order. Use spydr_timeline for the focused run and auto_optimize to open the Resources QoS decision log. Select explorer tab, open_file by relative path and line, board_read or board_post text, vibe, minimize_vibe, zen, bug_triage or cases. Confirm archive, arena_launch and board_post.",
       viewsAction.input,
       views,
     ),
