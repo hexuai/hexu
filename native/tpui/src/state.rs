@@ -270,6 +270,7 @@ pub enum ExplorerTab {
     Board,
     Sortie,
     Cua,
+    Memory,
 }
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
@@ -3254,6 +3255,7 @@ pub struct AppState {
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
     pub cua: crate::cua::CuaState,
+    pub manager: crate::manager::ManagerState,
     pub terminal_dock: TerminalDock,
     /// Per-split-pane terminal docks keyed by `pane_id`.
     pub split_terminal_docks: HashMap<u64, TerminalDock>,
@@ -3612,6 +3614,7 @@ impl AppState {
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
             cua: Default::default(),
+            manager: Default::default(),
             terminal_dock: TerminalDock::default(),
             split_terminal_docks: HashMap::new(),
             pending_terminal_pane: None,
@@ -6145,6 +6148,7 @@ impl AppState {
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
                     self.cua.disconnect();
+                    self.manager.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -6177,6 +6181,9 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
+                DaemonEvent::ManagerEvent { watch, result } => {
+                    self.handle_manager_event(watch, result);
+                }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
@@ -6196,6 +6203,8 @@ impl AppState {
                         if self.is_split_showing_cua() {
                             self.changes.pane(crate::pane::Pane::Conversation);
                         }
+                    } else if plugin_id == crate::manager::PLUGIN {
+                        self.handle_manager_call_answered(ctx, &method, call, output);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -8000,9 +8009,7 @@ impl AppState {
                 }
             }
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
         self.open_view(view);
         self.subscribe_timelines();
     }
@@ -11265,9 +11272,7 @@ impl AppState {
                 agent_id: agent_id.clone(),
             });
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
     }
 
     pub fn toggle_broadcast_target(&mut self, agent_id: &str) {
@@ -11841,9 +11846,7 @@ impl AppState {
                 agent_id: agent_id.clone(),
             });
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
     }
 
     /// The directory of the selected workspace, or of the selected agent when it has none.
@@ -12629,6 +12632,11 @@ impl AppState {
             }
             // [`Self::poll_worktrees`] reads them.
             ExplorerTab::Disk | ExplorerTab::Sortie => {}
+            ExplorerTab::Memory => {
+                if force || !self.manager.memory.loaded {
+                    self.refresh_manager_memories();
+                }
+            }
         }
     }
 
@@ -13435,6 +13443,8 @@ impl AppState {
                     if self.vibe.active {
                         let now = ctx.input(|i| i.time);
                         crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
+                    } else if self.manager.dictation.open {
+                        self.handle_manager_dictation_final(ctx, text);
                     } else {
                         self.insert_dictated_text(&text);
                     }

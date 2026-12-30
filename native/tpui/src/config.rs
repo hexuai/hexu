@@ -1052,6 +1052,12 @@ pub struct AppConfig {
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    /// Pins the persistent Manager chat row at the very top of the left sidebar.
+    #[serde(default = "default_true")]
+    pub manager_pinned: bool,
+    /// Optional custom display name for the persistent Manager assistant (empty falls back to "Manager").
+    #[serde(default)]
+    pub manager_name: String,
     /// Shows workspaces with one kind of name, such as "Films: Shore", as one row.
     #[serde(default = "default_true")]
     pub bundle_workspaces: bool,
@@ -1235,6 +1241,8 @@ impl Default for AppConfig {
             hide_whitespace: false,
             explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
+            manager_pinned: true,
+            manager_name: String::new(),
             bundle_workspaces: true,
             focus_sets: Vec::new(),
             tabs_on_left: false,
@@ -1342,6 +1350,16 @@ impl AppConfig {
 
     pub const fn effective_nested_workspaces(&self) -> bool {
         self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
+    }
+
+    /// Display name for the persistent Manager assistant, falling back to `"Manager"` when unset.
+    pub fn manager_display_name(&self) -> &str {
+        let trimmed = self.manager_name.trim();
+        if trimmed.is_empty() {
+            "Manager"
+        } else {
+            trimmed
+        }
     }
 
     /// Whether `plugin_id`'s compiled client UI components should load and render.

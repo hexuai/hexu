@@ -587,6 +587,7 @@ pub(super) fn show(
         browsing = next;
         ui.data_mut(|data| data.insert_temp(tab, next));
     }
+    super::ping::mark(ui, "settings.plugins", ui.min_rect());
     ui.add_space(16.0);
     if browsing {
         let key = tab.with("directory");
@@ -838,6 +839,7 @@ fn show_row(
     let size = Vec2::new(ui.available_width(), ui_row(58.0) + extra);
     // Opens at once. [`flow::opens`] would carry the list of sections beside the rows along.
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    super::ping::mark(ui, &format!("settings.plugin.{}", entry.id), rect);
     if resp.clicked() {
         open.details = (!expanded).then(|| entry.id.to_owned());
         open.removing = None;

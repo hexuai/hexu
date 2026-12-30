@@ -1,5 +1,6 @@
 mod board;
 mod files;
+mod memory;
 mod processes;
 mod sortie;
 mod subagents;
@@ -166,6 +167,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Subagents => subagents::show(ui, state, p),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
+        ExplorerTab::Memory => memory::show(ui, state, p),
         ExplorerTab::Cua => {
             if state.active_view == ActiveView::Conversation
                 && let Some(pane_id) = state
@@ -244,10 +246,12 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         };
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
+        let memory = state.is_manager_chat_selected() || state.explorer.active_tab == ExplorerTab::Memory;
         let extra = usize::from(show_subagents)
             + usize::from(board)
             + usize::from(sortie)
-            + usize::from(cua);
+            + usize::from(cua)
+            + usize::from(memory);
         let width = ui.available_width();
         let compact = width < match extra {
             0 => ui_row(440.0),
@@ -269,6 +273,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         };
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count, icon) in [
+            (ExplorerTab::Memory, "Memory", state.manager.memory_count, Icon::Brain),
             (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
             (ExplorerTab::Tasks, "Tasks", open_tasks, Icon::ListChecks),
@@ -279,7 +284,8 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
             (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
         ] {
-            if tab == ExplorerTab::Subagents && !show_subagents
+            if tab == ExplorerTab::Memory && !memory
+                || tab == ExplorerTab::Subagents && !show_subagents
                 || tab == ExplorerTab::Board && !board
                 || tab == ExplorerTab::Sortie && !sortie
                 || tab == ExplorerTab::Cua && !cua
@@ -290,6 +296,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
             let tip_owned: String;
             let tip: &str = match tab {
+                ExplorerTab::Memory => "Manager memory facts",
                 ExplorerTab::Tasks => &tasks_tip,
                 ExplorerTab::Subagents => "Subagents & swarm workers",
                 ExplorerTab::Board if unread > 0 => {

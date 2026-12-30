@@ -112,6 +112,27 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             });
         }
         ui.add_space(section_gap);
+        if state.manager_row_visible() {
+            let selected = state.is_manager_chat_selected();
+            let status = state.manager_agent_status();
+            let live = selected
+                || state.manager.ensuring
+                || matches!(status, Some(AgentStatus::Running));
+            let key = manager_row_key(state);
+            let mut mgr_action = None;
+            pane::row(ui, Part { key, live, ..part("pinned_manager") }, |ui| {
+                mgr_action = show_pinned_manager_row(ui, state, &p, Some(&pill), ROW_INSET_X);
+                0.0
+            });
+            match mgr_action {
+                Some(PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                Some(PinnedManagerAction::Rename) => state.open_manager_rename(),
+                Some(PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                Some(PinnedManagerAction::Open) => state.open_manager_chat(),
+                None => {}
+            }
+            ui.add_space(section_gap);
+        }
         if state.config.use_better_paseo_sidebar_tasks_card() {
             pane::row(ui, part("tasks_card"), |ui| {
                 inset(ui, |ui| {
@@ -503,6 +524,214 @@ pub(super) fn resolve_header_identity(state: &AppState) -> HeaderIdentity<'_> {
         is_worktree: false,
         has_workspace: false,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PinnedManagerAction {
+    Open,
+    OpenBeside,
+    Rename,
+    Unpin,
+}
+
+fn manager_row_key(state: &AppState) -> u64 {
+    let mut hasher = FxHasher::default();
+    state.is_manager_chat_selected().hash(&mut hasher);
+    state.manager_display_name().hash(&mut hasher);
+    state.manager.ensuring.hash(&mut hasher);
+    state.manager.error.is_some().hash(&mut hasher);
+    state.manager.memory_count.hash(&mut hasher);
+    state.manager.agent_id.as_deref().hash(&mut hasher);
+    (state.manager_agent_status().map(|s| s as u8)).hash(&mut hasher);
+    (state.config.density as u8).hash(&mut hasher);
+    state.config.ui_font_size.to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Renders the sticky pinned Manager assistant chat row at the very top of the left sidebar or
+/// side-tab rail (outside any scroll area so it stays visible in all views unless disabled/unpinned).
+pub(super) fn show_pinned_manager_row(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    pill: Option<&Pill>,
+    inset_x: f32,
+) -> Option<PinnedManagerAction> {
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    let height = ui_row(if compact { 26.0 } else { 32.0 }).round();
+    let (slot, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    crate::render_cache::record_widget(&resp);
+
+    let selected = state.is_manager_chat_selected();
+    let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+    let row_palette = &p.in_row(selected);
+    let rect = slot.shrink2(Vec2::new(inset_x, 0.0));
+    let radius = CornerRadius::same(if compact { 5 } else { 6 });
+    if let Some(pill) = pill {
+        paint_row_fill(ui, row_palette, pill, resp.id, slot, selected, hot, compact);
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, radius, p.surface_sidebar_selected);
+    } else {
+        paint_hover(ui, row_palette, resp.id, rect, radius, hot);
+    }
+    if !selected && !hot && !p.win2k {
+        ui.painter()
+            .rect_filled(rect, radius, p.accent_bright.gamma_multiply(0.08));
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.border_focus),
+            StrokeKind::Inside,
+        );
+    }
+    super::ping::mark(ui, "sidebar.manager", rect);
+
+    let status = state.manager_agent_status();
+    let cy = slot.center().y.round();
+    let icon_offset = if inset_x > 0.0 { ICON_COLUMN_X } else { 16.0 };
+    let text_offset = if inset_x > 0.0 { TEXT_COLUMN_X } else { 30.0 };
+    let trailing_pad = if inset_x > 0.0 { TRAILING_X } else { 10.0 };
+    let icon_pos = Pos2::new((slot.left() + icon_offset).round(), cy);
+    let icon_size = if compact { 14.0 } else { 15.0 };
+    if let Some(st @ (AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Failed)) = status {
+        paint_status_indicator(ui.painter(), icon_pos, st, row_palette, state.anim_time());
+    } else {
+        paint_icon(
+            ui,
+            Icon::Sparkles,
+            icon_pos,
+            icon_size,
+            if selected || hot { row_palette.accent_bright } else { p.accent_bright },
+        );
+    }
+
+    let pin_x = (slot.right() - trailing_pad - 5.0).round();
+    paint_icon(
+        ui,
+        Icon::Pin,
+        Pos2::new(pin_x, cy),
+        11.0,
+        if selected || hot { row_palette.foreground_muted } else { p.foreground_extra_muted },
+    );
+
+    let mut right = pin_x - 12.0;
+    let status_meta: Option<(&str, egui::Color32)> = if state.manager.ensuring {
+        Some(("Opening...", row_palette.foreground_muted))
+    } else if state.manager.error.is_some() {
+        Some(("Error", row_palette.dot_danger))
+    } else {
+        match status {
+            Some(AgentStatus::Running) => Some(("Working", row_palette.dot_running)),
+            Some(AgentStatus::NeedsInput) => Some(("Reply", row_palette.dot_warning)),
+            Some(AgentStatus::Failed) => Some(("Failed", row_palette.dot_danger)),
+            Some(AgentStatus::Unread) => Some(("Done", row_palette.dot_success)),
+            _ => None,
+        }
+    };
+    if let Some((badge_text, badge_color)) = status_meta {
+        let on_selection = selected || !p.win2k;
+        let fill = if on_selection {
+            super::widgets::selected_fill(row_palette)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let text_color = row_palette.status_text(badge_color, p.surface_sidebar.blend(fill));
+        let painted = paint_cached_text(
+            ui.painter(),
+            Pos2::new(right, cy),
+            Align2::RIGHT_CENTER,
+            badge_text,
+            ui_font(Weight::Medium, 11.0),
+            text_color,
+        );
+        right = painted.left() - 8.0;
+    }
+
+    let display_name = state.manager_display_name();
+    let text_left = (slot.left() + text_offset).round();
+    let label_color = if selected || hot { row_palette.foreground } else { p.foreground };
+    fit::paint_text(
+        ui.painter(),
+        text_left,
+        cy,
+        (right - text_left).max(0.0),
+        display_name,
+        ui_font(Weight::SemiBold, 13.0),
+        label_color,
+    );
+
+    let accessible = match status_meta {
+        Some((status_text, _)) => format!("{display_name}, pinned assistant, {status_text}"),
+        None => format!("{display_name}, pinned assistant"),
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, accessible.as_str())
+    });
+
+    let mut action = None;
+    let open_label = format!("Open {display_name} chat");
+    context_menu(&resp, |ui| {
+        let open_row = MenuRow {
+            icon: Some(Icon::MessageSquare),
+            label: open_label.as_str(),
+            ..Default::default()
+        };
+        if menu_row(ui, p, open_row).clicked() {
+            action = Some(PinnedManagerAction::Open);
+        }
+        let split_row = MenuRow {
+            icon: Some(Icon::Columns2),
+            label: "Open beside in split pane",
+            ..Default::default()
+        };
+        if menu_row(ui, p, split_row).clicked() {
+            action = Some(PinnedManagerAction::OpenBeside);
+        }
+        let rename_row = MenuRow {
+            icon: Some(Icon::Pencil),
+            label: "Rename...",
+            ..Default::default()
+        };
+        if menu_row(ui, p, rename_row).clicked() {
+            action = Some(PinnedManagerAction::Rename);
+        }
+        menu_separator(ui, p);
+        let unpin_row = MenuRow {
+            icon: Some(Icon::PinOff),
+            label: "Unpin from top",
+            ..Default::default()
+        };
+        if menu_row(ui, p, unpin_row).clicked() {
+            action = Some(PinnedManagerAction::Unpin);
+        }
+    });
+
+    let shortcut = super::manager_dictation::shortcut_label();
+    let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
+        format!("{display_name} assistant (pinned)\n{err}\nHold {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
+    } else if state.manager.memory_count > 0 {
+        format!(
+            "{display_name} assistant (pinned)\n{} saved {}\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
+            state.manager.memory_count,
+            if state.manager.memory_count == 1 { "memory" } else { "memories" }
+        )
+    } else {
+        format!("{display_name} assistant (pinned)\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+    };
+    let shift = ui.input(|i| i.modifiers.shift);
+    if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
+        action = Some(if shift {
+            PinnedManagerAction::OpenBeside
+        } else {
+            PinnedManagerAction::Open
+        });
+    }
+
+    action
 }
 
 fn header_part_key(state: &AppState) -> u64 {
@@ -1225,6 +1454,13 @@ impl<'a> NavRow<'a> {
         let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
+        if indent == 0.0 {
+            super::ping::mark(
+                ui,
+                &format!("sidebar.fold.{}", label.to_ascii_lowercase()),
+                slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+            );
+        }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
         let icon_size = if compact { 14.0 } else { 16.0 };
@@ -1309,6 +1545,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     let compact = density == DensityPreset::Compact;
     let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    super::ping::mark(ui, "sidebar.workspaces", rect.shrink2(Vec2::new(ROW_INSET_X, 0.0)));
     let cy = rect.center().y;
     let left = rect.left() + 16.0;
     let total = if !state.workspaces.is_empty() {
@@ -1466,6 +1703,18 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 };
                 if menu_row(ui, p, tasks_card_row).clicked() {
                     toggle_sidebar_tasks_card(ui.ctx(), state);
+                }
+            }
+            if state.manager_available() {
+                let pin_label = format!("Pin {} chat", state.manager_display_name());
+                let pin_manager_row = MenuRow {
+                    icon: Some(Icon::Sparkles),
+                    label: pin_label.as_str(),
+                    selected: state.config.manager_pinned,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, pin_manager_row).clicked() {
+                    state.set_manager_pinned(!state.config.manager_pinned);
                 }
             }
         });
@@ -2294,6 +2543,12 @@ fn draw_workspace_row(
         paint_status_badge(ui.painter(), dot + shake, status, p, behind, anim_time);
     }
 
+    super::ping::mark_viewport(
+        ui,
+        &format!("workspace.{workspace_id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
+
     let mut right = slot.right() - TRAILING_X;
     if hovered {
         let step = if compact { 20.0 } else { 24.0 };
@@ -2593,6 +2848,11 @@ fn draw_agent_row(
     }
 
     let fallback_mode = state.workspaces.is_empty();
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{agent_id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let mut right = slot.right() - TRAILING_X;
     if hovered {
         let btn_count = if fallback_mode { 2.0 } else { 1.0 };
@@ -4208,5 +4468,70 @@ mod tests {
         let (clear_images, clear_letter_t) = render_icon(&ctx, &state);
         assert_eq!(clear_images, 0);
         assert!(clear_letter_t);
+    }
+
+    #[test]
+    fn pinned_manager_row_renders_at_top_and_updates_key_on_state_change() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            crate::config::DEFAULT_DAEMON_URL.into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.manager_row_visible());
+
+        let key_initial = manager_row_key(&state);
+        state.manager.ensuring = true;
+        assert_ne!(key_initial, manager_row_key(&state));
+        state.manager.ensuring = false;
+        state.config.manager_name = "Jarvis".into();
+        let key_jarvis = manager_row_key(&state);
+        assert_ne!(key_initial, key_jarvis);
+
+        let mut row_top = f32::INFINITY;
+        let mut header_bottom = 0.0_f32;
+        let mut tree = SidebarTree::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = state.palette;
+            let pill = Pill::new(ui, egui::Id::unique("test_mgr_pill"));
+            header_bottom = ui.cursor().top() + BAR_HEIGHT;
+            let before = ui.cursor().top();
+            let act = show_pinned_manager_row(ui, &state, &p, Some(&pill), ROW_INSET_X);
+            row_top = before;
+            assert!(act.is_none());
+            show_sidebar(ui, &mut state, &mut tree, true);
+        });
+        out.textures_delta.clear();
+        assert!(row_top < header_bottom);
+
+        // Stays visible across every ActiveView when enabled and pinned, outside any scroll area.
+        for view in ActiveView::ALL {
+            state.active_view = view;
+            assert!(
+                state.manager_row_visible(),
+                "Manager row must stay visible in view {view:?}"
+            );
+        }
+
+        // Unpinning hides the top row.
+        state.set_manager_pinned(false);
+        assert!(!state.manager_row_visible());
+
+        // Re-pinning and disabling the plugin hides it too.
+        state.set_manager_pinned(true);
+        assert!(state.manager_row_visible());
+        state.plugins[0].enabled = false;
+        assert!(!state.manager_row_visible());
     }
 }

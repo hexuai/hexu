@@ -50,6 +50,7 @@ mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+mod manager;
 mod markdown;
 mod media;
 mod mermaid;
