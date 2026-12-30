@@ -664,11 +664,12 @@ pub(super) fn show(
 }
 
 fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
-    section_heading(
+    super::group_heading(
         ui,
         p,
+        Icon::Server,
         "Local daemon",
-        "Start, stop, restart, and inspect the local TurboPaseo daemon via tp.",
+        "Manage the daemon on this computer with tp.",
     );
     card(ui, p, |ui| {
         if matches!(state.status, Some(Err(Trouble::Missing))) {
@@ -808,7 +809,7 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         ui,
         p,
         "Resource limits and tp config",
-        "Launcher limits apply on the next daemon start or restart. Mount settings apply after stop and start.",
+        "Start or restart the daemon to apply limits. For mount changes, stop it and start it again.",
     );
     card(ui, p, |ui| {
         if state.loading_config && state.config.is_none() {
@@ -1020,7 +1021,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
         ui,
         p,
         "Logs and diagnostics",
-        "Inspect daemon logs, releases, tp doctor checks, and migration audits.",
+        "Read logs, run health checks and find migration conflicts.",
     );
 
     // 1. Daemon logs (`tp logs`)
@@ -1297,9 +1298,8 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
         }
     });
 
-    ui.add_space(12.0);
-
-    // 4. Installed releases (`tp releases` / confirmed `tp rollback`)
+    section_gap(ui);
+    super::group_heading(ui, p, Icon::RotateCcw, "Installed releases", "Review local versions and roll back to a previous release.");
     card(ui, p, |ui| {
         let mut ask_rollback = None;
         let detail = match &state.releases {
@@ -1308,7 +1308,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
             Some(Ok(list)) if list.items.is_empty() => "tp keeps no releases.".to_owned(),
             Some(Ok(list)) => format!("{} kept", plural(list.items.len(), "release")),
         };
-        setting_row(ui, p, "Installed releases", &detail, |ui| {
+        setting_row(ui, p, "Release history", &detail, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(Ok(list)) = &state.releases
                 && let Some(target) = list.rollback_target()
@@ -1570,7 +1570,7 @@ fn paint_loading_mark(ui: &Ui, p: &Palette, center: Pos2) {
 fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
     let width = ui.available_width();
     let font = ui_font(Weight::Regular, 13.0);
-    if width < 380.0 {
+    if width < ui_row(380.0) {
         ui.label(RichText::new(name).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
         ui.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).wrap());
         ui.add_space(4.0);

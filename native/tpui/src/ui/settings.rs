@@ -1,5 +1,8 @@
 pub mod daemon_control;
 mod doctor;
+mod preview;
+mod search;
+pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
 use crate::display::home_relative;
@@ -32,7 +35,7 @@ use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState
 use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
-    badge, muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
+    badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
     row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
     wrapped_galley,
 };
@@ -46,7 +49,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
-const NAV_WIDTH: f32 = 184.0;
+const NAV_WIDTH: f32 = 192.0;
 const NAV_ROW_HEIGHT: f32 = 32.0;
 const NAV_ROW_GAP: f32 = 2.0;
 /// Above the title of a group of names, but the first.
@@ -367,7 +370,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
     if *level < min_level {
         *level = min_level;
     }
-    if lower == "settings.mono_font" || lower == "settings.terminal_font" {
+    if matches!(lower.as_str(), "settings.mono_font" | "settings.terminal_font" | "settings.content_width") {
         if *level < SettingsLevel::Standard {
             *level = SettingsLevel::Standard;
         }
@@ -451,25 +454,38 @@ pub fn show_settings_screen(
     };
 
     page(ui, "paseo_settings_screen", PAGE_WIDTH, |ui| {
-        page_header(
-            ui,
-            &p,
-            "Settings",
-            &format!("Local settings file · {}", home_relative(&AppConfig::config_path())),
-            |ui| {
-                action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
-                    .show(ui, &p).clicked();
-                action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
-                    .icon(Icon::Sparkles)
-                    .show(ui, &p).clicked();
-            },
-        );
+        let path = format!("Local settings file · {}", home_relative(&AppConfig::config_path()));
+        let mut actions = |ui: &mut Ui| {
+            action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                .show(ui, &p).clicked();
+            action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
+                .icon(Icon::Sparkles)
+                .show(ui, &p).clicked();
+        };
+        if ui.available_width() < ui_row(380.0) {
+            page_header(ui, &p, "Settings", &path, |_| {});
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                actions(ui);
+            });
+            ui.add_space(10.0);
+        } else {
+            page_header(ui, &p, "Settings", &path, actions);
+        }
+        action.config_changed |= search::show(ui, &p, &mut section, &mut config.settings_level);
+        ui.add_space(12.0);
         let levels = [
             (SettingsLevel::Simple, "Simple"),
             (SettingsLevel::Standard, "Standard"),
             (SettingsLevel::Expert, "Expert"),
         ];
-        setting_row(ui, &p, "Settings level", "Expert shows all settings. Hidden settings keep their values.", |ui| {
+        let count = |level| SettingsSection::ALL.iter().filter(|s| s.minimum() == level).count();
+        let hint = match config.settings_level {
+            SettingsLevel::Simple => format!("{} more sections in Standard, {} more in Expert. Hidden settings keep their values.", count(SettingsLevel::Standard), count(SettingsLevel::Expert)),
+            SettingsLevel::Standard => format!("{} more sections in Expert. Search includes all levels.", count(SettingsLevel::Expert)),
+            SettingsLevel::Expert => "All sections and advanced controls are visible.".to_owned(),
+        };
+        setting_row(ui, &p, "Settings level", &hint, |ui| {
             if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
                 config.settings_level = level;
                 action.config_changed = true;
@@ -480,9 +496,13 @@ pub fn show_settings_screen(
         if section.minimum() > level {
             section = SettingsSection::Appearance;
         }
+        let signs = NavStatus {
+            update: updates::available(build, tp_updates),
+            warning: doctor::warning(ui),
+        };
         let width = ui.available_width();
         if width < STACK_WIDTH {
-            show_section_select(ui, &mut section, &p, level);
+            show_section_select(ui, &mut section, &p, level, signs);
             ui.add_space(20.0);
             show_section_body(
                 ui,
@@ -515,7 +535,7 @@ pub fn show_settings_screen(
         crate::flow::keep_still(nav.x_range());
         let shown = section;
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
-        let picked = show_left_nav(&mut column, &mut section, &p, level);
+        let picked = show_left_nav(&mut column, &mut section, &p, level, signs);
         if let Some(picked) = picked.filter(|_| section != shown && top > nav.top()) {
             // The new section starts beside the first name, not in the middle, unless that moves the
             // picked name out of view.
@@ -588,8 +608,24 @@ fn nav_top(place: Rect, view: Rect) -> f32 {
     place.top().max(at_bottom.min(view.top() + NAV_MARGIN))
 }
 
+#[derive(Clone, Copy)]
+struct NavStatus {
+    update: bool,
+    warning: bool,
+}
+
+impl NavStatus {
+    fn indicator(self, section: SettingsSection) -> Option<(Icon, &'static str)> {
+        match section {
+            SettingsSection::Updates if self.update => Some((Icon::CircleArrowUp, "Update available")),
+            SettingsSection::Doctor if self.warning => Some((Icon::TriangleAlert, "Check needs attention")),
+            _ => None,
+        }
+    }
+}
+
 /// Returns where the name is that was picked.
-fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) -> Option<Rect> {
+fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel, signs: NavStatus) -> Option<Rect> {
     let mut picked = None;
     ui.spacing_mut().item_spacing.y = NAV_ROW_GAP;
     let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
@@ -612,8 +648,11 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: 
         let bare = !selected || pill.select(ui, resp.id, rect);
         let hot = bare && (resp.hovered() || resp.has_focus());
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
+        paint_focus_ring(ui, p, rect, &resp);
+        let indicator = signs.indicator(item);
         resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, item.label())
+            let name = indicator.map_or_else(|| item.label().to_owned(), |(_, hint)| format!("{}, {hint}", item.label()));
+            egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name)
         });
         let tint = if selected {
             p.on_selection().foreground
@@ -624,14 +663,17 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: 
         };
         let cy = rect.center().y;
         paint_icon(ui, item.icon(), Pos2::new(rect.left() + 18.0, cy), 16.0, tint);
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(rect.left() + 34.0, cy),
-            Align2::LEFT_CENTER,
-            item.label(),
-            ui_font(Weight::Medium, 13.0),
-            tint,
+        let end = if let Some((icon, _)) = indicator {
+            paint_icon(ui, icon, Pos2::new(rect.right() - 14.0, cy), 14.0, tint);
+            rect.right() - 28.0
+        } else {
+            rect.right() - 6.0
+        };
+        paint_truncated_text(
+            ui.painter(), rect.left() + 34.0, cy, end - rect.left() - 34.0,
+            item.label(), ui_font(Weight::Medium, 13.0), tint,
         );
+        let resp = if let Some((_, hint)) = indicator { tooltip(resp, p, hint, None) } else { resp };
         if resp.clicked() {
             *active = item;
             picked = Some(rect);
@@ -641,7 +683,7 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: 
     picked
 }
 
-fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) {
+fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel, signs: NavStatus) {
     let width = ui.available_width();
     let style = SelectStyle {
         icon: Some(active.icon()),
@@ -659,6 +701,7 @@ fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, l
             let row = MenuRow {
                 icon: Some(item.icon()),
                 label: item.label(),
+                detail: signs.indicator(item).map_or("", |(_, hint)| hint),
                 selected: item == current,
                 ..Default::default()
             };
@@ -692,6 +735,23 @@ fn show_section_body(
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    if let Some((next, hint)) = level_hint(section, config.settings_level) {
+        let button = TextButton::new(ButtonKind::Secondary, hint).icon(Icon::SlidersHorizontal);
+        let button = if button.width(ui) > ui.available_width() {
+            let label = if next == SettingsLevel::Expert { "Switch to Expert" } else { "Switch to Standard" };
+            TextButton::new(ButtonKind::Secondary, label)
+        } else {
+            button
+        };
+        if button.show(ui, p).clicked() {
+            config.settings_level = next;
+            action.config_changed = true;
+        }
+        ui.add_space(12.0);
+    }
+    let offer_connection = !daemon.connected
+        && daemon.config.is_none()
+        && matches!(section, SettingsSection::Agents | SettingsSection::Voice | SettingsSection::Git);
     match section {
         SettingsSection::Appearance => {
             let mut themes = plugins_view.aot.all_themes();
@@ -755,6 +815,28 @@ fn show_section_body(
             updates::show(ui, config, p, build, tp_updates, working_agents, action)
         }
     }
+    if offer_connection {
+        ui.add_space(10.0);
+        if TextButton::new(ButtonKind::Secondary, "Open Connection").icon(Icon::Plug).show(ui, p).clicked() {
+            *active_section = SettingsSection::Connection;
+        }
+    }
+}
+
+fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, &'static str)> {
+    use SettingsLevel::*;
+    use SettingsSection::*;
+    match (section, level) {
+        (Appearance, Simple) => Some((Standard, "Show turbine motion in Standard")),
+        (Typography, Simple) => Some((Standard, "Show fonts and widths in Standard")),
+        (Chat, Simple) => Some((Standard, "Show conversation options in Standard")),
+        (Notifications, Simple) => Some((Standard, "Show alert events in Standard")),
+        (Sidebar, Standard) => Some((Expert, "Show workspace details in Expert")),
+        (Agents, Standard) => Some((Expert, "Show advanced agent settings in Expert")),
+        (Plugins, Standard) => Some((Expert, "Show compiled plugins in Expert")),
+        (Updates, Simple | Standard) => Some((Expert, "Show frame timing in Expert")),
+        _ => None,
+    }
 }
 
 fn show_appearance_section(
@@ -765,11 +847,22 @@ fn show_appearance_section(
     action: &mut SettingsAction,
 ) {
     ping_row(ui, "settings.theme", |ui| {
-        section_heading(ui, p, "Theme", "Auto follows the system appearance.");
+        let theme_name = plugin_themes.iter()
+            .find(|(_, theme)| config.active_plugin_theme.as_deref() == Some(theme.id.as_str()))
+            .map_or(config.theme.name(), |(_, theme)| theme.name.as_str());
+        group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
     });
     const GAP: f32 = 12.0;
     let width = ui.available_width();
-    let cols = if width >= 460.0 { 3 } else { 2 };
+    let cols = if width >= ui_row(630.0) {
+        4
+    } else if width >= ui_row(480.0) {
+        3
+    } else if width >= ui_row(310.0) {
+        2
+    } else {
+        1
+    };
     // Whole-point edges align the final card with the column.
     let left = |col: usize| ((width + GAP) * col as f32 / cols as f32).floor();
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
@@ -831,6 +924,7 @@ fn show_appearance_section(
         section_gap(ui);
         section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
         card(ui, p, |ui| {
+            preview::window(ui, p, config.titlebar_style);
             let detail = if p.win2k || p.winxp {
                 "Windows 2000 and Windows XP always use their classic titlebars. This applies to other themes."
             } else {
@@ -850,12 +944,15 @@ fn show_appearance_section(
         });
     }
     section_gap(ui);
+    section_heading(ui, p, "Density", "Spacing in the sidebar and between messages.");
+    action.config_changed |= preview::density(ui, p, config);
+    section_gap(ui);
     ping_row(ui, "settings.terminal_style", |ui| {
         section_heading(
             ui,
             p,
             "Terminal style",
-            "Color scheme for terminal tabs, split panes, and the quick terminal.",
+            &format!("{} applies to tabs, split panes and the quick terminal.", config.terminal_theme.label()),
         );
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         for row in TerminalTheme::ALL.chunks(cols) {
@@ -890,11 +987,18 @@ fn show_appearance_section(
     let calm = config.zen_mode;
     let detail =
         if calm { "Off in Zen mode." } else { "Choose which parts of the interface animate." };
-    section_heading(ui, p, "Motion", detail);
+    group_heading(ui, p, Icon::Play, "Motion", detail);
     card(ui, p, |ui| {
         if calm {
             ui.disable();
         }
+        let (icon, summary) = if !calm && config.animate_interface {
+            (Icon::CirclePlay, "Transitions on")
+        } else {
+            (Icon::CirclePause, "Transitions off")
+        };
+        crate::ui::widgets::icon_line(ui, p, icon, p.foreground_muted, summary);
+        ui.add_space(10.0);
         let title = "Animate the interface";
         let detail = "Animate transitions and highlight the message box while an agent works.";
         ping_row(ui, "settings.motion", |ui| {
@@ -971,16 +1075,10 @@ pub(super) fn theme_card(
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(width, PREVIEW_H + label_h), Sense::click());
     let radius = CornerRadius::same(8);
-    ui.painter().rect_filled(
-        rect,
-        radius,
-        if selected || resp.hovered() {
-            p.surface2
-        } else {
-            p.surface1
-        },
-    );
+    ui.painter().rect_filled(rect, radius, if selected { p.surface2 } else { p.surface1 });
+    paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
 
+    paint_focus_ring(ui, p, rect.expand(2.0), &resp);
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
     let share = width / colors.len() as f32;
     for (index, colors) in colors.iter().enumerate() {
@@ -1032,7 +1130,7 @@ pub(super) fn theme_card(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
-    resp
+    tooltip(resp, p, name, None)
 }
 
 /// A miniature terminal canvas and ANSI color-swatch card for selecting a terminal color scheme.
@@ -1044,7 +1142,7 @@ fn terminal_theme_card(
     width: f32,
     p: &Palette,
 ) -> egui::Response {
-    const PREVIEW_H: f32 = 64.0;
+    const PREVIEW_H: f32 = 68.0;
     let label_h = ui_row(34.0);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(width, PREVIEW_H + label_h), Sense::click());
@@ -1053,8 +1151,9 @@ fn terminal_theme_card(
     ui.painter().rect_filled(
         rect,
         radius,
-        if selected || hot { p.surface2 } else { p.surface1 },
+        if selected { p.surface2 } else { p.surface1 },
     );
+    paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
 
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
     paint_terminal_theme_preview(&ui.painter_at(preview), preview, term);
@@ -1317,7 +1416,9 @@ fn show_typography_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Text size", "Interface, conversation, code and terminals scale separately.");
+    group_heading(ui, p, Icon::Type, "Text size", "Select a sample to focus its size slider.");
+    preview::specimens(ui, p, config);
+    ui.add_space(12.0);
     let mut changed = false;
     card(ui, p, |ui| {
         changed |= ping_row(ui, "settings.ui_font_size", |ui| {
@@ -1367,20 +1468,6 @@ fn show_typography_section(
                 DEFAULT_TERMINAL_FONT_SIZE,
             )
         });
-        row_rule(ui, p);
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("The retry queue drains in order, so a slow job delays the ones behind it.")
-                .size(config.content_font_size)
-                .color(p.foreground),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("let next = queue.pop_front().ok_or(Error::Empty)?;")
-                .font(FontId::monospace(config.code_font_size))
-                .color(p.foreground_muted),
-        );
-        ui.add_space(4.0);
     });
 
     if config.settings_level < SettingsLevel::Standard {
@@ -1411,6 +1498,8 @@ fn show_typography_section(
 
     section_gap(ui);
     section_heading(ui, p, "Reading width", "Set the conversation width and the maximum width of your messages.");
+    preview::conversation(ui, p, config);
+    ui.add_space(12.0);
     card(ui, p, |ui| {
         ping_row(ui, "settings.content_width", |ui| {
             setting_row(ui, p, "Conversation width", config.content_width.detail(), |ui| {
@@ -1447,7 +1536,7 @@ fn mono_font_note(ctx: &egui::Context, name: &str) -> &'static str {
 /// Offers the font that comes with the app, then the installed ones.
 fn mono_font_select(ui: &mut Ui, p: &Palette, name: &mut String) -> bool {
     let mut picked = None;
-    let style = SelectStyle { width: Some(ui_row(220.0)), menu_width: ui_row(260.0), ..Default::default() };
+    let style = SelectStyle { width: Some(ui_row(220.0).min(ui.available_width())), menu_width: ui_row(260.0), ..Default::default() };
     select(ui, p, "mono_font", name, style, |ui| {
         let installed = mono_font::installed_names(ui.ctx());
         let is_searching = installed.is_none();
@@ -1537,7 +1626,8 @@ pub(super) fn slider(
     label: &str,
 ) {
     const KNOB: f32 = 7.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(128.0, 20.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(36.0, 128.0), 20.0), Sense::click_and_drag());
+    preview::focus_specimen(ui, label, &resp);
     let track = rect.left() + KNOB..=rect.right() - KNOB;
     if let Some(pos) = resp.interact_pointer_pos() {
         let raw = egui::remap_clamp(pos.x, track.clone(), range.clone());
@@ -1609,6 +1699,28 @@ pub(super) fn slider(
     });
 }
 
+fn microphone_check(ui: &mut Ui, p: &Palette) {
+    type Test = std::sync::Arc<std::sync::OnceLock<Result<f32, String>>>;
+    let id = ui.make_persistent_id("microphone_test");
+    let test = ui.data(|d| d.get_temp::<Test>(id));
+    let (hint, tone) = match test.as_ref().map(|t| t.get()) {
+        None => ("Test the system input for 3 seconds. Audio stays on this computer.", Tone::Neutral),
+        Some(None) => ("Listening locally. Speak into the microphone.", Tone::Info),
+        Some(Some(Ok(peak))) if *peak > 0.0 => ("Sound detected on the system input.", Tone::Success),
+        Some(Some(Ok(_))) => ("Only silence detected. Check the input level.", Tone::Warning),
+        Some(Some(Err(reason))) => (reason.as_str(), Tone::Danger),
+    };
+    let busy = test.as_ref().is_some_and(|t| t.get().is_none());
+    setting_row_with(ui, p, ("Microphone", hint, tone.color(p)), |ui| {
+        let button = TextButton::new(ButtonKind::Secondary, "Test input").icon(Icon::MicVocal);
+        if ui.add_enabled_ui(!busy, |ui| button.show(ui, p)).inner.clicked() {
+            let test = crate::dictation::test_microphone(ui.ctx().clone());
+            ui.data_mut(|d| d.insert_temp(id, test));
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
 fn show_voice_shortcuts_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1622,13 +1734,21 @@ fn show_voice_shortcuts_section(
     let before = config.space_hold_dictation_delay_ms;
     let mut delay_ms = before.clamp(min_ms, max_ms);
 
-    section_heading(
+    group_heading(
         ui,
         p,
+        Icon::MicVocal,
         "Shortcuts",
-        "Keyboard shortcuts for starting dictation in this app.",
+        "Check your microphone and set the hold delay.",
     );
     card(ui, p, |ui| {
+        microphone_check(ui, p);
+        row_rule(ui, p);
+        ui.horizontal(|ui| {
+            let shortcut = if cfg!(target_os = "macos") { "⌘D" } else { "Ctrl+D" };
+            crate::ui::widgets::key_hints(ui, p, &[(shortcut, "Toggle dictation")]);
+        });
+        ui.add_space(12.0);
         setting_row(
             ui,
             p,
@@ -1706,7 +1826,9 @@ fn show_chat_section(
     action: &mut SettingsAction,
 ) {
     let mut changed = false;
-    section_heading(ui, p, "Composer", "How messages are sent.");
+    group_heading(ui, p, Icon::MessageSquare, "Composer", "How messages are sent during a turn.");
+    preview::conversation(ui, p, config);
+    ui.add_space(12.0);
     card(ui, p, |ui| {
         setting_row(
             ui,
@@ -1845,7 +1967,7 @@ fn show_skills_section(
     paseo_skills_host: Option<&str>,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Skills", "Instructions that teach your agents to work with this app.");
+    group_heading(ui, p, Icon::Blocks, "Skills", "Choose where to install agent instructions.");
 
     let (destination, status_color) = match connection {
         ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
@@ -1876,14 +1998,14 @@ fn show_skills_section(
     {
         let mut tpui_card = |ui: &mut Ui| {
             card(ui, p, |ui| {
-                skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
+                skill_card_heading(ui, p, "TPUI skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
                     "Let agents group open tabs, write plugins for tpui, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
-                    TextButton::new(ButtonKind::Primary, "Install tpui skills")
+                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -1971,7 +2093,16 @@ fn show_budgets_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Budgets", "Limits apply per agent session on this daemon. Leave blank or enter zero for no limit.");
+    group_heading(ui, p, Icon::Gauge, "Budgets", "Limits apply per agent session on this daemon. Blank or zero means unlimited.");
+    let (tone, label) = if !config.budgets.enabled() {
+        (Tone::Neutral, "Unlimited")
+    } else if config.budgets.stop_running {
+        (Tone::Warning, "Request stop at limit")
+    } else {
+        (Tone::Info, "Warn at limit")
+    };
+    badge(ui, p, tone, label);
+    ui.add_space(10.0);
     let id = ui.make_persistent_id("budget_draft");
     let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
         .filter(|draft| draft.saved == config.budgets)
@@ -2002,13 +2133,24 @@ fn show_budgets_section(
             ui.label(muted(p, "Enter a whole number of tokens and a cost of zero or more.").color(p.status_danger));
             ui.add_space(10.0);
         }
-        ui.add_enabled_ui(pending.is_some_and(|settings| settings != config.budgets), |ui| {
-            if TextButton::new(ButtonKind::Primary, "Apply budgets").show(ui, p).clicked()
-                && let Some(settings) = pending
-            {
-                config.budgets = settings;
-                draft = BudgetDraft::new(settings);
-                action.config_changed = true;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            ui.add_enabled_ui(pending.is_some_and(|settings| settings != config.budgets), |ui| {
+                if TextButton::new(ButtonKind::Primary, "Apply budgets").show(ui, p).clicked()
+                    && let Some(settings) = pending
+                {
+                    config.budgets = settings;
+                    draft = BudgetDraft::new(settings);
+                    action.config_changed = true;
+                }
+            });
+            if TextButton::new(ButtonKind::Secondary, "Reset to default").icon(Icon::RotateCcw).show(ui, p).clicked() {
+                let saved = config.budgets;
+                draft = BudgetDraft::new(Default::default());
+                draft.saved = saved;
+            }
+            if pending != Some(config.budgets) {
+                badge(ui, p, Tone::Warning, "Not applied");
             }
         });
     });
@@ -2021,25 +2163,23 @@ fn show_notifications_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Notifications", "Choose when to get desktop alerts while you're in another window.");
+    group_heading(ui, p, Icon::Bell, "Notifications", "Choose when to get desktop alerts while you're in another window.");
     let mut changed = false;
+    if !alerts::SUPPORTED {
+        notice(ui, p, Icon::Info, Tone::Neutral, "Desktop alerts are unavailable on this system.");
+        ui.add_space(12.0);
+    }
     ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
+        changed |= preview::alerts(ui, p, config);
+        ui.add_space(12.0);
         card(ui, p, |ui| {
-            let hint = if alerts::SUPPORTED {
-                match config.alert_mode() {
-                    AlertMode::Standard => "Notify me about the events selected below.",
-                    AlertMode::NeedsInput => "Only when an agent asks a question or needs permission.",
-                    AlertMode::Quiet => "No desktop alerts. A paired phone can still notify you.",
-                }
-            } else {
-                "This system is not supported yet."
+            let hint = match config.alert_mode() {
+                AlertMode::Standard => "Notify me about selected events.",
+                AlertMode::NeedsInput => "Only when an agent asks a question or needs permission.",
+                AlertMode::Quiet => "No desktop alerts. A paired phone can still notify you.",
             };
             setting_row(ui, p, "Desktop notifications", hint, |ui| {
-                let choices = AlertMode::ALL.map(|mode| (mode, mode.label()));
-                if let Some(next) = segmented_control(ui, p, &choices, config.alert_mode()) {
-                    config.set_alert_mode(next);
-                    changed = true;
-                }
+                badge(ui, p, Tone::Neutral, config.alert_mode().label());
             });
             row_rule(ui, p);
             ui.add_enabled_ui(config.desktop_alerts, |ui| {
@@ -2049,7 +2189,7 @@ fn show_notifications_section(
                 });
                 row_rule(ui, p);
                 setting_row(ui, p, "Preview", "Try your current notification settings.", |ui| {
-                    let send = TextButton::new(ButtonKind::Secondary, "Send test notification");
+                    let send = TextButton::new(ButtonKind::Secondary, "Send test notification").icon(Icon::Bell);
                     action.test_alert |= send.show(ui, p).clicked();
                 });
             });
@@ -2095,13 +2235,16 @@ fn show_better_paseo_section(
 ) {
     let mut changed = false;
     let builtin_on = config.builtin_plugin_uis.use_better_paseo();
-    let bp = &mut config.better_paseo;
-    section_heading(
+    group_heading(
         ui,
         p,
+        Icon::Sparkles,
         "Better Paseo",
         "Customize the conversation timeline and Tasks board.",
     );
+    preview::conversation(ui, p, config);
+    ui.add_space(12.0);
+    let bp = &mut config.better_paseo;
     if !builtin_on {
         crate::ui::widgets::notice(
             ui,
@@ -2246,7 +2389,9 @@ fn show_sidebar_section(
     action: &mut SettingsAction,
 ) {
     let mut changed = false;
-    section_heading(ui, p, "Workspaces", "How the workspace list is laid out.");
+    group_heading(ui, p, Icon::PanelLeft, "Workspaces", "Preview how projects, workspaces and agents appear.");
+    preview::sidebar(ui, p, config);
+    ui.add_space(12.0);
     card(ui, p, |ui| {
         ping_row(ui, "settings.density", |ui| {
             setting_row(ui, p, "Density", config.density.description(), |ui| {
@@ -2293,9 +2438,12 @@ fn show_sidebar_section(
                 }
             },
         );
-        row_rule(ui, p);
+    });
+    section_gap(ui);
+    group_heading(ui, p, Icon::Pin, "Manager", "Your pinned assistant in the sidebar and side tabs.");
+    card(ui, p, |ui| {
         let mgr_hint = format!(
-            "Keep Manager pinned at the top of the left sidebar and side-tab rail. Hold {} anywhere to dictate straight to Manager.",
+            "Hold {} anywhere to dictate to Manager.",
             super::manager_dictation::shortcut_label()
         );
         ping_row(ui, "settings.manager_pinned", |ui| {
@@ -2313,7 +2461,7 @@ fn show_sidebar_section(
                 ui,
                 p,
                 "Manager name",
-                "Custom name for your pinned assistant (default: Manager). Leave blank to reset.",
+                "Leave blank to use Manager.",
                 |ui| {
                     let resp = text_field(
                         ui,
@@ -2405,7 +2553,7 @@ fn show_connection_section(
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
+    group_heading(ui, p, Icon::Plug, "Daemon", "Connect this window to a Paseo daemon.");
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {
@@ -2454,9 +2602,9 @@ fn show_connection_section(
         let hint = "Leave empty if the daemon has none";
         text_field(ui, p, "daemon_password", password_draft, hint, width, masked);
         ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let connect = TextButton::new(ButtonKind::Primary, "Save and reconnect");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let connect = TextButton::new(ButtonKind::Primary, "Save and reconnect").icon(Icon::Plug);
             if connect.show(ui, p).clicked() {
                 let trimmed = url_draft.trim();
                 let url = if trimmed.is_empty() {
@@ -2864,21 +3012,21 @@ fn show_git_section(
     daemon: DaemonView<'_>,
     action: &mut SettingsAction,
 ) {
+    group_heading(ui, p, Icon::GitBranch, "Git", "Choose how the daemon runs Git commands.");
     let DaemonView { connected, config, .. } = daemon;
     let Some(daemon) = config else {
         daemon_settings::show_missing(ui, p, connected);
         return;
     };
     let worktrees = daemon.worktrees.clone();
-    section_heading(ui, p, "Git", "Choose how the daemon runs Git commands.");
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {
             Some(_) => "Runs ugit in place of git.",
             None => "This daemon only runs git.",
         };
-        let mut not_offered = true;
-        let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut not_offered));
+        let mut unavailable = false;
+        let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut unavailable));
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
             ui.add_enabled_ui(offered, |ui| {
                 if toggle_switch(ui, p, use_ugit, "Use ugit") {
@@ -2898,7 +3046,7 @@ fn show_worktree_settings(
     worktrees: Option<&WorktreeSettings>,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Worktrees", "Where Paseo creates managed worktrees.");
+    group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where Paseo creates managed worktrees.");
     let Some(worktrees) = worktrees else {
         let why = "This daemon has no worktree settings. Update Paseo to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
@@ -2919,14 +3067,21 @@ fn show_worktree_settings(
         ui.add_space(6.0);
         ui.label(muted(p, "Leave blank to use the default. Changing this directory requires a daemon restart."));
         if worktrees.restart_required {
-            ui.label(muted(p, "Restart the daemon to use the saved directory."));
+            ui.add_space(6.0);
+            badge(ui, p, Tone::Warning, "Restart required");
         }
         ui.add_space(8.0);
-        let value = draft.trim();
-        let root = if value.is_empty() { None } else { Some(value) };
-        ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
-            if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() {
-                action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let value = draft.trim();
+            let root = if value.is_empty() { None } else { Some(value) };
+            ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
+                if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() {
+                    action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
+                }
+            });
+            if !draft.is_empty() && TextButton::new(ButtonKind::Secondary, "Use default").icon(Icon::RotateCcw).show(ui, p).clicked() {
+                draft.clear();
             }
         });
         ui.data_mut(|data| data.insert_temp(id, (saved.to_owned(), draft)));
@@ -2950,12 +3105,26 @@ pub(super) fn heading_font() -> egui::FontId {
     ui_font(Weight::SemiBold, 15.0)
 }
 
+pub(super) fn group_heading(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, subtitle: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        paint_icon(ui, icon, rect.center(), 17.0, p.accent_text());
+        heading_label(ui, p, title);
+    });
+    ui.add_space(3.0);
+    ui.label(muted(p, subtitle));
+    ui.add_space(12.0);
+}
+
+fn heading_label(ui: &mut Ui, p: &Palette, title: &str) {
+    let text = RichText::new(title).font(heading_font()).color(p.foreground);
+    let heading = ui.add(egui::Label::new(text).wrap());
+    search::highlight(ui, p, title, heading.rect);
+}
+
 pub(super) fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(heading_font())
-            .color(p.foreground),
-    );
+    heading_label(ui, p, title);
     ui.add_space(3.0);
     ui.label(muted(p, subtitle));
     ui.add_space(12.0);
@@ -3002,7 +3171,7 @@ pub(super) fn setting_row_with(
     };
     let mut text_right = rect.right();
     let wrapped;
-    if width >= STACK_ROW_WIDTH {
+    if width >= ui_row(STACK_ROW_WIDTH) {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
