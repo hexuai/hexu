@@ -1090,7 +1090,8 @@ export function parse(argv: string[]): Invocation {
     if (value !== undefined && !command.args.some((candidate) => candidate.name === option.name)) {
       fail("usage", `tp ${command.name} takes no ${option.name}`, `usage: ${usageOf(command)}`);
     }
-    args[option.name.slice(2)] = value;
+    const key = option.name.slice(2);
+    if (value !== undefined || !(key in args)) args[key] = value;
   }
   return { command: command.name, args, words: extraWords };
 }
