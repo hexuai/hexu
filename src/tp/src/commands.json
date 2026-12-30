@@ -418,22 +418,40 @@
             {
               "name": "manager",
               "type": "string",
-              "description": "service manager (systemd or launchd)"
+              "description": "service manager"
             },
             {
               "name": "unit",
               "type": "string",
-              "description": "service unit or plist name"
+              "description": "service unit, task or plist name"
             },
             {
               "name": "enabled",
               "type": "string",
-              "nullable": true
+              "description": "boot state, reported as enabled, disabled, static or unknown"
             },
             {
               "name": "active",
               "type": "string",
-              "nullable": true
+              "description": "running state, reported as active, inactive, failed or unknown"
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "nullable": true,
+              "description": "unit or plist path when available"
+            },
+            {
+              "name": "exec",
+              "type": "string",
+              "nullable": true,
+              "description": "configured ExecStart when readable (Linux)"
+            },
+            {
+              "name": "managed",
+              "type": "boolean",
+              "nullable": true,
+              "description": "whether ExecStart runs paseo-tp, null when unreadable (Linux)"
             }
           ],
           "description": "detected user service status"
@@ -837,6 +855,96 @@
       ],
       "examples": [
         "tp doctor --home ~/.paseo-test"
+      ]
+    },
+    {
+      "name": "service",
+      "description": "Inspect or manage the Paseo user service. Status is the default action. On Linux, install --force backs up and replaces a local unit without drop-ins. Installation enables the replacement for future starts. Use tp migrate --apply to migrate an existing service in place.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "action",
+          "type": "string",
+          "default": "status",
+          "description": "status, install, enable, disable, start, stop, restart, remove or uninstall"
+        },
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "back up and replace the existing local user unit (Linux install only)"
+        }
+      ],
+      "errors": [
+        "io",
+        "daemon",
+        "conflict",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "service",
+          "type": "object",
+          "nullable": true,
+          "fields": [
+            {
+              "name": "manager",
+              "type": "string",
+              "description": "service manager"
+            },
+            {
+              "name": "unit",
+              "type": "string",
+              "description": "service unit, task or plist name"
+            },
+            {
+              "name": "enabled",
+              "type": "string",
+              "description": "boot state, reported as enabled, disabled, static or unknown"
+            },
+            {
+              "name": "active",
+              "type": "string",
+              "description": "running state, reported as active, inactive, failed or unknown"
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "description": "unit or plist path when available",
+              "nullable": true
+            },
+            {
+              "name": "exec",
+              "type": "string",
+              "nullable": true,
+              "description": "configured ExecStart when readable (Linux)"
+            },
+            {
+              "name": "managed",
+              "type": "boolean",
+              "nullable": true,
+              "description": "whether ExecStart runs paseo-tp, null when unreadable (Linux)"
+            }
+          ],
+          "description": "detected user service status"
+        },
+        {
+          "name": "changed",
+          "type": "boolean",
+          "description": "whether a management action ran"
+        }
+      ],
+      "examples": [
+        "tp service status",
+        "tp service install --force"
       ]
     },
     {

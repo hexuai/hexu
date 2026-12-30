@@ -96,10 +96,7 @@ fn launchd(body: &str, target: &str) -> Option<String> {
     modified.then_some(text)
 }
 #[cfg(target_os = "linux")]
-fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
-    let (k, v) = line.split_once('=')?;
-    (k.trim() == name).then(|| v.trim())
-}
+use service::field;
 #[cfg(target_os = "linux")]
 fn systemd_content(body: &str, target: &str, kill: bool) -> String {
     let mut result = String::new();
@@ -138,14 +135,9 @@ pub(super) fn running_unit(p: &Paths, name: &str) -> bool {
 impl Plan {
     #[cfg(target_os = "linux")]
     pub(super) fn services(&mut self, c: &Cli, p: &Paths) {
-        let root = config_root().join("systemd/user");
-        let dirs = [
-            root.clone(),
-            "/etc/systemd/user".into(),
-            "/usr/lib/systemd/user".into(),
-            "/lib/systemd/user".into(),
-        ];
-        let units = dirs
+        let dirs = service::unit_dirs();
+        let root = &dirs[0];
+        let mut units = dirs
             .iter()
             .flat_map(list)
             .map(|x| {
@@ -153,37 +145,29 @@ impl Plan {
                     .unwrap()
                     .to_string_lossy()
                     .trim_end_matches(".d")
-                    .to_string()
+                    .to_owned()
             })
             .filter(|n| n.to_lowercase().contains("paseo") && n.ends_with(".service"))
             .collect::<std::collections::BTreeSet<_>>();
+        if service::unit_path().symlink_metadata().is_ok() {
+            units.insert("paseo.service".into());
+        }
         let target = service::target(p);
         let mut enabled = 0;
         let systemd = Path::new("/run/systemd/system").exists();
         for name in &units {
-            let Some(unit) = dirs
-                .iter()
-                .map(|d| d.join(name))
-                .find(|path| path.symlink_metadata().is_ok())
-            else {
+            let paths = service::unit_files(&dirs, name);
+            let Some(unit) = paths.first() else {
                 continue;
             };
             if unit.canonicalize().ok().as_deref() == Some(Path::new("/dev/null")) {
                 continue;
             }
-            let mut dropins = std::collections::BTreeMap::new();
-            for d in dirs.iter().rev() {
-                for path in list(d.join(format!("{name}.d"))) {
-                    if path.extension().is_some_and(|v| v == "conf") {
-                        dropins.insert(path.file_name().unwrap().to_owned(), path);
-                    }
-                }
-            }
             let mut source = unit.clone();
             let mut exec = String::new();
             let mut kill = false;
             let mut reload = None;
-            for path in std::iter::once(&unit).chain(dropins.values()) {
+            for path in &paths {
                 for line in read(path).unwrap_or_default().lines() {
                     if let Some(v) = field(line, "ExecStart") {
                         source = path.to_owned();
@@ -223,19 +207,13 @@ impl Plan {
                     }
                 }
             }
-            let state = |cmd: &str| {
-                systemd
-                    .then(|| service::query("systemctl", &["--user", cmd, name]))
-                    .flatten()
-                    .unwrap_or_default()
-            };
-            let active = state("is-active");
-            let setting = state("is-enabled");
+            let active = service::systemd_state("is-active", name);
+            let setting = service::systemd_state("is-enabled", name);
             enabled += usize::from(setting == "enabled");
             let rewritten = rewrite(&exec, &target);
             let stale = rewritten.as_ref().is_some_and(|v| v != &exec)
                 || (!exec.contains(&target) && !exec.is_empty());
-            let vendor = !source.starts_with(&root);
+            let vendor = !source.starts_with(root);
             let dest = if vendor {
                 root.join(format!("{name}.d/zz-turbopaseo.conf"))
             } else {
@@ -256,7 +234,7 @@ impl Plan {
                     &source,
                     "systemd-user",
                     format!("{name} needs migration"),
-                    format!("Expected ExecStart={target} and KillMode=process."),
+                    format!("{active}, {setting}. Current ExecStart={exec}. Expected ExecStart={target} and KillMode=process."),
                     "",
                 );
                 if (!stale || rewritten.is_some() && p.binary().is_some())
@@ -289,7 +267,7 @@ impl Plan {
                             dest.exists(),
                             Fix::Write(content),
                         );
-                        if !c.has("include-daemon") {
+                        if active == "active" && !c.has("include-daemon") {
                             self.manual(&format!("systemctl --user restart {name}"));
                         } else if active == "active" && running_unit(p, name) {
                             self.finding(
@@ -324,18 +302,17 @@ impl Plan {
                     }
                 }
             }
-            if systemd
-                && service::query(
-                    "systemctl",
-                    &["--user", "show", name, "-p", "NeedDaemonReload", "--value"],
-                )
-                .as_deref()
-                    == Some("yes")
+            if service::query(
+                "systemctl",
+                &["--user", "show", name, "-p", "NeedDaemonReload", "--value"],
+            )
+            .as_deref()
+                == Some("yes")
             {
                 self.finding(
                     "service.need_daemon_reload",
                     "warning",
-                    &unit,
+                    unit,
                     "systemd-user",
                     "systemd needs to reload user units",
                     "The configuration changed on disk.",
@@ -344,7 +321,7 @@ impl Plan {
                 self.fix(
                     &format!("service.daemon_reload_{suffix}"),
                     "daemon_reload",
-                    &unit,
+                    unit,
                     "Reload systemd user units",
                     false,
                     Fix::Systemd("daemon-reload".into(), name.clone()),
@@ -354,7 +331,7 @@ impl Plan {
                 self.finding(
                     "service.systemd_unit_failed",
                     "blocker",
-                    &unit,
+                    unit,
                     "systemd-user",
                     format!("{name} failed"),
                     "Check the service log.",
@@ -365,7 +342,7 @@ impl Plan {
                 self.finding(
                     "service.systemd_unit_disabled",
                     "warning",
-                    &unit,
+                    unit,
                     "systemd-user",
                     format!("{name} is disabled"),
                     "The daemon will not start automatically.",
@@ -376,7 +353,7 @@ impl Plan {
                 self.finding(
                     "service.systemd_vs_tp_config",
                     "info",
-                    &unit,
+                    unit,
                     "systemd-user",
                     "Check service resource limits",
                     "tp launch limits do not apply to a systemd-managed daemon.",
@@ -388,7 +365,7 @@ impl Plan {
             self.finding(
                 "service.conflicting_systemd_units",
                 "blocker",
-                &root,
+                root,
                 "systemd-user",
                 "Multiple user services enabled",
                 "Choose a single Paseo service.",
@@ -402,7 +379,7 @@ impl Plan {
             self.finding(
                 "service.systemd_linger_disabled",
                 "info",
-                &root,
+                root,
                 "systemd-user",
                 "Linger disabled",
                 "The daemon may stop at logout.",
