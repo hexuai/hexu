@@ -581,14 +581,14 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect((snap.memories as Array<Record<string, unknown>>).length).toBe(1);
   });
 
-  test("reads current UI and installed plugins without connection or plugin credentials", async () => {
+  test("summarizes current UI and plugins without exposing credentials", async () => {
     const bridge = new UiBridge();
     const unsubscribe = bridge.subscribe({
       replies: true,
       signal: new AbortController().signal,
       async push(event) {
         if (event.type !== "action") return;
-        expect(event.action.payload).toEqual({ domain: "settings", action: "context" });
+        expect(event.action.payload).toEqual({ domain: "settings", action: "context", includeSpydr: true });
         bridge.requests.reply(event.action.id, {
           ok: true, message: "Current", data: {
             activeView: "spydr", spydr: { timelineOpen: true },
@@ -608,12 +608,96 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     }, { includeSortie: false });
     unsubscribe();
     expect(snapshot.uiState).toMatchObject({
-      activeView: "spydr", spydr: { timelineOpen: true }, zenMode: true, vibeMode: true,
+      activeView: "spydr", zenMode: true, vibeMode: true,
       theme: "custom", tabsOnLeft: true, explorerTab: "cua", resources: { view: "AutoOptimize" },
       daemon: { version: "1", tpManaged: true },
     });
-    expect(snapshot.plugins).toMatchObject({ entries: [{ id: "test", status: "running" }] });
+    expect(snapshot.summary).toMatchObject({ pluginCount: 1, enabledPluginCount: 1 });
+    expect(snapshot.uiState).not.toHaveProperty("spydr");
     expect(JSON.stringify(snapshot)).not.toContain("hidden");
+  });
+
+  test("keeps the minimal snapshot small with hundreds of agents and workspaces", async () => {
+    const workspaces = Array.from({ length: 300 }, (_, i) => ({
+      id: "workspace-" + i, name: "Feature checkout " + i, projectId: "project",
+      workspaceDirectory: "/home/dev/project/feature-" + i,
+    }));
+    const fake = createFakePaseo({
+      workspaces,
+      projects: [{ id: "project", name: "Project" }],
+      agents: workspaces.map((ws, i) => ({
+        id: "agent-" + i, title: "Implement feature " + i, workspaceId: ws.id,
+        cwd: ws.workspaceDirectory, provider: "test", status: "running",
+      })),
+    });
+    const store = new ManagerStore(makeTempDir());
+    const bridge = new UiBridge();
+    const reads: string[] = [];
+    store.listMemories = async () => { reads.push("memories"); return { entries: [], totalCount: 0 }; };
+    const tools = buildManagerAgentTools({
+      host: { id: "host", label: "Local" }, store, bridge,
+      sortieRunner: async () => { reads.push("sortie"); return { stdout: "", stderr: "" }; },
+    });
+    const tool = tools.find((tool) => tool.name === "manager_context_snapshot")!;
+    const result = await tool.execute({
+      includeSortie: false, includeSchedules: false, includeTerminals: false,
+      includeProcesses: false, includeSpydr: false, memoryLimit: 0,
+    }, { paseo: fake.paseo } as never);
+    const snapshot = JSON.parse(result.text!);
+    expect(result.text!.length).toBeLessThan(8_000);
+    expect(snapshot.summary).toMatchObject({ workspaceCount: 300, agentCount: 300, workingCount: 300 });
+    expect(snapshot.host).not.toHaveProperty("pluginProcess");
+    expect(snapshot.host).not.toHaveProperty("loadavg");
+    for (const key of ["workspaces", "agents", "subagents", "projects", "spydr", "sortie", "terminals", "schedules", "memories"]) {
+      expect(snapshot).not.toHaveProperty(key);
+    }
+    expect(reads).toEqual([]);
+  });
+
+  test("reads live focus for the active UI tool and agent search", async () => {
+    const bridge = new UiBridge();
+    const active = {
+      activeView: "conversation", activeTab: { id: "second", kind: "agent", title: "Second" },
+      selectedAgent: { id: "second" }, selectedWorkspace: { id: "ws" },
+      openTabs: [{ id: "second", active: true }], focusedPane: 2, visibleSplits: [{ id: 2 }],
+      modes: { zen: false },
+    };
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        const { action, agentIds, domain } = event.action.payload;
+        expect(domain).toBe("ui");
+        if (action !== "active") {
+          expect(action).toBe("agent_selection");
+          expect(agentIds).toEqual(["first", "second", "third"]);
+        }
+        bridge.requests.reply(event.action.id, {
+          ok: true, message: "Current", data: action === "active" ? active
+            : { selectedAgentId: "second", openTabs: ["first", "second"] },
+        });
+      },
+    });
+    const { paseo } = createFakePaseo({ agents: ["first", "second", "third"].map((id) => ({ id })) });
+    const tools = buildManagerAgentTools({
+      host: { id: "h", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
+    });
+    const inspect = tools.find((tool) => tool.name === "manager_active_ui")!;
+    const snapshot = await inspect.execute({}, {} as never);
+    expect(snapshot.structuredContent).toEqual(active);
+    expect(snapshot.text).toBe(JSON.stringify(active));
+
+    const result = await searchAgentsAction(paseo, bridge);
+    expect(result.uiSelection).toBe("live");
+    expect(result.matches.map(({ agentId, selected, openInTab }) => ({ agentId, selected, openInTab })))
+      .toEqual([
+        { agentId: "first", selected: false, openInTab: true },
+        { agentId: "second", selected: true, openInTab: true },
+        { agentId: "third", selected: false, openInTab: false },
+      ]);
+    unsubscribe();
+    expect((await inspect.execute({}, {} as never)).isError).toBe(true);
   });
 
   test("keeps the operating prompt compact and puts detail in the guide", () => {
@@ -886,6 +970,8 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     });
     const names = tools.map((t) => t.name);
     expect(names).toContain("manager_context_snapshot");
+    expect(names).toContain("manager_active_ui");
+    expect(prompt).toContain("manager_active_ui");
     expect(names).toContain("manager_settings_guide");
     expect(names).toContain("manager_list_settings");
     expect(names).toContain("manager_set_setting");
@@ -1401,7 +1487,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
       { includeSortie: false },
     );
     expect((snap.summary as Record<string, number>).subagentCount).toBe(1);
-    expect((snap.subagents as Array<Record<string, unknown>>)[0]?.parentAgentId).toBe("lead");
+    expect(snap).not.toHaveProperty("subagents");
 
     // Prompt mentions bulk detach/archive/cancel tools.
     const prompt = buildManagerSystemPrompt([]);
@@ -1527,9 +1613,7 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
     expect(snapSummary.waitingCount).toBe(1);
     expect(snapSummary.pendingPermissionCount).toBe(1);
     expect(snapSummary.pendingQuestionCount).toBe(1);
-    const snapInbox = snap.inbox as { items: Array<{ agentId: string; reason: string }> };
-    // Priority order: question/permission (0) -> errored (1) -> finished (2); Manager excluded.
-    expect(snapInbox.items.map((i) => i.agentId)).toEqual(["a-q", "a-perm", "a-err", "a-fin"]);
+    expect(snap.inbox).not.toHaveProperty("items");
 
     const needsInput = await listInboxAction(fake.paseo, store, { reason: "needs_input" });
     expect(needsInput.ok).toBe(true);

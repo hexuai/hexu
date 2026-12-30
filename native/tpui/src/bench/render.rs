@@ -21,6 +21,13 @@ fn scene(name: &str) -> App {
         return app;
     }
     let mut app = App::new();
+    if matches!(name, "GraphOrbit" | "GraphNear") {
+        app.add_workspaces(320);
+        super::populate_graph(&mut app.state, 320);
+        app.state.config.show_cpu_use = false;
+        app.state.config.show_fps_hud = false;
+        return app;
+    }
     app.add_workspaces(if name == "LargeBoard" { 10_000 } else { 40 });
     let state = &mut app.state;
     state.config.show_cpu_use = false;
@@ -146,6 +153,8 @@ pub fn run() {
         "Processes",
         "Statistics",
         "AgentGraph",
+        "GraphOrbit",
+        "GraphNear",
         "Arena",
         "Spydr",
         "Schedules",
@@ -243,10 +252,13 @@ pub fn run() {
             }
             let counters = counters::Counters::open();
             let mut samples = Vec::with_capacity(frames);
-            const WARM: usize = 40;
-            for i in 0..WARM + frames {
+            let warm = if matches!(name, "GraphOrbit" | "GraphNear") { 360 } else { 40 };
+            let mut loading = matches!(name, "GraphOrbit" | "GraphNear");
+            let mut i = 0;
+            let began = Instant::now();
+            while i < warm + frames {
                 let x = if name == "Sidebar" { 120.0 } else { 576.0 };
-                let input = egui::RawInput {
+                let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
@@ -255,7 +267,13 @@ pub fn run() {
                     events: vec![egui::Event::PointerMoved(egui::pos2(x, 110.0 + (i % 120) as f32 * 4.0))],
                     ..Default::default()
                 };
-                if i == WARM {
+                if name == "GraphNear" && i == 240 {
+                    input.events = vec![
+                        egui::Event::PointerMoved(egui::pos2(700.0, 400.0)),
+                        egui::Event::Zoom(1.9),
+                    ];
+                }
+                if i == warm {
                     crate::pane::take_counts();
                 }
                 let allocs = ALLOCS.load(Relaxed);
@@ -329,7 +347,16 @@ pub fn run() {
                 let pass_us = (ticks[1] - ticks[0]) as f32 * queue.get_timestamp_period() / 1000.0;
                 drop(bytes);
                 read.unmap();
-                if i >= WARM {
+                if loading {
+                    if !app.state.graph.view.is_ready() {
+                        assert!(began.elapsed().as_secs() < 60, "graph textures failed to load");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
+                    app.state.graph.galaxy.measure_activity(1_796_200_000);
+                    loading = false;
+                }
+                if i >= warm {
                     let upload: usize = jobs
                         .iter()
                         .map(|job| match &job.primitive {
@@ -352,6 +379,7 @@ pub fn run() {
                         events.map_or(0, |e| e[1]) as f32,
                     ]);
                 }
+                i += 1;
             }
             let of = |i: usize| percentiles(samples.iter().map(|s| s[i]));
             println!(

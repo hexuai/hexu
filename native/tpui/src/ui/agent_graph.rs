@@ -53,14 +53,14 @@ const REPLAY_SECS: f64 = 30.0;
 /// Bodies with a name at once.
 const MOST_NAMES: usize = 26;
 /// Text size of the names of agents.
-const NAME_SIZE: f32 = 12.0;
+const NAME_SIZE: f32 = 12.5;
 /// Rows of connections in the card.
 const LISTED: usize = 6;
 /// How far above the middle of the view the camera looks in 3D, where the disc comes closer
 /// towards the bottom. A share of the height.
 const RAISED: f32 = 0.09;
-/// From this size on the screen a planet shows its surface.
-const DETAIL: f32 = 7.0;
+/// Radius in points where a turning map replaces the small lit disc.
+const DETAIL: f32 = 16.0;
 /// How fast the dust turns, in radians a second.
 const DUST_SPEED: f64 = 0.006;
 /// How long the pointer rests on an agent before it lights up, and how long it stays lit after that.
@@ -342,6 +342,11 @@ pub struct View {
     /// Last frame and interaction times (s since startup).
     drawn: f64,
     touched: f64,
+    /// Elapsed motion time, excluding stalls and pauses.
+    animation: f64,
+    /// Frame scratch. Neither list retains projected values for the next frame.
+    projected: Vec<Shown>,
+    clarity: Vec<f32>,
     /// Sky viewport rect.
     rect: Rect,
     /// Where the card was, so that the picture below it does not react.
@@ -378,6 +383,9 @@ impl Default for View {
             legend: false,
             archived: true,
             drawn: 0.0,
+            animation: 0.0,
+            projected: Vec::new(),
+            clarity: Vec::new(),
             touched: 0.0,
             rect: Rect::NOTHING,
             card: Rect::NOTHING,
@@ -475,9 +483,9 @@ impl View {
     }
 
     /// Eases the camera to where it should be.
-    fn glide(&mut self, galaxy: &Galaxy, dt: f32) {
+    fn glide(&mut self, galaxy: &Galaxy, extent: (Vec3, f32), dt: f32) {
         if !self.moved {
-            let (middle, radius) = galaxy.extent();
+            let (middle, radius) = extent;
             self.goal.target = middle;
             self.goal.dist = fitting(self.rect, radius, self.is_flat);
         }
@@ -598,14 +606,24 @@ struct Shown {
     name: Option<(Rect, Arc<Galley>)>,
 }
 
+type Label = (Rect, Arc<Galley>);
+
+struct Names {
+    user: Option<Label>,
+    systems: Vec<(usize, Label)>,
+}
+
 impl Scene<'_> {
     /// Returns the agent to open.
     fn show(mut self, ui: &mut Ui) -> Option<String> {
         let now = ui.input(|i| i.time);
-        let dt = (now - self.graph.view.drawn).clamp(0.0, 0.1) as f32;
+        let elapsed = (now - self.graph.view.drawn).clamp(0.0, 0.1);
+        let dt = elapsed as f32;
         let moves = motion::is_on();
-        // What only turns or shines stands still without motion.
-        let turn = if moves { now } else { 0.0 };
+        if moves {
+            self.graph.view.animation += elapsed;
+        }
+        let turn = self.graph.view.animation;
         self.graph.view.drawn = now;
         self.graph.view.rect = self.view;
         self.play(f64::from(dt));
@@ -616,11 +634,15 @@ impl Scene<'_> {
         let sky = ui.interact(self.view, ui.scope_id().with("sky"), Sense::click_and_drag());
         self.steer(ui, &sky, now, dt);
         // Snap the camera into place when motion is off.
-        self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
+        let galaxy = &self.graph.galaxy;
+        let radius = galaxy.radius();
+        let extent = galaxy.only().map_or((Vec3::default(), radius), |only| galaxy.systems[only].extent());
+        self.graph.view.glide(galaxy, extent, if moves { dt } else { 60.0 });
         self.lens = self.graph.view.now.lens(self.view);
 
         let texture = self.graph.view.texture(ui.ctx());
-        let mut shown = self.project();
+        let mut shown = std::mem::take(&mut self.graph.view.projected);
+        self.project(&mut shown, extent.1.max(1.0));
         let hovered = sky.hover_pos().filter(|at| !self.graph.view.card.contains(*at));
         let under = hovered.filter(|_| !sky.dragged()).and_then(|at| body_at(&shown, at));
         let selected = self.graph.view.selected.as_ref()
@@ -648,18 +670,21 @@ impl Scene<'_> {
             let mut canvas = if gpu.is_some() {
                 let mut picture = Picture::over(std::mem::take(&mut self.graph.view.pictures[0]));
                 let sky = self.graph.view.skybox.as_ref().map_or(1.0, skybox::Texture::height);
-                picture.look(&self.lens, self.view, self.graph.galaxy.radius(), angle(turn, DUST_SPEED), sky);
+                picture.look(&self.lens, self.view, radius, angle(turn, DUST_SPEED), sky);
                 Canvas::for_gpu(picture)
             } else {
                 Canvas::over(texture, std::mem::take(&mut self.graph.view.mesh))
             };
             let mut wraps = std::mem::take(&mut self.graph.view.wraps);
             wraps.resize_with(self.graph.galaxy.bodies.len(), Wrap::default);
-            self.draw_sky(&mut canvas, turn);
-            self.draw_links(&mut canvas, &shown, turn);
+            self.draw_sky(&mut canvas, turn, radius);
+            let mut clarity = std::mem::take(&mut self.graph.view.clarity);
+            clarity.resize(self.graph.galaxy.bodies.len(), 0.0);
+            self.draw_links(&mut canvas, &shown, turn, &mut clarity);
+            self.graph.view.clarity = clarity;
             let halves = [0.0, 0.5].map(|from| {
                 let sweep = self.lens.sweep(from, from + 0.5, 28);
-                let points = sweep.points().collect();
+                let points = if gpu.is_none() { sweep.points().collect() } else { Vec::new() };
                 (sweep, points)
             });
             for body in &shown {
@@ -688,8 +713,9 @@ impl Scene<'_> {
         // Names alone in the dark would be all there is until the first picture is ready.
         let mut system = None;
         if texture.is_some() {
-            is_fading |= self.place_names(&painter, &mut shown, selected, fade, &discs);
-            system = self.draw_names(ui, &painter, &shown, selected, hovered, &discs);
+            let (fading, names) = self.place_names(&painter, &mut shown, selected, fade, &discs);
+            is_fading |= fading;
+            system = self.draw_names(ui, &painter, &shown, selected, hovered, names);
         }
         if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
             let mut painter = painter.clone();
@@ -697,6 +723,8 @@ impl Scene<'_> {
             self.draw_note(&painter, shown);
         }
 
+        shown.clear();
+        self.graph.view.projected = shown;
         let mut open = None;
         if let Some(at) = under {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -864,10 +892,9 @@ impl Scene<'_> {
     }
 
     /// The bodies in view, those furthest away first.
-    fn project(&self) -> Vec<Shown> {
+    fn project(&self, shown: &mut Vec<Shown>, reach: f32) {
         let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
-        let reach = galaxy.extent().1.max(1.0);
-        let mut shown: Vec<Shown> = galaxy
+        shown.extend(galaxy
             .bodies
             .iter()
             .enumerate()
@@ -875,55 +902,64 @@ impl Scene<'_> {
             .filter_map(|(at, body)| {
                 let seen = self.lens.see(body.at)?;
                 let radius = body.radius * seen.scale * (0.4 + 0.6 * body.presence);
+                if !self.view.expand(radius * 3.0 + 60.0).contains(seen.at) {
+                    return None;
+                }
                 let fog = (seen.depth / reach).clamp(0.0, 1.0) * (1.0 - camera.flat) * 0.5;
                 // Right in front of the camera a body would fill the view.
                 let close = ((camera.dist + seen.depth) / (camera.dist * 0.3)).clamp(0.0, 1.0);
                 let clear = body.presence * (1.0 - fog) * if camera.flat > 0.5 { 1.0 } else { close };
                 let clear = clear * egui::lerp(1.0..=0.22, body.dimmed);
-                self.view.expand(radius * 3.0 + 60.0).contains(seen.at).then_some(Shown {
+                Some(Shown {
                     body: at,
                     seen,
                     radius: radius.max(1.6),
                     clear,
                     name: None,
                 })
-            })
-            .collect();
-        shown.sort_by(|a, b| b.seen.depth.total_cmp(&a.seen.depth));
-        shown
+            }));
+        // Preserve body order at equal depth, including the flat view.
+        if camera.flat < 1.0 {
+            shown.sort_unstable_by(|a, b| b.seen.depth.total_cmp(&a.seen.depth).then(a.body.cmp(&b.body)));
+        }
     }
 
     /// Galaxy dust, project nebulae, and the user at the center.
-    fn draw_sky(&self, canvas: &mut Canvas, t: f64) {
+    fn draw_sky(&self, canvas: &mut Canvas, t: f64, reach: f32) {
         let (view, camera, galaxy) = (self.view, self.graph.view.now, &self.graph.galaxy);
-        let (_, pitch) = camera.angles();
-        let pitch_sin = pitch.sin();
+        let pitch_sin = self.lens.pitch.0;
         let wide = view.size().max_elem();
         if self.graph.view.skybox.is_none() {
             canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
         }
-        let reach = galaxy.radius();
         // The shader has its own dust.
         let dust = if canvas.picture.is_none() { DUST.as_slice() } else { &[] };
+        let rotation = angle(t, DUST_SPEED);
         for dust in dust {
-            let turn = dust.turn - angle(t, DUST_SPEED);
+            let turn = dust.turn - rotation;
             let at = Vec3::new(turn.cos() * dust.way * reach, dust.lift, turn.sin() * dust.way * reach);
             if let Some(seen) = self.lens.see(at).filter(|seen| view.contains(seen.at)) {
                 canvas.glow(seen.at, (seen.scale * dust.size).clamp(1.6, 16.0), dust.color);
             }
         }
-        let mut order: Vec<_> = galaxy
-            .systems
-            .iter()
-            .enumerate()
-            .filter(|(_, system)| system.members > 0)
-            .filter_map(|(at, system)| Some((at, system, self.lens.see(system.at)?)))
-            .collect();
-        order.sort_by(|a, b| b.2.depth.total_cmp(&a.2.depth));
-        for (at, system, seen) in order {
+        // Nebulae and orbits add light, so they need no depth sort.
+        let rotation = angle(t, 0.008);
+        let tall = egui::lerp(0.55 + 0.45 * pitch_sin..=1.0, camera.flat);
+        for (at, system) in galaxy.systems.iter().enumerate() {
+            if system.members == 0 {
+                continue;
+            }
+            let Some(seen) = self.lens.see(system.at) else { continue };
             let size = system.radius * seen.scale;
-            let turn = at as f32 * 1.7 + angle(t, 0.008);
-            let tall = egui::lerp(0.55 + 0.45 * pitch_sin..=1.0, camera.flat);
+            if size < 32.0 {
+                if view.expand(size * 2.0).contains(seen.at) {
+                    let half = Vec2::new(size, size * pitch_sin.abs().max(0.12)) / 0.9;
+                    canvas.glow(seen.at, size * 1.8, light(system.color, 0.22));
+                    canvas.sprite(CIRCLE, seen.at, half, 0.0, light(system.color, 0.21));
+                }
+                continue;
+            }
+            let turn = at as f32 * 1.7 + rotation;
             for (cell, big, strength) in [(NEBULAE[at % 2], 2.0, 0.26), (NEBULAE[(at + 1) % 2], 1.35, 0.16)] {
                 let half = Vec2::new(size * big, size * big * tall);
                 canvas.sprite(cell, seen.at, half, turn * if big > 1.5 { 1.0 } else { -1.0 }, light(system.color, strength));
@@ -981,11 +1017,13 @@ impl Scene<'_> {
         canvas: &mut Canvas,
         shown: &[Shown],
         t: f64,
+        clear: &mut [f32],
     ) {
         let galaxy = &self.graph.galaxy;
         let time = self.time();
         let project = |at| self.lens.see(at);
-        let mut clear = vec![0.0_f32; galaxy.bodies.len()];
+        clear.fill(0.0);
+        let progress = (t * 0.16).fract() as f32;
         for body in shown {
             clear[body.body] = body.clear;
         }
@@ -1043,7 +1081,7 @@ impl Scene<'_> {
             let lights = if has_lights { (1.0 + (count as f32).log2()).min(f32::from(gpu::MOST_LIGHTS)) as u16 } else { 0 };
             // Neither another agent nor one more message moves the lights that are there.
             let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
-            let phase = (t * 0.16).fract() as f32 + own;
+            let phase = progress + own;
             if let Some(picture) = canvas.picture.as_mut().filter(|_| project(curve.middle).is_some()) {
                 let look = LinkLook { colors: [start, end], width, strength: strength * base, steps, lights, phase };
                 picture.link(&curve, &look);
@@ -1103,19 +1141,26 @@ impl Scene<'_> {
         let own = galaxy.systems[body.system].color;
         let color = if !past && body.archived { own.lerp_to_gamma(Color32::from_rgb(92, 96, 112), 0.68) } else { own };
         let clear = if !past && body.archived && !is_selected { clear * 0.72 } else { clear };
+        // Keep the wider projection for hit tests and label collisions, but skip invisible art.
+        if radius < DETAIL && !is_selected && body.heat <= 0.02 && body.shock <= 0.0 && body.tasks == 0
+            && self.lens.pitch.0 > 0.18
+            && !self.view.expand((radius * 2.5 + 13.0).max((body.radius * 1.62 + 2.0) * shown.seen.scale * 1.2 + 3.0)).contains(at)
+        {
+            return;
+        }
         let own_time = t + f64::from(body.seed as f32 % 97.0);
 
         // The air around a planet, and the glow of a star.
-        canvas.glow(at, radius * 2.1 + 3.0, light(color, clear * 0.34));
+        if radius >= 5.0 {
+            canvas.glow(at, radius * 2.1 + 3.0, light(color, clear * 0.38));
+        }
         if body.heat > 0.02 {
             let beat = 1.0 + 0.06 * (own_time * 2.1).sin() as f32;
             let warm = color.lerp_to_gamma(Color32::WHITE, 0.25);
             canvas.glow(at, (radius * 5.2 + 10.0) * beat, light(color, clear * body.heat * 0.55));
             canvas.glow(at, radius * 2.7 + 5.0, light(warm, clear * body.heat * 0.75));
-            for (turn, big) in [(0.09, 3.6), (-0.06, 2.9_f32)] {
-                let half = Vec2::splat((radius * big + 7.0) * beat);
-                canvas.sprite(RAYS, at, half, angle(own_time, turn), light(warm, clear * body.heat * 0.6));
-            }
+            let half = Vec2::splat((radius * 3.6 + 7.0) * beat);
+            canvas.sprite(RAYS, at, half, angle(own_time, 0.09), light(warm, clear * body.heat * 0.6));
         }
 
         // The context window as a ring in the plane of the disc, filled from the front left.
@@ -1129,9 +1174,24 @@ impl Scene<'_> {
                 return;
             };
             let tint = color.lerp_to_gamma(Color32::WHITE, 0.45);
+            if radius < DETAIL && self.lens.pitch.0 > 0.18 {
+                let reach = ring_radius * shown.seen.scale;
+                let half = Vec2::new(reach, reach * self.lens.pitch.0) * (31.0 / 28.0);
+                let cell = atlas::dial((used - from) * 2.0);
+                canvas.sprite(cell, at, if from == 0.0 { half } else { -half }, 0.0, light(tint, ring_clear));
+                if let Some(mark) = body.compacts.filter(|mark| (from..from + 0.5).contains(mark)) {
+                    let (y, x) = (mark * TAU).sin_cos();
+                    canvas.glow(at + Vec2::new(-x, y * self.lens.pitch.0) * reach, 3.0, light(INK, ring_clear));
+                }
+                return;
+            }
             let (sweep, points) = &halves[usize::from(from > 0.0)];
-            let points = points.iter().copied();
-            self.orbit(canvas, body.at, ring_radius, sweep, points, (ring_width * 0.7, light(tint, ring_clear * 0.16)));
+            let track = (ring_width * 0.7, light(tint, ring_clear * 0.16));
+            if points.is_empty() {
+                self.orbit(canvas, body.at, ring_radius, sweep, sweep.points(), track);
+            } else {
+                self.orbit(canvas, body.at, ring_radius, sweep, points.iter().copied(), track);
+            }
             let to = used.clamp(from, from + 0.5);
             if to > from {
                 let sweep = self.lens.sweep(from, to, 28);
@@ -1145,25 +1205,45 @@ impl Scene<'_> {
         };
         half_ring(canvas, 0.5);
 
+        let surface = || if body.heat > 0.5 { 0 } else { surface_of(&body.provider) };
         if radius >= DETAIL {
+            let tilt = (chance(body.seed ^ 5) - 0.5) * 0.9;
             canvas.planet(at, radius, &Planet {
-                surface: if body.heat > 0.5 { 0 } else { surface_of(&body.provider) },
+                surface: surface(),
                 color,
                 spin: (own_time * f64::from(0.010 + 0.012 * chance(body.seed ^ 9))).fract() as f32,
-                tilt: (chance(body.seed ^ 5) - 0.5) * 0.9,
+                tilt,
                 heat: smooth(body.heat.clamp(0.0, 1.0)),
                 presence: clear,
             }, wrap);
+            let half = Vec2::splat(radius * (127.0 / 108.0));
+            let ice = color.lerp_to_gamma(INK, 0.74);
+            canvas.sprite(atlas::AIR, at, half, 0.0, light(ice, clear * 0.86));
+            let power = 0.38 + 0.39 * body.lit + 0.23 * body.shock;
+            canvas.sprite(atlas::AURORA, at, half, tilt, light(ice.lerp_to_gamma(self.p.dot_success, 0.52), clear * power));
+            if body.heat > 0.02 {
+                canvas.sprite(atlas::CORONA, at, half, angle(own_time, 0.16), light(WARM, clear * body.heat));
+            }
         } else {
-            let hot = color.lerp_to_gamma(Color32::WHITE, 0.2 + 0.6 * body.heat);
-            canvas.sprite(BALL, at, Vec2::splat(radius / 0.9), 0.0, hot.gamma_multiply(clear));
+            let hot = color.lerp_to_gamma(Color32::WHITE, 0.22 + 0.54 * body.heat);
+            let disc = if radius < 4.0 { BALL } else { atlas::disc(surface()) };
+            canvas.sprite(disc, at, Vec2::splat(radius / 0.9), 0.0, hot.gamma_multiply(clear));
         }
         if body.heat > 0.02 {
             let shine = clear * smooth(body.heat.clamp(0.0, 1.0));
-            canvas.glow(at, radius * 1.75, light(color, shine * 0.7));
-            canvas.glow(at, radius * 1.1, light(Color32::WHITE, shine * 0.85));
+            canvas.glow(at, radius * 1.5, light(color, shine * 0.28));
         }
         half_ring(canvas, 0.0);
+
+        if let Some(used) = ring.filter(|_| radius >= DETAIL) {
+            let (y, x) = (self.lens.front + used * TAU).sin_cos();
+            if let Some(tip) = self.lens.see(body.at + Vec3::new(x, 0.0, y) * ring_radius)
+                && (used <= 0.5 || tip.at.distance_sq(at) > (radius + 2.4).powi(2))
+            {
+                canvas.glow(tip.at, 8.0, light(INK, ring_clear));
+                canvas.sprite(BALL, tip.at, Vec2::splat(2.4), 0.0, INK.gamma_multiply(ring_clear));
+            }
+        }
 
         // Background tasks circle it as moons.
         let moons = if past { 0 } else { body.tasks.min(5) as u16 };
@@ -1221,14 +1301,15 @@ impl Scene<'_> {
     }
 
     /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
-    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &NameDiscs) -> bool {
+    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &NameDiscs) -> (bool, Names) {
         let view = self.view;
         let mut taken = vec![
             Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
             self.time_line_rect(),
             self.graph.view.card,
         ];
-        if let Some((rect, _)) = self.your_name(painter) {
+        let mut labels = Names { user: self.your_name(painter), systems: Vec::new() };
+        if let Some((rect, _)) = &labels.user {
             taken.push(rect.expand(3.0));
         }
         // New labels need extra room so nearby names do not take turns as the view moves.
@@ -1244,7 +1325,11 @@ impl Scene<'_> {
             is_free
         };
         let galaxy = &self.graph.galaxy;
-        let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|at| galaxy.systems[*at].members > 0).collect();
+        let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|&at| {
+            let system = &galaxy.systems[at];
+            let least = if system.named > 0.0 { 14.0 } else { 16.0 };
+            system.members > 0 && self.lens.see(system.at).is_some_and(|middle| system.radius * middle.scale >= least)
+        }).collect();
         systems.sort_by(|a, b| {
             let key = |at: &usize| (galaxy.systems[*at].named > 0.0, galaxy.systems[*at].radius);
             let (a, b) = (key(a), key(b));
@@ -1253,57 +1338,59 @@ impl Scene<'_> {
         let mut system_named = vec![false; galaxy.systems.len()];
         for at in systems {
             let system = &galaxy.systems[at];
-            let least = if system.named > 0.0 { 14.0 } else { 16.0 };
-            if self.lens.see(system.at).is_some_and(|middle| system.radius * middle.scale >= least)
-                && let Some((rect, _)) = self.system_name(painter, system, discs)
-            {
+            if let Some((rect, galley)) = self.system_name(painter, system, discs) {
                 system_named[at] = fits(&mut taken, rect, system.named, None);
+                if system_named[at] || system.named > 0.0 {
+                    labels.systems.push((at, (rect, galley)));
+                }
             }
         }
         // First those one looks for, then those that show, then the largest.
         let is_dim = self.graph.view.dim > 0.5;
         let mut order: Vec<_> = shown.iter_mut()
             .filter(|s| s.clear > 0.3 && s.radius > 3.0)
-            .map(|s| {
+            .filter_map(|s| {
                 let body = &galaxy.bodies[s.body];
                 let is_near = is_dim && body.dimmed < 0.5;
-                let calls = self.calls(body) && !body.archived;
-                ((Some(s.body) == selected, is_near, calls, body.named > 0.0), s)
+                let calls = self.calls(body);
+                let is_large = s.radius >= if body.named > 0.0 { 8.0 } else { 9.0 };
+                let priority = (Some(s.body) == selected, is_near, calls && !body.archived, body.named > 0.0);
+                (is_near || !is_dim && (is_large || calls)).then_some((priority, s))
             })
             .collect();
         order.sort_by(|(a, x), (b, y)| b.cmp(a).then(y.radius.total_cmp(&x.radius)));
         let mut body_sides = vec![None; galaxy.bodies.len()];
-        let row = painter.fonts_mut(|fonts| fonts.row_height(&ui_font(Weight::Regular, NAME_SIZE)));
+        let row = painter.fonts_mut(|fonts| {
+            [Weight::Medium, Weight::SemiBold].map(|weight| fonts.row_height(&ui_font(weight, NAME_SIZE)))
+                .into_iter().fold(f32::INFINITY, f32::min)
+        });
         let mut names = 0;
-        for ((is_selected, is_near, _, is_named), shown) in order {
+        for ((is_selected, ..), shown) in order {
             if names == MOST_NAMES {
                 break;
             }
             let body = &galaxy.bodies[shown.body];
-            let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
-            if is_near || !is_dim && (is_large || self.calls(body)) {
-                // Most have no room for any name, and to lay one out takes longer than to see that.
-                let least = self.name_spots(shown, is_selected, Vec2::new(0.0, row - 1.0));
-                let has_room = least.into_iter().flatten().any(|rect| {
-                    let room = room(rect, body.named);
-                    !taken.iter().any(|t| t.shrink(0.01).intersects(room)) && discs.may_miss(room, shown.body)
-                });
-                if !has_room {
-                    continue;
-                }
-                let Some((spots, galley)) = self.body_name(painter, shown, is_selected) else {
-                    continue;
-                };
-                let side = name_side(body.name_side, |side| {
-                    spots[side as usize].is_some_and(|rect| fits(&mut taken, rect, body.named, Some(shown.body)))
-                });
-                if let Some(side) = side
-                    && let Some(rect) = spots[side as usize]
-                {
-                    shown.name = Some((rect, galley));
-                    body_sides[shown.body] = Some(side);
-                    names += 1;
-                }
+            // Most have no room for any name, and to lay one out takes longer than to see that.
+            let least = self.name_spots(shown, is_selected, Vec2::new(0.0, row - 1.0));
+            let has_room = least.into_iter().flatten().any(|rect| {
+                let room = room(rect, body.named);
+                !taken.iter().any(|t| t.shrink(0.01).intersects(room)) && discs.may_miss(room, shown.body)
+            });
+            if !has_room {
+                continue;
+            }
+            let Some((spots, galley)) = self.body_name(painter, shown, is_selected) else {
+                continue;
+            };
+            let side = name_side(body.name_side, |side| {
+                spots[side as usize].is_some_and(|rect| fits(&mut taken, rect, body.named, Some(shown.body)))
+            });
+            if let Some(side) = side
+                && let Some(rect) = spots[side as usize]
+            {
+                shown.name = Some((rect, galley));
+                body_sides[shown.body] = Some(side);
+                names += 1;
             }
         }
         let galaxy = &mut self.graph.galaxy;
@@ -1311,6 +1398,7 @@ impl Scene<'_> {
         for (system, named) in galaxy.systems.iter_mut().zip(system_named) {
             is_fading |= ease(&mut system.named, named, fade);
         }
+        labels.systems.sort_unstable_by_key(|(at, _)| *at);
         let fade_out = 1.0 - (1.0 - fade).sqrt();
         for (body, side) in galaxy.bodies.iter_mut().zip(body_sides) {
             if let Some(side) = side {
@@ -1319,7 +1407,7 @@ impl Scene<'_> {
             let fade = if side.is_some() { fade } else { fade_out };
             is_fading |= ease(&mut body.named, side.is_some(), fade);
         }
-        is_fading
+        (is_fading, labels)
     }
 
     /// True if small agent still displays its label.
@@ -1375,13 +1463,15 @@ impl Scene<'_> {
             return None;
         }
         let body = &self.graph.galaxy.bodies[shown.body];
-        let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, NAME_SIZE), INK, 170.0);
+        let weight = if is_selected || self.calls(body) { Weight::SemiBold } else { Weight::Medium };
+        let galley = truncated_galley(painter, &body.title, ui_font(weight, NAME_SIZE), INK, 170.0);
         Some((self.name_spots(shown, is_selected, galley.size()), galley))
     }
 
     /// Where a name of `size` can be, by [`NameSide`]. A larger one covers all that a smaller one does.
     fn name_spots(&self, shown: &Shown, is_selected: bool, size: Vec2) -> [Option<Rect>; 4] {
-        let calls = self.calls(&self.graph.galaxy.bodies[shown.body]);
+        let body = &self.graph.galaxy.bodies[shown.body];
+        let calls = self.badge(body).is_some();
         let wide = size.x + if calls { STATUS_ICON + 5.0 } else { 0.0 };
         let high = size.y.max(if calls { crate::theme::icon_px(STATUS_ICON) } else { 0.0 });
         let below = self.name_obstacle_radius(shown, is_selected) + 7.0;
@@ -1396,18 +1486,17 @@ impl Scene<'_> {
         shown: &[Shown],
         selected: Option<usize>,
         pointer: Option<Pos2>,
-        discs: &NameDiscs,
+        names: Names,
     ) -> Option<usize> {
         let galaxy = &self.graph.galaxy;
         let dim = self.graph.view.dim;
-        if let Some((rect, galley)) = self.your_name(painter) {
+        if let Some((rect, galley)) = names.user {
             write(painter, rect.min, galley, egui::lerp(1.0..=0.45, dim));
         }
         let mut found = None;
-        for (at, system) in galaxy.systems.iter().enumerate().filter(|(_, system)| system.named > 0.0) {
-            let Some((rect, galley)) = self.system_name(painter, system, discs) else {
-                continue;
-            };
+        for (at, (rect, galley)) in names.systems {
+            let system = &galaxy.systems[at];
+            if system.named == 0.0 { continue; }
             let is_hot = pointer.is_some_and(|at| rect.expand(4.0).contains(at)) && system.named > 0.5;
             if is_hot {
                 found = Some(at);
@@ -1431,15 +1520,23 @@ impl Scene<'_> {
                 continue;
             };
             let mut left = rect.left();
-            if self.calls(body) {
-                let (icon, color, _) = self.status(body);
+            if let Some((icon, color)) = self.badge(body) {
                 let at = Pos2::new(left + STATUS_ICON * 0.5, rect.center().y);
+                painter.circle_filled(at, STATUS_ICON * 0.65, PLATE.gamma_multiply(body.named));
                 paint_icon(ui, icon, at, STATUS_ICON, color.gamma_multiply(body.named));
                 left += STATUS_ICON + 5.0;
             }
             write(painter, Pos2::new(left, rect.top()), galley, (shown.clear + 0.2).min(0.92) * body.named);
         }
         found
+    }
+
+    fn badge(&self, body: &Body) -> Option<(Icon, Color32)> {
+        if self.graph.view.time.is_none() && (self.calls(body) || body.archived || body.status == AgentStatus::Unread) {
+            let (icon, color, _) = self.status(body);
+            return Some((icon, color));
+        }
+        (body.depth > 0).then_some((Icon::GitFork, SOFT_INK))
     }
 
     fn status(&self, body: &Body) -> (Icon, Color32, &'static str) {
@@ -2157,15 +2254,10 @@ fn clear_project_name(rect: Rect, discs: &NameDiscs) -> Rect {
     .unwrap_or(rect)
 }
 
-/// Text on a soft shadow, readable on any part of the sky.
+/// A single text pass over a compact dark backing keeps the strokes sharp over bright stars.
 fn write(painter: &Painter, at: Pos2, galley: Arc<Galley>, clear: f32) {
-    let shadow = SKY.gamma_multiply(0.85 * clear);
-    let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
-    let soft = egui::epaint::RectShape::filled(back, CornerRadius::same(8), SKY.gamma_multiply(0.65 * clear));
-    painter.add(soft.with_blur_width(9.0));
-    for by in [Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)] {
-        painter.galley_with_override_text_color(at + by, galley.clone(), shadow);
-    }
+    let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(4.0, 1.0));
+    painter.rect_filled(back, CornerRadius::same(3), SKY.gamma_multiply(0.78 * clear));
     painter.galley_with_override_text_color(at, galley, INK.gamma_multiply(clear));
 }
 
@@ -2434,6 +2526,35 @@ mod tests {
     }
 
     #[test]
+    fn distant_context_rings_and_faces_share_one_draw() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.frame(Vec::new());
+        let mut graph = std::mem::take(&mut app.state.graph);
+        let body = &mut graph.galaxy.bodies[0];
+        body.context = Some(0.45);
+        body.radius = 10.0;
+        body.heat = 0.0;
+        body.shock = 0.0;
+        let view = Rect::from_min_size(Pos2::ZERO, app.size);
+        let lens = camera(0.0).lens(view);
+        let mut mode = GraphMode::Classic;
+        let scene = Scene { state: &app.state, graph: &mut graph, mode: &mut mode, p: app.state.palette, view, lens };
+        let halves = [0.0, 0.5].map(|from| (scene.lens.sweep(from, from + 0.5, 28), Vec::new()));
+        let draw = |at| {
+            let mut canvas = Canvas::for_gpu(Picture::default());
+            let seen = Seen { at, scale: 1.0, depth: 0.0 };
+            let shown = Shown { body: 0, seen, radius: 10.0, clear: 1.0, name: None };
+            for _ in 0..100 {
+                scene.draw_body(&mut canvas, &halves, &mut Wrap::default(), &shown, false, 0.0);
+            }
+            canvas.picture.unwrap().finish().work()
+        };
+        assert_eq!(draw(view.center()), (1, 400));
+        assert_eq!(draw(Pos2::new(-60.0, 200.0)), (0, 0));
+    }
+
+    #[test]
     fn names_without_room_are_not_laid_out() {
         // In one heap, where nearly all are between others.
         let mut app = crowd_of(400, 1);
@@ -2571,6 +2692,15 @@ mod tests {
                 modifiers: Modifiers::NONE,
             }]);
             self.frame(Vec::new())
+        }
+
+        fn wait_for_atlas(&mut self) {
+            // Name tests need the atlas before the first frame of the fixture.
+            let give_up = std::time::Instant::now() + Duration::from_secs(120);
+            while self.state.graph.view.texture(&self.ctx).is_none() {
+                assert!(std::time::Instant::now() < give_up, "the picture is never drawn");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         fn settle(&mut self) -> Vec<(String, Pos2)> {
@@ -2914,6 +3044,7 @@ mod tests {
         }
         app.state.rebuild_sorted_agents();
         app.state.open_view(ActiveView::AgentGraph);
+        app.wait_for_atlas();
         app.settle();
         app
     }
@@ -3003,12 +3134,7 @@ mod tests {
     fn the_filter_shows_one_project_and_all_of_them_again() {
         let mut app = App::new();
         app.state.open_view(ActiveView::AgentGraph);
-        // Names come with the picture. Its thread takes over 10 s in a debug build that has the processor alone.
-        let give_up = std::time::Instant::now() + Duration::from_secs(120);
-        while app.state.graph.view.texture(&app.ctx).is_none() {
-            assert!(std::time::Instant::now() < give_up, "the picture is never drawn");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        app.wait_for_atlas();
         app.key(Key::Num2);
         app.settle();
         app.click(app.place("a"));

@@ -302,11 +302,14 @@ pub(super) fn show_user_message(
             } else {
                 md.render_with_images(ui, &text_palette, style, ctx.cwd, None, Some(ctx.images()));
             }
+            md.active_selection_text(ui, ctx.agent_id);
             has_above = true;
         } else if let Some(galley) = galley {
             let slot = find::slot(ui);
             let label = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
             find::mark(ui, slot, label.rect.min, &galley);
+            let row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
+            AssistantQuote::observe_row(ui, row, label.rect, ctx.agent_id);
             has_above = true;
         }
         if !images.is_empty() {

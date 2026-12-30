@@ -1,4 +1,4 @@
-//! Safe `paseo://` custom URL scheme parser, router model, and single-instance IPC handoff.
+//! Safe TPUI deep-link parser, router model, and single-instance IPC handoff.
 //!
 //! All incoming URLs are scheme-checked, length-capped, and sanitized before routing.
 //! Deep links never execute shell commands or open arbitrary external schemes.
@@ -12,7 +12,7 @@ use std::io;
 use std::time::Duration;
 use url::Url;
 
-pub const SCHEME: &str = "paseo";
+const SCHEMES: [&str; 3] = ["turbopaseo", "paseo", "tp"];
 const MAX_URL_BYTES: usize = 4096;
 const MAX_ID_CHARS: usize = 256;
 #[cfg(any(unix, windows))]
@@ -20,7 +20,7 @@ const IPC_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(any(unix, windows))]
 const IPC_ACK: &str = "ok\n";
 
-/// A validated, sanitized `paseo://` navigation or pairing request.
+/// A validated, sanitized TPUI navigation or pairing request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLink {
     /// Brings the existing TPUI window to the front without changing views.
@@ -66,23 +66,27 @@ impl fmt::Display for DeepLinkError {
             Self::Empty => f.write_str("empty deep link"),
             Self::TooLong => f.write_str("deep link exceeds maximum length"),
             Self::UnsafeCharacters => f.write_str("deep link contains control characters"),
-            Self::InvalidScheme => f.write_str("unsupported URL scheme (expected paseo://)"),
-            Self::InvalidUrl => f.write_str("malformed paseo:// URL"),
+            Self::InvalidScheme => f.write_str("unsupported URL scheme (expected turbopaseo://, paseo://, or tp://)"),
+            Self::InvalidUrl => f.write_str("malformed deep-link URL"),
             Self::InvalidPairingLink(msg) => write!(f, "invalid pairing link: {msg}"),
             Self::MissingTarget => f.write_str("deep link is missing a target identifier"),
             Self::InvalidIdentifier => f.write_str("deep link contains an unsafe identifier"),
-            Self::UnsupportedRoute(route) => write!(f, "unsupported paseo:// route: {route}"),
+            Self::UnsupportedRoute(route) => write!(f, "unsupported deep-link route: {route}"),
         }
     }
 }
 
 impl std::error::Error for DeepLinkError {}
 
-/// Fast prefix check for CLI argument matching (`paseo://...`, case-insensitive).
+/// Checks for a supported URL prefix in positional CLI arguments.
 pub fn looks_like_deep_link(arg: &str) -> bool {
     arg.trim()
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("paseo://"))
+        .split_once("://")
+        .is_some_and(|(scheme, _)| is_supported_scheme(scheme))
+}
+
+fn is_supported_scheme(scheme: &str) -> bool {
+    SCHEMES.iter().any(|supported| scheme.eq_ignore_ascii_case(supported))
 }
 
 fn has_control_chars(s: &str) -> bool {
@@ -121,7 +125,7 @@ fn validate_section_name(raw: &str) -> Result<String, DeepLinkError> {
     Ok(id.to_ascii_lowercase())
 }
 
-/// Parses and validates a `paseo://` URL into a safe [`DeepLink`].
+/// Parses and validates a TPUI URL into a safe [`DeepLink`].
 pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -135,14 +139,14 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
     }
 
     let url = Url::parse(trimmed).map_err(|_| DeepLinkError::InvalidUrl)?;
-    if !url.scheme().eq_ignore_ascii_case(SCHEME) {
+    if !is_supported_scheme(url.scheme()) {
         return Err(DeepLinkError::InvalidScheme);
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(DeepLinkError::InvalidUrl);
     }
     // Reject dot segments before RFC 3986 normalization collapses them.
-    if let Some(after_scheme) = trimmed.get(SCHEME.len() + 3..) {
+    if let Some(after_scheme) = trimmed.get(url.scheme().len() + 3..) {
         let before_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
         if let Some((_, raw_path)) = before_qf.split_once('/') {
             if raw_path.split('/').any(|seg| seg == "." || seg == "..") {
@@ -816,6 +820,30 @@ mod tests {
     };
     use serde_json::json;
 
+    const SCHEME_CASES: [&str; 9] = [
+        "turbopaseo", "TURBOPASEO", "TurboPaseo", "paseo", "PASEO", "Paseo", "tp", "TP", "Tp",
+    ];
+
+    #[test]
+    fn deep_link_schemes_share_routes_and_validation() {
+        for scheme in SCHEME_CASES {
+            for route in [
+                "", "focus", "agent/ag-1", "workspace/ws-2", "host/local", "terminal/t-3",
+                "bug-report/b-4", "settings/voice", "open?agent=ag-1", "pair",
+                "connect?url=wss%3A%2F%2Fdaemon.example%2Fws",
+                "pair#offer=not-valid-base64", "connect?url=javascript%3Aalert(1)",
+                "connect?url=file%3A%2F%2F%2Fetc%2Fpasswd",
+                "agent/abc\ndef", "agent/abc\0def", "agent/%00bad", "workspace/..",
+                "workspace/..%2Fetc", "user:pass@agent/1", "exec/rm%20-rf",
+            ] {
+                let link = format!("{scheme}://{route}");
+                assert!(looks_like_deep_link(&link));
+                assert_eq!(parse(&link), parse(&format!("paseo://{route}")), "{link:?}");
+            }
+        }
+        assert!(!looks_like_deep_link("xtp://focus"));
+    }
+
     #[test]
     fn parses_agent_workspace_host_bug_report_terminal_and_settings_links() {
         assert_eq!(parse("paseo://"), Ok(DeepLink::Focus));
@@ -895,24 +923,20 @@ mod tests {
             "relay": { "endpoint": "relay.example:443" },
         });
         let offer_link = format!("paseo://pair#offer={}", URL_SAFE_NO_PAD.encode(offer.to_string()));
-        assert_eq!(
-            parse(&offer_link),
-            Ok(DeepLink::Pair {
-                link: offer_link.clone(),
-            })
-        );
+        for scheme in SCHEME_CASES {
+            let link = offer_link.replacen("paseo", scheme, 1);
+            assert_eq!(parse(&link), Ok(DeepLink::Pair { link }));
+        }
 
         let relay_uri = format!("relay://127.0.0.1:6767/daemon-1?key={key}");
         let connect_link = format!(
             "paseo://pair#connect={}",
             percent_encoding::utf8_percent_encode(&relay_uri, percent_encoding::NON_ALPHANUMERIC)
         );
-        assert_eq!(
-            parse(&connect_link),
-            Ok(DeepLink::Pair {
-                link: connect_link.clone(),
-            })
-        );
+        for scheme in SCHEME_CASES {
+            let link = connect_link.replacen("paseo", scheme, 1);
+            assert_eq!(parse(&link), Ok(DeepLink::Pair { link }));
+        }
 
         assert_eq!(
             parse("paseo://connect?url=wss%3A%2F%2Fdaemon.example%2Fws"),
@@ -995,14 +1019,16 @@ mod tests {
         assert_eq!(decoded.token, token);
         assert_eq!(decoded.pid, 99);
 
-        let ok = verify_and_parse_token_line(&token, &format!("{token} paseo://agent/ag-1\n"));
-        assert_eq!(
-            ok,
-            Ok(DeepLink::Agent {
-                host: None,
-                agent_id: "ag-1".into(),
-            })
-        );
+        for scheme in SCHEME_CASES {
+            let ok = verify_and_parse_token_line(&token, &format!("{token} {scheme}://agent/ag-1\n"));
+            assert_eq!(
+                ok,
+                Ok(DeepLink::Agent {
+                    host: None,
+                    agent_id: "ag-1".into(),
+                })
+            );
+        }
         let bad = verify_and_parse_token_line(&token, "wrong-token paseo://agent/ag-1\n");
         assert!(bad.is_err());
     }
@@ -1019,7 +1045,8 @@ mod tests {
         let server = ipc::Server::start_at(sock.clone(), ctx).unwrap();
 
         assert!(ipc::forward_to(&sock, "paseo://agent/ag-42"));
-        assert!(ipc::forward_to(&sock, "paseo://workspace/ws-9"));
+        assert!(ipc::forward_to(&sock, "TurboPaseo://workspace/ws-9"));
+        assert!(ipc::forward_to(&sock, "TP://focus"));
         assert!(!ipc::forward_to(&sock, "javascript:alert(1)"));
         assert!(!ipc::forward_to(&sock, "paseo://exec/whoami"));
 
@@ -1035,6 +1062,7 @@ mod tests {
                     host: None,
                     workspace_id: "ws-9".into(),
                 },
+                DeepLink::Focus,
             ]
         );
 

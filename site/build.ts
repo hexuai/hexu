@@ -1,8 +1,7 @@
 // Builds the GitHub Pages site into builds/site: `bun site/build.ts`, then `bun site/build.ts serve` to look at it.
 //
 // Pictures and guides are found by file name anywhere below docs/, so they can move between folders.
-// The build fails when a guide, heading or picture is missing. Benchmark numbers come from README.md
-// and downloads from GitHub releases.
+// The build checks guide links, pictures and benchmark sources, then links downloads from GitHub releases.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
@@ -70,7 +69,7 @@ export function anchors(markdown: string): Set<string> {
 /** The GitHub address of `guide.md#heading`. Use docs/README.md for the index and README.md for the quickstart. */
 export function docUrl(target: string): string {
   const [name, anchor] = target.split("#");
-  const file = ["README.md", "docs/README.md", "plugins/paseo-manager/README.md"].includes(name) ? join(ROOT, name) : findDoc(name);
+  const file = ["README.md", "docs/README.md", "plugins/paseo-manager/README.md", "plugins/sortie/README.md"].includes(name) ? join(ROOT, name) : findDoc(name);
   if (!file) throw new Error(`docs/ has no ${name}`);
   if (anchor && !anchors(readFileSync(file, "utf8")).has(anchor)) throw new Error(`${name} has no heading #${anchor}`);
   return `${GITHUB}/blob/main/${relative(ROOT, file).replaceAll("\\", "/")}${anchor ? `#${anchor}` : ""}`;
@@ -125,7 +124,7 @@ export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
   const label = escapeHtml(demos[name]);
-  const video = `<video width="2304" height="1504" muted playsinline loop preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
+  const video = `<video width="2304" height="1504" muted playsinline loop loading="lazy" preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
   if (inTour) return video;
   return `<div class="demo">${video}
     <div class="controls">
@@ -338,6 +337,9 @@ const WITHOUT_THEMES = ["v0.23.0-tp-6", "v0.23.0-tp-7"];
 
 /** Says that the themes need a build from source while the latest release lacks them. */
 export function themeNote(release: Release): string {
+  if (isTpuiTag(release.tag_name) && compareReleaseTags(release.tag_name, "tpui-v1.1.9") <= 0) {
+    return `<p>Mac OS 9 Platinum is newer than ${escapeHtml(release.tag_name)}. <a href="#source">Build TPUI from source</a> to try it.</p>`;
+  }
   if (!WITHOUT_THEMES.includes(release.tag_name)) return "";
   return `<p>They are newer than ${release.tag_name}, the latest release. To use them now, <a href="#source">build TPUI from source</a>.</p>`;
 }
@@ -347,7 +349,10 @@ const QUOTED: [string, string][] = [
   ["README.md", "`43.25–43.31` ms native vs `436.7–438.8` ms Node"],
   ["README.md", "Node led concurrent `fetchAgents` and median `checkoutStatus`"],
   ["README.md", "3 alternating rounds, 1200×800 Xvfb with software rendering"],
-  ["tpui.md", "15 themes + **Auto**"],
+  ["tpui.md", "16 themes + **Auto**"],
+  ["tpui.md", "default 50 ms, 0 ms for instant start"],
+  ["performance-network.md", "| Full session payload | 377,452 B | 7,842 B |"],
+  ["performance.md", "| OpenTabs | 960 | 704/843/1,081 → 412/493/582 | 16/17/17 → 16/17/17 |"],
   ["performance-tpui.md", "PGO @ load 9-13: UI CPU med p50 `0.37-0.63`"],
   ["performance-tpui.md", "503.7 / 1,132.3 MB"],
   ["performance-tpui.md", "98.2 / 379.7 MB"],

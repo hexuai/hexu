@@ -94,7 +94,39 @@ fn systemd_status() -> Json {
     })
 }
 
-pub fn status() -> Json {
+#[cfg(any(windows, test))]
+fn scheduled_task_enabled(xml: &str) -> Option<bool> {
+    let settings = xml.split_once("<Settings>")?.1.split_once("</Settings>")?.0;
+    // Task Scheduler omits Enabled when it has its default value of true.
+    let Some((_, value)) = settings.split_once("<Enabled>") else {
+        return Some(true);
+    };
+    match value.split_once("</Enabled>")?.0.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn scheduled_task_status(enabled: Option<bool>, daemon_running: Option<bool>) -> Json {
+    json!({
+        "manager": "schtasks",
+        "unit": "TurboPaseo",
+        "enabled": match enabled {
+            Some(true) => "enabled",
+            Some(false) => "disabled",
+            None => "unknown",
+        },
+        "active": match daemon_running {
+            Some(true) => "active",
+            Some(false) => "inactive",
+            None => "unknown",
+        },
+    })
+}
+
+pub fn status(_daemon_running: impl FnOnce() -> Option<bool>) -> Json {
     #[cfg(target_os = "linux")]
     {
         systemd_status()
@@ -122,8 +154,12 @@ pub fn status() -> Json {
                 "active": if s.contains("RUNNING"){"active"}else{"inactive"},
             });
         }
-        if query("schtasks.exe", &["/Query", "/TN", "TurboPaseo"]).is_some() {
-            json!({"manager":"schtasks","unit":"TurboPaseo","enabled":"unknown","active":"unknown"})
+        let enabled = query("schtasks.exe", &["/Query", "/TN", "TurboPaseo", "/XML"])
+            .as_deref()
+            .and_then(scheduled_task_enabled);
+        if enabled.is_some() || query("schtasks.exe", &["/Query", "/TN", "TurboPaseo"]).is_some() {
+            // The logon task launches the daemon and exits, so use the daemon's own status.
+            scheduled_task_status(enabled, _daemon_running())
         } else {
             Json::Null
         }
@@ -266,7 +302,7 @@ fn manage(p: &Paths, action: &str, force: bool) -> Result {
     let unit_name = "paseo.service";
     match action {
         "install" => {
-            let existing = status();
+            let existing = status(|| None);
             if !existing.is_null() {
                 let local = existing["path"] == json!(path);
                 let dropins = unit_files(&unit_dirs(), unit_name).len() > 1;
@@ -345,7 +381,7 @@ fn manage(p: &Paths, action: &str) -> Result {
 }
 #[cfg(windows)]
 fn manage(p: &Paths, action: &str) -> Result {
-    if status()["manager"] == "windows" {
+    if status(|| None)["manager"] == "windows" {
         return match action {
             "restart" => {
                 execute("sc.exe", &["stop", "paseo"])?;
@@ -372,7 +408,7 @@ fn manage(p: &Paths, action: &str) -> Result {
     match action {
         "install" => {
             p.required()?;
-            if !status().is_null() {
+            if !status(|| None).is_null() {
                 return Err(error("conflict", "Paseo task already exists"));
             }
             execute(
@@ -446,7 +482,15 @@ pub fn command(c: &Cli, p: &Paths) -> Result {
         #[cfg(not(target_os = "linux"))]
         manage(p, action)?;
     }
-    let j = status();
+    #[cfg(windows)]
+    let running = || {
+        daemon::observe(p)
+            .ok()
+            .map(|reply| daemon::pid(&reply).is_some())
+    };
+    #[cfg(not(windows))]
+    let running = || None;
+    let j = status(running);
     c.emit(
         json!({"service":j,"changed":action!="status"}),
         status_text(&j),
@@ -479,6 +523,24 @@ fn status_text(j: &Json) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_task_reports_boot_and_daemon_state_independently() {
+        let enabled =
+            scheduled_task_enabled("<Task><Settings><Enabled>false</Enabled></Settings></Task>");
+        let service = scheduled_task_status(enabled, Some(true));
+        assert_eq!(service["enabled"], "disabled");
+        assert_eq!(service["active"], "active");
+        let enabled = scheduled_task_enabled(
+            "<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings></Settings></Task>",
+        );
+        let service = scheduled_task_status(enabled, Some(false));
+        assert_eq!(service["enabled"], "enabled");
+        assert_eq!(service["active"], "inactive");
+        let service = scheduled_task_status(None, None);
+        assert_eq!(service["enabled"], "unknown");
+        assert_eq!(service["active"], "unknown");
+    }
 
     #[test]
     fn status_text_displays_running_and_boot_states() {
