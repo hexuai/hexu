@@ -4061,7 +4061,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| crate::ui::render_app(ui, state))
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            out
         };
         let normal = egui::Modifiers::NONE;
         let before = frame(&mut state, Vec::new());
