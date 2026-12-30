@@ -549,12 +549,12 @@ fn show_footer(ui: &mut Ui, p: &Palette, bar: Rect, status: &str) {
     let mut hints = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(layout));
     hints.spacing_mut().item_spacing.x = 5.0;
     if bar.width() > ui_row(330.0) {
-        key_cap_label(&mut hints, "Close", p.foreground_muted);
+        key_cap_label(&mut hints, "close", p.foreground_muted);
         key_cap(&mut hints, p, "Esc");
         hints.add_space(10.0);
     }
     if bar.width() > ui_row(210.0) {
-        key_cap_label(&mut hints, "Insert", p.foreground_muted);
+        key_cap_label(&mut hints, "insert", p.foreground_muted);
         key_cap(&mut hints, p, "Tab");
     }
     paint_truncated_text(

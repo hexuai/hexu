@@ -669,7 +669,7 @@ fn show_footer(
         paint_truncated_text(ui.painter(), left.left(), cy, left.width(), problem, small, color);
     } else {
         // Only the keys that no control shows.
-        let hints = [("Up/Down", "select"), ("Ctrl+1/2/3", "switch")];
+        let hints = [("↑↓", "select"), ("Ctrl+1/2/3", "switch")];
         key_hints(&mut left_ui, p, &hints[usize::from(choices.len() < 2)..]);
     }
     (close, go)

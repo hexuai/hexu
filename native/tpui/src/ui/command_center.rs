@@ -3449,7 +3449,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
             .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    key_hints(&mut row, p, &[("Up/Down", "select"), ("Enter", enter), ("Tab", "filter"), ("Esc", "close")]);
+    key_hints(&mut row, p, &[("↑↓", "select"), ("Enter", enter), ("Tab", "filter"), ("Esc", "close")]);
 
     if let Some(ctx_text) = context {
         let used = row.cursor().left() - inner.left();

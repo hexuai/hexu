@@ -89,7 +89,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 }
                 ui.add_space(8.0);
             }
-            key_hints(ui, &p, &[("↑↓", "choose"), ("Space", "tick"), ("Enter", "import")]);
+            key_hints(ui, &p, &[("↑↓", "select"), ("Space", "tick"), ("Enter", "import")]);
         });
         if let Some(text) = in_paseo(&import) {
             ui.add_space(8.0);

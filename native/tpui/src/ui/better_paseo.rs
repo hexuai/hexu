@@ -2669,7 +2669,7 @@ fn show_board_telemetry(
 /// The keys of the board, below it.
 fn show_board_shortcuts(ui: &mut Ui, p: &Palette) {
     const HINTS: [(&str, &str); 7] = [
-        ("Arrows", "move"),
+        ("↑↓←→", "move"),
         ("Enter", "open"),
         ("Space", "details"),
         ("/", "filter"),
