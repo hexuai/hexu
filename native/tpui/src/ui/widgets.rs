@@ -2786,6 +2786,8 @@ pub struct MenuRow<'a> {
     pub detail: &'a str,
     /// Puts the detail at the right edge, for menus without check marks.
     pub detail_at_edge: bool,
+    /// Includes the detail in the accessible row name.
+    pub announce_detail: bool,
     /// A key cap at the right edge, for menus without check marks.
     pub shortcut: &'a str,
     pub selected: bool,
@@ -3060,7 +3062,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     );
     resp.widget_info(|| {
         let mut info = WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label);
-        if (!row.usage_note.is_empty() || row.effort_bars.is_some() || matches!(row.icon, Some(Icon::Brain)))
+        if (row.announce_detail || !row.usage_note.is_empty() || row.effort_bars.is_some() || matches!(row.icon, Some(Icon::Brain)))
             && !row.detail.is_empty()
             && let Some(label) = &mut info.label
         {

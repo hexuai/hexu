@@ -204,3 +204,43 @@ fn only_the_matching_save_acknowledges_a_profile_edit() {
         assert!(requests.daemon_config_sets.is_empty());
     }
 }
+
+#[test]
+fn host_presence_subscribes_only_when_advertised_and_tracks_updates() {
+    use crate::protocol::HostStatus;
+
+    let mut requests = Requests::default();
+    let reply = |requests: &mut Requests, features| {
+        let (_, messages) = receive(requests, &json!({
+            "type": "status",
+            "payload": { "status": "server_info", "serverId": "local", "features": features },
+        }));
+        messages.into_iter().find_map(|message| {
+            let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+            (message.pointer("/message/type").and_then(serde_json::Value::as_str)
+                == Some("hosts.list.request")).then_some(message)
+        })
+    };
+    assert!(reply(&mut requests, json!({})).is_none());
+    let request = reply(&mut requests, json!({ "connectedHosts": true })).unwrap();
+    assert_eq!(request.pointer("/message/observe"), Some(&json!(true)));
+
+    let snapshot = |kind, subscription, status| json!({
+        "type": kind,
+        "payload": {
+            "subscriptionId": subscription,
+            "directory": { "hosts": [{ "serverId": "remote", "status": status }] },
+        },
+    });
+    let (events, _) = receive(&mut requests, &snapshot("hosts.list.response", "sub", "online"));
+    assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
+        if hosts[0].server_id.as_deref() == Some("remote") && hosts[0].status == HostStatus::Online));
+
+    assert!(receive(&mut requests, &snapshot("hosts.changed", "old", "offline")).0.is_empty());
+    let (events, _) = receive(&mut requests, &snapshot("hosts.changed", "sub", "offline"));
+    assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
+        if hosts[0].status == HostStatus::Offline));
+    let (events, _) = receive(&mut requests, &snapshot("hosts.changed", "sub", "future-status"));
+    assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
+        if hosts[0].status == HostStatus::Unknown));
+}

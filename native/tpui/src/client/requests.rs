@@ -102,6 +102,7 @@ pub(super) struct Requests {
     pub(super) queue_subscription: Option<String>,
     pub(super) browser_host_subscription: Option<String>,
     pub(super) lan_discovery_subscription: Option<String>,
+    pub(super) hosts_subscription: Option<String>,
     pub(super) lan_pairing_subscription: Option<String>,
     pub(super) lan_pairing_starts: HashMap<String, ()>,
     pub(super) lan_pairing_submits: HashMap<String, String>,
