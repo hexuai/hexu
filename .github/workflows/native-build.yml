@@ -698,6 +698,22 @@ jobs:
               test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
               test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
             done
+            if [ "$HOST_NAME" = linux-x64 ]; then
+              for dir in "${candidate%/*}"/plugins/*; do
+                plugin=${dir##*/}
+                if ! compgen -G "$dir/index.client.*" >/dev/null; then continue; fi
+                digest=$(node --input-type=module -e '
+                  import { sourceHash } from "../scripts/precompile-bundled-plugins.ts";
+                  console.log(sourceHash(process.argv[1]));
+                ' "$paseo_home/plugins/$plugin")
+                lib="${candidate%/*}/aot-plugins/$plugin.v1-linux-x86_64-$digest.so"
+                printf '%s  %s\n' "$(cat "$lib.sha256")" "$lib" | sha256sum -c -
+                ldd -r "$lib" > "$RUNNER_TEMP/plugin-deps"
+                if grep -E "not found|undefined symbol" "$RUNNER_TEMP/plugin-deps"; then exit 1; fi
+                newest=$(objdump -T "$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+                printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
+              done
+            fi
             test -f "$paseo_home/plugins/.turbopaseo-seeded.json"
             test -f "$paseo_home/config.json"
             if [ "$HOST_NAME" = linux-x64 ]; then

@@ -2175,6 +2175,7 @@ impl AppState {
                     plugins_dirty = true;
                     let had_accounts = self.has_plugin(crate::accounts::PLUGIN);
                     let had_aliases = self.has_plugin("paseo-alias");
+                    self.aot_plugins.invalidate_changed(&self.plugins, &list);
                     self.plugins = list;
                     self.plugins_revision = self.plugins_revision.wrapping_add(1);
                     if had_accounts && !self.has_plugin(crate::accounts::PLUGIN) {
