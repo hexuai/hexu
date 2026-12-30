@@ -276,7 +276,6 @@ fn page_key(state: &AppState) -> u64 {
     state.config.content_font_size.to_bits().hash(&mut h);
     (state.config.density as u8).hash(&mut h);
     state.config.zen_mode.hash(&mut h);
-    state.zen_panels.page_is_zen().hash(&mut h);
     state.config.show_fps_hud.hash(&mut h);
     state.config.show_cpu_use.hash(&mut h);
     state.config.vsync.hash(&mut h);
