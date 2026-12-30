@@ -6233,7 +6233,7 @@ mod tests {
 
         let styled = draw(&mut text, &p, vec![egui::Event::Text("`".into())]);
         assert_eq!(text, "`👩‍🔬`");
-        assert_eq!(styled.job.sections[1].format.font_id, FontId::monospace(14.0));
+        assert_eq!(styled.job.sections[1].format.font_id, crate::markdown::inline_code_font(14.0));
         assert_eq!(styled.job.sections[1].format.background, p.surface2);
         assert_eq!(super::super::composer::cursor_char_index(&ctx, id), Some(text.chars().count()));
         let layouts = COMPOSER_MARKDOWN_LAYOUTS.with(std::cell::Cell::get);
@@ -6245,7 +6245,7 @@ mod tests {
         assert_eq!(recolored.job.sections[1].format.background, p.surface2);
         p.foreground_muted = p.foreground_extra_muted;
         let recolored = draw(&mut text, &p, vec![]);
-        assert_eq!(recolored.job.sections[0].format.color, p.foreground_muted);
+        assert_eq!(recolored.job.sections[0].format.color, p.status_text(p.foreground_muted, p.surface2));
 
         let plain = draw(&mut text, &p, press(egui::Key::Backspace));
         assert_eq!(text, "`👩‍🔬");
