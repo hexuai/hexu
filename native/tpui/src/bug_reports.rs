@@ -1234,7 +1234,8 @@ impl BugReports {
             return Some("Another TPUI window takes care of the bug reports".into());
         }
         if let Some(check) = self.missing(step) {
-            return Some(format!("{}: {}", check.need.label(), check.text));
+            let text = check.text.strip_prefix("Not ").map_or_else(|| check.text.clone(), |rest| format!("not {rest}"));
+            return Some(format!("{}: {text}", check.need.label()));
         }
         if matches!(step, Step::Issue | Step::Pull) {
             return None;

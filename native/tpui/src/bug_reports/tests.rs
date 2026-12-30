@@ -743,7 +743,7 @@ fn a_step_begins_only_with_what_it_needs() {
     app.reports.checks = vec![missing(needs::Need::Gh)];
     app.crash(1);
     assert_eq!(app.reports.problem(Step::Cause, &app.settings, &app.state), None);
-    assert_eq!(app.reports.problem(Step::Pull, &app.settings, &app.state).as_deref(), Some("GitHub CLI: Not installed"));
+    assert_eq!(app.reports.problem(Step::Pull, &app.settings, &app.state).as_deref(), Some("GitHub CLI: not installed"));
     app.reports.used.clear();
     app.begin(Step::Cause);
     assert_eq!(app.case().stage, Stage::Stopped);

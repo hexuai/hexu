@@ -54,8 +54,16 @@ pub fn run(command: &mut Command, limit: Duration) -> Result<String, String> {
     if status.success() {
         return Ok(output);
     }
+    Err(reason(&name, &complaint))
+}
+
+/// The last line that a program complained with. `gh` ends with other advice when nobody is signed in.
+fn reason(name: &str, complaint: &str) -> String {
+    if name == "gh" && complaint.contains("gh auth login") {
+        return "not signed in to GitHub, run gh auth login".into();
+    }
     let said = complaint.lines().rev().map(str::trim).find(|line| !line.is_empty());
-    Err(said.map_or_else(|| format!("{name} failed"), |line| format!("{name}: {}", clip(line, 300))))
+    said.map_or_else(|| format!("{name} failed"), |line| format!("{name}: {}", clip(line, 300)))
 }
 
 /// Ends a program and those it has started.
@@ -172,6 +180,8 @@ mod tests {
         assert_eq!(run(&mut shell("echo yes; echo no >&2"), limit), Ok("yes\n".into()));
         assert_eq!(run(&mut shell("echo first >&2; echo 'last one' >&2; exit 3"), limit), Err("sh: last one".into()));
         assert_eq!(run(&mut shell("exit 3"), limit), Err("sh failed".into()));
+        let advice = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable";
+        assert_eq!(reason("gh", advice), "not signed in to GitHub, run gh auth login");
         assert_eq!(run(&mut Command::new("no-such-program"), limit), Err("no-such-program is not installed".into()));
         // It does not wait for an answer from the user.
         assert_eq!(run(&mut shell("read line; echo \"[$line]\""), limit), Ok("[]\n".into()));
