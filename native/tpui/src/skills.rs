@@ -4470,7 +4470,14 @@ mod tests {
             "original"
         );
         drop(lock);
-        recover_interrupted_consolidations(&root);
+        // A process another test starts keeps a copy of the lock until its program runs.
+        for _ in 0..200 {
+            recover_interrupted_consolidations(&root);
+            if skill.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(
             fs::read_to_string(skill.join("SKILL.md")).unwrap(),
             "original"
