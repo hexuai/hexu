@@ -175,7 +175,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Hold `Alt+Space` (`Cmd+Space` macOS) anywhere to dictate.
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Hold `Ctrl+Space` anywhere to dictate.
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 

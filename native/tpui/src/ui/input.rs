@@ -59,7 +59,7 @@ pub(crate) enum SpaceHold {
 pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
     use egui::Event;
 
-    // 1. Global Manager dictation shortcut: Cmd+Space (macOS) / Alt+Space (Linux & Windows)
+    // 1. Global Manager dictation shortcut: Ctrl+Space on all platforms
     // works from anywhere in the app (including focused inputs/views) without touching bare Space.
     if let Some(SpaceHold::ManagerHeld { started_at }) = state.space_hold {
         let still_held = (ctx.current_pass_index() > 0 && now == started_at)

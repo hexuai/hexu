@@ -1457,7 +1457,7 @@ impl AppState {
         self.changes.everything();
     }
 
-    /// Handles releasing the Manager dictation shortcut (`Cmd+Space` / `Alt+Space`).
+    /// Handles releasing the Manager dictation shortcut (`Ctrl+Space`).
     /// When held long enough (`held_to_talk`), finalizes dictation and auto-sends to Manager.
     pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
         if !self.manager.dictation.open {

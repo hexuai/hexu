@@ -25,7 +25,7 @@ export const tour: Chapter[] = [
   {
     label: "Manager",
     title: "Pinned Manager",
-    summary: "Hold Cmd+Space on macOS or Alt+Space on Linux and Windows to ask for a setting by voice. Follow the radar ping. Rename the pinned chat or ask it to coordinate subagents, plugins and Sortie VMs. Edit facts or click Compress in the Memory Viewer.",
+    summary: "Hold Ctrl+Space to ask for a setting by voice. Follow the radar ping. Rename the pinned chat or ask it to coordinate subagents, plugins and Sortie VMs. Edit facts or click Compress in the Memory Viewer.",
     guide: "tpui.md#manager",
     steps: [
       { label: "Dictation, radar and Memory", seconds: 17, demo: "manager" },

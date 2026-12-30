@@ -158,7 +158,7 @@ impl Feature {
             ],
             Self::Manager => vec![
                 "Ask for a setting, a past conversation or a plugin, and it goes there".into(),
-                "Hold Alt+Space (Cmd+Space on macOS) anywhere to speak to it".into(),
+                "Hold Ctrl+Space anywhere to speak to it".into(),
                 "Shift-click it to open it beside your conversation".into(),
             ],
         }
