@@ -10,13 +10,16 @@ import {
   docUrl,
   downloads,
   windowsDownload,
+  medians,
+  renderLooks,
+  renderTour,
   selectLatestReleases,
   themeNote,
   validateTour,
   type Release,
 } from "./build.ts";
 import { detectSystem, macChip } from "./assets/install.js";
-import { demos } from "./scenes.ts";
+import { demos, looks } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -55,6 +58,46 @@ test("the showcase and tour share lightweight video and poster pairs", async () 
     expect(poster.format, name).toBe("webp");
     expect(poster.width / poster.height, name).toBeCloseTo(1152 / 752, 2);
   }
+});
+
+test("the tour has 50 stops on one stage and no recording loads by itself", () => {
+  const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
+  const steps = tour.flatMap(chapter => chapter.steps);
+  expect(steps.length).toBe(50);
+  expect(html).toContain("Stop <b>1</b> of 50");
+  expect(html.match(/data-seconds="/g)?.length).toBe(50);
+  expect(html.match(/class="stage"/g)?.length).toBe(1);
+  // Vibe Mode shares one scene. Every other stop has a view with its number.
+  const views = [...html.matchAll(/data-view="(\d+)" hidden>/g)].map(match => Number(match[1]));
+  expect(views).toEqual(steps.flatMap((step, i) => "vibe" in step ? [] : [i]));
+  expect(html).not.toMatch(/<video[^>]* src=/);
+  expect(html).not.toContain("autoplay");
+});
+
+test("each theme has a real screenshot, its documented launch option and a place on the page", () => {
+  const html = renderLooks();
+  const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
+  const guide = readFileSync(join(import.meta.dir, "../docs/guides/tpui.md"), "utf8");
+  expect(looks.map(look => look.name)).toEqual([
+    "Windows Vista Aero", "macOS Liquid Glass", "Windows XP Luna", "Windows 2000", "Light", "Dark",
+  ]);
+  expect(html.match(/ checked>/g)?.length).toBe(1);
+  for (const { id, shot } of looks) {
+    expect(guide).toContain(`tpui --theme ${id}`);
+    expect(html).toContain(`{{shot ${shot} | `);
+    expect(html).toContain(`value="${id}"`);
+    expect(css).toContain(`.desks:has([value="${id}"]:checked) .${id}`);
+  }
+});
+
+test("the filter covers every feature, and controls that need a script start hidden", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const topics = [...html.matchAll(/<button type="button" data-topic="(\w*)"/g)].map(match => match[1]);
+  const tiles = [...html.matchAll(/<article class="tile[^"]*" data-topic="(\w+)"/g)].map(match => match[1]);
+  expect(tiles.length).toBe(html.match(/<article class="tile/g)?.length ?? 0);
+  expect(new Set(tiles)).toEqual(new Set(topics.filter(Boolean)));
+  for (const [tag] of html.matchAll(/<[^>]*data-needs-script[^>]*>/g)) expect(tag).toEndWith(" hidden>");
+  expect(demo("manager")).toMatch(/<input type="range"[^>]* disabled hidden>/);
 });
 
 test("bad tour references and empty stops fail before publishing", () => {
@@ -256,6 +299,10 @@ test("bars show the medians of the table", () => {
   const html = benchmarks(table);
   expect(html).toContain("1,000.0 ms");
   expect(html).toContain('width="50.0"');
+  expect(html).toContain('<tr data-ms="1000">');
+  expect(html).toContain("10.0 times faster");
+  expect(html).toContain("75% less");
+  expect(medians(table, "UI ready and connected")).toEqual({ values: ["1,000.0", "500.0", "100.0"], numbers: [1000, 500, 100], unit: "ms" });
   expect(html).toContain("800.0 MB");
   expect(html).not.toContain("900.0");
   expect(() => benchmarks(table.replace("1,000.0 ms", "fast"))).toThrow("Cannot read");
