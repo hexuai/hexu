@@ -1445,15 +1445,14 @@ impl ProcessMonitor {
         state.restore && state.policy.is_none()
     }
 
-    pub fn poll_qos(&mut self) -> bool {
-        if !self.signal.report_pending.load(Ordering::Acquire) { return false; }
+    pub fn poll_qos(&mut self) -> Option<Option<String>> {
+        if !self.signal.report_pending.load(Ordering::Acquire) { return None; }
         self.signal.report_pending.store(false, Ordering::Relaxed);
-        let Some(report) = self.signal.report.lock().unwrap_or_else(PoisonError::into_inner).take() else {
-            return false;
-        };
+        let report = self.signal.report.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        let error = (report.error != self.qos.error).then(|| report.error.clone()).flatten();
         self.qos = report;
         self.revision += 1;
-        true
+        Some(error)
     }
 
     pub fn recover_qos(&mut self, ctx: &egui::Context) {
@@ -1965,7 +1964,7 @@ fn sample_while_active(
             state.policy.clone()
         };
         if warm && let Some(policy) = policy {
-            engine.sample(&snapshot, &policy, active);
+            engine.sample(&snapshot, &policy, collect_history);
             publish(&engine.report);
         }
         if warm && active && (refresh || collect_history || snapshot != sent)

@@ -826,6 +826,11 @@ mod tests {
             },
         );
         assert!(report.error.unwrap().contains("cannot raise nice"));
+        let event = report.recent.front().unwrap();
+        assert_eq!(event.kind, DecisionKind::Error);
+        assert_eq!(event.trigger, "startup");
+        assert!(event.action.contains("nice: 10 → 2"));
+        assert!(event.detail.as_deref().unwrap().contains("cannot raise nice"));
         drop(log);
         let mut log = Journal::open(dir.clone()).unwrap();
         assert_eq!(log.entries, [entry]);
@@ -864,6 +869,12 @@ mod tests {
         let mut report = Report::default();
         log.apply(vec![change.clone()], &mut report, &history, Pressure::default());
         assert_eq!(ionice(), change.applied);
+        let applied = report.recent.front().unwrap();
+        assert_eq!(applied.kind, DecisionKind::Throttled);
+        assert_eq!(applied.agent.as_deref(), Some("test"));
+        assert!(applied.timestamp > 0);
+        assert_eq!(applied.action, change.transition(true));
+        assert!(applied.measurement.as_deref().unwrap().contains("CPU 0.0%"));
         log.entries[0].process.started += 1;
         log.save().unwrap();
         drop(log);
@@ -873,6 +884,7 @@ mod tests {
         };
         engine.reset("reused PID");
         assert_eq!(ionice(), change.applied);
+        assert_eq!(engine.report.recent.front().unwrap().kind, DecisionKind::Skipped);
         assert!(!dir.join(JOURNAL).exists());
         let mut log = Journal::open(dir.clone()).unwrap();
         log.entries.push(change.clone());
@@ -881,6 +893,10 @@ mod tests {
         engine.journal = Some(Journal::open(dir.clone()).unwrap());
         engine.reset("startup");
         assert_eq!(ionice(), original);
+        let restored = engine.report.recent.front().unwrap();
+        assert_eq!(restored.kind, DecisionKind::Restored);
+        assert_eq!(restored.trigger, "startup");
+        assert_eq!(restored.action, change.transition(false));
         assert!(!dir.join(JOURNAL).exists());
         let mut log = Journal::open(dir.clone()).unwrap();
         log.apply(vec![change], &mut report, &history, Pressure::default());
@@ -916,6 +932,25 @@ mod tests {
         assert!(!dir.join(JOURNAL).exists());
         drop(log);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn policy_log_records_priority_and_focus_changes_once() {
+        let mut engine = Engine::default();
+        let mut policy = Policy { agents: BTreeMap::from([("agent".into(), Priority::Low)]), focus: None };
+        engine.record_policy(&policy);
+        engine.record_policy(&policy);
+        assert_eq!(engine.report.recent.len(), 1);
+
+        policy.agents.insert("agent".into(), Priority::High);
+        policy.focus = Some("agent".into());
+        engine.record_policy(&policy);
+        assert_eq!(engine.report.recent.len(), 3);
+        assert_eq!(engine.report.recent[0].action, "Focus: None → agent");
+        assert_eq!(engine.report.recent[1].action, "Low → High");
+        assert_eq!(engine.report.recent[1].kind, DecisionKind::PolicyChanged);
+        engine.reset("disabled");
+        assert_eq!(engine.report.recent[0].trigger, "disabled");
     }
 
     #[test]

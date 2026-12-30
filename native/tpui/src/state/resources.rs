@@ -450,11 +450,8 @@ impl AppState {
     }
 
     pub(crate) fn sync_resource_qos(&mut self, ctx: &egui::Context) {
-        let previous_error = self.processes.qos.error.clone();
-        if self.processes.poll_qos() {
-            if let Some(error) = self.processes.qos.error.clone()
-                && Some(&error) != previous_error.as_ref()
-            {
+        if let Some(new_error) = self.processes.poll_qos() {
+            if let Some(error) = new_error {
                 self.show_toast(error);
             }
             self.changes.everything();

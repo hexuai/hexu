@@ -1180,16 +1180,21 @@ fn show_qos_log(
     let p = &state.palette;
     let report = &state.processes.qos;
     let mut action = None;
-    list_card(ui, p, |ui| {
+    super::widgets::card(ui, p, |ui| {
         let toggle = if *enabled { "Auto-optimize On" } else { "Auto-optimize Off" };
         super::widgets::checkbox(ui, p, enabled, toggle);
         ui.label(qos::policy_summary());
         ui.label(muted(p, qos::agent_policy_summary()));
         if *enabled {
-            ui.label(muted(p, report.headroom.as_deref().unwrap_or("Waiting for host pressure readings")));
+            let readings = report.headroom.as_deref().unwrap_or("Waiting for host pressure readings");
+            ui.label(egui::RichText::new(readings).strong());
         }
         if let Some(error) = &report.error {
-            ui.label(format!("Limited · {error}"));
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(16.)), Sense::hover());
+                paint_icon(ui, Icon::CircleAlert, rect.center(), rect.width(), p.status_warning);
+                ui.label(format!("Limited · {error}"));
+            });
         }
         ui.separator();
         ui.label(egui::RichText::new(format!("{} currently throttled", report.throttled.len())).strong());
@@ -1270,12 +1275,12 @@ fn show_qos_log(
             ui.add(egui::Label::new(egui::RichText::new(format!("{label} · {title}")).strong()).truncate());
         });
         row.add(egui::Label::new(muted(p, format!("{timestamp} · {}", event.trigger))).truncate());
-        row.add(egui::Label::new(&event.action).truncate());
+        row.add(egui::Label::new(event.action.as_str()).truncate());
         if let Some(detail) = &event.detail {
-            row.add(egui::Label::new(muted(p, detail)).truncate());
+            row.add(egui::Label::new(muted(p, detail.as_str())).truncate());
         }
         if let Some(measurement) = &event.measurement {
-            row.add(egui::Label::new(muted(p, measurement)).truncate());
+            row.add(egui::Label::new(muted(p, measurement.as_str())).truncate());
         }
         row.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1., p.border));
         ui.add_space(row_height);
@@ -5643,6 +5648,41 @@ mod tests {
         assert!(state.config.agent_priorities.is_empty());
         state.set_auto_optimize(false, &ctx);
         assert!(state.processes.qos_key.is_none());
+    }
+
+    #[test]
+    fn qos_log_shows_headroom_and_filters_decisions() {
+        let mut state = state();
+        state.processes.qos.headroom = Some("CPU 12.0% · RAM 34.0% · Disk I/O 2.0 MiB/s · Free disk 66.0%".into());
+        let ctx = egui::Context::default();
+        let render = |state: &AppState, mut filter| texts_of(&ctx, |ui| {
+            show_qos_log(ui, state, &mut true, &mut filter);
+        });
+        let (text, _) = render(&state, QosFilter::All);
+        assert!(text.iter().any(|line| line.contains("Monitoring host pressure")));
+        assert!(text.iter().any(|line| line.contains("CPU 12.0%")));
+
+        for (kind, action) in [
+            (DecisionKind::Restored, "Restored ionice"),
+            (DecisionKind::Refused, "CPU priority unchanged"),
+        ] {
+            state.processes.qos.recent.push_front(qos::QosEvent {
+                timestamp: 1,
+                agent: Some("agent-id".into()),
+                kind,
+                trigger: "Test sample".into(),
+                measurement: None,
+                action: action.into(),
+                detail: None,
+            });
+        }
+        let (text, _) = render(&state, QosFilter::Restored);
+        assert!(text.iter().any(|line| line == "Restored · agent-id"));
+        assert!(text.iter().any(|line| line == "Restored ionice"));
+        assert!(!text.iter().any(|line| line == "CPU priority unchanged"));
+        let (text, _) = render(&state, QosFilter::Diagnostics);
+        assert!(text.iter().any(|line| line == "Refused · agent-id"));
+        assert!(!text.iter().any(|line| line == "Restored ionice"));
     }
 
     fn summary(page: &ProcessPage) -> Vec<(u8, String, f32)> {
