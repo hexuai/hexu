@@ -22,7 +22,7 @@ Run the experiments in this order.
 
 ## D1: recordings and timing
 
-Record coding prompts (paths, flags, branches, versions, numbers) in EN/ZH/mixed across good/bad mics with mid-sentence pauses; hand-transcribe; keep recordings out of public repo. Extend `scripts/stt-benchmark-lab.ts`: real-time pacing, first text, first right word, last-word-to-final latency, number/name recall, streaming errors (currently ignored). The script overwrites all of `transcription-benchmark.md`, incl. hand-written parts (summary, §8): write tables to their own file and store raw JSON in `docs/` (not `/tmp`). **Done:** two runs match rankings without the 11 s clip.
+Record coding prompts (paths, flags, branches, versions, numbers) in EN/ZH/mixed across good/bad mics with mid-sentence pauses; hand-transcribe; keep recordings out of public repo. Extend `scripts/stt-benchmark-lab.ts`: real-time pacing, first text, first right word, last-word-to-final latency, number/name recall, streaming errors (currently ignored). The script overwrites `transcription-benchmark.md`, incl. hand-written parts (summary, §8): write tables to a separate file and store raw JSON in `docs/` (not `/tmp`). **Done:** two runs match rankings without the 11 s clip.
 
 ## D2: end of speech
 
