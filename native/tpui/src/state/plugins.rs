@@ -77,10 +77,9 @@ impl AppState {
         self.config.builtin_plugin_uis.use_daybreak()
     }
 
-    /// Daybreak state for an existing chat only when `paseo-daybreak` is active, its built-in UI
-    /// is enabled, the chat is Codex, and the session is confirmed hardware-key eligible on a
-    /// supported model.
-    pub fn eligible_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
+    /// Daybreak state for an existing Codex chat whenever `paseo-daybreak` is active and its
+    /// built-in UI is enabled, including unavailable sessions so the Mode menu can explain why.
+    pub fn chat_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
         if !self.use_builtin_daybreak() || !self.has_plugin("paseo-daybreak") {
             return None;
         }
@@ -88,7 +87,14 @@ impl AppState {
         if agent.snapshot.provider != "codex" {
             return None;
         }
-        Some(crate::plugins::daybreak_state(&agent.snapshot)).filter(|db| db.eligible())
+        Some(crate::plugins::daybreak_state(&agent.snapshot))
+    }
+
+    /// Daybreak state for an existing chat only when `paseo-daybreak` is active, its built-in UI
+    /// is enabled, the chat is Codex, and the session is confirmed hardware-key eligible on a
+    /// supported model.
+    pub fn eligible_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
+        self.chat_daybreak(agent_id).filter(|db| db.eligible())
     }
 
     fn daybreak_change(&self, agent_id: &str, value: Option<bool>) -> Result<bool, &'static str> {

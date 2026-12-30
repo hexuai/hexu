@@ -531,7 +531,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         })
                         .unwrap_or_default();
                     let daybreak = (!is_staged && provider == "codex")
-                        .then(|| state.eligible_daybreak(&agent_id))
+                        .then(|| state.chat_daybreak(&agent_id))
                         .flatten();
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
@@ -2703,7 +2703,7 @@ fn show_agent_settings(
     }
     if let Some(i) = mode_at {
         let mut mode_style = style(i);
-        if agent.provider == "codex" && eligible_daybreak.is_some() {
+        if agent.provider == "codex" && agent.daybreak.is_some() {
             mode_style.menu_width = 252.0;
         }
         select(ui, p, "composer_mode", text(i), mode_style, |ui| {
@@ -2863,8 +2863,9 @@ fn show_agent_settings(
     }
 }
 
-/// Renders the Mode picker menu rows, adding an interactive Daybreak toggle only for Codex chats
-/// confirmed eligible with a hardware-key sign-in.
+/// Renders the Mode picker menu rows, adding an interactive Daybreak toggle for eligible Codex
+/// chats or a muted unavailable row with an info icon and reason tooltip when `paseo-daybreak` is
+/// active on an unavailable Codex session.
 fn composer_mode_menu(
     ui: &mut Ui,
     p: &Palette,
@@ -2888,11 +2889,15 @@ fn composer_mode_menu(
         }
     }
     if agent.provider == "codex"
-        && let Some(db) = agent.daybreak.filter(|db| db.eligible())
+        && let Some(db) = agent.daybreak
     {
         menu_separator(ui, p);
-        if daybreak_mode_row(ui, p, db).clicked() {
-            *toggle_daybreak = Some(!db.requested);
+        if db.eligible() {
+            if daybreak_mode_row(ui, p, db).clicked() {
+                *toggle_daybreak = Some(!db.requested);
+            }
+        } else {
+            daybreak_unavailable_mode_row(ui, p, db);
         }
     }
     picked
@@ -2958,6 +2963,45 @@ fn daybreak_status(daybreak: Option<DaybreakState<'_>>) -> &'static str {
         Some(db) if db.enabled() => "Daybreak on",
         _ => "Daybreak off",
     }
+}
+
+fn daybreak_unavailable_reason(db: DaybreakState<'_>) -> &str {
+    db.blocked.unwrap_or("Daybreak is unavailable for this session.")
+}
+
+fn daybreak_unavailable_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>) -> egui::Response {
+    let p = &p.on_own_surface();
+    let label = daybreak_status(Some(db));
+    let reason = daybreak_unavailable_reason(db);
+    let font = ui_font(Weight::Regular, 13.0);
+    let label_w = crate::ui::widgets::cached_no_wrap_galley(
+        ui.painter(),
+        label,
+        font.clone(),
+        Color32::PLACEHOLDER,
+    )
+    .size()
+    .x;
+    let width = if ui.is_sizing_pass() {
+        (8.0 + 14.0 + 8.0 + label_w + 8.0 + 14.0 + 8.0).ceil()
+    } else {
+        ui.available_width().ceil()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, menu_row_height()), Sense::hover());
+    let hot = resp.hovered();
+    let cy = rect.center().y;
+    let left = rect.left() + 8.0;
+    let right = rect.right() - 8.0;
+    paint_icon(ui, Icon::Sunrise, Pos2::new(left + 7.0, cy), 14.0, p.foreground_extra_muted);
+    let info_tint = if hot { p.foreground } else { p.foreground_muted };
+    paint_icon(ui, Icon::Info, Pos2::new(right - 7.0, cy), 14.0, info_tint);
+    let text_left = left + 22.0;
+    let text_room = (right - 22.0 - text_left).max(0.0);
+    paint_truncated_text(ui.painter(), text_left, cy, text_room, label, font, p.foreground_muted);
+
+    let spoken = format!("{label}: {reason}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, &spoken));
+    tooltip(resp, p, reason, None)
 }
 
 fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>) -> egui::Response {
@@ -4680,16 +4724,20 @@ mod tests {
     }
 
     #[test]
-    fn mode_menu_hides_daybreak_when_ineligible_or_absent() {
+    fn mode_menu_hides_daybreak_when_plugin_absent_or_non_codex() {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let modes = vec![
             AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false },
             AgentMode { id: "plan".into(), label: "Plan".into(), description: None, is_unattended: false },
         ];
-        let blocked_cases = [
+        let hidden_cases = [
             ("codex", None),
             (
-                "codex",
+                "claude",
+                Some(DaybreakState { requested: true, blocked: None, pending: false, error: None }),
+            ),
+            (
+                "claude",
                 Some(DaybreakState {
                     requested: false,
                     blocked: Some("Daybreak requires a confirmed hardware-key sign-in for this session."),
@@ -4697,22 +4745,9 @@ mod tests {
                     error: None,
                 }),
             ),
-            (
-                "codex",
-                Some(DaybreakState {
-                    requested: true,
-                    blocked: Some("This model does not support Daybreak."),
-                    pending: true,
-                    error: Some("Sign in again"),
-                }),
-            ),
-            (
-                "claude",
-                Some(DaybreakState { requested: true, blocked: None, pending: false, error: None }),
-            ),
         ];
         let empty_options = serde_json::Map::new();
-        for (provider, daybreak) in blocked_cases {
+        for (provider, daybreak) in hidden_cases {
             let settings = AgentSettings {
                 provider,
                 live_provider: provider,
@@ -4758,6 +4793,152 @@ mod tests {
                 "Daybreak row must be hidden for provider={provider}, daybreak={daybreak:?}, got {texts:?}"
             );
             assert_eq!(toggle, None);
+        }
+    }
+
+    #[test]
+    fn mode_menu_shows_non_interactive_daybreak_unavailable_row_with_reason_tooltip() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+        let modes = vec![
+            AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false },
+            AgentMode { id: "plan".into(), label: "Plan".into(), description: None, is_unattended: false },
+        ];
+        let empty_options = serde_json::Map::new();
+        let blocked_cases = [
+            DaybreakState {
+                requested: false,
+                blocked: Some("Daybreak requires a confirmed hardware-key sign-in for this session."),
+                pending: false,
+                error: None,
+            },
+            DaybreakState {
+                requested: true,
+                blocked: Some("This model does not support Daybreak."),
+                pending: true,
+                error: Some("Sign in again"),
+            },
+        ];
+        for (idx, db) in blocked_cases.into_iter().enumerate() {
+            let base_time = (idx as f64 + 1.0) * 10.0;
+            let reason = db.blocked.unwrap();
+            let settings = AgentSettings {
+                provider: "codex",
+                live_provider: "codex",
+                providers: &[],
+                can_switch: false,
+                staged: false,
+                entry: None,
+                model: None,
+                thinking: None,
+                modes: &modes,
+                mode: Some("default"),
+                option_controls: &[],
+                option_values: &empty_options,
+                accounts: &[],
+                account: None,
+                refreshing_usage: false,
+                session_metrics: &[],
+                follows_default: true,
+                daybreak: Some(db),
+                aot_selects: &[],
+            };
+            let mut toggle = None;
+            let mut row_center = Pos2::ZERO;
+            let mut out0 = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(base_time),
+                    events: vec![egui::Event::PointerMoved(Pos2::new(1.0, 1.0))],
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(240.0);
+                    composer_mode_menu(ui, p, &settings, "", &mut toggle);
+                    row_center = Pos2::new(120.0, ui.min_rect().bottom() - menu_row_height() * 0.5);
+                },
+            );
+            out0.textures_delta.clear();
+            let texts0: Vec<_> = out0
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts0.iter().any(|t| t == "Daybreak unavailable"),
+                "expected 'Daybreak unavailable' row, got {texts0:?}"
+            );
+            // Non-interactive: no toggle knob circles painted.
+            assert!(
+                out0.shapes.iter().all(|item| !matches!(&item.shape, egui::Shape::Circle(_))),
+                "unavailable row must not render a toggle switch or status dot"
+            );
+
+            // Move pointer over the row, hold still past tooltip_delay, and run the paint pass.
+            let hover_start = egui::RawInput {
+                time: Some(base_time + 0.1),
+                events: vec![egui::Event::PointerMoved(row_center)],
+                ..Default::default()
+            };
+            let mut out1 = ctx.run_ui(hover_start, |ui| {
+                ui.set_width(240.0);
+                composer_mode_menu(ui, p, &settings, "", &mut toggle);
+            });
+            out1.textures_delta.clear();
+            let mut out2 = ctx.run_ui(
+                egui::RawInput { time: Some(base_time + 2.0), ..Default::default() },
+                |ui| {
+                    ui.set_width(240.0);
+                    composer_mode_menu(ui, p, &settings, "", &mut toggle);
+                },
+            );
+            out2.textures_delta.clear();
+            let mut out3 = ctx.run_ui(
+                egui::RawInput { time: Some(base_time + 2.1), ..Default::default() },
+                |ui| {
+                    ui.set_width(240.0);
+                    composer_mode_menu(ui, p, &settings, "", &mut toggle);
+                },
+            );
+            out3.textures_delta.clear();
+            let hover_texts: Vec<_> = out2
+                .shapes
+                .iter()
+                .chain(&out3.shapes)
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                hover_texts.iter().any(|t| t.contains(reason)),
+                "hover tooltip must explain '{reason}', got {hover_texts:?}"
+            );
+
+            // Clicking the unavailable row must NOT toggle Daybreak.
+            for pressed in [true, false] {
+                let click = egui::RawInput {
+                    time: Some(base_time + 2.1),
+                    events: vec![
+                        egui::Event::PointerMoved(row_center),
+                        egui::Event::PointerButton {
+                            pos: row_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let mut out_click = ctx.run_ui(click, |ui| {
+                    ui.set_width(240.0);
+                    composer_mode_menu(ui, p, &settings, "", &mut toggle);
+                });
+                out_click.textures_delta.clear();
+            }
+            assert_eq!(toggle, None, "clicking unavailable row must not toggle Daybreak");
         }
     }
 
