@@ -714,7 +714,7 @@ porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
 	$(MAKE) porffor-package
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)" "$(DIST_DIR)/"
 	$(call sha256_beside,tp-$(HOST_NAME)$(EXE))
-	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
+	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt" && $(NODE) "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
 
 # Another folder has a bundle that is built already.
 PORFFOR_WEB_UI_BUILT := $(PASEO)/packages/server/dist/server/web-ui
@@ -728,14 +728,23 @@ ifeq ($(PORFFOR_WEB_UI_DIR),$(PORFFOR_WEB_UI_BUILT))
 endif
 	test -f "$(PORFFOR_WEB_UI_DIR)/index.html"
 
-# Zig names the systems its own way.
-SINGLE_TARGET := $(or $(MUSL_TARGET),$(if $(EXE),x86_64-windows-gnu,$(patsubst %-apple-darwin,%-macos.13.0,$(HOST_TARGET))))
+ifeq ($(UNAME_S),Linux)
+  SINGLE_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(MUSL_TARGET))
+  SINGLE_RUST_ENV := ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" \
+    CC_$(subst -,_,$(SINGLE_RUST_TARGET))="$(ROOT)/scripts/zig-cc.sh" \
+    CARGO_TARGET_$(shell echo $(SINGLE_RUST_TARGET) | tr a-z- A-Z_)_LINKER="$(ROOT)/scripts/zig-cc.sh"
+else ifneq ($(EXE),)
+  SINGLE_RUST_TARGET := x86_64-pc-windows-msvc
+  SINGLE_RUST_ENV := env -u CC -u CXX CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+else
+  SINGLE_RUST_TARGET := $(HOST_TARGET)
+  SINGLE_RUST_ENV := MACOSX_DEPLOYMENT_TARGET=13.0
+endif
 
 # A lower level is for builds that only get tested.
 PACKAGE_LEVEL ?= 19
 
-# paseo-tp carries the programs and files as a compressed archive. The window has to stay within the
-# 8 MB that native/single/paseo-tp.zig keeps.
+# Each release bundles its programs and files in one compressed archive.
 porffor-package: porffor-web-ui
 	@mkdir -p "$(DIST_DIR)"
 	@set -eu; \
@@ -747,15 +756,17 @@ porffor-package: porffor-web-ui
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  $(NODE) "$(ROOT)/scripts/stage-bundled-plugins.ts" "$(ROOT)/plugins" "$$dest/plugins"; \
 	  $(if $(filter linux-x64,$(HOST_NAME)),PORF_ENTRY="$(PORFFOR_DIR)/runtime/index.js" $(NODE) "$(ROOT)/scripts/precompile-bundled-plugins.ts" "$$dest";) \
-	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo-tp$(EXE) $(if $(EXE),,paseo) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
+	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo-tp$(EXE) paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
-	  cp "$(ROOT)/native/single/paseo-tp.zig" "$$stage/"; \
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \
-	  $(ZIG) build-exe paseo-tp.zig -target $(SINGLE_TARGET) -O ReleaseFast -fstrip -fsingle-threaded \
-	    --cache-dir "$$stage/cache" -femit-bin="$(DIST_DIR_NATIVE)/paseo-tp-$(HOST_NAME)$(EXE)"
+	  payload_dir=$$($(if $(EXE),cygpath -m .,pwd)); \
+	  PASEO_TP_PAYLOAD="$$payload_dir/payload" PASEO_TP_PAYLOAD_ID="$$payload_dir/payload-id" \
+	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	    --manifest-path "$(ROOT_NATIVE)/native/single/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
+	  cp "$(BUILD_DIR_NATIVE)/launcher-target/$(SINGLE_RUST_TARGET)/release/paseo-tp$(EXE)" "$(DIST_DIR_NATIVE)/paseo-tp-$(HOST_NAME)$(EXE)"
 	$(call sha256_beside,paseo-tp-$(HOST_NAME)$(EXE))
 
 SERVER_DIST := $(PASEO)/packages/server/dist/server
