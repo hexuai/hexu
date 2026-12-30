@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
+[Website & Interactive Tour](https://maci0.github.io/turbopaseo/) · [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
 
 [![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
@@ -17,7 +17,7 @@
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
+Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
 
 ### Try the experimental native daemon
 
