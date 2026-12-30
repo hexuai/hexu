@@ -3,7 +3,7 @@
 //!
 //! Text colors have a contrast of at least 4.5 on the page, cards, the sidebar and chips. An official
 //! color that falls short is moved toward `light0` in the dark theme and toward black in the light one,
-//! and has `_TEXT` in its name. Dots and fills keep the official color.
+//! and has `_TEXT` in its name. Other dots and fills keep the official color.
 
 use crate::highlight::Token;
 use crate::theme::{Palette, TerminalPalette, ThemeKind, rgba_translucent};
@@ -132,7 +132,8 @@ pub const fn light(base: Palette) -> Palette {
         dot_warning: FADED_YELLOW,
         dot_rate_limit: FADED_PURPLE,
         dot_danger: NEUTRAL_RED,
-        dot_success: FADED_GREEN,
+        // The official green is too close to the yellow for the roles that Spydr mixes from the two.
+        dot_success: FADED_GREEN_TEXT,
         dot_idle: GRAY,
         diff_add_text: FADED_GREEN_TEXT,
         diff_del_text: FADED_RED,
@@ -240,6 +241,17 @@ mod tests {
         for name in ["gruvbox-light", "gruvboxLight"] {
             assert_eq!(serde_json::from_value::<ThemeKind>(name.into()).unwrap(), ThemeKind::GruvboxLight, "{name}");
         }
+    }
+
+    #[test]
+    fn the_theme_shortcut_passes_both_sides() {
+        assert_eq!(ThemeKind::GruvboxDark.next(), ThemeKind::GruvboxLight);
+        let mut seen = HashSet::new();
+        let mut kind = ThemeKind::Light;
+        while seen.insert(kind) {
+            kind = kind.next();
+        }
+        assert_eq!((kind, seen.len()), (ThemeKind::Light, ThemeKind::ALL.len()));
     }
 
     #[test]

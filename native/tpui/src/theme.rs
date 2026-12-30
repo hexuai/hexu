@@ -2076,7 +2076,7 @@ mod tests {
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(kind.next(), ThemeKind::GruvboxDark);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));
