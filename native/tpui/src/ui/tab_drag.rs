@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
-use crate::state::AppState;
+use crate::state::{ActiveView, AppState};
 use crate::tabs_layout::{PaneContent, SplitDropZone, SplitLayout, TabGroupsState};
 use crate::theme::{Palette, ui_font};
 use crate::ui::widgets::{paint_icon_at, paint_status_indicator, paint_truncated_text};
@@ -49,7 +49,10 @@ struct DragSnapshot {
     tab_order: Option<Vec<String>>,
     open_tabs: Vec<String>,
     tab_groups: TabGroupsState,
+    active_view: ActiveView,
     selected: Option<String>,
+    selected_terminal: Option<String>,
+    selected_browser: Option<String>,
     split_layout: Option<SplitLayout>,
 }
 
@@ -64,18 +67,41 @@ impl DragSnapshot {
             tab_order,
             open_tabs: state.open_tabs.clone(),
             tab_groups: state.tab_groups.clone(),
+            active_view: state.active_view,
             selected: state.selected_agent_id.clone(),
+            selected_terminal: state.terminal_tabs.selected.clone(),
+            selected_browser: state.browser.selected_tab_id.clone(),
             split_layout: state.split_layout.clone(),
         }
     }
 
-    /// Shows the conversation that the press on the tab replaced, so that the tab can be dropped
-    /// beside it.
+    /// Shows the page (conversation, terminal, or browser) that the press on the tab replaced,
+    /// so that the dragged tab can be dropped beside it.
     fn restore_page(&self, state: &mut AppState) {
-        let shown = self.selected.clone().filter(|id| state.agents.contains_key(id));
-        if let Some(id) = shown.filter(|id| state.selected_agent_id.as_ref() != Some(id)) {
-            state.split_layout.clone_from(&self.split_layout);
-            state.select_agent(id);
+        state.split_layout.clone_from(&self.split_layout);
+        match self.active_view {
+            ActiveView::Terminal => {
+                if let Some(tid) = &self.selected_terminal {
+                    state.terminal_tabs.selected = Some(tid.clone());
+                }
+                state.active_view = ActiveView::Terminal;
+            }
+            ActiveView::Browser => {
+                if let Some(bid) = &self.selected_browser {
+                    state.browser.selected_tab_id = Some(bid.clone());
+                }
+                state.active_view = ActiveView::Browser;
+            }
+            ActiveView::Conversation => {
+                let shown = self.selected.clone().filter(|id| state.agents.contains_key(id));
+                if let Some(id) = shown.filter(|id| state.selected_agent_id.as_ref() != Some(id)) {
+                    state.select_agent(id);
+                }
+                state.active_view = ActiveView::Conversation;
+            }
+            other => {
+                state.active_view = other;
+            }
         }
     }
 
@@ -217,7 +243,8 @@ fn begin_press(
     in_tab_bar: bool,
 ) {
     let existing = ctx.data(|d| d.get_temp::<DragState>(state_id()));
-    if existing.is_some_and(|d| d.active) {
+    // Keep the initial pass-0 snapshot when a view switch triggers an egui discard pass.
+    if existing.is_some_and(|d| d.active || (d.source == source && d.origin == origin)) {
         return;
     }
     ctx.data_mut(|d| {
@@ -286,6 +313,11 @@ pub fn begin_frame(ctx: &egui::Context, state: &mut AppState) {
 /// Returns whether any tab, group, or pane drag is currently active.
 pub fn is_active(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<DragState>(state_id()).is_some_and(|s| s.active))
+}
+
+/// Returns whether a potential or active tab, group, or pane drag is currently tracked.
+pub fn is_tracking(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<DragState>(state_id()).is_some())
 }
 
 /// Returns the pane ID currently being dragged, if any.
@@ -426,7 +458,7 @@ pub fn finish_frame(ctx: &egui::Context, state: &mut AppState) {
 
     let p = state.palette;
     if let Some(target) = drag.drop_target {
-        paint_drop_preview(ctx, &p, &drag.source, target, state.is_split());
+        paint_drop_preview(ctx, &p, &drag.source, target, state.is_split_visible());
     }
     if !drag.in_tab_bar
         || matches!(drag.source, DragSource::SplitPane { .. } | DragSource::Content { .. })
@@ -505,6 +537,10 @@ fn paint_drop_preview(
     );
 
     let label = match (source, target.zone, is_split) {
+        (DragSource::SplitPane { .. }, SplitDropZone::Left, _) => "Move left",
+        (DragSource::SplitPane { .. }, SplitDropZone::Right, _) => "Move right",
+        (DragSource::SplitPane { .. }, SplitDropZone::Top, _) => "Move top",
+        (DragSource::SplitPane { .. }, SplitDropZone::Bottom, _) => "Move bottom",
         (_, SplitDropZone::Left, _) => "Split left",
         (_, SplitDropZone::Right, _) => "Split right",
         (_, SplitDropZone::Top, _) => "Split top",

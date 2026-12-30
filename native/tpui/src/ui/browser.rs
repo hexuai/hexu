@@ -108,7 +108,7 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     state.sync_browser_screencast(true);
-    show_viewport_for(ui, state, &p, &tab, None);
+    show_viewport_for(ui, state, &p, &tab, None, true);
     if let Some(dialog) = &tab.dialog {
         show_page_dialog(ui, state, &p, &tab, dialog);
     }
@@ -120,6 +120,7 @@ pub fn show_browser_in_pane(
     state: &mut AppState,
     pane_id: u64,
     browser_id: Option<&str>,
+    is_active: bool,
 ) -> Option<String> {
     let p = state.palette;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -148,7 +149,7 @@ pub fn show_browser_in_pane(
         show_blank_tab(ui, state, &p, &tab);
         return None;
     }
-    show_viewport_for(ui, state, &p, &tab, Some(pane_id));
+    show_viewport_for(ui, state, &p, &tab, Some(pane_id), is_active);
     if let Some(dialog) = &tab.dialog {
         show_page_dialog(ui, state, &p, &tab, dialog);
     }
@@ -275,25 +276,33 @@ pub fn open_blank_tab(state: &mut AppState) {
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
     let tabs: Vec<(&BrowserTabSummary, String)> = visible_tabs(state).map(|tab| (tab, tab_label(tab))).collect();
-    let split_panes: Vec<(u64, String)> = state
-        .split_layout
-        .as_ref()
-        .map(|layout| {
-            layout
-                .pane_ids()
-                .into_iter()
-                .enumerate()
-                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let entries = tabs.iter().map(|(tab, title)| {
-        let split_pane_id = state
+    let split_visible = state.is_split_visible();
+    let split_panes: Vec<(u64, String)> = if split_visible {
+        state
             .split_layout
             .as_ref()
-            .and_then(|layout| layout.pane_for_browser(&tab.browser_id));
-        let active_in_split = state.active_view == ActiveView::Conversation
-            && split_pane_id.is_some()
+            .map(|layout| {
+                layout
+                    .pane_ids()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let entries = tabs.iter().map(|(tab, title)| {
+        let split_pane_id = if split_visible {
+            state
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_browser(&tab.browser_id))
+        } else {
+            None
+        };
+        let active_in_split = split_pane_id.is_some()
             && state
                 .split_layout
                 .as_ref()
@@ -325,7 +334,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
     match clicked {
         Some((id, Action::Close)) => close_tab(state, id),
         Some((id, Action::Select)) => {
-            if state.active_view == ActiveView::Conversation
+            if state.is_split_visible()
                 && let Some(pane_id) = state
                     .split_layout
                     .as_ref()
@@ -341,7 +350,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             }
         }
         Some((id, Action::Split(axis))) => {
-            state.open_content_in_split(PaneContent::browser(Some(id)), axis);
+            state.split_content_tab(PaneContent::browser(Some(id)), axis);
         }
         Some((id, Action::OpenInSplit)) => {
             state.open_content_in_split(PaneContent::browser(Some(id)), SplitAxis::Horizontal);
@@ -609,13 +618,18 @@ fn show_viewport_for(
     p: &Palette,
     tab: &BrowserTabSummary,
     pane_id: Option<u64>,
+    is_active: bool,
 ) {
     let avail = ui.available_size();
-    let vp_w = avail.x.max(240.0);
-    let vp_h = avail.y.max(180.0);
+    let vp_w = avail.x.max(1.0);
+    let vp_h = avail.y.max(1.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::click_and_drag());
     let vp_id = Id::unique(("paseo_browser_viewport", pane_id, &tab.browser_id));
     let interact = ui.interact(rect, vp_id, Sense::click_and_drag());
+    let dragging_tab = crate::ui::tab_drag::is_active(ui.ctx());
+    if pane_id.is_some() && !dragging_tab {
+        crate::pane::scrub(rect);
+    }
 
     let req_w = rect.width().round().max(240.0) as u32;
     let req_h = rect.height().round().max(180.0) as u32;
@@ -646,8 +660,16 @@ fn show_viewport_for(
         paint_spinner(ui.painter(), center, 10.0, p.foreground_muted, t);
     }
 
-    let focused = interact.has_focus();
-    if resp.clicked() || interact.clicked() || interact.drag_started() {
+    if pane_id.is_some() && !is_active && interact.has_focus() {
+        ui.memory_mut(|m| m.surrender_focus(interact.id));
+    }
+    let focused = interact.has_focus() && (pane_id.is_none() || is_active);
+    if !dragging_tab
+        && (resp.clicked()
+            || interact.clicked()
+            || interact.drag_started()
+            || (interact.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())))
+    {
         interact.request_focus();
     }
 
@@ -655,6 +677,9 @@ fn show_viewport_for(
     let Some(ref handle) = state.browser.handle else {
         return;
     };
+    if dragging_tab {
+        return;
+    }
     let bid = &tab.browser_id;
     let scale_x = f64::from(tab.width.max(1)) / f64::from(rect.width().max(1.0));
     let scale_y = f64::from(tab.height.max(1)) / f64::from(rect.height().max(1.0));
