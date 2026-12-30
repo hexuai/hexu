@@ -46,6 +46,36 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
+#[cfg(feature = "bench")]
+pub(crate) struct RetainedPicture {
+    group: gpu::Group,
+    screen: Rect,
+    scale: f32,
+}
+
+#[cfg(feature = "bench")]
+impl RetainedPicture {
+    pub(crate) fn upload(ctx: &egui::Context, picture: &[(Rect, Shape)], screen: Rect) -> Option<Self> {
+        let scale = ctx.pixels_per_point();
+        let group = gpu::upload_picture(ctx, picture, screen, scale)?;
+        group.prepare_clip_ranges();
+        Some(Self { group, screen, scale })
+    }
+
+    pub(crate) fn clipped(&self, ctx: &egui::Context, strips: [Rect; 4]) -> Option<Shape> {
+        if ctx.pixels_per_point() != self.scale || !self.group.bindings_match(&render_state()?) {
+            return None;
+        }
+        let groups = strips.into_iter().filter(|rect| rect.is_positive())
+            .map(|strip| self.group.moved(Vec2::ZERO, strip)).collect::<Arc<[_]>>();
+        let paint = gpu::Paint {
+            steps: vec![gpu::Step::Kept(groups)], by: Vec2::ZERO, home: self.screen.min,
+            white: None, slot: Default::default(), frame: FRAME.get().pass,
+        };
+        Some(Shape::Callback(egui_wgpu::Callback::new_paint_callback(self.screen, paint)))
+    }
+}
+
 /// How far beyond the view a [`row`] is painted, so that a tall one can scroll this far.
 const MARGIN: f32 = 400.0;
 /// After so many frames that paint everything, parts are not stored: the next would replace them.

@@ -6,6 +6,8 @@ use eframe::egui_wgpu::{self, EguiPass, RenderState};
 use eframe::wgpu;
 use egui::epaint::{Mesh, Primitive, Vertex};
 use egui::{ClippedPrimitive, Color32, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
+#[cfg(feature = "bench")]
+use egui::Shape;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -196,6 +198,19 @@ impl Group {
 
     pub fn uses(&self, texture: TextureId) -> bool {
         self.baked.draws[self.draws.clone()].iter().any(|draw| draw.texture == texture)
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn bindings_match(&self, render: &RenderState) -> bool {
+        let renderer = render.renderer.read();
+        self.baked.draws[self.draws.clone()].iter().all(|draw| {
+            renderer.texture(&draw.texture).is_some_and(|texture| texture.bind_group == draw.bind_group)
+        })
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn prepare_clip_ranges(&self) {
+        self.baked.looks();
     }
 }
 
@@ -599,30 +614,57 @@ pub fn upload(
     down: f32,
     scale: f32,
 ) -> Option<Vec<Option<Group>>> {
+    let meshes = || runs.iter().map(|run| {
+        run.iter().filter_map(|job| match &job.primitive {
+            Primitive::Mesh(mesh) => Some((job.clip_rect, mesh)),
+            _ => None,
+        })
+    });
+    upload_meshes(ctx, meshes, runs.len(), clip, down, scale)
+}
+
+#[cfg(feature = "bench")]
+pub(super) fn upload_picture(ctx: &egui::Context, picture: &[(Rect, Shape)], clip: Rect, scale: f32) -> Option<Group> {
+    if !picture.iter().all(|(_, shape)| matches!(shape, Shape::Mesh(_))) {
+        return None;
+    }
+    let meshes = || std::iter::once(
+        picture.iter().filter_map(|(rect, shape)| match shape {
+            Shape::Mesh(mesh) => Some((*rect, mesh.as_ref())),
+            _ => None,
+        }),
+    );
+    upload_meshes(ctx, meshes, 1, clip, 0.0, scale)?.pop()?
+}
+
+fn upload_meshes<'a, Run, Meshes>(
+    ctx: &egui::Context,
+    runs: impl Fn() -> Run,
+    run_count: usize,
+    clip: Rect,
+    down: f32,
+    scale: f32,
+) -> Option<Vec<Option<Group>>>
+where
+    Run: Iterator<Item = Meshes>,
+    Meshes: Iterator<Item = (Rect, &'a Mesh)>,
+{
     GPU.with_borrow_mut(|gpu| {
         let gpu = gpu.as_mut()?;
-        let meshes = || {
-            runs.iter().flatten().filter_map(|p| match &p.primitive {
-                Primitive::Mesh(mesh) if !mesh.is_empty() => Some((p, mesh)),
-                _ => None,
-            })
-        };
-        let count = meshes().fold([0, 0], |[v, i], (_, m)| [v + m.vertices.len(), i + m.indices.len()]);
+        let count = runs().flatten().filter(|(_, mesh)| !mesh.is_empty())
+            .fold([0, 0], |[v, i], (_, mesh)| [v + mesh.vertices.len(), i + mesh.indices.len()]);
         if count[1] == 0 {
-            return Some(vec![None; runs.len()]);
+            return Some(vec![None; run_count]);
         }
         let mut batches = Batches { vertices: Vec::with_capacity(count[0]), all: Vec::new() };
-        let mut ranges = Vec::with_capacity(runs.len());
+        let mut ranges = Vec::with_capacity(run_count);
         let down = Vec2::new(0.0, down);
         let page = pixels(clip.translate(down), scale);
         let renderer = gpu.render.renderer.read();
         let mut shifted_indices: Vec<u32> = Vec::new();
-        for run in runs {
+        for run in runs() {
             let start = batches.all.len();
-            for primitive in run {
-                let Primitive::Mesh(mesh) = &primitive.primitive else {
-                    continue;
-                };
+            for (clip, mesh) in run {
                 if mesh.is_empty() {
                     continue;
                 }
@@ -635,7 +677,7 @@ pub fn upload(
                 };
                 let area = mesh.calc_bounds().translate(down) * scale;
                 let area = [area.min.x.floor(), area.min.y.floor(), area.max.x.ceil(), area.max.y.ceil()];
-                let (area, cut) = (area.map(|v| v as i32), pixels(primitive.clip_rect.translate(down), scale));
+                let (area, cut) = (area.map(|v| v as i32), pixels(clip.translate(down), scale));
                 let cut = widest_cut(area, cut, page);
                 let first = batches.vertices.len() as u32;
                 batches.vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + down, ..*v }));
@@ -646,7 +688,7 @@ pub fn upload(
             ranges.push(start..batches.all.len());
         }
         drop(renderer);
-        let single_run = runs.len() == 1;
+        let single_run = run_count == 1;
         let baked = batches.upload(ctx, gpu, scale, single_run)?;
         if single_run && let Some(first) = ranges.first_mut() && first.start < first.end {
             *first = 0..baked.draws.len();

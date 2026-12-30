@@ -11,6 +11,11 @@ use egui::{
 use std::cell::RefCell;
 use std::sync::Arc;
 
+#[cfg(feature = "bench")]
+mod snapshot;
+#[cfg(feature = "bench")]
+use crate::bench::render::{CurtainPhase, profile_curtain};
+
 const TIME: f32 = 0.34;
 /// Width of the light veil along each edge of the expanding aperture.
 const GLOW: f32 = 44.0;
@@ -22,6 +27,12 @@ struct Curtain {
     glyphs: Glyphs,
     /// A copy of the glyph atlas, when the new theme starts another one.
     atlas: Option<TextureHandle>,
+    #[cfg(feature = "bench")]
+    snapshot: Option<snapshot::Snapshot>,
+    #[cfg(feature = "bench")]
+    retained: Option<crate::pane::RetainedPicture>,
+    #[cfg(feature = "bench")]
+    tried_acceleration: bool,
     origin: Pos2,
     /// When it began to open.
     since: f64,
@@ -65,7 +76,7 @@ fn old_atlas(ctx: &egui::Context) -> Option<TextureHandle> {
 }
 
 /// Computes the expanding aperture window and the 4 disjoint outer strips covering `screen \ window`.
-fn aperture_strips(screen: Rect, origin: Pos2, open: f32) -> (Rect, [Rect; 4]) {
+pub(crate) fn aperture_strips(screen: Rect, origin: Pos2, open: f32) -> (Rect, [Rect; 4]) {
     let left = egui::lerp(origin.x..=screen.left() - GLOW, open);
     let right = egui::lerp(origin.x..=screen.right() + GLOW, open);
     let top = egui::lerp(origin.y..=screen.top() - GLOW, open);
@@ -95,10 +106,21 @@ fn aperture_strips(screen: Rect, origin: Pos2, open: f32) -> (Rect, [Rect; 4]) {
 
 /// Hangs the frame that was just drawn over the ones that follow. Runs once the new theme is applied.
 pub fn hang(ctx: &egui::Context) {
+    #[cfg(feature = "bench")]
+    {
+        crate::bench::render::record_curtain_request();
+        if crate::bench::render::bypass_curtain() {
+            return;
+        }
+    }
     let screen = ctx.viewport_rect();
     let pointer = ctx.pointer_latest_pos().filter(|at| screen.contains(*at));
-    let atlas = old_atlas(ctx);
-    let mut picture = picture(ctx, screen);
+    let load_atlas = || old_atlas(ctx);
+    let capture = || picture(ctx, screen);
+    #[cfg(feature = "bench")]
+    let (atlas, mut picture) = (profile_curtain(CurtainPhase::Atlas, load_atlas), profile_curtain(CurtainPhase::Capture, capture));
+    #[cfg(not(feature = "bench"))]
+    let (atlas, mut picture) = (load_atlas(), capture());
     if let Some(atlas) = &atlas {
         for (_, shape) in &mut picture {
             if let Shape::Mesh(mesh) = shape
@@ -113,6 +135,12 @@ pub fn hang(ctx: &egui::Context) {
         screen,
         glyphs: Glyphs::of(ctx),
         atlas,
+        #[cfg(feature = "bench")]
+        snapshot: None,
+        #[cfg(feature = "bench")]
+        retained: None,
+        #[cfg(feature = "bench")]
+        tried_acceleration: false,
         origin: pointer.unwrap_or_else(|| screen.center()),
         since: motion::now(),
     };
@@ -134,23 +162,52 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
             return;
         }
         motion::keep_moving();
+        #[cfg(feature = "bench")]
+        crate::bench::render::record_curtain_reveal();
         let open = 1.0 - (1.0 - part).powi(3);
         let screen = curtain.screen;
         let (window, strips) = aperture_strips(screen, curtain.origin, open);
+        #[cfg(feature = "bench")]
+        let accelerated = {
+            let same_scale = curtain.glyphs.scale == ctx.pixels_per_point();
+            if same_scale && !curtain.tried_acceleration {
+                curtain.tried_acceleration = true;
+                profile_curtain(CurtainPhase::Upload, || {
+                    if crate::bench::render::retain_curtain_mesh() {
+                        curtain.retained = crate::pane::RetainedPicture::upload(ctx, &curtain.picture, screen);
+                    } else if snapshot::enabled() {
+                        match snapshot::Snapshot::bake(curtain) {
+                            Ok(baked) => curtain.snapshot = Some(baked),
+                            Err(reason) => eprintln!("Theme snapshot fallback: {reason}"),
+                        }
+                    }
+                });
+            }
+            if same_scale && let Some(snapshot) = &curtain.snapshot {
+                Some(snapshot.strips(screen, strips))
+            } else {
+                let shape = curtain.retained.as_ref().and_then(|picture| picture.clipped(ctx, strips));
+                if shape.is_some() {
+                    crate::bench::render::record_retained_curtain();
+                }
+                shape
+            }
+        };
         let fade = 1.0 - part;
         let light = p.accent_bright.gamma_multiply(0.32 * fade);
         let frame_stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(0.65 * fade));
         let layer = LayerId::new(Order::Debug, Id::unique("paseo_curtain"));
-        ctx.graphics_mut(|g| {
+        let draw = || ctx.graphics_mut(|g| {
             let list = g.entry(layer);
-            for (clip, shape) in &curtain.picture {
-                for strip in strips {
-                    let clip = clip.intersect(strip);
-                    if clip.is_positive() {
-                        list.add(clip, shape.clone());
-                    }
-                }
+            #[cfg(feature = "bench")]
+            if let Some(shape) = accelerated {
+                crate::bench::render::record_opaque_aperture(window, &shape);
+                list.add(screen, shape);
+            } else {
+                replay(list, &curtain.picture, strips);
             }
+            #[cfg(not(feature = "bench"))]
+            replay(list, &curtain.picture, strips);
             let visible_window = window.intersect(screen);
             if visible_window.is_positive() {
                 let gx = GLOW.min(window.width() * 0.5);
@@ -199,7 +256,22 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
                 );
             }
         });
+        #[cfg(feature = "bench")]
+        profile_curtain(CurtainPhase::Draw, draw);
+        #[cfg(not(feature = "bench"))]
+        draw();
     });
+}
+
+fn replay(list: &mut egui::layers::PaintList, picture: &[(Rect, Shape)], strips: [Rect; 4]) {
+    for (clip, shape) in picture {
+        for strip in strips {
+            let clip = clip.intersect(strip);
+            if clip.is_positive() {
+                list.add(clip, shape.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
