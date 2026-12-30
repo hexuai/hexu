@@ -2614,6 +2614,8 @@ fn create(title: &str, place: &Path, workspace_id: Option<&str>, run: &Run, imag
     UiCommand::ArenaCreate {
         request_id: format!("{CREATE}{}", run.agent),
         params: CreateAgentParams {
+            system_prompt: None,
+            profile_name: None,
             provider: run.choice.provider.clone(),
             cwd: place.to_string_lossy().into_owned(),
             workspace_id: workspace_id.map(str::to_owned),

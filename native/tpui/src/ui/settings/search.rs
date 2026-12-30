@@ -123,6 +123,7 @@ const GROUPS: &[Destination] = &[
         group(Notifications, "Events", "alerts permission question agent failed error finished plugins"),
         Standard,
     ),
+    group(Agents, "Agent profiles", "create edit duplicate delete provider model mode thinking system prompt notes"),
     group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces check provider usage account terminal agent hooks notifications"),
     advanced(group(Agents, "Running agents", "shell executable path login custom bash zsh"), Expert),
     advanced(
@@ -467,6 +468,8 @@ mod tests {
             ("git concurrency", "Git", Expert),
             ("starts per second", "Git", Expert),
             ("agent shell", "Running agents", Expert),
+            ("agent profiles", "Agent profiles", Standard),
+            ("profile thinking", "Agent profiles", Standard),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),

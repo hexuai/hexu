@@ -566,3 +566,40 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         );
     }
 }
+
+#[test]
+fn profile_picker_configures_the_first_agent_without_replacing_the_message() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut state, mut sent) = crate::session_import::tests::connected(&["local"]);
+    let mut info = crate::protocol::ServerInfo::default();
+    info.features.agent_profiles = true;
+    info.features.agent_config_apply = true;
+    state.connection = ConnectionState::Connected(info);
+    state.daemon_config = Some(serde_json::from_value(serde_json::json!({
+        "agentProfiles":[{"id":"one","name":"Reviewer","provider":"local","systemPrompt":"Check the diff."}]
+    })).unwrap());
+    state.config.animate_interface = false;
+    state.open_new_agent_in_workspace(None);
+    state.new_workspace.cwd = "/repo".into();
+    state.new_workspace.prompt = "Keep this".into();
+    for name in ["Profile", "Reviewer"] {
+        run_pass(&ctx, &mut state, vec![]);
+        let mut out = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, &mut state));
+        let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+        out.drop_without_applying_deltas();
+        let bounds = nodes.iter().find_map(|(_, node)| {
+            (node.label() == Some(name)).then(|| node.bounds()).flatten()
+        }).unwrap_or_else(|| panic!("missing {name}"));
+        let pos = Pos2::new((bounds.x0 + bounds.x1) as f32 * 0.5, (bounds.y0 + bounds.y1) as f32 * 0.5);
+        super::click_at(&ctx, &mut state, pos);
+    }
+    state.create_new_agent(&ctx);
+    let agent = std::iter::from_fn(|| sent.try_recv().ok()).find_map(|command| match command {
+        UiCommand::CreateWorkspace(ws) => ws.agent,
+        _ => None,
+    }).expect("workspace launch");
+    assert_eq!(agent.profile_name.as_deref(), Some("Reviewer"));
+    assert_eq!(agent.system_prompt.as_deref(), Some("Check the diff."));
+    assert_eq!(agent.initial_prompt.as_deref(), Some("Keep this"));
+}

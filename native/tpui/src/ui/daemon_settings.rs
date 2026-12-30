@@ -1,5 +1,7 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
+mod profiles;
+
 use crate::display::{plural, provider_entry_name};
 use crate::icons::Icon;
 use crate::protocol::{
@@ -23,6 +25,7 @@ const ICON_COLUMN: f32 = 30.0;
 /// Prompts and custom fields that are typed and not saved yet.
 #[derive(Clone, Debug, Default)]
 pub struct Drafts {
+    pub(crate) profiles: profiles::Profiles,
     confirm_hooks: Option<bool>,
     metadata: Option<String>,
     git_rate: Option<String>,
@@ -46,6 +49,8 @@ pub struct DaemonView<'a> {
     pub features: crate::protocol::ServerFeatures,
     pub saving: bool,
     pub connected: bool,
+    pub supports_profiles: bool,
+    pub profile_controls: Option<crate::state::CachedProviderControls>,
     /// `None` without a connection, and until the daemon has sent it.
     pub config: Option<&'a mut DaemonConfig>,
     pub providers: &'a mut [ProviderSnapshotEntry],
@@ -562,7 +567,7 @@ fn terminal_hooks(rows: &mut Rows<'_>, on: &mut bool, pending: &mut Option<bool>
 
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
-    let DaemonView { connected, config, providers, drafts, features, saving } = daemon;
+    let DaemonView { connected, supports_profiles, profile_controls, config, providers, drafts, features, saving } = daemon;
     let Some(config) = config else {
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
@@ -579,11 +584,11 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         || config.idle_runtime_cleanup.is_some()
         || config.auto_archive_after_merge.is_some();
     let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
-    if !has_agents && level < crate::config::SettingsLevel::Expert {
+    if !supports_profiles && !has_agents && level < crate::config::SettingsLevel::Expert {
         notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
         return None;
     }
-    let empty = !has_agents && !has_prompt && config.tools.is_none() && metadata.is_none();
+    let empty = !supports_profiles && !has_agents && !has_prompt && config.tools.is_none() && metadata.is_none();
     if empty {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Info, why);
@@ -597,10 +602,14 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     };
 
     let mut patch = None;
+    if supports_profiles {
+        gap(ui);
+        patch = drafts.profiles.show(ui, p, &config.agent_profiles, providers, profile_controls.as_ref());
+    }
     if has_agents {
         gap(ui);
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
-        patch = rows(ui, p, |rows| {
+        let changed = rows(ui, p, |rows| {
             if expert
                 && let Some(saved) = &mut config.agent_shell
             {
@@ -649,6 +658,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                 terminal_hooks(rows, on, &mut drafts.confirm_hooks);
             }
         });
+        patch = patch.or(changed);
     }
 
     if level < crate::config::SettingsLevel::Expert {
@@ -980,6 +990,8 @@ mod tests {
                     features: self.features,
                     saving: self.saving,
                     connected: self.connected,
+                    profile_controls: None,
+                    supports_profiles: self.connected && self.config.as_ref().is_some_and(|c| !c.agent_profiles.is_empty()),
                     config: self.config.as_mut(),
                     providers: &mut self.providers,
                     drafts: &mut self.drafts,
@@ -1127,6 +1139,77 @@ mod tests {
             available_agent_shells: Some(vec!["/bin/bash".into(), "/bin/sh".into(), "/bin/zsh".into()]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn profiles_edit_duplicate_and_retry_without_replacing_the_saved_list() {
+        let config = serde_json::from_value(json!({"agentProfiles":[
+            {"id":"one","name":"Review","provider":"local","notes":"Changes","systemPrompt":"Keep","future":42},
+            {"id":"two","name":"Other","provider":"local","icon":"book"}
+        ]})).unwrap();
+        let mut page = Page::new(Some(config));
+        assert!(page.shows("New profile"));
+        page.click("Duplicate");
+        page.click("Save profile");
+        let list = &page.patches[0]["agentProfiles"];
+        assert_eq!(list[1]["name"], "Review copy");
+        assert_ne!(list[1]["id"], "one");
+        assert_eq!(list[1]["future"], 42);
+        assert_eq!(list[2]["icon"], "book");
+        page.drafts.profiles.finish(Some("Denied".into()));
+        page.pass(Vec::new());
+        assert!(page.shows("Save profile"));
+        page.click("Save profile");
+        assert_eq!(page.patches[0], page.patches[1]);
+        assert_eq!(page.config.as_ref().unwrap().agent_profiles.len(), 2);
+        page.drafts.profiles.finish(None);
+        page.pass(Vec::new());
+        page.click("Edit");
+        page.click("Save profile");
+        assert_eq!(page.patches[2]["agentProfiles"][0]["id"], "one");
+        assert_eq!(page.patches[2]["agentProfiles"][0]["systemPrompt"], "Keep");
+    }
+
+    #[test]
+    fn profile_move_preserves_other_entries_until_the_daemon_confirms() {
+        let profiles = json!([
+            {"id":"a","name":"Review","provider":"local","options":{"fast":true}},
+            {"id":"b","name":"Edit","provider":"local","future":12},
+            {"id":"c","name":"Check","provider":"local"}
+        ]);
+        let config = serde_json::from_value(json!({"agentProfiles":profiles})).unwrap();
+        let mut page = Page::new(Some(config));
+        page.click("Move");
+        page.pass(Vec::new());
+        page.click("Move down");
+        assert_eq!(page.patches, vec![json!({"agentProfiles":[profiles[1], profiles[0], profiles[2]]})]);
+        assert_eq!(json!(page.config.unwrap().agent_profiles), profiles);
+    }
+
+    #[test]
+    fn profile_removal_requires_a_separate_confirmation_click() {
+        let config = serde_json::from_value(json!({"agentProfiles":[
+            {"id":"one","name":"Review","provider":"local"}
+        ]})).unwrap();
+        let mut page = Page::new(Some(config));
+        // Treat clicks on both buttons as a double-click even when the dialog moves.
+        page.ctx.options_mut(|o| {
+            o.input_options.max_double_click_delay = 2.0;
+            o.input_options.max_click_dist = 2000.0;
+        });
+        page.click("Delete");
+        page.pass(Vec::new());
+        assert!(page.shows("Delete profile"));
+        page.click("Delete profile");
+        assert!(page.shows("Delete profile"));
+        page.ctx.options_mut(|o| o.input_options = Default::default());
+        assert!(page.patches.is_empty());
+        page.click("Cancel");
+        assert!(page.patches.is_empty());
+        page.click("Delete");
+        page.pass(Vec::new());
+        page.click("Delete profile");
+        assert_eq!(page.patches, vec![json!({"agentProfiles":[]})]);
     }
 
     #[test]

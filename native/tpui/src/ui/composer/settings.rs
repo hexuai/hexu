@@ -155,6 +155,7 @@ pub(super) fn show_agent_settings(
     ui: &mut Ui,
     p: &Palette,
     agent: &AgentSettings<'_>,
+    profiles: Option<(&crate::state::AppState, &mut Option<super::profiles::Pick>)>,
     new_provider: &mut Option<String>,
     new_model: &mut Option<Option<String>>,
     new_thinking: &mut Option<Option<String>>,
@@ -393,6 +394,14 @@ pub(super) fn show_agent_settings(
         model_style.menu_width = model_menu_width(ui, agent.provider, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
+        if let Some((state, picked)) = profiles {
+            crate::ui::widgets::submenu_row(ui, p, Icon::Bot, "Agent profiles", |ui| {
+                ui.set_width(360.0);
+                crate::ui::widgets::menu_note(ui, p, "System prompts apply to new agents only.");
+                *picked = super::profiles::profile_menu(ui, state, p, Some(agent.live_provider));
+            });
+            menu_separator(ui, p);
+        }
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
         *new_model = model_menu(ui, p, agent.provider, models, agent.model, agent.staged, below);
         if let Some(active) = active_sub {
@@ -1122,6 +1131,7 @@ mod tests {
                         ui,
                         p,
                         &settings,
+                        None,
                         &mut new_provider,
                         &mut new_model,
                         &mut new_thinking,

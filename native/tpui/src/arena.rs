@@ -538,6 +538,8 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
     UiCommand::ArenaCreate {
         request_id,
         params: CreateAgentParams {
+            system_prompt: None,
+            profile_name: None,
             provider: role.choice.provider.clone(),
             cwd: round.cwd.clone(),
             workspace_id: Some(round.workspace.clone()),

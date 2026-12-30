@@ -159,8 +159,8 @@ pub(super) struct Requests {
     pub(super) workspace_pins: HashMap<String, (String, bool)>,
     /// In-flight agent cancel requests (`request_id` -> `agent_id`).
     pub(super) cancels: HashMap<String, String>,
-    /// In-flight `SetDaemonConfig` requests (`request_id`).
-    pub(super) daemon_config_sets: HashSet<String>,
+    /// Whether each settings request writes the full profile list.
+    pub(super) daemon_config_sets: HashMap<String, bool>,
     /// Server ID authenticated on the current/last connection.
     pub(super) connected_server_id: Option<String>,
     /// Set when any optimistic/tracked mutation dropped during disconnect so reconnect fetches full lists

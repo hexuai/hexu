@@ -736,6 +736,11 @@ pub(super) async fn run_client_loop(
                                         });
                                     }
                                 }
+                                UiCommand::ApplyProfile { request_id, agent_id, provider, config } => {
+                                    requests.control_requests.insert(request_id.clone());
+                                    let msg = crate::protocol::build_apply_agent_config(&request_id, &agent_id, &config, Some(&provider));
+                                    pending_ops.push(TpC2sOp::RawJson(msg));
+                                }
                                 UiCommand::SetOption {
                                     request_id,
                                     agent_id,
@@ -823,7 +828,7 @@ pub(super) async fn run_client_loop(
                                 }
                                 UiCommand::SetDaemonConfig(patch) => {
                                     let request_id = next_req_id("dcfgset");
-                                    requests.daemon_config_sets.insert(request_id.clone());
+                                    requests.daemon_config_sets.insert(request_id.clone(), patch.get("agentProfiles").is_some());
                                     pending_ops.push(TpC2sOp::RawJson(build_set_daemon_config(
                                         &request_id,
                                         &patch,
@@ -1410,11 +1415,12 @@ pub(super) async fn run_client_loop(
                 if !requests.daemon_config_sets.is_empty() {
                     requests.needs_full_refresh_on_reconnect = true;
                     requests.aux_bootstrap_done &= !(AUX_DAEMON_CONFIG | AUX_PROVIDERS);
-                    for _ in requests.daemon_config_sets.drain() {
+                    for (_, profiles) in requests.daemon_config_sets.drain() {
                         emit(
                             &event_tx,
                             &egui_ctx,
                             DaemonEvent::DaemonConfigSaveFailed {
+                                profiles,
                                 error: CONNECTION_DROPPED.into(),
                             },
                         );

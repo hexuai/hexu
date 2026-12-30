@@ -575,7 +575,12 @@ impl Session {
             provider_subagent: state.viewing_provider_subagent.clone(),
             composer: Draft::default(),
             drafts: BTreeMap::new(),
-            new_workspace: Some(state.new_workspace.clone()),
+            new_workspace: Some({
+                // Keep the message and preselection settings together without persisting the daemon's prompt.
+                let mut draft = state.new_workspace.clone();
+                draft.clear_profile();
+                draft
+            }),
             new_workspace_images: Vec::new(),
             add_project: state.add_project.open.then(|| AddProjectDraft {
                 tab: state.add_project.tab,

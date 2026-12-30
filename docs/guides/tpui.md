@@ -118,6 +118,21 @@ Use the sidebar to switch workspaces and see which agents need attention.
 
 **Inbox** lists agents needing input, failed, rate-limited, or unread (count excludes finished; **Finished** counts unread-only). **Working** lists running agents; >=3 min silence flags `quiet <duration>` (footer, sidebar, tab preview) with confirmed **Stop**. Open tool calls on idle agents show **Unfinished**. **Tools** holds tasks, schedules, resources, statistics; **Settings → Plugins** hides pages (schedules still run). Sidebar header shows active workspace/worktree and icon (hover branch/path, click switch); window title follows active workspace/agent/view.
 
+### Agent profiles
+
+A profile saves launch settings on the connected daemon. Everyone using that daemon can see the profile and its system prompt. Agents can read the description to decide when to use it.
+
+1. Search Settings for **Agent profiles**. In **Agents**, choose **New profile**.
+2. Enter a name and choose a provider. Adjust the provider controls as needed. Expand **Appearance and provider options** to set an icon, color or additional options as JSON.
+3. Choose **Save profile**. The profile appears in the list when the daemon confirms the save.
+4. Start a chat and choose **Profile** in the composer, or search the command center for the profile name. Review the settings before sending the first message.
+
+The picker lists profiles with available providers in the order shown in Settings. To reorder profiles, clear the Settings list filter and choose **Move** on a profile.
+
+**Clear profile** restores the previous launch settings. If you restart TPUI before sending, select the profile again. A badge above the composer identifies the profile TPUI used at launch. Editing or deleting a profile leaves existing agents unchanged.
+
+In an existing chat, open the model menu and choose **Agent profiles** to apply runtime settings. A different provider stages a switch. System prompts apply only at launch.
+
 ### Workspace board
 
 **Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).

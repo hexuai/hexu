@@ -179,6 +179,12 @@ pub enum UiCommand {
         thinking_option_id: Option<String>,
         expected_provider: Option<String>,
     },
+    ApplyProfile {
+        request_id: String,
+        agent_id: String,
+        provider: String,
+        config: Value,
+    },
     SetOption {
         request_id: String,
         agent_id: String,
@@ -476,6 +482,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         UiCommand::SetModel { request_id, .. }
         | UiCommand::SetMode { request_id, .. }
         | UiCommand::SetThinking { request_id, .. }
+        | UiCommand::ApplyProfile { request_id, .. }
         | UiCommand::SetOption { request_id, .. } => DaemonEvent::AgentControlAnswered {
             request_id,
             error: Some(error()),
@@ -503,7 +510,10 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
                 error: error(),
             }
         }
-        UiCommand::SetDaemonConfig(_) => DaemonEvent::DaemonConfigSaveFailed { error: error() },
+        UiCommand::SetDaemonConfig(patch) => DaemonEvent::DaemonConfigSaveFailed {
+            profiles: patch.get("agentProfiles").is_some(),
+            error: error(),
+        },
         // Nothing waits for these, but the user asked for them.
         UiCommand::DeleteAgent { .. }
         | UiCommand::UpdateAgentMetadata { .. }
@@ -670,6 +680,9 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             thinking_option_id.as_deref(),
             expected_provider.as_deref(),
         )),
+        UiCommand::ApplyProfile { request_id, agent_id, provider, config } => {
+            Some(crate::protocol::build_apply_agent_config(&request_id, &agent_id, &config, Some(&provider)))
+        }
         UiCommand::SetOption {
             request_id,
             agent_id,

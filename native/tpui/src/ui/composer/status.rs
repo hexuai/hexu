@@ -72,6 +72,16 @@ pub(super) fn show_status_pills(
     in_overview: bool,
 ) -> Option<PillAction> {
     let mut action = None;
+    if let Some(name) = state.agents.get(agent_id)
+        .and_then(|entry| entry.snapshot.metadata.get(crate::protocol::LAUNCH_PROFILE_KEY))
+        .and_then(serde_json::Value::as_str)
+    {
+        let text = crate::display::single_line_summary(name, 28);
+        let response = crate::ui::widgets::badge(ui, p, crate::ui::widgets::Tone::Neutral, &text);
+        let tip = format!("Started with profile {name}");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, &tip));
+        tooltip(response, p, &tip, None);
+    }
     if let Some(progress) = state
         .agents
         .get(agent_id)

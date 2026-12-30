@@ -122,6 +122,7 @@ pub struct CachedProviderControls {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingControlChange {
+    Profile { staged: Option<Box<super::StagedProviderSwitch>> },
     Model {
         previous: Option<String>,
         requested: Option<String>,
@@ -146,6 +147,7 @@ enum PendingControlChange {
 impl PendingControlChange {
     fn label(&self) -> &str {
         match self {
+            Self::Profile { .. } => "agent profile",
             Self::Model { .. } => "model",
             Self::Mode { .. } => "mode",
             Self::Thinking { .. } => "thinking level",
@@ -645,6 +647,62 @@ impl AppState {
         });
     }
 
+    pub fn apply_agent_profile(&mut self, agent_id: &str, id: &str) {
+        let Some(agent) = self.agents.get(agent_id) else { return };
+        let Some(settings) = self.available_profiles().find(|(p, _)| p.id == id)
+            .map(|(profile, provider)| {
+                let modes = if provider.provider == agent.snapshot.provider {
+                    agent.snapshot.available_modes.as_deref()
+                } else {
+                    provider.modes.as_deref()
+                };
+                profile.settings(modes)
+            }) else {
+                return self.show_toast("This profile or its provider is no longer available");
+            };
+        if self.in_flight_switches.contains_key(agent_id) {
+            return self.show_toast("Wait for the provider switch to finish");
+        }
+        if settings.provider != agent.snapshot.provider {
+            if !self.supports_provider_switching() {
+                return self.show_toast("This daemon cannot switch providers");
+            }
+            self.staged_switches.insert(agent_id.to_owned(), settings);
+            self.changes.pane(crate::pane::Pane::Composer);
+            return;
+        }
+        let mut config = serde_json::json!({});
+        for (key, value) in [
+            ("modelId", settings.model),
+            ("modeId", settings.mode_id),
+            ("thinkingOptionId", settings.thinking_option_id),
+        ] {
+            if let Some(value) = value {
+                config[key] = value.into();
+            }
+        }
+        if !settings.provider_options.is_empty() {
+            config["options"] = settings.provider_options.into();
+        }
+        if config == serde_json::json!({}) {
+            return self.show_toast("This profile only configures new agents");
+        }
+        let request_id = self.next_control_request_id("profile");
+        self.pending_control_requests.insert(request_id.clone(), PendingControlRequest {
+            agent_id: agent_id.to_owned(),
+            change: PendingControlChange::Profile {
+                staged: self.staged_switches.get(agent_id).cloned().map(Box::new),
+            },
+            sent_at: Instant::now(),
+        });
+        self.send_cmd(UiCommand::ApplyProfile {
+            request_id,
+            agent_id: agent_id.to_owned(),
+            provider: settings.provider,
+            config,
+        });
+    }
+
     pub fn new_workspace_controls_key(&self) -> ProviderControlsKey {
         ProviderControlsKey {
             provider: self.new_workspace.provider.clone(),
@@ -819,12 +877,22 @@ impl AppState {
         let Some(pending) = self.pending_control_requests.remove(request_id) else {
             return;
         };
+        if let PendingControlChange::Profile { staged } = &pending.change {
+            if error.is_none() && staged.is_some() && self.staged_switches.get(&pending.agent_id) == staged.as_deref() {
+                self.clear_staged_provider_switch(&pending.agent_id);
+            }
+            if error.is_some() {
+                // A provider may accept part of a bundle before rejecting another field.
+                self.refresh_agent_controls(&pending.agent_id);
+            }
+        }
         if let Some(error) = error {
             let label = pending.change.label().to_owned();
             let workspace = self.agents.get_mut(&pending.agent_id).map(|entry| {
                 // Only revert if the optimistic value is still what was requested, so a newer
                 // user choice or newer daemon snapshot is never overwritten by a late failure.
                 match pending.change {
+                    PendingControlChange::Profile { .. } => {}
                     PendingControlChange::Model { previous, requested } => {
                         if entry.snapshot.model == requested {
                             entry.snapshot.model = previous;
