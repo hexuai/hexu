@@ -44,6 +44,10 @@ TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wg
 
 <table>
   <tr>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use-cua"><img src="docs/images/screenshots/tpui-cua.png" alt="CUA side panel showing local driver controls, isolated desktop status and a live screen preview beside an agent driving checkout"></a><br><strong>Computer use (CUA)</strong> lets agents drive your computer or an isolated desktop with live preview and takeover controls.</td>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and CUA in one workspace.</td>
+  </tr>
+  <tr>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#spydr"><img src="docs/images/screenshots/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-graph"><img src="docs/images/screenshots/tpui-graph.png" alt="Agent graph showing agents as planets joined by their messages"></a><br><strong>Agent graph</strong> maps every agent and the messages between them.</td>
   </tr>
