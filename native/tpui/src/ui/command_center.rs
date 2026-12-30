@@ -100,6 +100,7 @@ enum Command {
     Refresh,
     Settings,
     SetupWizard,
+    FeatureTour,
     LocalDaemonControl,
     LocalDaemonStart,
     LocalDaemonStop,
@@ -368,9 +369,10 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 13] = [
+    const SYSTEM: [Self; 14] = [
         Self::Settings,
         Self::SetupWizard,
+        Self::FeatureTour,
         Self::LocalDaemonControl,
         Self::LocalDaemonStart,
         Self::LocalDaemonStop,
@@ -563,6 +565,7 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
             Self::SetupWizard => "Setup wizard",
+            Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
             Self::LocalDaemonStart => "Local daemon: Start",
             Self::LocalDaemonStop => "Local daemon: Stop",
@@ -657,7 +660,8 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
-            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
+            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
+            Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
             Self::LocalDaemonStart => "tp start launch local daemon",
             Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
@@ -746,7 +750,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard => Icon::Sparkles,
+            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -3884,6 +3888,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::SetupWizard => super::setup::open(state),
+        Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
             crate::ui::settings::open_local_daemon_section();
             state.active_view = ActiveView::Settings;

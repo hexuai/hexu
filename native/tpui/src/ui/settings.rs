@@ -208,6 +208,7 @@ pub struct VoiceParams<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
     pub start_setup: bool,
+    pub start_tour: bool,
     pub theme_changed: Option<ThemeKind>,
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
@@ -369,6 +370,9 @@ pub fn show_settings_screen(
             &format!("Local settings file · {}", home_relative(&AppConfig::config_path())),
             |ui| {
                 action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                    .show(ui, &p).clicked();
+                action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
+                    .icon(Icon::Sparkles)
                     .show(ui, &p).clicked();
             },
         );
