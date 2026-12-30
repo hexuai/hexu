@@ -1699,7 +1699,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             } else {
                 ("No matching processes", "Try a command, a workspace or a pid.")
             };
-            empty_state(ui, &p, Icon::Cpu, title, detail, None);
+            let clear = (!view.filter.trim().is_empty())
+                .then(|| TextButton::new(ButtonKind::Secondary, "Clear filter"));
+            if empty_state(ui, &p, Icon::Cpu, title, detail, clear) {
+                view.filter.clear();
+                view.fold_depth = None;
+                view.built_from = None;
+                ui.ctx().request_repaint();
+            }
             return;
         }
         let largest = view.rows.iter().map(|row| row.cpu).fold(100.0, f32::max);
@@ -5662,6 +5669,40 @@ mod tests {
             process(30, 1, "gone", "vite", 1.0),
         ];
         state
+    }
+
+    #[test]
+    fn empty_resources_filter_can_be_cleared_from_the_results() {
+        let mut state = state();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().to_owned(), ..Default::default()
+        });
+        state.process_page.filter = "no-process-matches-this".into();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 960.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_processes_screen(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes.into_iter().filter_map(|item| match item.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        frame(vec![]);
+        let pos = frame(vec![]).into_iter().find(|(label, _)| label == "Clear filter").expect("results action").1;
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+            ]);
+        }
+        frame(vec![]);
+        assert!(state.process_page.filter.is_empty());
+        assert!(!state.process_page.rows.is_empty());
     }
 
     #[test]

@@ -68,6 +68,11 @@ fn data(o: Output) -> Value {
     assert!(o.status.success(), "{o:?}");
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{o:?}: {e}"))
 }
+fn command_error(o: Output, code: i32) -> Value {
+    assert_eq!(o.status.code(), Some(code), "{o:?}");
+    assert!(o.stdout.is_empty(), "{o:?}");
+    serde_json::from_slice::<Value>(&o.stderr).unwrap()["error"].clone()
+}
 fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap()
 }
@@ -82,7 +87,7 @@ fn schema_help_and_aliases() {
     assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
     expected["version"] = json!(version.trim());
     let commands = expected["commands"].as_array_mut().unwrap();
-    assert_eq!(commands.len(), 32);
+    assert_eq!(commands.len(), 34);
     for item in commands {
         item.as_object_mut().unwrap().shift_remove("examples");
         let name = item["name"].as_str().unwrap();
@@ -146,6 +151,173 @@ fn errors_choose_format_before_validation() {
         &format!("{}\n", std::process::id()),
     );
     f.fails(&["start"], 12, "locked");
+}
+
+#[test]
+fn missing_option_values_keep_later_format_flags_and_get_help() {
+    let f = Fixture::new();
+    let e = command_error(f.run(&["logs", "-otext", "--lines", "--json"]), 2);
+    assert_eq!(e["message"], "--lines needs a value");
+    assert!(e["hint"].as_str().unwrap().contains("tp --help"));
+    let e = command_error(f.run(&["term", "capture"]), 2);
+    assert_eq!(e["message"], "missing <target>");
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("tp term capture --help")
+    );
+    let e = command_error(f.run(&["term"]), 2);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing subcommand")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("tp term --help"));
+}
+
+#[test]
+fn dry_run_cannot_send_a_single_terminal_kill() {
+    let f = Fixture::new();
+    let args = ["term", "kill", "x", "--dry-run", "--host", "127.0.0.1:0"];
+    let e = command_error(f.run(&args), 2);
+    assert_eq!(e["message"], "--dry-run requires --orphans");
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("tp term kill --orphans --dry-run")
+    );
+}
+#[test]
+fn output_auto_restores_default_after_explicit_override() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.data(&["-otext", "releases", "--output=auto"]),
+        f.data(&["releases"])
+    );
+    let e = command_error(f.run(&["-otext", "--bogus", "-oauto"]), 2);
+    assert_eq!(e["kind"], "usage");
+    let runs = ["config", "--quiet"];
+    assert!(f.run(&runs).stderr.is_empty());
+    assert!(!f.run(&["config"]).stderr.is_empty());
+    let e = command_error(f.run(&["term", "--quiet"]), 2);
+    assert!(e["hint"].is_string());
+}
+#[test]
+fn help_and_schema_resolve_exact_commands_and_aliases() {
+    let f = Fixture::new();
+    for name in ["version", "computer-use"] {
+        let help = f.run(&[name, "--help"]);
+        assert!(help.status.success());
+        assert!(
+            String::from_utf8(help.stdout)
+                .unwrap()
+                .contains(&format!("tp {name} [options]"))
+        );
+        assert_eq!(f.data(&["schema", name])["commands"][0]["name"], name);
+    }
+    for command in ["help", "schema"] {
+        let e = command_error(f.run(&[command, "status", "mistyped"]), 2);
+        assert!(e["message"].as_str().unwrap().contains("status mistyped"));
+    }
+    assert_eq!(
+        f.run(&["help", "upgrade"]).stdout,
+        f.run(&["update", "--help"]).stdout
+    );
+    assert_eq!(
+        f.run(&["settings", "--help"]).stdout,
+        f.run(&["config", "--help"]).stdout
+    );
+    f.fails(&["computer-use", "--home", "ignored"], 2, "usage");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_unicode_arguments_fail_without_a_panic() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let e = command_error(
+        f.cmd(&["logs", "-otext", "--home"])
+            .arg(std::ffi::OsStr::from_bytes(b"bad\xff"))
+            .arg("--json")
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("argument 4 contains invalid Unicode")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("tp --help"));
+    assert!(!f.path("state/tpui/crashes").exists());
+}
+
+#[test]
+fn corrupt_config_and_lock_report_recovery_without_overwriting() {
+    let f = Fixture::new();
+    let log = f.put("test home/daemon.log", "old log");
+    let config = f.put("test home/config.json", "{");
+    for args in [&["logs"][..], &["config", "list"], &["term", "list"]] {
+        let e = command_error(f.run(args), 8);
+        assert!(e["message"].as_str().unwrap().contains("config.json"));
+        assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+    }
+    assert_eq!(read(config), "{");
+    assert_eq!(read(log), "old log");
+    let launcher = f.put("cfg/turbopaseo/config.json", "");
+    fs::write(&launcher, [0xff]).unwrap();
+    let e = command_error(f.run(&["config", "list"]), 8);
+    assert!(e["message"].as_str().unwrap().contains("turbopaseo"));
+    assert!(e["hint"].as_str().unwrap().contains("tp config list"));
+    assert_eq!(fs::read(launcher).unwrap(), [0xff]);
+    let lock = f.put("prefix/opt/.turbopaseo.lock", "");
+    fs::write(&lock, [0xff]).unwrap();
+    let e = command_error(f.run(&["start"]), 9);
+    assert!(e["message"].as_str().unwrap().contains(".turbopaseo.lock"));
+    assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+    assert_eq!(fs::read(lock).unwrap(), [0xff]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_desktop_binary_and_log_have_recovery_commands() {
+    let f = Fixture::new();
+    let e = command_error(f.run(&["rollback", "--only", "tpui"]), 3);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("tpui is not installed")
+    );
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("tp update --only tpui")
+    );
+    let e = command_error(f.run(&["logs"]), 3);
+    assert!(e["message"].as_str().unwrap().contains("no daemon log"));
+    assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_daemon_subprocess_output_points_to_doctor() {
+    for (child, message) in [
+        ("echo not-json", "did not answer with JSON"),
+        ("echo null", "did not return a JSON object"),
+        ("echo child-error >&2; exit 1", "child-error"),
+    ] {
+        let f = Fixture::new();
+        f.release(child);
+        let e = command_error(f.run(&["status"]), 11);
+        assert!(e["message"].as_str().unwrap().contains(message));
+        assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+    }
 }
 #[test]
 fn config_round_trip_preserves_other_values() {
@@ -435,7 +607,8 @@ fn ssh_config_bootstrap_forward_and_register() {
     assert_eq!(row["alias"], "build");
     assert_eq!(row["user"], "first");
     assert_eq!(row["port"], 2222);
-    f.exe("prefix/bin/ssh",r#"case "$*" in
+    f.exe("prefix/bin/ssh",r#"printf "%s\n" "$*" >> "$HOME/ssh-args"
+case "$*" in
  *PASEO_BIN=*) if [ -f "$HOME/ready" ]; then echo RUNNING=1; echo PORT=19931; echo 'HEALTH={"serverId":"srv"}'; else echo RUNNING=0;fi;;
  *"tp start"*) touch "$HOME/ready";;
  *"-L "*) echo "$*" > "$HOME/forward";;
@@ -459,7 +632,23 @@ fn ssh_config_bootstrap_forward_and_register() {
     private(&hosts);
     let old = read(&hosts);
     f.data(&["ssh", "build", "--port", "19932"]);
-    assert_eq!(read(hosts), old);
+    assert_eq!(read(&hosts), old);
+    let custom = f.put("ssh config", "Host build\n HostName override.test\n");
+    let out = f
+        .cmd(&["ssh", "build", "--port", "19932"])
+        .env("TP_SSH_CONFIG", "~/ssh config")
+        .output()
+        .unwrap();
+    assert_eq!(data(out)["resolved_hostname"], "override.test");
+    assert!(read(f.path("ssh-args")).contains(&format!("-F {}", custom.display())));
+
+    for raw in ["{", "[null]"] {
+        fs::write(&hosts, raw).unwrap();
+        let e = command_error(f.run(&["ssh", "build", "--port", "19932", "--quiet"]), 8);
+        assert!(e["message"].as_str().unwrap().contains("hosts.json"));
+        assert!(e["hint"].as_str().unwrap().contains("retry tp ssh"));
+        assert_eq!(read(&hosts), raw);
+    }
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -807,43 +996,27 @@ fn doctor_checks_bundled_skills_without_modifying_them() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn panic_hook_counts_failures_and_ignores_normal_exits() {
+fn ordinary_errors_do_not_write_crash_reports() {
     let f = Fixture::new();
-    let dir = f.path("state/tpui/crashes");
     assert!(f.run(&["--version"]).status.success());
     f.fails(&["unknown"], 2, "usage");
-    assert!(!dir.exists());
-    for _ in 0..2 {
-        let out = Command::new("sh")
-            .current_dir(f.0.path())
-            .env("XDG_STATE_HOME", f.path("state"))
-            .env("HOME", f.0.path())
-            .env("TP_PREFIX", f.path("prefix"))
-            .env("PASEO_HOME", f.path("daemon"))
-            .env("PASEO_PASSWORD", "example-secret")
-            .args([
-                "-c",
-                r#"ulimit -c 0 && exec "$1" --version >/dev/full"#,
-                "tp-test",
-                BIN,
-            ])
+    for args in [["--version"], ["--help"], ["schema"]] {
+        let out = f
+            .cmd(&args)
+            .stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
             .output()
             .unwrap();
-        assert!(!out.status.success());
+        let e = command_error(out, 9);
+        assert_eq!(e["kind"], "io");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f.cmd(&args).stdout(writer).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
-    let entries = fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect::<Vec<_>>();
-    assert_eq!(entries.len(), 1);
-    assert!(fs::read(entries[0].with_extension("lock")).unwrap().is_empty());
-    private(&entries[0]);
-    let body = read(&entries[0]);
-    assert!(!body.contains("example-secret"));
-    let log: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(log["page"], "tp CLI");
-    assert_eq!(log["kind"], "panic");
-    assert_eq!(log["count"], 2);
-    assert_eq!(log["times"].as_array().unwrap().len(), 2);
+    assert!(!f.path("state/tpui/crashes").exists());
 }

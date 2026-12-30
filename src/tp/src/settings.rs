@@ -13,6 +13,9 @@ pub struct DaemonConfig {
     pub log: PathBuf,
     pub issue: Option<String>,
 }
+pub fn daemon_config_error(message: impl ToString) -> Error {
+    error("parse", message).hint("correct the daemon config file, then run tp doctor for that home")
+}
 pub fn daemon(dir: &Path) -> DaemonConfig {
     let p = dir.join("config.json");
     let mut issue = None;
@@ -178,15 +181,19 @@ fn normalize(k: &str, v: &str) -> Result<String> {
 }
 pub fn saved() -> Result<Json> {
     let p = path();
-    if !p.exists() {
-        return Ok(json!({}));
-    }
     let bad = |s: &str| {
         error("parse", format!("{}: {s}", p.display()))
-            .hint("correct the file, or delete it for the defaults")
+            .hint("correct the file or restore a backup, then run tp config list")
     };
-    let data: Json =
-        serde_json::from_str(&fs::read_to_string(p.clone())?).map_err(|_| bad("not valid JSON"))?;
+    let raw = match fs::read(&p) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => {
+            return Err(error("io", format!("cannot read {}: {e}", p.display()))
+                .hint("check who can read the file, then run tp config list"));
+        }
+    };
+    let data: Json = serde_json::from_slice(&raw).map_err(|_| bad("not valid JSON"))?;
     for (k, v) in data.as_object().ok_or_else(|| bad("not an object"))? {
         let d = definition(k)
             .filter(|j| j["path"].is_null())
@@ -208,7 +215,7 @@ fn row(def: &Json, saved: &Json, daemon: &DaemonConfig) -> Result<Json> {
     let description = def.s("description");
     if let Some(path) = def["path"].as_str() {
         if let Some(e) = &daemon.issue {
-            return Err(error("parse", e));
+            return Err(daemon_config_error(e));
         }
         let raw = path.split('.').fold(&daemon.data, |j, part| &j[part]);
         let val = match k {

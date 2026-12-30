@@ -713,9 +713,20 @@ fn attach(c: &Cli, p: &Paths, s: &mut Session, j: &Json, mut meta: Json) -> Resu
     update(p, id, meta);
     result?;
     let _ = s.send(json!({"type":"unsubscribe_terminal_request","terminalId":id}));
-    s.flush(500);
+    let _ = s.flush(500);
     c.note(format!("\r\ndetached from {name}"));
     Ok(0)
+}
+fn kill(s: &mut Session, id: &str) -> Result<bool> {
+    s.request("kill_terminal", json!({"terminalId":id}))?["success"]
+        .as_bool()
+        .ok_or_else(|| {
+            error(
+                "daemon",
+                format!("daemon did not confirm whether terminal {id} was killed"),
+            )
+            .hint("check terminal status with tp term list")
+        })
 }
 fn orphans(c: &Cli, p: &Paths, s: &mut Session, live: &[Json], store: &Json) -> Result {
     let active = s
@@ -735,15 +746,20 @@ fn orphans(c: &Cli, p: &Paths, s: &mut Session, live: &[Json], store: &Json) -> 
         let Some(reason) = orphan(t, m, active.as_ref(), j.s("status")) else {
             continue;
         };
-        let killed =
-            !dry && s.request("kill_terminal", json!({"terminalId":id}))?["success"] != false;
+        let killed = !dry && kill(s, id)?;
         if killed {
             count += 1;
             update(p, id, Json::Null)
         }
         lines.push(format!(
             "{} {} [{reason}]",
-            if dry { "would kill" } else { "killed" },
+            if dry {
+                "would kill"
+            } else if killed {
+                "killed"
+            } else {
+                "failed to kill"
+            },
             display(&j)
         ));
         items.push(json!({
@@ -766,6 +782,10 @@ fn orphans(c: &Cli, p: &Paths, s: &mut Session, live: &[Json], store: &Json) -> 
 pub fn run(c: &Cli, p: &Paths) -> Result<i32> {
     let action = c.command.as_str();
     if action == "term kill" {
+        if c.has("dry-run") && !c.has("orphans") {
+            return Err(usage("--dry-run requires --orphans")
+                .hint("preview orphaned terminals with tp term kill --orphans --dry-run"));
+        }
         if c.has("orphans") && c.has("target") {
             return Err(usage("cannot combine <target> with --orphans")
                 .hint("use either: tp term kill <target> or tp term kill --orphans"));
@@ -789,11 +809,14 @@ pub fn run(c: &Cli, p: &Paths) -> Result<i32> {
         return Ok(0);
     }
     let mut body = json!({});
-    if (action == "term list" || c.has("orphans")) && c.has("workspace") {
-        body["workspaceId"] = json!(c.arg("workspace"))
+    if let Some(workspace) = c.get("workspace") {
+        body["workspaceId"] = json!(workspace)
     }
     let data = s.request("list_terminals", body)?;
-    let live = data.arr("terminals");
+    let live = data["terminals"].as_array().ok_or_else(|| {
+        error("daemon", "daemon returned an invalid terminal list")
+            .hint("run tp doctor on the daemon host")
+    })?;
     let store = &load(p)["terminals"];
     if c.has("orphans") {
         orphans(c, p, &mut s, live, store)?;
@@ -811,17 +834,13 @@ pub fn run(c: &Cli, p: &Paths) -> Result<i32> {
     let target = c.arg("target");
     let Some(j) = resolve_target(target, &rows)? else {
         if action == "term wait" {
-            let mut old = store
+            let old = store
                 .as_object()
                 .unwrap()
                 .values()
                 .cloned()
                 .collect::<Vec<_>>();
-            old.sort_by(|a, b| b.s("createdAt").cmp(a.s("createdAt")));
-            if let Some(m) = resolve_target(target, &old).ok().flatten().or_else(|| {
-                old.iter()
-                    .find(|m| m.s("label").eq_ignore_ascii_case(target.trim()))
-            }) {
+            if let Some(m) = resolve_target(target, &old)? {
                 return wait(c, p, &mut s, m, m.clone(), false);
             }
         }
@@ -877,14 +896,15 @@ pub fn run(c: &Cli, p: &Paths) -> Result<i32> {
                 "terminalId": id,
                 "message": {"type":"input","data":data},
             }))?;
-            s.flush(3000);
+            s.flush(3000)
+                .map_err(|e| e.hint("check the terminal with tp term list before retrying"))?;
             c.emit(
                 json!({"id":id,"label":label,"bytes_sent":data.len()}),
                 format!("sent {} bytes to {}", data.len(), display(j)),
             )?
         }
         "term kill" => {
-            if s.request("kill_terminal", json!({"terminalId":id}))?["success"] == false {
+            if !kill(&mut s, id)? {
                 return Err(error("daemon", format!("failed to kill terminal {id}")));
             }
             if meta.is_object() {

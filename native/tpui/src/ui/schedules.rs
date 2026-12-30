@@ -644,7 +644,12 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
 
         if state.schedules.items.is_empty() {
             let detail = "Create one, or ask an agent to do something on a timer.";
-            empty_state(ui, &p, Icon::Clock, "No schedules yet", detail, None);
+            let create = (connected && state.schedules.editor.is_none())
+                .then(|| TextButton::new(ButtonKind::Primary, "Create schedule").icon(Icon::Plus));
+            if empty_state(ui, &p, Icon::Clock, "No schedules yet", detail, create) {
+                state.schedules.editor = Some(ScheduleDraft { wants_focus: true, ..new_draft(state) });
+                ui.ctx().request_repaint();
+            }
             return;
         }
 
@@ -694,8 +699,9 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         let runnable_count = active_count + paused_count;
         let active_label = format!("Current {runnable_count}");
         let ended_label = format!("Ended {ended_count}");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+        let search_width = ui.available_width().min(220.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
             let choices = [
                 (ScheduleBucket::Active, active_label.as_str()),
                 (ScheduleBucket::Ended, ended_label.as_str()),
@@ -704,17 +710,11 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
                 bucket = picked;
                 confirming_delete = None;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let width = ui.available_width().min(220.0);
-                search_field(
-                    ui,
-                    &p,
-                    "schedules_filter",
-                    &mut filter,
-                    "Filter schedules",
-                    width,
-                );
-            });
+            let gap = (ui.available_rect_before_wrap().width() - search_width).floor();
+            if gap > 0.0 {
+                ui.add_space(gap);
+            }
+            search_field(ui, &p, "schedules_filter", &mut filter, "Filter schedules", search_width);
         });
         ui.add_space(12.0);
 
@@ -2519,6 +2519,40 @@ mod tests {
             }
         }
         remember("schedules/expanded", &None::<String>);
+    }
+
+    #[test]
+    fn a_narrow_schedule_filter_wraps_below_the_tabs() {
+        let (ctx, mut state) = state_with_schedules();
+        reset_schedule_view_memory();
+        let labels = texts(&mut state, &ctx, 270.0);
+        let at = |label: &str| labels.iter().find(|(text, _)| text == label).expect(label).1;
+        assert!(at("Filter schedules").top() > at("Ended 0").bottom());
+        assert!(at("Filter schedules").right() <= 270.0);
+    }
+
+    #[test]
+    fn empty_schedules_can_open_the_editor_from_the_empty_state() {
+        let (ctx, mut state) = state_with_schedules();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.schedules.items.clear();
+        let action = texts(&mut state, &ctx, 640.0)
+            .into_iter()
+            .find(|(text, _)| text == "Create schedule")
+            .expect("empty-state action").1.center();
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(action),
+                egui::Event::PointerButton { pos: action, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+            ];
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 1200.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| show_schedules_screen(ui, &mut state)).drop_without_applying_deltas();
+        }
+        assert!(state.schedules.editor.as_ref().is_some_and(|draft| draft.wants_focus));
     }
 
     #[test]

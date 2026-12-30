@@ -286,7 +286,10 @@ impl Lock {
                 Err(e) => return Err(e.into()),
             }
             let mut raw = String::new();
-            file.read_to_string(&mut raw)?;
+            file.read_to_string(&mut raw).map_err(|e| {
+                error("io", format!("cannot read lock {}: {e}", path.display()))
+                    .hint("run tp doctor and check the lock file before retrying")
+            })?;
             if legacy_owner(&raw) {
                 return Err(locked());
             }

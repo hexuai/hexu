@@ -580,6 +580,12 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     };
 
+    let mut focused_reply = if !overlay_open && !search_escape && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        explorer::board::focused_reply_workspace(ctx, state)
+    } else {
+        None
+    };
+    let mut close_reply = None;
     let mut triggered_actions = Vec::new();
     let mut armed_prefix = false;
 
@@ -675,10 +681,16 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
                 cancel_dictation = true;
+            } else if focused_reply.is_some() {
+                close_reply = focused_reply.take();
             } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
                 state.block_details = None;
+            } else if state.active_view == ActiveView::Schedules && state.schedules.editor.is_some() {
+                if !was_editing {
+                    state.schedules.editor = None;
+                }
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
                 state.sidebar_tree.mark_dirty();
@@ -688,10 +700,6 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Back from the past, or from the chosen agent.
             } else if state.active_view == ActiveView::Processes && state.process_page.step_back() {
                 // Only the details of a figure closed.
-            } else if state.active_view == ActiveView::Schedules && state.schedules.editor.is_some() {
-                if !was_editing {
-                    state.schedules.editor = None;
-                }
             } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
                 // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
@@ -760,6 +768,9 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_secs_f64(
             crate::keybindings::CHORD_TIMEOUT_SECS,
         ));
+    }
+    if let Some(workspace) = close_reply {
+        explorer::board::close_reply(ctx, state, workspace);
     }
     for action in triggered_actions {
         execute_shortcut_action(ctx, state, action, &mut palette_toggle);

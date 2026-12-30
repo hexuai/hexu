@@ -653,10 +653,10 @@ fn unmanaged(p: &Paths) -> Option<String> {
 }
 fn logs(c: &Cli, path: &Path) -> Result {
     if !path.is_file() {
-        return Err(error(
-            "not_found",
-            format!("no daemon log at {}", path.display()),
-        ));
+        return Err(
+            error("not_found", format!("no daemon log at {}", path.display()))
+                .hint("run tp doctor to check the selected daemon home and log path"),
+        );
     }
     let mut file = fs::File::open(path)?;
     let mut stat = file.metadata()?;
@@ -747,7 +747,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     let cfg = settings::daemon(&p.home);
     if c.command == "logs" {
         if let Some(e) = cfg.issue {
-            warn(e)
+            return Err(settings::daemon_config_error(e));
         }
         return logs(c, &cfg.log);
     }

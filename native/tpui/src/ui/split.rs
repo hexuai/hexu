@@ -107,10 +107,13 @@ pub fn paint_preset_blueprint(
 pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt) -> Option<SplitPreset> {
     let mut chosen = None;
     ui.push_id(id_salt, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // An even width splits into equal halves on whole pixels.
-            let tile_w = (((ui.available_width() - 18.0) * 0.125).floor() * 2.0).clamp(44.0, 62.0);
+            let available = ui.available_width();
+            let tile_w = (((available - 18.0) * 0.125).floor() * 2.0)
+                .clamp(44.0, 62.0)
+                .min(available);
             for preset in SplitPreset::ALL {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 34.0), Sense::click());
                 let hot = resp.hovered() || resp.has_focus();
@@ -135,6 +138,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
                 };
                 let cell_stroke = if hot { p.accent_bright } else { p.foreground_muted };
                 paint_preset_blueprint(ui.painter(), inner, preset, cell_fill, cell_stroke);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), preset.label()));
                 if tooltip(resp, p, preset.label(), None).clicked() {
                     chosen = Some(preset);
                 }
@@ -1523,6 +1527,32 @@ fn render_empty_pane(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn narrow_preset_strip_exposes_every_layout_and_allows_keyboard_selection() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(135.0, 200.0));
+        let frame = |events| {
+            let mut chosen = None;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                chosen = show_preset_strip(ui, &state.palette, "test_presets");
+            });
+            let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+            out.textures_delta.clear();
+            (chosen, nodes)
+        };
+        let (_, nodes) = frame(vec![]);
+        for preset in SplitPreset::ALL {
+            let node = nodes.iter().find(|(_, node)| node.label() == Some(preset.label()))
+                .expect(preset.label()).1.clone();
+            assert_eq!(node.role(), egui::accesskit::Role::Button);
+            let bounds = node.bounds().unwrap();
+            assert!(bounds.x0 >= 0.0 && bounds.x1 <= f64::from(screen.right()), "{bounds:?}");
+        }
+        frame(crate::ui::tests::key_press(egui::Key::Tab));
+        assert_eq!(frame(crate::ui::tests::key_press(egui::Key::Enter)).0, Some(SplitPreset::SideBySide));
+    }
+
     #[test]
     fn split_pane_gap_keeps_whole_pixel_rects_and_centered_resize_targets() {
         use super::{Pos2, Rect, SplitAxis, split_geometry};

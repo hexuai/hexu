@@ -2496,10 +2496,8 @@ fn show_group_chip(
             } else {
                 visible_members.len()
             };
-            if let Some(asked) = show_group_menu(ui, p, group, member_count) {
-                if !matches!(asked, Action::RenameGroup(..)) {
-                    ui.close();
-                }
+            if let Some(asked) = show_group_menu(ui, p, group, member_count, &resp) {
+                ui.close();
                 action = Some(asked);
             }
         });
@@ -2665,13 +2663,19 @@ fn show_group_menu(
     p: &Palette,
     group: &TabGroup,
     visible_count: usize,
+    trigger: &egui::Response,
 ) -> Option<Action> {
     let mut action = None;
     // Name field fills available width.
     ui.set_width(218.0);
 
-    // Inline group rename input
-    let mut draft = group.name.clone();
+    let draft_id = trigger.id.with("rename_draft");
+    let opened = trigger.secondary_clicked();
+    let mut draft = if opened {
+        group.name.clone()
+    } else {
+        ui.data(|data| data.get_temp::<String>(draft_id)).unwrap_or_else(|| group.name.clone())
+    };
     let edit_resp = text_field(
         ui,
         p,
@@ -2681,12 +2685,26 @@ fn show_group_menu(
         ui.available_width(),
         FieldStyle::default(),
     );
-    if edit_resp.changed() {
-        action = Some(Action::RenameGroup(group.id.clone(), draft));
+    if opened {
+        edit_resp.request_focus();
+        super::composer::select_all(ui.ctx(), edit_resp.id, &draft);
     }
-    if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        trigger.request_focus();
         ui.close();
+        return None;
     }
+    let was_editing = ui.memory(|m| m.had_focus_last_frame(edit_resp.id));
+    let entered = was_editing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let rename = MenuRow { icon: Some(Icon::Pencil), label: "Rename", shortcut: "Enter", ..Default::default() };
+    let changed = draft.trim() != group.name;
+    let clicked = ui.add_enabled_ui(changed, |ui| menu_row(ui, p, rename).clicked()).inner;
+    if entered || clicked {
+        trigger.request_focus();
+        ui.close();
+        return changed.then(|| Action::RenameGroup(group.id.clone(), draft.trim().to_owned()));
+    }
+    ui.data_mut(|data| data.insert_temp(draft_id, draft));
 
     // Color swatch picker
     ui.add_space(6.0);
@@ -2706,6 +2724,8 @@ fn show_group_menu(
                 ui.painter()
                     .circle_stroke(center, 8.5, Stroke::new(1.0, p.border_accent));
             }
+            super::widgets::paint_focus_ring(ui, p, rect, &resp);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, color.label()));
             if tooltip(resp, p, color.label(), None).clicked() {
                 action = Some(Action::SetGroupColor(group.id.clone(), color));
             }
@@ -3607,7 +3627,28 @@ mod tests {
     }
 
     #[test]
-    fn group_menu_stays_open_when_editing_the_name() {
+    fn group_color_choices_have_accessible_names_and_selection() {
+        let (ctx, mut state) = state_with_workspaces(1);
+        ctx.enable_accesskit();
+        let id = state.tab_groups.create_group(Some("ws-main-0".into()), Some("Shipping".into()));
+        let group = state.tab_groups.get(&id).unwrap();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let trigger = ui.allocate_response(Vec2::splat(20.0), Sense::click());
+            show_group_menu(ui, &state.palette, group, 1, &trigger);
+        });
+        let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+        out.textures_delta.clear();
+        for color in TabGroupColor::ALL {
+            let node = &nodes.iter()
+                .find(|(_, node)| node.role() == egui::accesskit::Role::RadioButton && node.label() == Some(color.label()))
+                .expect(color.label()).1;
+            let checked = node.is_selected() == Some(true) || node.toggled() == Some(egui::accesskit::Toggled::True);
+            assert_eq!(checked, color == group.color);
+        }
+    }
+
+    #[test]
+    fn group_rename_commits_with_enter_and_discards_with_escape() {
         let (ctx, mut state) = state_with_workspaces(1);
         let group = state.tab_groups.create_group(Some("ws-main-0".into()), Some("Shipping".into()));
         let text_positions = |shapes: &[egui::Shape]| {
@@ -3634,7 +3675,24 @@ mod tests {
         click(&mut state, name, egui::PointerButton::Primary);
         let edited = left_tabs_after(&ctx, &mut state, vec![egui::Event::Text(" Review".into())]);
         assert!(texts(&edited).contains(&"Collapse group"));
-        assert!(state.tab_groups.get(&group).unwrap().name.contains("Review"));
+        assert!(texts(&edited).iter().any(|text| text.contains("Review")));
+        assert_eq!(state.tab_groups.get(&group).unwrap().name, "Shipping");
+
+        let cancelled = left_tabs_after(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Escape));
+        assert!(!texts(&cancelled).contains(&"Collapse group"));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(state.tab_groups.get(&group).unwrap().name, "Shipping");
+
+        let chip = text_positions(&left_tabs(&ctx, &mut state, away))[0];
+        click(&mut state, chip, egui::PointerButton::Secondary);
+        let open = left_tabs(&ctx, &mut state, chip);
+        assert!(texts(&open).contains(&"Collapse group"), "{:?}", texts(&open));
+        assert!(ctx.text_edit_focused(), "reopening the group menu focuses the name");
+        let edited = left_tabs_after(&ctx, &mut state, vec![egui::Event::Text("Reviewed".into())]);
+        assert!(texts(&edited).contains(&"Reviewed"), "{:?}", texts(&edited));
+        left_tabs_after(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Enter));
+        assert_eq!(state.tab_groups.get(&group).unwrap().name, "Reviewed");
+        assert!(!texts(&left_tabs(&ctx, &mut state, chip)).contains(&"Collapse group"));
     }
 
     #[test]

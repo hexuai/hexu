@@ -204,10 +204,18 @@ fn list(hosts: &[Json], path: &Path) -> String {
 }
 fn register(path: &Path, host: &str, port: u16, server: &str) -> Result<bool> {
     let _lock = Lock::acquire(&path.with_extension("json.lock"), path)?;
-    let mut rows = read(path)
-        .and_then(|s| serde_json::from_str::<Vec<Json>>(&s).ok())
-        .unwrap_or_default();
-    rows.retain(Json::is_object);
+    let bad = |detail: &str| {
+        error("parse", format!("{}: {detail}", path.display()))
+            .hint("repair hosts.json or restore it from a backup, then retry tp ssh")
+    };
+    let mut rows: Vec<Json> = match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|_| bad("expected a JSON array of hosts"))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(bad(&format!("could not read host registrations: {e}"))),
+    };
+    if !rows.iter().all(Json::is_object) {
+        return Err(bad("expected each host registration to be a JSON object"));
+    }
     let entry = json!({
         "serverId": server,
         "label": format!("{host} (SSH)"),
@@ -242,6 +250,37 @@ fn probe(s: &str) -> HashMap<String, String> {
         .map(|(k, v)| (k.into(), v.into()))
         .collect()
 }
+fn open_ui(ui: Option<updates::Ui>, url: &str) -> Result {
+    let ui = ui.ok_or_else(|| {
+        error(
+            "not_found",
+            "SSH tunnel is ready, but tpui is not installed",
+        )
+        .hint("install the desktop client with tp update --only tpui")
+    })?;
+    let exe = if cfg!(target_os = "macos") {
+        ui.path.join("Contents/MacOS/TPUI")
+    } else {
+        ui.path
+    };
+    Command::new(&exe)
+        .args(["--url", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            error(
+                "io",
+                format!(
+                    "SSH tunnel is ready, but could not launch {}: {e}",
+                    exe.display()
+                ),
+            )
+            .hint("run tp doctor to check the desktop client")
+        })?;
+    Ok(())
+}
 pub fn run(c: &Cli, p: &Paths) -> Result {
     let config = c
         .get("config")
@@ -249,7 +288,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
         .or_else(|| var("TP_SSH_CONFIG"));
     let path = config
         .as_deref()
-        .map(resolve)
+        .map(|path| resolve(expand(path)))
         .unwrap_or_else(|| home().join(".ssh/config"));
     let hosts = parse(&path);
     if c.has("list") {
@@ -298,8 +337,8 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
         if !interactive {
             cmd.args(["-o", "BatchMode=yes"]);
         }
-        if let Some(f) = c.get("config") {
-            cmd.args(["-F", f]);
+        if config.is_some() {
+            cmd.arg("-F").arg(&path);
         }
         cmd.args(args);
         // The background tunnel can retain inherited pipes after ssh -f exits.
@@ -412,22 +451,20 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     let url = format!("ws://127.0.0.1:{local}/ws");
     let file = p.home.join("hosts.json");
     let changed = register(&file, host, local, &server)?;
-    let opened = !c.has("no-open")
-        && interactive
-        && updates::installed_ui(p).is_some_and(|ui| {
-            let exe = if cfg!(target_os = "macos") {
-                ui.path.join("Contents/MacOS/TPUI")
-            } else {
-                ui.path
-            };
-            Command::new(exe)
-                .args(["--url", &url])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .is_ok()
-        });
+    let opened = if !c.has("no-open") && interactive {
+        match open_ui(updates::installed_ui(p), &url) {
+            Ok(()) => true,
+            Err(e) => {
+                warn(e.message);
+                if let Some(hint) = e.hint {
+                    warn(hint);
+                }
+                false
+            }
+        }
+    } else {
+        false
+    };
     let alias = hosts
         .iter()
         .find(|j| j["alias"] == host)
@@ -490,4 +527,28 @@ mod tests {
         assert_eq!(v[1]["identity_file"], "key name");
         assert!(v[1]["port"].is_null())
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn ssh_ui_launch_errors_offer_a_recovery_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Paths {
+        prefix: tmp.path().into(),
+        opt: tmp.path().join("opt"),
+        bin: tmp.path().join("bin"),
+        home: tmp.path().join("home"),
+    };
+    let url = "ws://127.0.0.1:19932/ws";
+    let missing = open_ui(None, url).unwrap_err();
+    assert_eq!(missing.kind, "not_found");
+    assert!(missing.hint.unwrap().contains("tp update --only tpui"));
+
+    let invalid = p.opt.join("tpui/tpui");
+    files::mkdir(invalid.parent().unwrap()).unwrap();
+    fs::write(&invalid, "invalid executable").unwrap();
+    let broken = open_ui(updates::installed_ui(&p), url).unwrap_err();
+    assert_eq!(broken.kind, "io");
+    assert!(broken.message.contains(&invalid.display().to_string()));
+    assert!(broken.hint.unwrap().contains("tp doctor"));
 }

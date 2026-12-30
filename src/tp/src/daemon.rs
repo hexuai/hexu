@@ -95,7 +95,7 @@ fn sandbox(p: &Paths) -> Result<Vec<String>> {
     let saved = settings::saved()?;
     let cfg = settings::daemon(&p.home);
     if let Some(e) = cfg.issue {
-        return Err(error("parse", e));
+        return Err(settings::daemon_config_error(e));
     }
     let mode = cfg.data["daemon"]["workspaceSandbox"].s("mode");
     let wanted = settings::value(&saved, "sandbox");
@@ -162,28 +162,38 @@ fn cmd(p: &Paths, bin: &Path, prefix: &[String], args: &[&str]) -> Command {
     cmd
 }
 fn invoke(p: &Paths, bin: &Path, prefix: &[String], args: &[&str]) -> Result<Json> {
+    let failed = |message: String| {
+        error("daemon", message).hint("run tp doctor for the selected daemon home")
+    };
+    let action = args[0];
     let out = cmd(p, bin, prefix, args)
-        .stderr(Stdio::inherit())
         .output()
-        .map_err(|_| {
-            error("daemon", format!("paseo-tp daemon {} failed", args[0]))
-                .hint("see: paseo-tp daemon status")
-        })?;
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let text = raw.trim();
+        .map_err(|e| failed(format!("cannot run paseo-tp daemon {action}: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
-        let mut msg = format!("paseo-tp daemon {} failed", args[0]);
-        if !text.is_empty() {
-            msg += &format!(": {text}")
+        let detail = if stdout.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        let structured: Json = serde_json::from_str(detail).unwrap_or_default();
+        let detail = structured["error"]["message"].as_str().unwrap_or(detail);
+        let mut message = format!("paseo-tp daemon {action} failed ({})", out.status);
+        if !detail.is_empty() {
+            message += &format!(": {detail}");
         }
-        return Err(error("daemon", msg).hint("see: paseo-tp daemon status"));
+        return Err(failed(message));
     }
-    serde_json::from_str(text).map_err(|_| {
-        error(
-            "daemon",
-            format!("paseo-tp daemon {} did not answer with JSON", args[0]),
-        )
-    })
+    let response: Json = serde_json::from_str(stdout.trim())
+        .map_err(|_| failed(format!("paseo-tp daemon {action} did not answer with JSON")))?;
+    if !response.is_object() {
+        return Err(failed(format!(
+            "paseo-tp daemon {action} did not return a JSON object"
+        )));
+    }
+    let _ = io::stderr().write_all(&out.stderr);
+    Ok(response)
 }
 pub fn observe(p: &Paths) -> Result<Json> {
     invoke(p, &p.required()?, &[], &["status"])
@@ -279,7 +289,7 @@ fn stop_keep(c: &Cli, p: &Paths, bin: &Path) -> Result {
                 "daemon",
                 format!("paseo-tp daemon stop failed: {}", detail.trim()),
             )
-            .hint("see: paseo-tp daemon status"));
+            .hint("run tp doctor for the selected daemon home"));
         }
         warn(
             "running daemon predates agent survival across supervisor restart; keeping terminals only",
