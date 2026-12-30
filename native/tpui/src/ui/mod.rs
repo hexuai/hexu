@@ -1290,6 +1290,10 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         setup::open(state);
         ui.ctx().request_repaint();
     }
+    if action.start_tour {
+        setup::open_tour(state);
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
     state.check_updates_requested |= action.check_updates;
     state.install_update_requested |= action.install_tpui_update;
@@ -3616,7 +3620,7 @@ mod tests {
         assert!(state.setup.is_none());
         assert_eq!(state.config, original);
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
             click(name, &mut state);
         }
         assert!(state.setup.is_none());
@@ -3627,7 +3631,7 @@ mod tests {
         state.active_view = ActiveView::Settings;
         state.config.builtin_plugin_uis.import_sessions = false;
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Customize", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+        for name in ["Customize", "Continue", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
             click(name, &mut state);
         }
         assert!(crate::session_import::tests::asks(&mut sent).is_empty());
@@ -3637,6 +3641,49 @@ mod tests {
         run_pass(&ctx, &mut state, vec![]);
         let asks = crate::session_import::tests::asks(&mut sent);
         assert!(matches!(asks.as_slice(), [crate::ask::Ask::ImportableSessions { .. }]));
+    }
+
+    #[test]
+    fn feature_tour_click_through_live_themes_and_relaunch() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        state.config.theme = crate::theme::ThemeKind::PaseoDark;
+        state.active_view = ActiveView::Settings;
+        let click = |label: &str, state: &mut AppState| {
+            let mut output = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            output.textures_delta.clear();
+            click_at(&ctx, state, pos);
+        };
+
+        // Re-open Feature tour from Settings header button, try Vista Aero, then discard.
+        click("Feature tour", &mut state);
+        assert!(state.setup.is_some());
+        click("Vista Aero", &mut state);
+        click("Discard theme", &mut state);
+        assert!(state.setup.is_none());
+        assert_eq!(state.config.theme, crate::theme::ThemeKind::PaseoDark);
+
+        // Re-open, switch to Liquid Glass, click another feature card, and save via Done.
+        click("Feature tour", &mut state);
+        click("Liquid Glass", &mut state);
+        click("Multi-agent orchestration", &mut state);
+        click("Done", &mut state);
+        assert!(state.setup.is_none());
+        assert_eq!(state.config.theme, crate::theme::ThemeKind::LiquidGlass);
+
+        // Re-open and transition into the full setup wizard, then skip cleanly.
+        click("Feature tour", &mut state);
+        click("Full setup wizard", &mut state);
+        click("Skip setup", &mut state);
+        assert!(state.setup.is_none());
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
