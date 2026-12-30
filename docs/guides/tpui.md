@@ -126,7 +126,11 @@ Filter the sidebar to open a workspace directly, or use Map and Sweep to review 
 - Multi-word filter matches name, project, branch, or agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
 - **Workspaces** focus set scopes list (from filter/right-click); filter/inbox cover all.
-- **Tools → Map** tiles workspaces by project (oldest first, type to search); **Tools → Sweep** triages >=1-week quiet (`K` keep 90 d, `S` snooze 1 w, `A` archive, `O` open).
+- **Tools → Map** tiles workspaces by project, oldest first. Type to search.
+- **Tools → Sweep** lists unpinned, idle workspaces quiet for at least a week. Filter by working tree status or choose **No agents**. The progress bar covers all filters.
+  - Select a row in **Up next** or browse with `←` and `→`. Press `N` to skip without deciding.
+  - Press `K` to keep a workspace out of Sweep for 90 days or `S` to snooze it for one week. Press `Z` to undo the last Keep or Snooze in this session.
+  - Press `O` to open the workspace or `A` to review and confirm archiving.
 - Keys: `Ctrl+1..9` open first 9 (hold Ctrl for numbers); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) visit history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler words ("the one where") and searches the 2 longest terms (daemon exact-phrase match).
 

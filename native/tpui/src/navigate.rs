@@ -413,8 +413,11 @@ impl AppState {
         let Some(id) = self.selected_workspace_id.as_deref() else {
             return;
         };
-        if self.visits.note(id, self.frame_now_secs) && self.sidebar_grouping == SidebarGrouping::ByActivity {
-            self.sidebar_tree.mark_dirty();
+        if self.visits.note(id, self.frame_now_secs) {
+            self.sweep_version = self.sweep_version.wrapping_add(1);
+            if self.sidebar_grouping == SidebarGrouping::ByActivity {
+                self.sidebar_tree.mark_dirty();
+            }
         }
     }
 
@@ -447,7 +450,11 @@ impl AppState {
             .filter(|id| self.agents.contains_key(*id))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))?;
-        self.timelines.get(&agent)?.rows.iter().rev().take(40).find_map(|row| {
+        self.agent_message(&agent, max_chars, in_lines)
+    }
+
+    pub fn agent_message(&self, agent: &str, max_chars: usize, in_lines: bool) -> Option<LastMessage> {
+        self.timelines.get(agent)?.rows.iter().rev().take(40).find_map(|row| {
             let (from_user, spans) = match &row.kind {
                 TimelineRowKind::User { text, .. } => (true, vec![InlineSpan::Text(clean_snippet(text, max_chars))]),
                 TimelineRowKind::Assistant { md, .. } if in_lines => (false, md.preview_lines(max_chars)),

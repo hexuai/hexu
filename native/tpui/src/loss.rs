@@ -353,7 +353,7 @@ impl AppState {
             return;
         }
         let losses = self.seen_losses(&workspace_id);
-        if losses.is_empty() {
+        if losses.is_empty() && self.sweep.confirming.as_ref() != Some(&workspace_id) {
             self.archive_workspace(workspace_id, false);
         } else {
             self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None, idle: None });
@@ -454,6 +454,7 @@ impl AppState {
         }
         if let Removal::Workspace(workspace_id) = removal
             && question.losses.is_empty()
+            && self.sweep.confirming.as_ref() != Some(workspace_id)
         {
             self.loss_question = None;
             self.archive_workspace(workspace_id.clone(), false);
@@ -463,13 +464,19 @@ impl AppState {
     pub fn answer_loss_question(&mut self, yes: bool) {
         // Until the daemon has said what would be lost, there is nothing to agree to.
         let undecided = |question: &mut LossQuestion| !yes || question.checking.is_none();
-        let Some(question) = self.loss_question.take_if(undecided).filter(|_| yes) else {
+        let Some(question) = self.loss_question.take_if(undecided) else {
             return;
         };
+        if let Removal::Workspace(id) = &question.removal {
+            self.sweep.answer_archive(id, yes);
+        }
+        if !yes {
+            return;
+        }
         match question.removal {
             Removal::Agent(agent_id) => self.archive_agent(agent_id),
             Removal::Tab(agent_id) => self.stop_work_and_close_tab(agent_id),
-            Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
+            Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, !question.losses.is_empty()),
             Removal::Project(project_id) => {
                 if !self.pending_project_removals.insert(project_id.clone()) {
                     return;
