@@ -1028,6 +1028,10 @@ impl AppState {
         }
     }
 
+    pub(crate) fn try_send_cmd(&self, cmd: UiCommand) -> bool {
+        self.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok())
+    }
+
     /// Refreshes all daemon state, or reconnects if disconnected.
     pub fn refresh(&mut self) {
         self.composer_microvm.refresh();

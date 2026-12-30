@@ -170,11 +170,7 @@ pub(super) fn handle_inbound_session_value(
     if let Some(mutation) = answered.and_then(|id| requests.mutations.remove(id)) {
         let rejected = payload.get("accepted") == Some(&Value::Bool(false));
         if msg_type == "rpc_error" || msg_type == "agent.metadata.update.response" && rejected {
-            let reason = payload
-                .get("error")
-                .and_then(Value::as_str)
-                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
-                .unwrap_or("Daemon refused the change");
+            let reason = ask::reply_error(payload).unwrap_or("Daemon refused the change");
             if let Some(event) = super::commands::command_error(mutation, reason) {
                 emit(tx, ctx, event);
             }
@@ -185,7 +181,12 @@ pub(super) fn handle_inbound_session_value(
         let release = matches!(ask, Ask::Queue { .. })
             .then(|| replace_subscription(&mut requests.queue_subscription, payload))
             .flatten();
-        emit(tx, ctx, DaemonEvent::Answered { ask, output: ask::outcome(payload) });
+        let output = if msg_type == "rpc_error" {
+            Err(ask::reply_error(payload).unwrap_or("The daemon refused the request").to_owned())
+        } else {
+            ask::outcome(payload)
+        };
+        emit(tx, ctx, DaemonEvent::Answered { ask, output });
         return release;
     }
 
@@ -288,6 +289,7 @@ pub(super) fn handle_inbound_session_value(
                     }))
                 });
                 let server_id = info.server_id.clone();
+                requests.handshake_accepted = true;
                 requests.connected_server_id = Some(server_id.clone());
                 let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
                 if force_full {
@@ -730,6 +732,12 @@ pub(super) fn handle_inbound_session_value(
                 };
                 emit(tx, ctx, DaemonEvent::CuaWireAnswered { error });
             } else if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
+                if let Some(reason) = ask::reply_error(payload) {
+                    emit(tx, ctx, DaemonEvent::PluginCallAnswered {
+                        plugin_id, method, call, output: Err(reason.to_owned()),
+                    });
+                    return None;
+                }
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
                     let (tx, ctx) = (tx.clone(), ctx.clone());
@@ -1911,7 +1919,7 @@ pub(super) fn handle_inbound_session_value(
                 requests.schedules.remove(req_id);
             }
             requests.aux_bootstrap_done |= AUX_SCHEDULES;
-            if let Some(err) = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(err) = ask::reply_error(payload) {
                 emit(tx, ctx, DaemonEvent::SchedulesFailed(err.to_owned()));
                 return None;
             }
@@ -1929,7 +1937,7 @@ pub(super) fn handle_inbound_session_value(
             let Some(ScheduleRequest::Logs(schedule_id)) = tracked else {
                 return None;
             };
-            if let Some(err) = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(err) = ask::reply_error(payload) {
                 emit(
                     tx,
                     ctx,
@@ -1952,7 +1960,7 @@ pub(super) fn handle_inbound_session_value(
                 .and_then(Value::as_str)
                 .and_then(|id| requests.schedules.remove(id));
             if matches!(tracked, Some(ScheduleRequest::Save)) {
-                let error = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let error = ask::reply_error(payload);
                 let saved = match error {
                     Some(error) => Err(error.to_owned()),
                     None => payload
@@ -1971,7 +1979,7 @@ pub(super) fn handle_inbound_session_value(
                 .get("requestId")
                 .and_then(Value::as_str)
                 .and_then(|id| requests.schedules.remove(id));
-            if let Some(err) = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(err) = ask::reply_error(payload) {
                 match tracked {
                     Some(ScheduleRequest::Action(schedule_id)) => emit(
                         tx,
@@ -1991,6 +1999,11 @@ pub(super) fn handle_inbound_session_value(
             {
                 let runs = sched_val.get("runs").and_then(readable::<ScheduleRun>);
                 emit(tx, ctx, DaemonEvent::ScheduleUpdated { schedule, runs });
+            } else if let Some(ScheduleRequest::Action(schedule_id)) = tracked {
+                emit(tx, ctx, DaemonEvent::ScheduleActionFailed {
+                    schedule_id,
+                    reason: "The daemon returned an unreadable schedule. Refresh the list before retrying.".into(),
+                });
             }
         }
         "schedule/delete/response" => {
@@ -2006,7 +2019,7 @@ pub(super) fn handle_inbound_session_value(
                     Some(ScheduleRequest::Action(id)) => Some(id),
                     _ => None,
                 });
-            if let Some(err) = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(err) = ask::reply_error(payload) {
                 match schedule_id {
                     Some(schedule_id) => emit(
                         tx,
@@ -2098,7 +2111,7 @@ pub(super) fn handle_inbound_session_value(
             }
         }
         "rpc_error" => {
-            let reason = payload.get("error").and_then(Value::as_str).unwrap_or("Request failed").to_owned();
+            let reason = ask::reply_error(payload).unwrap_or("Request failed").to_owned();
             let req_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
                 emit(tx, ctx, DaemonEvent::ArenaCreated {

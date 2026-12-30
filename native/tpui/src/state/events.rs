@@ -429,7 +429,10 @@ impl AppState {
                     self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
                     self.reset_sidebar_prefetch();
-                    self.board.disconnect();
+                    if self.board.disconnect() {
+                        self.show_toast(Toast::warning("Board update unconfirmed")
+                            .detail("The connection dropped. Check the board before retrying."));
+                    }
                     self.cua.disconnect();
                     self.schedule_compression_disconnected();
                     self.manager.disconnect();
@@ -523,12 +526,8 @@ impl AppState {
                         }
                     } else if self.manager_surface_call(&plugin_id, call) {
                         self.answer_manager_surface(ctx, &method, call, output);
-                    } else if plugin_id == crate::board::PLUGIN && method == "post" {
-                        self.board.answered(call, output);
-                        self.changes.pane(crate::pane::Pane::Explorer);
-                    } else if plugin_id == crate::board::PLUGIN && method == "pin" {
-                        self.board.pin_answered(call, output);
-                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::board::PLUGIN && matches!(method.as_str(), "post" | "pin") {
+                        self.answer_board_write(call, method == "pin", output);
                     } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
                         // Only failures come this way.
                         self.receive_cua_picture(call, output.and_then(crate::cua::read_picture));
@@ -2200,7 +2199,8 @@ impl AppState {
                             }
                             Err(error) if quick.is_none() => {
                                 self.pending_terminal_pane = None;
-                                self.terminal_tabs.error = Some(error);
+                                self.terminal_tabs.error = Some(error.clone());
+                                self.show_toast(Toast::failed("Terminal not created").detail(error));
                             }
                             Err(error) if error == "terminal_id_in_use" => {
                                 self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
@@ -2515,13 +2515,9 @@ impl AppState {
                     self.schedules.error = Some(err);
                 }
                 DaemonEvent::ScheduleSaved(Ok(schedule)) => {
-                    let matches_open = self.schedules.saving_seq.is_none()
-                        || self
-                            .schedules
-                            .editor
-                            .as_ref()
-                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
-                    self.schedules.saving_seq = None;
+                    let saving = self.schedules.saving_seq.take();
+                    let matches_open = self.schedules.editor.as_ref()
+                        .is_some_and(|editor| Some(editor.save_seq) == saving);
                     if matches_open {
                         self.schedules.editor = None;
                     }
@@ -2533,21 +2529,7 @@ impl AppState {
                     self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast(Toast::done("Schedule saved"));
                 }
-                DaemonEvent::ScheduleSaved(Err(reason)) => {
-                    let matches_open = self.schedules.saving_seq.is_none()
-                        || self
-                            .schedules
-                            .editor
-                            .as_ref()
-                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
-                    self.schedules.saving_seq = None;
-                    if matches_open && let Some(editor) = &mut self.schedules.editor {
-                        editor.saving = false;
-                        editor.error = Some(reason);
-                    } else {
-                        self.show_toast(Toast::failed("Schedule not saved").detail(reason));
-                    }
-                }
+                DaemonEvent::ScheduleSaved(Err(reason)) => self.schedule_save_failed(reason),
                 DaemonEvent::ScheduleUpdated { schedule, runs } => {
                     let id = schedule.id.clone();
                     self.schedules.pending_actions.remove(&id);
@@ -2593,9 +2575,7 @@ impl AppState {
                     schedule_id,
                     reason,
                 } => {
-                    self.schedules.pending_actions.remove(&schedule_id);
-                    self.changes.pane(crate::pane::Pane::Composer);
-                    self.show_toast(Toast::failed("Schedule not changed").detail(reason));
+                    self.schedule_action_failed(&schedule_id, reason);
                 }
                 DaemonEvent::DictationAck {
                     dictation_id,
@@ -2654,13 +2634,7 @@ impl AppState {
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {
-                            self.take_back(
-                                &client_message_id,
-                                &entry.agent_id,
-                                entry.draft,
-                                entry.previous_status,
-                            );
-                            self.show_toast(Toast::failed("Message not sent").detail(error));
+                            self.restore_failed_send(&client_message_id, entry, false, &error);
                         }
                         (Some(entry), None) if queued => {
                             self.unsend_row(&entry.agent_id, &client_message_id);
@@ -2684,18 +2658,7 @@ impl AppState {
                     if let Some(entry) = sent {
                         self.in_flight_switches.remove(&entry.agent_id);
                         if let Some(error) = error {
-                            self.take_back(
-                                &client_message_id,
-                                &entry.agent_id,
-                                entry.draft,
-                                (!committed).then_some(entry.previous_status).flatten(),
-                            );
-                            if !committed
-                                && let Some(sw) = entry.provider_switch
-                            {
-                                self.staged_switches.entry(entry.agent_id).or_insert(sw);
-                            }
-                            self.show_toast(Toast::failed("Provider not switched").detail(error));
+                            self.restore_failed_send(&client_message_id, entry, committed, &error);
                         } else if queued {
                             self.unsend_row(&entry.agent_id, &client_message_id);
                         }

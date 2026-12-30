@@ -1,5 +1,6 @@
 //! Schedules, which start an agent on a timer, and heartbeats, which prompt a running one.
 
+#[cfg(test)]
 use crate::client::UiCommand;
 use crate::clipboard::write_clipboard_text;
 use crate::cron::{self, Picked, Repeat};
@@ -1165,33 +1166,35 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
             ui.spacing_mut().item_spacing.y = 8.0;
             let title = if draft.id.is_some() { "Edit schedule" } else { "New schedule" };
             ui.label(muted(p, title).font(ui_font(Weight::SemiBold, 14.0)).color(p.foreground));
-            form_row(ui, p, "Task", |ui| {
-                let example = "Such as: check for new bug reports and summarize them";
-                let width = ui.available_width();
-                let field = growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, example, width);
-                if std::mem::take(&mut draft.wants_focus) {
-                    field.request_focus();
+            ui.add_enabled_ui(!draft.saving, |ui| {
+                form_row(ui, p, "Task", |ui| {
+                    let example = "Such as: check for new bug reports and summarize them";
+                    let width = ui.available_width();
+                    let field = growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, example, width);
+                    if std::mem::take(&mut draft.wants_focus) {
+                        field.request_focus();
+                    }
+                    if field.changed() && let Some(request) = &mut draft.compression {
+                        request.edited = true;
+                    }
+                    let available = state.schedule_compression_available();
+                    let response = show_compress_button(ui, p, &draft, available);
+                    let tip = if available {
+                        "Ask Manager to shorten the task while preserving its meaning"
+                    } else {
+                        "Requires a connected host with Manager and plugin subscriptions"
+                    };
+                    compress = tooltip(response, p, tip, None).clicked();
+                });
+                form_row(ui, p, "Name", |ui| {
+                    let width = ui.available_width();
+                    text_field(ui, p, "schedule_name", &mut draft.name, "Optional", width, plain_field());
+                });
+                if draft.id.is_none() {
+                    form_row(ui, p, "Runs in", |ui| show_target(ui, state, p, &mut draft));
                 }
-                if field.changed() && let Some(request) = &mut draft.compression {
-                    request.edited = true;
-                }
-                let available = state.schedule_compression_available();
-                let response = show_compress_button(ui, p, &draft, available);
-                let tip = if available {
-                    "Ask Manager to shorten the task while preserving its meaning"
-                } else {
-                    "Requires a connected host with Manager and plugin subscriptions"
-                };
-                compress = tooltip(response, p, tip, None).clicked();
+                show_when(ui, p, &mut draft, kept.as_deref());
             });
-            form_row(ui, p, "Name", |ui| {
-                let width = ui.available_width();
-                text_field(ui, p, "schedule_name", &mut draft.name, "Optional", width, plain_field());
-            });
-            if draft.id.is_none() {
-                form_row(ui, p, "Runs in", |ui| show_target(ui, state, p, &mut draft));
-            }
-            show_when(ui, p, &mut draft, kept.as_deref());
             if let Some(problem) = &draft.error {
                 form_row(ui, p, "", |ui| {
                     ui.label(muted(p, problem).color(p.status_danger));
@@ -1202,7 +1205,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
                 ui.horizontal(|ui| {
                     ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let ready = connected && !draft.saving && fields.is_ok();
+                    let ready = connected && state.schedules.saving_seq.is_none() && fields.is_ok();
                     ui.add_enabled_ui(ready, |ui| {
                         let label = if draft.saving { "Saving" } else { "Save" };
                         save = TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked();
@@ -1222,15 +1225,10 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
     if cancel {
         return;
     }
-    if save && let Ok(fields) = fields {
-        state.schedules.next_save_seq = state.schedules.next_save_seq.wrapping_add(1).max(1);
-        draft.save_seq = state.schedules.next_save_seq;
-        state.schedules.saving_seq = Some(draft.save_seq);
-        draft.saving = true;
-        draft.error = None;
-        state.send_cmd(UiCommand::SaveSchedule(fields));
-    }
     state.schedules.editor = Some(draft);
+    if save && let Ok(fields) = fields {
+        state.save_schedule(fields);
+    }
     if compress && !save {
         state.compress_schedule_prompt();
     }
