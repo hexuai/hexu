@@ -6370,6 +6370,7 @@ mod tests {
                 target: crate::protocol::ScheduleTarget::Agent {
                     agent_id: "agent-0".into(),
                 },
+                workspace_id: None,
                 status: "active".into(),
                 created_at: "2026-12-28T00:00:00Z".into(),
                 updated_at: "2026-12-28T00:00:00Z".into(),
@@ -6394,6 +6395,7 @@ mod tests {
                         ..Default::default()
                     },
                 },
+                workspace_id: None,
                 status: "paused".into(),
                 created_at: "2026-12-27T00:00:00Z".into(),
                 updated_at: "2026-12-28T00:00:00Z".into(),
@@ -6510,6 +6512,7 @@ mod tests {
                     ..Default::default()
                 },
             },
+            workspace_id: None,
             status: "active".into(),
             created_at: "2026-12-28T00:00:00Z".into(),
             updated_at: "2026-12-28T00:00:00Z".into(),
