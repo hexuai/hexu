@@ -11,7 +11,7 @@ use crate::ui::plugins::{list_card, opening_row};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, TextButton, Tone, badge, card, clicked_alone, empty_state, hairline, key_cap, muted,
-    page, page_header, paint_icon, paint_meter, paint_path, paint_project_icon, paint_truncated_text,
+    notice, page, page_header, paint_icon, paint_meter, paint_path, paint_project_icon, paint_truncated_text,
     tool_chip, tooltip, ui_text,
 };
 use egui::{Align, CornerRadius, Key, Layout, Modifiers, Pos2, Sense, Stroke, Ui, Vec2};
@@ -437,16 +437,8 @@ fn signals(ui: &mut Ui, state: &AppState, ws: &WorkspaceDescriptor) {
         (_, _, None) => "No local edits. Check for unmerged commits before archiving.",
     };
     let caution = owned && (changes != Some(false) || ahead != Some(0));
-    let color = if caution { Tone::Warning } else { tone };
-    egui::Frame::new().fill(color.badge_fill(p)).corner_radius(6).inner_margin(10).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(18.0, ui_row(18.0)), Sense::hover());
-            paint_icon(ui, if caution { Icon::TriangleAlert } else { icon }, rect.center(), 15.0,
-                p.status_text(color.color(p), p.surface1.blend(color.badge_fill(p))));
-            ui.add(egui::Label::new(ui_text(message, 13.0, p.foreground)).wrap());
-        });
-    });
+    let (icon, tone) = if caution { (Icon::TriangleAlert, Tone::Warning) } else { (icon, tone) };
+    notice(ui, p, icon, tone, message);
     ui.add_space(8.0);
     let agents = state.agents_in(&ws.id);
     ui.horizontal_wrapped(|ui| {
