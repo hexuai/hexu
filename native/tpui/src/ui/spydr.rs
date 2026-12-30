@@ -2526,7 +2526,8 @@ mod tests {
             app.state.open_view(ActiveView::Conversation);
 
             let tab = find(&app.settle(), TAB_TITLE).expect("Spydr tab");
-            assert_eq!(tab.center().y > super::super::sidebar::BAR_HEIGHT, tabs_on_left);
+            let bar_bottom = super::super::titlebar::top_offset(&app.state) + super::super::sidebar::BAR_HEIGHT;
+            assert_eq!(tab.center().y > bar_bottom, tabs_on_left);
             app.click_at(tab.center());
             assert_eq!(app.state.active_view, ActiveView::Spydr);
             app.state.select_workspace("other".into());
@@ -2820,6 +2821,8 @@ mod tests {
             Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: vec2(0.0, -500.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
                 modifiers: Modifiers::NONE,
             },
         ]);
