@@ -666,6 +666,59 @@ These isolated Linux measurements use `rustc -O` and exclude UI painting and GPU
 
 Linux Sortie, two debug probes of `bc92987e` (isolated loops, not whole frames/speedups; both failed at texture cleanup post-timing): approval count (107 tasks) `3.8–7.9 µs/call`; progress chips (7 tasks) `32–33 µs/redraw`; Activity (103 events filtered + visible rows) `0.65–2.12 ms/redraw`. Fix: sidebar caches counts until root changes; Activity indexes last 400 events by run (rebuilt on log change); progress chips use fixed counters/targets.
 
+Spydr indexes calls by task for scheduler passes, web cards and manager snapshots. Queue positions preserve worker order. Dense IDs use two arrays (16 bytes/call for contiguous unique IDs on 64-bit Linux). Gaps spanning more than four slots per call use a hash map for queue heads.
+
+### Isolated operations
+
+From `native/tpui`, run `cargo test --locked --release --features bench --bin tpui spydr -- --ignored --nocapture --test-threads=1`. Local Linux, one call per task. A pass counts matches for every task. Cold includes building the index. Sparse IDs have stride 100.
+
+| Tasks | Scan | Cold | Warm |
+|---|---:|---:|---:|
+| 4 contiguous | 23 ns | 77 ns | 22 ns |
+| 40 contiguous | 333 ns | 138 ns | 65 ns |
+| 40 sparse | 355 ns | 362 ns | 93 ns |
+| 4,000 contiguous | 5.57 ms | 9.34 µs | 4.83 µs |
+| 4,000 sparse | 5.98 ms | 34.4 µs | 13.7 µs |
+| 40,000 contiguous | 898 ms | 104 µs | 36.5 µs |
+| 40,000 sparse | 844 ms | 403 µs | 175 µs |
+
+Set `TPUI_SPYDR_STRESS=1` for synthetic contiguous queues of 65,536, 131,072 and 262,144 calls. At 262,144, three release runs took 34.0/127.7/94.5 s scanning, 1.72/2.03/2.81 ms cold and 282/295/323 µs warm. Each scan took one pass, so shared-host load matters. Two standalone test processes peaked at 301,356 and 301,444 KiB including fixtures. This measures lookup throughput at extreme scale. The default run limit is 40 tasks.
+
+An extracted probe (`rustc -O`, 136-byte call records) took 185 µs growing the sparse map on demand vs 84.3 µs reserving it at 4,000. Peak RSS across sizes through 40,000 was 10,772 KiB.
+
+Sparse queue heads and web nodes share a map that mixes task IDs before hashing. In an extracted probe with 4,000 IDs spaced 4,096 apart, a warm pass took 34.6 µs with the standard map, 256 µs with raw Fx keys and 13.4 µs with mixed Fx keys. The in-tree probe includes this stride.
+
+Budget checks walk to the root in a four-way tree. Split and delete update ancestor counts, and load rebuilds them bottom up (outside the timed loop). Counts add one `usize` per task. Release timings for 29 checks at 40 tasks were 10.5 µs → 272 ns and for 374 checks at 500 tasks, 1.55 ms → 9.33 µs.
+
+Removal includes building the index and compacting the queue, with one queued call per task and an empty outbox. The extracted probe (`rustc -O`) took 5.71 → 1.40 µs at 40 calls, 19.1 ms → 139 µs at 4,000 and 2.06 s → 2.40 ms at 40,000. Peak RSS for batched removal was 18,892 KiB including fixtures. In-tree release times were 1.14 µs, 147 µs and 3.27 ms respectively.
+
+Radial layout uses breadth-first slices and checks an overlapping pair until it separates. An extracted Linux probe (`rustc -O`, four-way trees, stretch 1.4) took 9.09 → 1.91 µs at 40 tasks, 765 → 57.5 µs at 500 and 28.7 ms → 580 µs at 4,000. Sorting by x for every size cost 2.58 vs 1.54 µs at 40. Checking all pairs cost 40.7 vs 20.0 µs at 200, so the sweep starts above 128. Coordinates matched bitwise across 864 synthetic layouts. In-tree release times were 2.03 µs, 75.0 µs and 822 µs at 40, 500 and 4,000 tasks.
+
+Reply selection scans backward to the last prompt and moves the first error or nonblank assistant reply it encounters. The release probe `bench_history_reply` compares forward copying with backward selection on pages ending in an unpadded reply. Median times across three runs of 2,000 selections were 25 → 9 ns for one 128-byte message, 1,084 → 8 ns for 20 × 4 KiB and 42,371 → 8 ns for 200 × 16 KiB. The probe reuses the page and excludes fetching, decoding and dropping it. Trailing blank entries require more visits, and trimming padded replies can allocate.
+
+Parent summaries stop after two nonempty paragraphs or 400 characters. Large replies first use a UTF-8 prefix of up to 1,604 bytes to bound the newline search. If headings or trailing whitespace leave the summary undecided, extraction retries with the full input. In three Linux release runs of `bench_summary`, median times for full processing → early exit were 370 → 52 ns for three bytes, 2.10 ms → 151 ns for 480,000 bytes of short paragraphs, 1.49 ms → 2.86 µs for 100,000 short lines and 267 µs → 962 ns for one 600,000-byte Unicode line.
+
+Spydr writes fenced results directly into reviewer, synthesizer and aggregator prompts. In three Linux release runs of `bench_candidate_listing`, median times for eight candidates fell from 3.54 µs to 486 ns for 128 bytes each. At 64 KiB each, plain text took 655 → 24.8 µs, repeated fenced code took 716 → 446 µs and all backticks took 1,331 → 441 µs. An extracted prompt assembly probe with eight 1 MiB replies peaked at 45,280 → 18,676 KiB RSS across two runs per variant.
+
+### Loaded web frames
+
+For the loaded web, build with `cargo build --locked --release --features bench` in `native/tpui`. Run `TPUI_SCENES=Spydr.Loaded TPUI_FRAMES=360 target/release/tpui --bench-render`. The fixture has 341 tasks in four branching levels and 256 queued workers. `TPUI_SCENES=Spydr.Loaded target/release/tpui --bench-digest` adds 120 pointer frames to the usual digest. The original `Spydr` scene opens an empty page.
+
+Local Linux string probes (`rustc -O`, 341 tasks) took 17.6 µs for card labels and tooltips, 8.1 µs with a pointer check and 3.4 µs with the check and borrowed labels. Building call details for all 256 leaves took 6.38 µs vs 646 ns when limited to the 60 reported tasks. The manager still counts all calls.
+
+The web packs geometry in task ID order and computes each connecting curve at most once per frame. A synthetic geometry pass over 341 contiguous IDs took 25.8 µs with three ordered maps, 10.4 µs with one, 3.95 µs with an Fx map and 1.2 µs with direct vector offsets.
+
+Linux RX 7900 XTX, release, `b3e39b78` plus the same fixture in all three builds. Load the graph texture before frame one because its asynchronous arrival changed the digest between repeats. Medians of three alternating runs per build, 40 warmup frames then 360 measured frames each. CPU covers UI through queue submit. Vulkan timestamps cover the render pass separately.
+
+| Metric, p50 / p95 / p99 | Original | Before packing geometry | Packed |
+|---|---:|---:|---:|
+| CPU µs | 1,072 / 1,175 / 1,214 | 542 / 624 / 668 | 444 / 508 / 575 |
+| Instructions (millions) | 12.83 / 13.00 / 13.00 | 6.05 / 6.12 / 6.12 | 5.25 / 5.25 / 5.25 |
+| Cycles (millions) | 5.61 / 6.15 / 6.29 | 2.89 / 3.32 / 3.48 | 2.35 / 2.71 / 3.10 |
+| GPU pass µs | 25.2 / 25.8 / 26.0 | 24.9 / 25.4 / 25.7 | 24.9 / 25.4 / 25.6 |
+
+Packed CPU p95 ranged from 503 to 534 µs. Median allocations fell from 4,295 to 1,221 and mesh bytes from 1,347,760 to 366,256. Maximum process RSS across runs rose from 195,240 to 198,460 KiB. All 1,465 digest frames matched twice per build (SHA-256 `d94c1e7fe3bf2152c7c95d3fc4f12949f876fb13b8bec290f907a9cb4fc38133`). With motion off, retained and freshly painted `shot` PNGs matched byte-for-byte across builds on Xvfb with software Vulkan.
+
 ## Full frames by screen
 
 [Render benchmark](../../native/tpui/src/bench/render.rs) runs one offscreen redraw through queue submit (bypasses window damage tracking/VSync). CPU = layout, tessellation, texture/buffer updates, encoding, submit; separate Vulkan timestamps bracket the render pass only (exclude transfers, readback, polling, present; do not sum). All 10 tables / 244 rows (1,625 cells): [tpui-render-frames.json](benchmarks/tpui-render-frames.json).

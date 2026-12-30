@@ -1034,13 +1034,12 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
         force_split: d.force_split,
     });
 
-    let all_roots: Vec<SpydrTaskId> = spydr.roots().collect();
-    let total_run_count = all_roots.len();
+    let total_run_count = spydr.roots().len();
     let active_run_id = spydr
         .view
         .run_id()
         .filter(|id| tasks.contains_key(id))
-        .or_else(|| all_roots.last().copied());
+        .or_else(|| spydr.roots().next_back());
     let selected_task_id = spydr.view.selected_id().filter(|id| tasks.contains_key(id));
 
     let call_asks = |agent_id: &str| {
@@ -1050,8 +1049,8 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
             .is_some_and(|a| a.snapshot.agent_status() == AgentStatus::NeedsInput)
     };
 
-    let mut runs = Vec::with_capacity(all_roots.len().min(MAX_REPORTED_SPYDR_RUNS));
-    for root_id in all_roots.into_iter().rev().take(MAX_REPORTED_SPYDR_RUNS) {
+    let mut runs = Vec::with_capacity(total_run_count.min(MAX_REPORTED_SPYDR_RUNS));
+    for root_id in spydr.roots().rev().take(MAX_REPORTED_SPYDR_RUNS) {
         let Some(root) = tasks.get(&root_id) else {
             continue;
         };
@@ -1065,6 +1064,7 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
             let Some(task) = tasks.get(&tid) else {
                 continue;
             };
+            let report_task = task_snaps.len() < MAX_REPORTED_SPYDR_TASKS_PER_RUN;
             let mut active_calls = Vec::new();
             let mut any_asks = false;
             let mut any_at_work = false;
@@ -1076,6 +1076,9 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
                 } else {
                     run_active_calls += 1;
                     any_at_work = true;
+                }
+                if !report_task {
+                    continue;
                 }
                 let (role, seat) = call.seat();
                 active_calls.push(ManagerSpydrCallSnapshot {
@@ -1101,7 +1104,7 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
                 counts.waiting += 1;
             }
 
-            if task_snaps.len() < MAX_REPORTED_SPYDR_TASKS_PER_RUN {
+            if report_task {
                 task_snaps.push(ManagerSpydrTaskSnapshot {
                     id: tid,
                     parent_id: task.parent,
@@ -5520,6 +5523,27 @@ mod tests {
             UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
                 if id == "mgr-1" || id == "a-run"
         )));
+    }
+
+    #[test]
+    fn spydr_snapshot_counts_calls_beyond_the_task_limit() {
+        let (mut state, _rx) = connected_state_with_manager();
+        state.spydr.populate_bench(&state.daemon_url);
+        let snapshot = build_spydr_snapshot(&state);
+        let latest = &snapshot.runs[0];
+        assert_eq!(Some(latest.id), snapshot.active_run_id);
+        assert_eq!(latest.tasks.len(), MAX_REPORTED_SPYDR_TASKS_PER_RUN);
+        assert!(latest.tasks.iter().all(|t| t.active_calls.is_empty()));
+        assert_eq!(latest.queued_call_count, 256);
+        assert_eq!(latest.counts.waiting, 341);
+
+        for _ in 0..MAX_REPORTED_SPYDR_RUNS {
+            state.spydr.submit(&SpydrDraft::default(), SpydrPlace { workspace: "ws".into(), cwd: "/repo".into() });
+        }
+        let snapshot = build_spydr_snapshot(&state);
+        assert_eq!(snapshot.total_run_count, MAX_REPORTED_SPYDR_RUNS + 1);
+        assert_eq!(snapshot.runs.len(), MAX_REPORTED_SPYDR_RUNS);
+        assert_eq!(snapshot.runs[0].id, state.spydr.roots().next_back().unwrap());
     }
 
     #[test]
