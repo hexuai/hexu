@@ -64,11 +64,7 @@ fn shorten(text: &str, limit: usize) -> String {
 
 fn agent_tab(state: &AppState, id: &str) -> Tab {
     let snapshot = state.agents.get(id).map(|entry| &entry.snapshot);
-    let mut tab = Tab::new(
-        id,
-        "agent",
-        snapshot.and_then(|a| a.title.as_deref()).unwrap_or("Chat"),
-    );
+    let mut tab = Tab::new(id, "agent", snapshot.map_or("Chat", |a| a.display_title()));
     tab.agent_id = Some(id.into());
     tab.workspace_id = snapshot.and_then(|a| a.workspace_id.clone());
     tab.group_id = state.tab_groups.group_of(id).map(|g| g.id.clone());
@@ -246,13 +242,13 @@ impl ActiveUiContext {
                 }
             }
         };
-        for id in &state.open_tabs {
+        for id in state.workspace_tab_ids() {
             add("agent", id, &mut || agent_tab(state, id));
         }
-        if state.config.builtin_plugin_uis.use_spydr() {
-            for ws in &state.spydr_tabs {
-                add("spydr", &format!("spydr:{ws}"), &mut || spydr_tab(Some(ws)));
-            }
+        if state.has_spydr_tab()
+            && let Some(ws) = workspace
+        {
+            add("spydr", &format!("spydr:{ws}"), &mut || spydr_tab(Some(ws)));
         }
         for browser in &state.browser.tabs {
             let id = &browser.browser_id;
@@ -289,13 +285,18 @@ impl ActiveUiContext {
 }
 
 pub(super) fn agent_selection(state: &AppState, input: &Value) -> Value {
+    let tabs = state
+        .workspace_tab_ids()
+        .into_iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
     let open_tabs = input["agentIds"]
         .as_array()
         .into_iter()
         .flatten()
         .take(30)
         .filter_map(Value::as_str)
-        .filter(|id| state.open_tabs.iter().any(|open| open == id))
+        .filter(|id| tabs.contains(id))
         .collect::<Vec<_>>();
     json!({ "selectedAgentId": state.selected_agent_tab(), "openTabs": open_tabs })
 }

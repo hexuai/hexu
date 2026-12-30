@@ -4404,8 +4404,15 @@ mod tests {
                 workspace_id: Some("ws".into()), status: "idle".into(), ..Default::default() };
             state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
         }
-        state.open_tabs = (0..300).map(|i| format!("chat-{i}")).collect();
-        state.open_tabs.extend(["review".into(), "draft".into()]);
+        for i in 0..300 {
+            let id = format!("chat-{i}");
+            let agent = AgentSnapshot {
+                id: id.clone(), workspace_id: Some("ws".into()), ..Default::default()
+            };
+            state.agents.insert(id, crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.rebuild_sorted_agents();
+        state.closed_tabs.insert("chat-0".into());
         state.selected_agent_id = Some("review".into());
         let group = state.tab_groups.create_group(Some("review".into()), None);
         state.tab_groups.toggle_pin("review");
@@ -4434,13 +4441,14 @@ mod tests {
         assert_eq!(ui["openTabs"][1]["id"], "docs");
         assert_eq!(ui["openTabs"][1]["active"], false);
         assert_eq!(ui["openTabs"][1]["splitPane"], 2);
+        assert_eq!(ui["openTabsOmitted"], 290);
         assert_eq!(ui["focusedPane"], 1);
         assert_eq!(ui["visibleSplits"].as_array().unwrap().len(), 2);
         assert_eq!(ui["visibleSplits"][1]["content"]["title"], "Documentation");
         assert!(ui.to_string().len() < 3_000);
 
         let selection = request(json!({"domain": "ui", "action": "agent_selection",
-            "agentIds": ["review", "draft", "closed"]}));
+            "agentIds": ["review", "draft", "chat-0"]}));
         assert!(state.apply_manager_action(&ctx, &selection));
         let reply = response(&mut rx);
         assert_eq!(reply["data"], json!({"selectedAgentId": "review", "openTabs": ["review", "draft"]}));
