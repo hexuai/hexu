@@ -105,6 +105,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         &mut state.tp_updates,
         daemon_settings::DaemonView {
+            features,
+            saving: state.pending_daemon_config_saves > 0,
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
             providers: &mut state.providers,

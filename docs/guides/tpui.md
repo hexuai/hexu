@@ -58,6 +58,15 @@ In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use
 
 Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
 
+**Notifications → Hide notification previews** replaces desktop alert titles and messages on this computer. Use **Send test notification** to check the result.
+
+These settings affect everyone on the connected daemon. TPUI shows each control when the daemon supports it.
+
+- **Agents → Check provider usage** allows the daemon to check account usage.
+- **Agents → Terminal agent hooks** reports activity from agents started in terminals. Confirming installation or removal edits agent configuration files on the daemon host.
+- At Expert level, **Agents → Metadata generation** sets instructions for workspace titles, branch names, commit messages and pull request drafts. Save an empty field to restore the default.
+- At Expert level, **Git** limits how many Git processes start per second and how many run at once. Save each limit separately.
+
 ## Connect to a daemon
 
 Leave an existing daemon running. If you need to start one, use `tp start` for [TurboPaseo](daemon.md#installation), `paseo daemon start` for [Paseo](https://github.com/getpaseo/paseo) or `paseo-bun daemon start` for the archived [Paseo Bun](https://github.com/maci0/paseo-bun).

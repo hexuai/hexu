@@ -18,7 +18,10 @@ fn a_plugin_hears_when_its_agent_has_reloaded() {
 #[test]
 fn the_settings_of_the_daemon_arrive_whoever_changed_them() {
     let config = json!({
-        "git": { "maxProcessConcurrency": 8 },
+        "git": { "maxProcessConcurrency": 8, "maxProcessesPerSecond": 64 },
+        "usage": { "enabled": true },
+        "metadataGeneration": { "instructions": "Use short titles." },
+        "enableTerminalAgentHooks": false,
         "tools": { "enabled": true, "groups": { "browser": false } },
         "resumeOnStartup": true,
     });
@@ -32,6 +35,11 @@ fn the_settings_of_the_daemon_arrive_whoever_changed_them() {
             panic!("expected the settings, got {events:?}");
         };
         assert_eq!(loaded.git.unwrap().use_ugit, None);
+        assert_eq!(loaded.git.unwrap().max_process_concurrency, Some(8));
+        assert_eq!(loaded.git.unwrap().max_processes_per_second, Some(64));
+        assert_eq!(loaded.usage.unwrap().enabled, Some(true));
+        assert_eq!(loaded.metadata_generation.as_ref().unwrap().instructions, "Use short titles.");
+        assert_eq!(loaded.enable_terminal_agent_hooks, Some(false));
         assert_eq!(loaded.tools.unwrap().groups.browser, Some(false));
         assert_eq!((loaded.resume_on_startup, loaded.idle_runtime_cleanup), (Some(true), None));
     }

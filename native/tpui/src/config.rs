@@ -452,6 +452,7 @@ impl AlertMode {
 pub struct AlertsConfig {
     /// Overrides the event filters without changing Standard mode's saved choices.
     needs_input_only: bool,
+    pub hide_previews: bool,
     pub permission: bool,
     pub error: bool,
     pub finished: bool,
@@ -463,6 +464,7 @@ impl Default for AlertsConfig {
     fn default() -> Self {
         Self {
             needs_input_only: false,
+            hide_previews: false,
             permission: true,
             error: true,
             finished: true,
@@ -1863,6 +1865,7 @@ impl AppConfig {
         let alerts = &mut self.alerts;
         for (path, on) in [
             ("/notifications/enabled", &mut self.desktop_alerts),
+            ("/notifications/hidePreviews", &mut alerts.hide_previews),
             ("/notifications/events/agentPermission", &mut alerts.permission),
             ("/notifications/events/agentError", &mut alerts.error),
             ("/notifications/events/agentFinished", &mut alerts.finished),
@@ -2295,14 +2298,19 @@ mod tests {
             "workspaceTitleSource": "branch",
             "notifications": {
                 "enabled": true,
+                "hidePreviews": true,
                 "events": { "agentPermission": true, "agentError": false, "agentFinished": false },
                 "plugins": { "enabled": false, "muted": [] },
             },
         }));
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Changes);
         assert_eq!(config.workspace_names, WorkspaceNames::Branch);
-        let expected = AlertsConfig { error: false, finished: false, plugins: false, ..AlertsConfig::default() };
+        let expected = AlertsConfig { hide_previews: true, error: false, finished: false, plugins: false, ..AlertsConfig::default() };
         assert_eq!((config.desktop_alerts, config.alerts), (true, expected));
+        let saved = serde_json::to_value(config.alerts).unwrap();
+        assert_eq!(saved["hidePreviews"], true);
+        assert_eq!(serde_json::from_value::<AlertsConfig>(saved).unwrap(), expected);
+        assert!(!serde_json::from_value::<AlertsConfig>(json!({})).unwrap().hide_previews);
     }
 
     #[test]

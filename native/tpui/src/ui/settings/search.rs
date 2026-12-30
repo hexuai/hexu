@@ -118,12 +118,12 @@ const GROUPS: &[Destination] = &[
         "Voice mode",
         "enable hands free listening speaking voice text to speech tts stt compute device provider local language openai api key base url model",
     ),
-    group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode preview send test"),
+    group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode hide previews privacy sensitive titles messages send test"),
     advanced(
         group(Notifications, "Events", "alerts permission question agent failed error finished plugins"),
         Standard,
     ),
-    group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces"),
+    group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces check provider usage account terminal agent hooks notifications"),
     advanced(group(Agents, "Running agents", "shell executable path login custom bash zsh"), Expert),
     advanced(
         group(
@@ -133,6 +133,7 @@ const GROUPS: &[Destination] = &[
         ),
         Expert,
     ),
+    advanced(group(Agents, "Metadata generation", "instructions workspace titles branch names commits pull request drafts"), Expert),
     advanced(group(Agents, "System prompt", "paseo instructions append default"), Expert),
     advanced(
         group(Agents, "Tools", "give tools plugins orchestration schedules heartbeats pull requests browser"),
@@ -152,7 +153,7 @@ const GROUPS: &[Destination] = &[
         "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
     ),
     group(Skills, "Skills", "install tpui paseo daemon computer"),
-    group(Git, "Git", "use ugit commands"),
+    group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
     group(BugReports, "Bug reports", "crashes logs daemon"),
     group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
@@ -458,6 +459,13 @@ mod tests {
             ("enable dictation", "Dictation", Standard),
             ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
+            ("hide previews", "Notifications", SettingsLevel::Simple),
+            ("provider usage", "Running agents", Standard),
+            ("terminal hooks", "Running agents", Standard),
+            ("metadata instructions", "Metadata generation", Expert),
+            ("concurrent processes", "Git", Expert),
+            ("git concurrency", "Git", Expert),
+            ("starts per second", "Git", Expert),
             ("agent shell", "Running agents", Expert),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
@@ -470,6 +478,7 @@ mod tests {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
         }
+        assert!(search_settings("branch names").any(|item| item.heading == "Metadata generation" && item.level == Expert));
         assert!(search_settings("standard paseo").any(|item| {
             item.section == SettingsSection::LocalDaemon
                 && item.heading == "Daemon runtime"
