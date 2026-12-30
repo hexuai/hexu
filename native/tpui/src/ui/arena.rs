@@ -575,9 +575,11 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
         select(ui, p, "provider", text(0), style(0, 260.), |ui| {
             provider = provider_menu(ui, p, providers, &choice.provider);
         });
-        select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
-            model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
-        });
+        if !choice.provider.is_empty() {
+            select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
+                model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
+            });
+        }
         let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {
             choice.model = model;
