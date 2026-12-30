@@ -268,6 +268,50 @@ pub(crate) fn register_linux_desktop(executable: &Path, share: &Path, managed: b
     Ok(())
 }
 
+fn cli_assets() -> &'static [&'static str] {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("linux", "x86_64") => &["tp-linux-x64"],
+        ("windows", "x86_64") => &["tp-windows-x64.exe"],
+        ("macos", "aarch64") => &["tp-macos-arm64", "tp-darwin-arm64"],
+        ("macos", "x86_64") => &["tp-macos-x64", "tp-darwin-x64"],
+        _ => &[],
+    }
+}
+
+pub(crate) const CLI_DOWNLOAD_PROGRESS: &str = "Downloading the tp CLI";
+
+pub(crate) fn install_local_cli() -> Result<(), String> {
+    if cfg!(test) {
+        return Err("Installing tp on the host is disabled in tests.".into());
+    }
+    let bin = bin_dir().ok_or("Could not determine the local bin directory for tp.")?;
+    install_cli(&bin, "https://github.com")
+}
+
+fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
+    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INSTALLING.lock().unwrap_or_else(|poison| poison.into_inner());
+    let target = bin.join(if cfg!(windows) { "tp.exe" } else { "tp" });
+    if target.is_file() {
+        return Ok(());
+    }
+    let (tag, asset) = releases::latest_cli(base, cli_assets())?;
+    let failed = |error: io::Error| format!("{}: {error}", target.display());
+    let stage = Stage::new(bin).map_err(failed)?;
+    let file = stage.0.join(asset);
+    releases::download(base, &tag, asset, &file)?;
+    #[cfg(unix)]
+    executable(&file).map_err(failed)?;
+    #[cfg(windows)]
+    releases::win_attrs::show_normal(&file);
+    // Setup and the desktop installer may finish concurrently. Never overwrite an existing CLI.
+    match fs::hard_link(file, &target) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && target.is_file() => Ok(()),
+        Err(e) => Err(failed(e)),
+    }
+}
+
 #[cfg(windows)]
 impl Plan {
     fn register(&self) -> io::Result<()> {
