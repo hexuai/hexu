@@ -377,6 +377,7 @@ impl LocalAgents {
 }
 
 pub struct LanConnectionView<'a> {
+    pub standard_paseo: bool,
     pub supported: bool,
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
@@ -2916,6 +2917,11 @@ fn show_connection_section(
         });
         row_rule(ui, p);
 
+        if lan_view.standard_paseo {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, crate::tp::standard_paseo_notice());
+            ui.add_space(10.0);
+        }
+
         let width = ui.available_width();
         field_label(ui, p, "WebSocket URL or pairing link");
         let mono = FieldStyle {
@@ -2977,12 +2983,12 @@ fn show_connection_section(
             "Sync clipboard across hosts",
             "When enabled, text copied on this machine syncs in memory to other opted-in clients on the same daemon. Origin and hash checks prevent copy loops.",
             |ui| {
-                toggle_switch(
-                    ui,
-                    p,
-                    &mut config.clipboard_sync.enabled,
-                    "Sync clipboard across hosts",
-                );
+                let available = tone != ConnectionTone::Connected || lan_view.clipboard_sync_supported;
+                ui.add_enabled_ui(available || config.clipboard_sync.enabled, |ui| {
+                    toggle_switch(ui, p, &mut config.clipboard_sync.enabled, "Sync clipboard across hosts");
+                })
+                .response
+                .on_disabled_hover_text("This daemon does not support clipboard sync.");
             },
         );
         if config.clipboard_sync.enabled != was_enabled {
@@ -2998,7 +3004,7 @@ fn show_connection_section(
                     p,
                     Icon::TriangleAlert,
                     Tone::Warning,
-                    "The connected daemon does not advertise clipboard sync yet. Upgrade the daemon to sync across hosts.",
+                    "Clipboard sync is unavailable on this daemon. Your saved preference still applies to supported hosts.",
                 );
             }
             row_rule(ui, p);
@@ -3025,6 +3031,9 @@ fn show_connection_section(
                     } else {
                         "Pause"
                     };
+                    if !lan_view.clipboard_sync_supported {
+                        return;
+                    }
                     if TextButton::new(ButtonKind::Secondary, pause_label)
                         .show(ui, p)
                         .clicked()
@@ -3032,7 +3041,6 @@ fn show_connection_section(
                         action.clipboard_sync_toggle_pause = true;
                     }
                     if !lan_view.clipboard_sync_paused
-                        && lan_view.clipboard_sync_supported
                         && TextButton::new(ButtonKind::Secondary, "Sync now")
                             .show(ui, p)
                             .clicked()
@@ -3106,7 +3114,7 @@ fn show_connection_section(
             return;
         }
         if !lan_view.supported {
-            ui.label(muted(p, "Pairing on the local network is turned off on this daemon, or the daemon is too old for it."));
+            ui.label(muted(p, "This daemon does not offer LAN pairing. Connect with a WebSocket URL or pairing link."));
             return;
         }
 

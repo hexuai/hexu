@@ -1,5 +1,6 @@
 // Runtime telemetry, health probing, service inspection, and text formatting for `tp status`.
 // Kept self-contained and Porffor-compatible for both native compilation and `bun test tp/`.
+import { STANDARD_PASEO_NOTICE } from "../native/tpui/standard-paseo.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -684,10 +685,21 @@ function formatLimitsSummary(limits: InForce): string {
   return limitsText(limits);
 }
 
+/** The running daemon can differ from the installed release. */
+function isStandardPaseo(executable: string | null): boolean {
+  if (!executable) return false;
+  const path = executable.replace(/\\/g, "/").toLowerCase();
+  return !path.includes("/turbopaseo/") && /(^|\/)(node|nodejs|paseo)(\.exe)?$/.test(path);
+}
+
+export function standardPaseoWarning(executable: string | null): string[] {
+  return isStandardPaseo(executable) ? [`Warning: ${STANDARD_PASEO_NOTICE}`] : [];
+}
+
 /** Formats human-readable `tp status` output for interactive terminals. */
 export function formatStatusText(
   report: StatusReport,
-  opts: { prefix: string; uiDisplay?: string | null },
+  opts: { prefix: string; uiDisplay?: string | null; unmanagedExecutable?: string | null },
 ): string {
   const lines: string[] = [
     `tp: ${report.tp_version}`,
@@ -756,9 +768,11 @@ export function formatStatusText(
       if (runtimeParts.length > 0) lines.push(`runtime: ${runtimeParts.join(", ")}`);
 
       if (d.limits !== null) lines.push(`limits: ${formatLimitsSummary(d.limits)}`);
+      lines.push(...standardPaseoWarning(d.executable));
     }
   } else {
     lines.push(`endpoint: ${report.configured_endpoint}`);
+    lines.push(...standardPaseoWarning(opts.unmanagedExecutable ?? null));
   }
 
   if (report.service !== null) {

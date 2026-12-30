@@ -4,10 +4,11 @@ use super::speech::{Computer, language_of};
 use crate::config::DEFAULT_DAEMON_URL;
 use crate::connection::Connection;
 use crate::state::{AppState, ConnectionState};
+use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::tp::{self, DaemonRuntime as Runtime, DetectedRuntimes, TpCli};
 use crate::ui::settings::{row_rule, setting_row};
-use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, muted, text_field};
+use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, muted, notice, text_field};
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -477,6 +478,10 @@ impl Daemon {
             let title = format!("Switch to {}?", choice.short_label());
             let content = |ui: &mut Ui| {
                 ui.label(muted(p, "This stops the current service and interrupts all agents working on this computer. Projects and conversations stay in place."));
+                if choice == Runtime::StandardPaseo {
+                    ui.add_space(8.0);
+                    notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
+                }
             };
             let ok = TextButton::new(ButtonKind::Primary, "Switch");
             if let Some(yes) = confirm_dialog(ui.ctx(), p, "setup_daemon", 420.0, &title, content, ok) {

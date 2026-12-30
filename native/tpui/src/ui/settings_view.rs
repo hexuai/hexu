@@ -27,9 +27,10 @@ pub(super) fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::
 pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
-            let proto = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+            let proto = match info.wire_protocol_version() {
                 3 => " · TP3",
                 1 => " · TP1",
+                _ if !info.is_turbopaseo_daemon() => " · Standard Paseo",
                 _ => "",
             };
             (
@@ -124,6 +125,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         settings::LanConnectionView {
             supported: features.lan_pairing,
+            standard_paseo: matches!(&state.connection, ConnectionState::Connected(info) if !info.is_turbopaseo_daemon()),
             current_daemon_url: &state.daemon_url,
             relay_status: state
                 .daemon_status

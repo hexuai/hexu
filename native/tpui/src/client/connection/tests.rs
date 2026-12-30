@@ -7,6 +7,7 @@ use crossbeam_channel::unbounded;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
 
 #[test]
 fn times_a_pong_more_finely_than_the_wall_clock() {
@@ -42,6 +43,99 @@ fn switch_without_a_prompt() -> UiCommand {
 
 /// The daemon goes away after it got the switch. It does not remember the ID of a switch without
 /// a prompt, so the switch fails and is not sent to the next connection.
+#[tokio::test]
+async fn standard_websocket_uses_json_for_bootstrap_and_commands() {
+    use futures_util::{SinkExt, StreamExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = unbounded();
+    let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+    let test = async {
+        // No TP subprotocol confirmation. The second upgrade is plain WebSocket.
+        let accept = async || {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        };
+        drop(accept().await);
+        let mut daemon = accept().await;
+        let hello = daemon.next().await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["type"], "hello");
+        let info = json!({
+            "type": "session", "message": { "type": "status", "payload": {
+                "status": "server_info", "serverId": "standard", "features": {}
+            }}
+        });
+        daemon.send(Message::Text(info.to_string().into())).await.unwrap();
+        loop {
+            let message = daemon.next().await.unwrap().unwrap();
+            if message.is_ping() {
+                continue;
+            }
+            let Message::Text(text) = message else { panic!("expected a JSON frame") };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["message"]["type"] == "plugin.list.request" {
+                cmd_tx.send(UiCommand::CancelAgent { agent_id: "test-agent".into() }).unwrap();
+            }
+            if frame["message"]["agentId"] == "test-agent" {
+                assert_eq!(frame["message"]["type"], "cancel_agent_request");
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), test).await.expect("a JSON command");
+    client.abort();
+}
+
+#[test]
+fn standard_session_keeps_supported_features_without_extension_requests() {
+    let hello: Value = serde_json::from_str(&crate::protocol::build_hello("test", None, None)).unwrap();
+    for cap in ["agent_active_turn_behaviors", "provider_subagents", "project_updates", "plugin_timeline_items"] {
+        assert_eq!(hello["capabilities"][cap], true, "{cap}");
+    }
+    let mut requests = Requests { clipboard_sync_wanted: true, ..Default::default() };
+    let status = |features| json!({
+        "type": "status", "payload": { "status": "server_info", "serverId": "local", "features": features }
+    });
+    let (events, initial) = receive(&mut requests, &status(json!({
+        "providerOptionControls": true, "agentConfigApply": true, "pluginSubscriptions": true,
+        "networkTunnel": true, "uploadedImageAttachments": true, "terminal-palette-ownership": true
+    })));
+    let [DaemonEvent::Connected(info)] = events.as_slice() else { panic!("{events:?}") };
+    assert!(!info.is_turbopaseo_daemon());
+    assert_eq!(requests.turbopaseo_version, 0);
+    let f = info.features;
+    assert!(f.provider_option_controls && f.agent_config_apply && f.plugin_subscriptions);
+    assert!(f.network_tunnel && f.uploaded_image_attachments && f.terminal_palette_ownership);
+    assert!(!f.reverse_network_tunnel && !f.terminal_stream_resume && !f.database_compaction);
+    let initial = initial.join("\n");
+    assert!(initial.contains("plugin.list.request") && initial.contains("fetch_agents_request"));
+    assert!(!initial.contains("plugin.rpc.") && !initial.contains("clipboard.sync") && !initial.contains("lan."));
+    let list = |plugins| json!({ "type": "plugin.list.response", "payload": { "plugins": plugins } });
+    assert!(receive(&mut requests, &list(json!([]))).1.is_empty());
+    let plugins = list(json!([
+        { "id": "paseo-alias", "enabled": false, "status": "disabled" },
+        { "id": "paseo-subscriptions", "enabled": true, "status": "running" }
+    ]));
+    let (_, reads) = receive(&mut requests, &plugins);
+    assert_eq!(reads.len(), 1);
+    assert!(reads[0].contains("subscriptions.state"));
+    assert!(receive(&mut requests, &plugins).1.is_empty());
+
+    requests.forget_requests();
+    let (_, turbo) = receive(&mut requests, &status(json!({
+        "turbopaseo": 3, "clipboardSync": true, "lanPairing": true
+    })));
+    assert_eq!(requests.turbopaseo_version, 3);
+    assert!(turbo.iter().any(|m| m.contains("clipboard.sync.update")));
+    assert!(turbo.iter().any(|m| m.contains("lan.discovery.list.request")));
+    requests.forget_requests();
+    let (_, standard) = receive(&mut requests, &status(json!({})));
+    assert_eq!(requests.turbopaseo_version, 0);
+    assert!(standard.iter().all(|m| !m.contains("clipboard.sync")));
+}
+
 #[tokio::test]
 async fn a_switch_without_a_prompt_fails_when_the_connection_drops() {
     use futures_util::StreamExt;

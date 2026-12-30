@@ -92,7 +92,7 @@ impl AppState {
         label: Option<String>,
     ) {
         if !self.features().reverse_network_tunnel {
-            self.show_toast("Update the remote daemon to support reverse port forwarding");
+            self.show_toast("Reverse forwarding requires TurboPaseo on the remote host");
             return;
         }
         self.ensure_port_forward_manager(ctx);

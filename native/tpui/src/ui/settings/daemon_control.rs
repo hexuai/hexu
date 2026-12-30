@@ -896,6 +896,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             return;
         }
 
+        let standard = state.effective_active_runtime() == Some(DaemonRuntime::StandardPaseo);
         let (title, detail, dot_color) = match &state.status {
             None => ("Checking local daemon", "Running tp status".to_owned(), p.dot_warning),
             Some(Err(trouble)) => {
@@ -917,6 +918,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                     ("Running", detail, p.dot_success)
                 }
             }
+            Some(Ok(_)) if standard => ("Running", "Standard Paseo".to_owned(), p.dot_success),
             Some(Ok(st)) if st.is_installed() => ("Stopped", "Ready to start".to_owned(), p.dot_danger),
             Some(Ok(_)) => (
                 "Daemon not installed",
@@ -943,7 +945,9 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 ui.add_enabled_ui(busy.is_none(), |ui| button.show(ui, p)).inner.clicked()
             };
             let (mut start, mut stop, mut reload, mut restart) = (false, false, false, false);
-            if is_running {
+            if standard {
+                ui.label(muted(p, "Manage with paseo daemon"));
+            } else if is_running {
                 stop = button(ButtonKind::Danger, "Stop", BusyLifecycle::Stop);
                 restart = button(ButtonKind::Secondary, "Restart", BusyLifecycle::Restart);
                 reload = button(ButtonKind::Secondary, "Reload", BusyLifecycle::Reload);
@@ -967,7 +971,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             row_rule(ui, p);
             let release = st.tag.as_deref().unwrap_or("Not installed");
             let tp_version = if st.tp_version.is_empty() { "Unknown" } else { st.tp_version.as_str() };
-            fact_row(ui, p, "Release", release);
+            fact_row(ui, p, "TurboPaseo release", release);
             fact_row(ui, p, "tp version", tp_version);
             if let Some(daemon) = st.daemon.as_ref().filter(|d| d.running || d.pid.is_some()) {
                 if let Some(uptime) = daemon.uptime_seconds {
@@ -1065,13 +1069,17 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         "Switch between native TurboPaseo and Standard Paseo on port 6767.",
     );
     card(ui, p, |ui| {
+        let active = state.effective_active_runtime();
+        if active == Some(DaemonRuntime::StandardPaseo) && state.pending_confirm.is_none() {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
+            ui.add_space(10.0);
+        }
         if state.loading_runtimes && state.runtimes.is_none() {
             loading_row(ui, p, "Checking installed daemon runtimes");
             return;
         }
 
         let detected = state.runtimes.clone().unwrap_or_default();
-        let active = state.effective_active_runtime();
         let busy = state.busy_lifecycle;
         let width = ui.available_width();
         let mut clicked_target: Option<DaemonRuntime> = None;
@@ -1346,7 +1354,7 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         ui,
         p,
         "Resource limits and tp config",
-        "Start or restart the daemon to apply limits. For mount changes, stop it and start it again.",
+        "These settings apply to TurboPaseo. Restart it to apply limits. For mount changes, stop it and start it again.",
     );
     card(ui, p, |ui| {
         if state.loading_config && state.config.is_none() {
@@ -2045,6 +2053,10 @@ fn show_confirm_dialog(
                     }
                 };
                 ui.add(egui::Label::new(muted(p, text)).wrap());
+                if *target == DaemonRuntime::StandardPaseo {
+                    ui.add_space(8.0);
+                    notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
+                }
                 LocalAgents {
                     survive_restart: false,
                     ..local_agents
@@ -2462,11 +2474,35 @@ mod tests {
                 _ => None,
             })
             .collect();
+        assert!(texts.contains(&tp::standard_paseo_notice()), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("port 6767")), "{texts:?}");
         assert!(
             texts.iter().any(|t| t.contains("1 agent is working and will be interrupted.")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn standard_runtime_notice_is_visible_until_switching_back() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.runtimes = Some(seeded_runtimes(true, true, None));
+        let shows_notice = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == tp::standard_paseo_notice()))
+        };
+        state.set_connected_local_runtime(Some(DaemonRuntime::TurboPaseo));
+        assert!(!shows_notice(&run_frame(&ctx, 760.0, vec![], &mut state, AT_WORK)));
+        state.set_connected_local_runtime(Some(DaemonRuntime::StandardPaseo));
+        let out = run_frame(&ctx, 760.0, vec![], &mut state, AT_WORK);
+        assert!(shows_notice(&out));
+        assert!(button_center(&out, "Reload").is_none());
+        state.ask_confirm(ConfirmAction::SwitchRuntime { target: DaemonRuntime::TurboPaseo });
+        let _ = run_frame(&ctx, 760.0, vec![], &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, vec![], &mut state, AT_WORK);
+        assert!(button_center(&out, "Switch to TurboPaseo").is_some());
+        assert!(!shows_notice(&out));
     }
 
     #[test]

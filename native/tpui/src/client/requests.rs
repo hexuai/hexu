@@ -323,7 +323,8 @@ impl Requests {
             resume_seq: self.resume_seq,
             had_agents_snapshot: self.had_agents_snapshot,
             had_workspaces_snapshot: self.had_workspaces_snapshot,
-            aux_bootstrap_done: self.aux_bootstrap_done,
+            // Plugin availability can change while the directory journal is disconnected.
+            aux_bootstrap_done: self.aux_bootstrap_done & !super::bootstrap::PLUGIN_BOOTSTRAP,
             cached_agents: std::mem::take(&mut self.cached_agents),
             cached_workspaces: std::mem::take(&mut self.cached_workspaces),
             project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),

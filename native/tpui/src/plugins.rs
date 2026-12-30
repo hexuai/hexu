@@ -43,6 +43,12 @@ pub struct PluginListItem {
     pub error: Option<String>,
 }
 
+impl PluginListItem {
+    pub fn is_running(&self, id: &str) -> bool {
+        self.id == id && self.enabled && self.status == "running"
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Installation {
     #[serde(default)]

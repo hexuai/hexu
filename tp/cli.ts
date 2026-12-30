@@ -325,6 +325,7 @@ export const COMMANDS: Command[] = [
   {
     name: "status",
     description: "Show what is installed, daemon uptime, health, resources and limits",
+    notes: "Text output lists unavailable features when the local daemon runs Standard Paseo.",
     examples: ["tp status", "tp status --json | jq .daemon"],
     effects: "read_only",
     args: [HOME],
