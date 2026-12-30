@@ -39,6 +39,8 @@ pub enum DeepLink {
         host: Option<String>,
         workspace_id: String,
     },
+    /// Opens the chat for a Manager desktop notification.
+    ManagerNotice { agent_id: String },
     /// Opens a Bug reports case by ID.
     BugReport { case_id: String },
     /// Focuses an open terminal tab or split pane by ID.
@@ -316,6 +318,10 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
                 Err(DeepLinkError::MissingTarget)
             }
         }
+        "manager-notice" => match raw_segments.as_slice() {
+            [seg] => Ok(DeepLink::ManagerNotice { agent_id: validate_identifier(seg)? }),
+            _ => Err(DeepLinkError::MissingTarget),
+        },
         "bug-report" | "bug_report" | "bug-reports" => {
             let case_id = match raw_segments.as_slice() {
                 [seg] => validate_identifier(seg)?,

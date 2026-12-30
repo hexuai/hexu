@@ -35,6 +35,7 @@ pub struct Toast {
     pub until: Instant,
     /// Whether the pointer rests on it, which keeps it.
     pub held: bool,
+    pub open_manager: Option<crate::manager::ManagerNoticeTarget>,
 }
 
 impl Toast {
@@ -49,6 +50,7 @@ impl Toast {
             since: now,
             until: now,
             held: false,
+            open_manager: None,
         }
     }
 
@@ -84,6 +86,11 @@ impl Toast {
 
     pub const fn share(mut self, share: f32) -> Self {
         self.share = Some(share);
+        self
+    }
+
+    pub fn open_manager(mut self, target: crate::manager::ManagerNoticeTarget) -> Self {
+        self.open_manager = Some(target);
         self
     }
 

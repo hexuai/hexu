@@ -22,7 +22,7 @@ case "$mode" in
     git diff --quiet HEAD -- "$@"
     LC_ALL=C comm -12 "$list" <(sources "$@") | cut -f2- | tr '\n' '\0' | xargs -0r touch -h -d '2001-01-01T00:00:00Z' --
     echo "changed since the cached build:"
-    LC_ALL=C comm -13 "$list" <(sources "$@") | cut -f2- | sed -n 1,50p
+    LC_ALL=C comm -13 "$list" <(sources "$@") | cut -f2- | awk 'NR <= 50'
     ;;
   *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac

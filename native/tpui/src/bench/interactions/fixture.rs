@@ -309,7 +309,8 @@ impl Fixture {
                         error: None,
                     }
                 }
-                UiCommand::ReadFile { cwd, path } => DaemonEvent::FileContentLoaded {
+                UiCommand::ReadFile { request_id, cwd, path } => DaemonEvent::FileContentLoaded {
+                    request_id: Some(request_id),
                     cwd,
                     path,
                     content: (0..80)
