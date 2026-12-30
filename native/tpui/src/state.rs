@@ -5177,6 +5177,22 @@ impl AppState {
             .then_some(*running)
     }
 
+    pub(crate) fn sortie_explorer_open(&self) -> bool {
+        self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Sortie
+    }
+
+    pub(crate) fn show_sortie_composer_pill(&self) -> bool {
+        self.sortie_available()
+            && (self.sortie_running().is_some_and(|n| n > 0) || self.sortie_explorer_open())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sortie_running(&mut self, value: Option<(String, usize)>) {
+        self.sortie_running = value;
+    }
+
     pub(crate) fn open_sortie_explorer(&mut self) {
         if !self.sortie_available() {
             return;
@@ -7467,7 +7483,7 @@ impl AppState {
         });
     }
 
-    fn handle_plugin_rpc_response(
+    pub(crate) fn handle_plugin_rpc_response(
         &mut self,
         plugin_id: &str,
         method: &str,

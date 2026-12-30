@@ -1,8 +1,12 @@
 // Pure, cross-platform update planning and helper functions for `tp install` and `tp update`.
 // Kept self-contained for both Porffor static compilation and `bun test tp/`.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+
+export const MAC_APP_NAME = "TurboPaseo.app";
+export const LEGACY_MAC_APP_NAME = "TPUI.app";
+export const MAC_APP_EXECUTABLE = "TPUI";
 
 export type UpdateTarget = "tp" | "paseo-tp" | "tpui";
 
@@ -86,7 +90,7 @@ export function uiAssetSpec(host: string, preferAppImage: boolean): UiAssetSpec 
   if (host === "darwin-arm64" || host === "darwin-x64") {
     return {
       asset: "tpui-macos.dmg",
-      storedName: "TPUI.app",
+      storedName: MAC_APP_NAME,
       isAppImage: false,
       isMacDmg: true,
       isWindowsExe: false,
@@ -236,9 +240,21 @@ export function detectInstalledUi(opts: DetectUiOptions): InstalledUi | undefine
   }
 
   if (opts.host === "darwin-arm64" || opts.host === "darwin-x64") {
-    const dirs = opts.macApplicationsDirs ?? [join(opts.homeDir, "Applications"), "/Applications"];
+    const dirs = opts.macApplicationsDirs ?? ["/Applications", join(opts.homeDir, "Applications")];
     const record = readMacRecord(opt);
     if (record.path && existsSync(record.path)) {
+      if (basename(record.path) === LEGACY_MAC_APP_NAME) {
+        const migrated = join(dirname(record.path), MAC_APP_NAME);
+        if (existsSync(migrated)) {
+          return {
+            kind: "macos-app",
+            path: migrated,
+            asset: "tpui-macos.dmg",
+            tag: undefined,
+            sha256: undefined,
+          };
+        }
+      }
       return {
         kind: "macos-app",
         path: record.path,
@@ -247,16 +263,18 @@ export function detectInstalledUi(opts: DetectUiOptions): InstalledUi | undefine
         sha256: record.sha256,
       };
     }
-    for (const dir of dirs) {
-      const bundle = join(dir, "TPUI.app");
-      if (existsSync(bundle)) {
-        return {
-          kind: "macos-app",
-          path: bundle,
-          asset: "tpui-macos.dmg",
-          tag: record.path === bundle ? record.tag : undefined,
-          sha256: record.path === bundle ? record.sha256 : undefined,
-        };
+    for (const appName of [MAC_APP_NAME, LEGACY_MAC_APP_NAME]) {
+      for (const dir of dirs) {
+        const bundle = join(dir, appName);
+        if (existsSync(bundle)) {
+          return {
+            kind: "macos-app",
+            path: bundle,
+            asset: "tpui-macos.dmg",
+            tag: record.path === bundle ? record.tag : undefined,
+            sha256: record.path === bundle ? record.sha256 : undefined,
+          };
+        }
       }
     }
     return undefined;
@@ -265,10 +283,59 @@ export function detectInstalledUi(opts: DetectUiOptions): InstalledUi | undefine
   return undefined;
 }
 
-/** Chooses the target `.app` path on macOS when installing or updating `TPUI.app`. */
-export function macAppTarget(homeDir: string, existing?: InstalledUi): string {
-  if (existing?.kind === "macos-app") return existing.path;
-  return join(homeDir, "Applications", "TPUI.app");
+function isWritableDir(dir: string): boolean {
+  try {
+    if (!statSync(dir).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  const probe = join(dir, `.turbopaseo-write-check.${process.pid}`);
+  try {
+    mkdirSync(probe);
+    rmSync(probe, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Chooses the target `.app` path on macOS when installing or updating `TurboPaseo.app`. */
+export function macAppTarget(
+  homeDir: string,
+  existing?: InstalledUi,
+  systemApplicationsDir = "/Applications",
+): string {
+  if (existing?.kind === "macos-app") {
+    if (basename(existing.path) === LEGACY_MAC_APP_NAME) {
+      return join(dirname(existing.path), MAC_APP_NAME);
+    }
+    return existing.path;
+  }
+  if (isWritableDir(systemApplicationsDir)) {
+    return join(systemApplicationsDir, MAC_APP_NAME);
+  }
+  return join(homeDir, "Applications", MAC_APP_NAME);
+}
+
+/** Finds the macOS `.app` bundle inside a mounted DMG (`TurboPaseo.app`, or legacy `TPUI.app`). */
+export function findMacDmgBundle(mountDir: string): string | undefined {
+  for (const name of [MAC_APP_NAME, LEGACY_MAC_APP_NAME]) {
+    const bundle = join(mountDir, name);
+    if (existsSync(bundle)) return bundle;
+  }
+  return undefined;
+}
+
+/** Returns the legacy `TPUI.app` path to remove after `target` is installed, if any. */
+export function legacyMacAppPath(target: string, existing?: InstalledUi): string | undefined {
+  if (existing?.kind === "macos-app" && existing.path !== target && basename(existing.path) === LEGACY_MAC_APP_NAME) {
+    return existing.path;
+  }
+  if (basename(target) === MAC_APP_NAME) {
+    const sibling = join(dirname(target), LEGACY_MAC_APP_NAME);
+    if (existsSync(sibling)) return sibling;
+  }
+  return undefined;
 }
 
 /** Computes a Windows `.cmd` launcher body owned by `tp`. */

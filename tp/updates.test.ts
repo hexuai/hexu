@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildUpdateCheckReport,
   detectInstalledUi,
+  findMacDmgBundle,
   formatUpdateCheckText,
+  legacyMacAppPath,
   macAppTarget,
   sha256Bytes,
   uiAssetSpec,
@@ -51,8 +53,15 @@ describe("uiAssetSpec", () => {
       isMacDmg: false,
       isWindowsExe: true,
     });
-    expect(uiAssetSpec("darwin-arm64", false)?.asset).toBe("tpui-macos.dmg");
+    expect(uiAssetSpec("darwin-arm64", false)).toEqual({
+      asset: "tpui-macos.dmg",
+      storedName: "TurboPaseo.app",
+      isAppImage: false,
+      isMacDmg: true,
+      isWindowsExe: false,
+    });
     expect(uiAssetSpec("darwin-x64", false)?.asset).toBe("tpui-macos.dmg");
+    expect(uiAssetSpec("darwin-x64", false)?.storedName).toBe("TurboPaseo.app");
     expect(uiAssetSpec("linux-arm64", false)).toBeUndefined();
   });
 });
@@ -155,34 +164,89 @@ describe("detectInstalledUi", () => {
     expect(windowsUiShimTarget(shim, opt)).toBe("");
   });
 
-  test("detects macOS TPUI.app and reads external tpui-macos.json without modifying the bundle", () => {
+  test("detects macOS TurboPaseo.app, migrates legacy TPUI.app, and resolves /Applications or ~/Applications", () => {
     const root = makeRoot();
     const prefix = join(root, ".local");
     const opt = join(prefix, "opt", "turbopaseo");
-    const apps = join(root, "Applications");
-    const bundle = join(apps, "TPUI.app");
+    const systemApps = join(root, "SystemApplications");
+    const userApps = join(root, "Applications");
+    const legacyBundle = join(systemApps, "TPUI.app");
     mkdirSync(opt, { recursive: true });
-    mkdirSync(bundle, { recursive: true });
+    mkdirSync(legacyBundle, { recursive: true });
     writeFileSync(
       join(opt, "tpui-macos.json"),
-      JSON.stringify({ tag: "v0.23.0-tp-8", sha256: "abc123", path: bundle }),
+      JSON.stringify({ tag: "v0.23.0-tp-8", sha256: "abc123", path: legacyBundle }),
     );
 
-    const found = detectInstalledUi({
+    const legacyFound = detectInstalledUi({
       host: "darwin-arm64",
       prefix,
       homeDir: root,
-      macApplicationsDirs: [apps],
+      macApplicationsDirs: [systemApps, userApps],
     });
-    expect(found).toEqual({
+    expect(legacyFound).toEqual({
       kind: "macos-app",
-      path: bundle,
+      path: legacyBundle,
       asset: "tpui-macos.dmg",
       tag: "v0.23.0-tp-8",
       sha256: "abc123",
     });
-    expect(macAppTarget(root, found)).toBe(bundle);
-    expect(macAppTarget(root, undefined)).toBe(join(root, "Applications", "TPUI.app"));
+    const migratedTarget = macAppTarget(root, legacyFound, systemApps);
+    expect(migratedTarget).toBe(join(systemApps, "TurboPaseo.app"));
+    expect(legacyMacAppPath(migratedTarget, legacyFound)).toBe(legacyBundle);
+
+    // Existing ~/Applications/TPUI.app migrates inside ~/Applications.
+    const userLegacy = join(userApps, "TPUI.app");
+    expect(
+      macAppTarget(
+        root,
+        { kind: "macos-app", path: userLegacy, asset: "tpui-macos.dmg" },
+        systemApps,
+      ),
+    ).toBe(join(userApps, "TurboPaseo.app"));
+
+    // Once TurboPaseo.app exists beside a stale TPUI.app record, detection prefers TurboPaseo.app.
+    const newBundle = join(systemApps, "TurboPaseo.app");
+    mkdirSync(newBundle, { recursive: true });
+    const preferred = detectInstalledUi({
+      host: "darwin-arm64",
+      prefix,
+      homeDir: root,
+      macApplicationsDirs: [systemApps, userApps],
+    });
+    expect(preferred?.path).toBe(newBundle);
+    expect(macAppTarget(root, preferred, systemApps)).toBe(newBundle);
+    expect(legacyMacAppPath(newBundle, preferred)).toBe(legacyBundle);
+
+    // Fresh install uses writable /Applications and falls back to ~/Applications when unavailable.
+    expect(macAppTarget(root, undefined, systemApps)).toBe(join(systemApps, "TurboPaseo.app"));
+    expect(macAppTarget(root, undefined, join(root, "missing-apps"))).toBe(
+      join(root, "Applications", "TurboPaseo.app"),
+    );
+
+    const readOnlyApps = join(root, "ReadOnlyApps");
+    mkdirSync(readOnlyApps, { recursive: true });
+    chmodSync(readOnlyApps, 0o555);
+    try {
+      if (process.getuid?.() !== 0) {
+        expect(macAppTarget(root, undefined, readOnlyApps)).toBe(
+          join(root, "Applications", "TurboPaseo.app"),
+        );
+      }
+    } finally {
+      chmodSync(readOnlyApps, 0o755);
+    }
+
+    // DMG bundle lookup accepts both TurboPaseo.app and legacy TPUI.app.
+    const dmgNew = join(root, "dmg-new");
+    const dmgOld = join(root, "dmg-old");
+    const dmgEmpty = join(root, "dmg-empty");
+    mkdirSync(join(dmgNew, "TurboPaseo.app"), { recursive: true });
+    mkdirSync(join(dmgOld, "TPUI.app"), { recursive: true });
+    mkdirSync(dmgEmpty, { recursive: true });
+    expect(findMacDmgBundle(dmgNew)).toBe(join(dmgNew, "TurboPaseo.app"));
+    expect(findMacDmgBundle(dmgOld)).toBe(join(dmgOld, "TPUI.app"));
+    expect(findMacDmgBundle(dmgEmpty)).toBeUndefined();
   });
 });
 

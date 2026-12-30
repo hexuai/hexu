@@ -121,11 +121,11 @@ const DOWNLOADS = [
   {
     system: "macOS",
     files: [
-      ["tpui-macos.dmg", "TPUI disk image, Apple silicon and Intel"],
+      ["tpui-macos.dmg", "TurboPaseo.app disk image, Apple silicon and Intel"],
       ["tp-darwin-arm64", "tp for Apple silicon"],
       ["tp-darwin-x64", "tp for Intel"],
     ],
-    note: "TPUI needs macOS 13 or newer. It is not notarized: allow it in System Settings, Privacy & Security after the first start fails.",
+    note: "TurboPaseo.app needs macOS 13 or newer. It is not notarized: allow it in System Settings, Privacy & Security after the first start fails.",
   },
   {
     system: "Windows x64",

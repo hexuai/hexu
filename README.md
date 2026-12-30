@@ -21,7 +21,7 @@ Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://
 
 ### Try the experimental native daemon
 
-The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command and seeds the [bundled Paseo plugins](docs/guides/daemon.md#bundled-plugins). It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
+The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command and seeds the [bundled Paseo plugins](docs/guides/daemon.md#bundled-plugins). It also installs TPUI: as `tpui` on Linux x64, and as `TurboPaseo.app` on macOS 13 or newer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -32,7 +32,7 @@ On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopa
 > [!IMPORTANT]
 > If you already use port 6767 or `~/.paseo`, run `tp migrate` and follow the [migration guide](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
 
-Run `tp start`, then open TPUI (`tpui` on Linux x64, `open -a TPUI` on macOS).
+Run `tp start`, then open TPUI (`tpui` on Linux x64, `open -a TurboPaseo` on macOS).
 
 ## TPUI
 
@@ -43,6 +43,10 @@ TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wg
 - **Follow activity.** Inspect processes, disk use and [token costs](docs/guides/tpui.md#statistics), or watch [Stroll and Vibe mode](docs/guides/tpui.md#ambient-views).
 
 <table>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use-cua"><img src="docs/images/screenshots/tpui-cua.png" alt="CUA side panel showing local driver controls, isolated desktop status and a live screen preview beside an agent driving checkout"></a><br><strong>Computer use (CUA)</strong> lets agents drive your computer or an isolated desktop with live preview and takeover controls.</td>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and CUA in one workspace.</td>
+  </tr>
   <tr>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#spydr"><img src="docs/images/screenshots/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-graph"><img src="docs/images/screenshots/tpui-graph.png" alt="Agent graph showing agents as planets joined by their messages"></a><br><strong>Agent graph</strong> maps every agent and the messages between them.</td>

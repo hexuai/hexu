@@ -40,7 +40,10 @@ import type { StatusReport } from "./status.ts";
 import {
   buildUpdateCheckReport,
   detectInstalledUi,
+  findMacDmgBundle,
   formatUpdateCheckText,
+  legacyMacAppPath,
+  MAC_APP_EXECUTABLE,
   macAppTarget,
   sha256File,
   uiAssetSpec,
@@ -532,7 +535,7 @@ function replaceExecutable(target: string, staged: string): void {
   rmSync(old, { force: true });
 }
 
-/** Installs or updates `TPUI.app` from `tpui-macos.dmg` on macOS without modifying the signed bundle. */
+/** Installs or updates `TurboPaseo.app` from `tpui-macos.dmg` on macOS without modifying the signed bundle. */
 async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
   const existing = installedUi();
   if (!required && existing?.kind !== "macos-app") {
@@ -545,15 +548,19 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     return false;
   }
   const target = macAppTarget(HOME_DIR, existing);
-  if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target)) {
+  const legacy = legacyMacAppPath(target, existing);
+  if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target) && legacy === undefined) {
     return false;
   }
   const stage = join(OPT, ".tpui-macos-stage");
   const disk = join(stage, "disk");
   const dmg = join(stage, "tpui-macos.dmg");
-  const copied = join(stage, "TPUI.app");
+  const targetDir = dirname(target);
+  const staged = join(targetDir, `.${basename(target)}.${process.pid}.new`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(disk, { recursive: true });
+  mkdirSync(targetDir, { recursive: true });
+  rmSync(staged, { recursive: true, force: true });
   let mounted = false;
   try {
     writeFileSync(dmg, await download(tag, "tpui-macos.dmg", expected));
@@ -564,33 +571,42 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     );
     if (attach.status !== 0) fail("io", "hdiutil could not mount tpui-macos.dmg");
     mounted = true;
-    const ditto = spawnSync("ditto", [join(disk, "TPUI.app"), copied], { stdio: ["ignore", "ignore", "inherit"] });
-    if (ditto.status !== 0) fail("io", "ditto could not copy TPUI.app");
+    const sourceBundle = findMacDmgBundle(disk);
+    if (sourceBundle === undefined) fail("io", "tpui-macos.dmg does not contain TurboPaseo.app or TPUI.app");
+    const ditto = spawnSync("ditto", [sourceBundle, staged], { stdio: ["ignore", "ignore", "inherit"] });
+    if (ditto.status !== 0) fail("io", `ditto could not copy ${basename(sourceBundle)}`);
     spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
     mounted = false;
-    const probe = spawnSync(join(copied, "Contents", "MacOS", "TPUI"), ["--version"], { stdio: "ignore" });
-    if (probe.status !== 0) fail("io", "downloaded TPUI.app did not start");
-    mkdirSync(dirname(target), { recursive: true });
-    const backup = `${target}.old`;
+    const probe = spawnSync(join(staged, "Contents", "MacOS", MAC_APP_EXECUTABLE), ["--version"], { stdio: "ignore" });
+    if (probe.status !== 0) fail("io", `downloaded ${basename(sourceBundle)} did not start`);
+    const backup = join(targetDir, `.${basename(target)}.${process.pid}.old`);
     rmSync(backup, { recursive: true, force: true });
     if (existsSync(target)) renameSync(target, backup);
     try {
-      renameSync(copied, target);
+      renameSync(staged, target);
     } catch (error) {
       if (existsSync(backup) && !existsSync(target)) renameSync(backup, target);
       throw error;
     }
     rmSync(backup, { recursive: true, force: true });
+    if (legacy !== undefined && legacy !== target && existsSync(legacy)) {
+      try {
+        rmSync(legacy, { recursive: true, force: true });
+      } catch (error) {
+        warn(`could not remove old ${legacy}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     mkdirSync(OPT, { recursive: true });
     replaceFile(join(OPT, "tpui-macos.json"), JSON.stringify({ tag, sha256: expected, path: target }) + "\n");
     return true;
   } finally {
     if (mounted) spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
+    rmSync(staged, { recursive: true, force: true });
     rmSync(stage, { recursive: true, force: true });
   }
 }
 
-/** Updates only tpui (tp-managed binary/AppImage/Windows exe, standalone AppImage, or macOS TPUI.app). */
+/** Updates only tpui (tp-managed binary/AppImage/Windows exe, standalone AppImage, or macOS TurboPaseo.app). */
 async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean> {
   const useAppImage = preferAppImage(appImageFlag);
   const spec = resolveUiSpec(useAppImage);

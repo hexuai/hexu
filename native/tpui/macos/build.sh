@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds TPUI.app for this Mac. TPUI_PROFILE names another cargo profile, and TPUI_ARCHS the
+# Builds TurboPaseo.app for this Mac. TPUI_PROFILE names another cargo profile, and TPUI_ARCHS the
 # processors to build for, such as "arm64 x86_64".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${CARGO_TARGET_DIR:-target}"
 profile="${TPUI_PROFILE:-bench-fast}"
 out="$target/$profile"
-bundle="$out/TPUI.app"
-icons="$out/TPUI.iconset"
+bundle="$out/TurboPaseo.app"
+icons="$out/TurboPaseo.iconset"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/"{Resources,MacOS} "$icons"

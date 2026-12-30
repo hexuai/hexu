@@ -91,7 +91,8 @@ fetch() {
     (cd "$tmp_dir" && sha256_check "$2.sha256")
 }
 
-# Installs TPUI.app, over the one that is there or into ~/Applications.
+# Installs TurboPaseo.app into /Applications (or ~/Applications if not writable),
+# migrating any existing TPUI.app install.
 install_app() {
   image=tpui-macos.dmg
   app_tag="$(release_with "$image")" || return 1
@@ -101,25 +102,59 @@ install_app() {
   fi
   fetch "$app_tag" "$image" || return 1
 
-  app="$HOME/Applications/TPUI.app"
-  if [ ! -d "$app" ] && [ -d /Applications/TPUI.app ]; then app=/Applications/TPUI.app; fi
-  folder="${app%/*}"
+  system_apps="${TP_SYSTEM_APPLICATIONS:-/Applications}"
+  if [ -d "$HOME/Applications/TurboPaseo.app" ]; then
+    folder="$HOME/Applications"
+  elif [ -d "$system_apps/TurboPaseo.app" ]; then
+    folder="$system_apps"
+  elif [ -d "$HOME/Applications/TPUI.app" ]; then
+    folder="$HOME/Applications"
+  elif [ -d "$system_apps/TPUI.app" ]; then
+    folder="$system_apps"
+  elif [ -d "$system_apps" ] && [ -w "$system_apps" ]; then
+    folder="$system_apps"
+  else
+    folder="$HOME/Applications"
+  fi
+  app="$folder/TurboPaseo.app"
+  legacy_app="$folder/TPUI.app"
   mkdir -p "$folder" "$tmp_dir/disk" || return 1
-  new_app="$folder/.TPUI.app.$$"
+  new_app="$folder/.TurboPaseo.app.$$"
   disk="$tmp_dir/disk"
   if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$disk" "$tmp_dir/$image" </dev/null; then
     disk=""
     return 1
   fi
-  ditto "$disk/TPUI.app" "$new_app" || return 1
-  if ! "$new_app/Contents/MacOS/TPUI" --version </dev/null >/dev/null; then
-    printf 'TPUI does not start on this Mac. It needs macOS 13 or newer.\n' >&2
+  if [ -d "$disk/TurboPaseo.app" ]; then
+    src_app="$disk/TurboPaseo.app"
+  elif [ -d "$disk/TPUI.app" ]; then
+    src_app="$disk/TPUI.app"
+  else
+    printf 'Disk image %s does not contain TurboPaseo.app or TPUI.app\n' "$image" >&2
     return 1
   fi
-  if [ -d "$app" ]; then mv "$app" "$tmp_dir/old.app" || return 1; fi
-  if ! mv "$new_app" "$app"; then
-    if [ -d "$tmp_dir/old.app" ]; then mv "$tmp_dir/old.app" "$app"; fi
+  ditto "$src_app" "$new_app" || return 1
+  hdiutil detach -quiet -force "$disk" </dev/null || true
+  disk=""
+  if ! "$new_app/Contents/MacOS/TPUI" --version </dev/null >/dev/null; then
+    printf 'TurboPaseo does not start on this Mac. It needs macOS 13 or newer.\n' >&2
     return 1
+  fi
+  old_app=""
+  if [ -d "$app" ]; then
+    old_app="$folder/.TurboPaseo.app.old.$$"
+    mv "$app" "$old_app" || return 1
+  fi
+  if ! mv "$new_app" "$app"; then
+    if [ -n "$old_app" ] && [ -d "$old_app" ]; then mv "$old_app" "$app" || true; fi
+    return 1
+  fi
+  new_app=""
+  if [ -n "$old_app" ]; then
+    rm -rf "$old_app" || true
+  fi
+  if [ -d "$legacy_app" ]; then
+    rm -rf "$legacy_app" || true
   fi
 
   # Tells tp which release the app is from.
@@ -128,7 +163,7 @@ install_app() {
   read -r sum _ <"$tmp_dir/$image.sha256"
   mkdir -p "${record%/*}" &&
     printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record" || return 1
-  printf 'Installed TPUI %s in %s\n' "$app_tag" "$app"
+  printf 'Installed TurboPaseo %s in %s\n' "$app_tag" "$app"
 }
 
 latest="$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")"
