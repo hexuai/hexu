@@ -11,10 +11,10 @@ use super::widgets::{
 use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::microvm::smol::{self, Action, Status};
-use crate::microvm::{self, Job, Panel, Runtime, Settings};
+use crate::microvm::{self, CheckStatus, Job, Panel, Runtime, Settings, Setup};
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_mono, ui_row};
-use egui::{Align, Id, Layout, RichText, Ui};
+use egui::{Align, Id, Layout, RichText, Role, Ui, WidgetInfo};
 use std::path::Path;
 
 const GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md";
@@ -61,28 +61,139 @@ fn limits(ui: &mut Ui, p: &Palette, limits: &mut smol::Limits) -> bool {
     changed
 }
 
-pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mut SettingsAction) {
-    row_rule(ui, p);
-    let job = inventory(ui, false);
-    let is_checking = job.get().is_none();
-    let found = resolve(&job, cfg);
-    let detail = match found {
-        _ if is_checking => "Checking smolvm on this computer.",
-        Ok(_) => "smolvm runs the machines. It is ready on this computer.",
-        Err(_) => "smolvm runs the machines. It has to be installed on this computer.",
-    };
-    setting_row(ui, p, "Runtime", detail, |ui| {
-        let refresh = |ui: &mut Ui| IconButton::new(Icon::RefreshCw, "Check again").show(ui, p);
-        if ui.add_enabled_ui(!is_checking, refresh).inner.clicked() {
-            inventory(ui, true);
+#[derive(Default)]
+pub(crate) struct InstallView {
+    pub unavailable: Option<&'static str>,
+    pub running: bool,
+    pub terminal: bool,
+    pub status: Option<Result<(), String>>,
+}
+
+fn setup_id() -> Id {
+    Id::unique("microvm/setup")
+}
+
+pub(crate) fn refresh_setup(ctx: &egui::Context) {
+    let job = microvm::check_setup(ctx.clone());
+    ctx.data_mut(|d| {
+        d.insert_temp(setup_id(), job);
+        d.remove::<Job<Runtime>>(inventory_id());
+    });
+}
+
+fn status_line(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, text: &str) {
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui_row(20.0), ui_row(20.0)), egui::Sense::hover());
+        super::widgets::paint_icon(ui, icon, rect.center(), ui_row(16.0), tone.color(p));
+        let label = ui.add(egui::Label::new(text).wrap());
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
+    });
+}
+
+fn setup_checks(ui: &mut Ui, p: &Palette, cfg: &Settings, view: &InstallView, action: &mut SettingsAction) {
+    let ctx = ui.ctx().clone();
+    let mut job: Option<Job<Setup>> = ctx.data(|d| d.get_temp(setup_id()));
+    if job.is_none() {
+        refresh_setup(&ctx);
+        job = ctx.data(|d| d.get_temp(setup_id()));
+    }
+    let answer = job.as_ref().and_then(|job| job.get());
+    setting_row(ui, p, "System checks", "Checks run on this computer.", |ui| {
+        if TextButton::new(ButtonKind::Secondary, "Recheck").icon(Icon::RefreshCw)
+            .enabled(answer.is_some()).show(ui, p).clicked()
+        {
+            refresh_setup(&ctx);
         }
     });
-    if let Err(hint) = found
-        && !is_checking
-    {
-        ui.add_space(12.0);
-        notice(ui, p, Icon::Info, Tone::Info, hint);
+    if let Some(status) = &view.status {
+        match status {
+            Ok(()) => status_line(ui, p, Icon::CircleCheck, Tone::Success, "Install command finished. Review the system checks."),
+            Err(error) => status_line(ui, p, Icon::CircleX, Tone::Danger, error),
+        }
     }
+    if view.running {
+        status_line(ui, p, Icon::Info, Tone::Info, "Install running in the terminal.");
+    }
+    if view.terminal && TextButton::new(ButtonKind::Ghost, "View install terminal").show(ui, p).clicked() {
+        action.view_microvm_terminal = true;
+    }
+    let Some(answer) = answer else {
+        loading_row(ui, p, "Checking MicroVM setup");
+        return;
+    };
+    let setup = match answer {
+        Ok(setup) => setup,
+        Err(error) => {
+            status_line(ui, p, Icon::CircleX, Tone::Danger, error);
+            return;
+        }
+    };
+    let next = setup.checks.iter().find(|check| matches!(check.status, CheckStatus::Missing | CheckStatus::Failed));
+    for check in &setup.checks {
+        let (icon, tone, label) = match check.status {
+            CheckStatus::Done => (Icon::CircleCheck, Tone::Success, "Done"),
+            CheckStatus::Missing => (Icon::TriangleAlert, Tone::Warning, "Missing"),
+            CheckStatus::Failed => (Icon::CircleX, Tone::Danger, "Failed"),
+            CheckStatus::Unknown => (Icon::Info, Tone::Info, "Unknown"),
+        };
+        let prefix = if next.is_some_and(|next| next.id == check.id) { "Next step · " } else { "" };
+        status_line(ui, p, icon, tone, &format!("{prefix}{} · {label}. {}", check.label, check.detail));
+        ui.add_space(4.0);
+    }
+    if let Ok(runtime) = setup.runtime()
+        && let Err(reason) = runtime.policy(cfg)
+    {
+        status_line(ui, p, Icon::TriangleAlert, Tone::Warning, reason);
+    }
+    let Some(install) = &setup.install else {
+        if setup.checks[0].status == CheckStatus::Missing {
+            status_line(ui, p, Icon::Info, Tone::Info, "There is no guided install for this OS and CPU architecture.");
+        }
+        return;
+    };
+    ui.add_space(8.0);
+    ui.label(muted(p, format!("Install command for {}", install.shell)));
+    code_well_frame(&p.on_card()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let code = RichText::new(&install.command).font(ui_mono(12.0)).color(p.foreground);
+        ui.add(egui::Label::new(code).wrap().selectable(true));
+    });
+    let confirmation = ui.make_persistent_id("confirm-smolvm-install");
+    let available = view.unavailable.is_none() && !view.running;
+    ui.horizontal(|ui| {
+        if TextButton::new(ButtonKind::Secondary, "Copy").show(ui, p).clicked() {
+            ui.ctx().copy_text(install.command.clone());
+        }
+        let label = if view.status.is_some() { "Retry" } else { "Install" };
+        if TextButton::new(ButtonKind::Primary, label).enabled(available).show(ui, p).clicked() {
+            ui.data_mut(|d| d.insert_temp(confirmation, true));
+        }
+    });
+    if let Some(reason) = view.unavailable {
+        ui.label(muted(p, reason));
+    }
+    if ui.data(|d| d.get_temp(confirmation)).unwrap_or(false) {
+        if !available {
+            ui.data_mut(|d| d.remove::<bool>(confirmation));
+            return;
+        }
+        let answer = confirm_dialog(
+            &ctx, p, "microvm/confirm-install", ui_row(440.0), "Run the smolvm install command?",
+            |ui| { ui.label("TPUI will open a local terminal and run the displayed command. Enter any sudo password directly in that terminal."); },
+            TextButton::new(ButtonKind::Primary, "Run in terminal"),
+        );
+        if answer.is_some() {
+            ui.data_mut(|d| d.remove::<bool>(confirmation));
+        }
+        if answer == Some(true) {
+            action.install_microvm = Some(install.clone());
+        }
+    }
+}
+
+pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, view: &InstallView, action: &mut SettingsAction) {
+    row_rule(ui, p);
+    setup_checks(ui, p, cfg, view, action);
     row_rule(ui, p);
     let detail = "One-shot uses a new machine for each task. Persistent keeps one for the workspace.";
     setting_row(ui, p, "Default session", detail, |ui| {
@@ -107,6 +218,10 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
             action.config_changed = true;
         }
     });
+    status_line(
+        ui, p, Icon::TriangleAlert, Tone::Warning,
+        "With Allow, agents can read hidden workspace files such as .env and send their contents over the network.",
+    );
     action.config_changed |= limits(ui, p, &mut cfg.limits);
     row_rule(ui, p);
     let mut field = |label: &str, value: &mut String, hint: &str| {

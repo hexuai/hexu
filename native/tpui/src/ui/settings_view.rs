@@ -94,6 +94,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .clipboard_sync
         .summary_text(&state.config.clipboard_sync, (tone == ConnectionTone::Connected).then_some(features.clipboard_sync));
     let supports_profiles = state.supports_profiles();
+    let microvm_install = state.microvm_install_view();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -153,8 +154,15 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
         &mut state.daemon_control,
         local_agents,
+        &microvm_install,
         &mut state.keybinding_recorder,
     );
+    if let Some(plan) = action.install_microvm {
+        state.start_microvm_install(ui.ctx(), plan);
+    }
+    if action.view_microvm_terminal {
+        state.open_microvm_install_terminal();
+    }
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
         ui.ctx().request_repaint();

@@ -1,6 +1,8 @@
 //! Local agent jobs. No daemon request can express a required VM boundary.
 
+pub mod install;
 mod probe;
+pub use probe::{CheckStatus, Setup};
 mod run;
 pub mod smol;
 #[cfg(test)]
@@ -74,7 +76,7 @@ fn worker<T: Send + Sync + 'static>(
             .map_err(|e| e.to_string())
             .and_then(task);
         let _ = result.set(answer);
-        crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Composer]);
+        crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Composer, crate::pane::Pane::Page]);
     }) {
         let _ = job.set(Err(error.to_string()));
     }
@@ -86,6 +88,16 @@ pub fn check(ctx: egui::Context) -> Job<Runtime> {
         return Arc::new(OnceLock::from(Err("smolvm probes are disabled in tests.".into())));
     }
     worker(ctx, |rt| probe::local(&rt).map_err(str::to_owned))
+}
+
+pub fn check_setup(ctx: egui::Context) -> Job<Setup> {
+    #[cfg(test)]
+    {
+        let _ = ctx;
+        Arc::new(OnceLock::from(Ok(probe::test_setup())))
+    }
+    #[cfg(not(test))]
+    worker(ctx, |rt| Ok(probe::inspect(&rt)))
 }
 
 pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: String, prompt: String) -> Job<String> {

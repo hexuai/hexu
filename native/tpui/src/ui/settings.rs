@@ -338,6 +338,8 @@ pub struct SettingsAction {
     pub restart: bool,
     pub check_updates: bool,
     pub install_tpui_update: bool,
+    pub(crate) install_microvm: Option<crate::microvm::install::Install>,
+    pub(crate) view_microvm_terminal: bool,
     /// Settings of the daemon to change.
     pub daemon_patch: Option<Value>,
     pub voice_action: Option<VoiceAction>,
@@ -624,6 +626,7 @@ pub fn show_settings_screen(
     bug_reports: super::bug_reports::SettingsView<'_>,
     daemon_control: &mut daemon_control::DaemonControlState,
     local_agents: LocalAgents,
+    microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
@@ -719,6 +722,7 @@ pub fn show_settings_screen(
                 bug_reports,
                 daemon_control,
                 local_agents,
+                microvm_install,
                 keybinding_recorder,
                 &mut section,
                 &mut action,
@@ -773,6 +777,7 @@ pub fn show_settings_screen(
                 bug_reports,
                 daemon_control,
                 local_agents,
+                microvm_install,
                 keybinding_recorder,
                 &mut section,
                 &mut action,
@@ -949,6 +954,7 @@ fn show_section_body(
     bug_view: super::bug_reports::SettingsView<'_>,
     daemon_control_state: &mut daemon_control::DaemonControlState,
     local_agents: LocalAgents,
+    microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
@@ -1028,7 +1034,7 @@ fn show_section_body(
             daemon_control::show(ui, p, daemon_control_state, &mut tp_updates.installer, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p, active_section),
-        SettingsSection::Experimental => show_experimental_section(ui, config, p, action),
+        SettingsSection::Experimental => show_experimental_section(ui, config, p, microvm_install, action),
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, tp_updates, local_agents, action)
         }
@@ -1076,6 +1082,7 @@ fn show_experimental_section(
     ui: &mut Ui,
     config: &mut AppConfig,
     p: &Palette,
+    microvm_install: &super::microvm::InstallView,
     action: &mut SettingsAction,
 ) {
     ping_row(ui, "settings.experimental", |ui| {
@@ -1100,7 +1107,7 @@ fn show_experimental_section(
                     });
                     search::highlight(ui, p, feature.title, rect);
                     if feature.id == "microvm" && is_on {
-                        super::microvm::settings(ui, p, &mut config.microvm, action);
+                        super::microvm::settings(ui, p, &mut config.microvm, microvm_install, action);
                     }
                 });
             });
@@ -3978,14 +3985,14 @@ mod tests {
             *time += 0.1;
             let mut action = SettingsAction::default();
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1200.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1800.0))),
                 time: Some(*time),
                 events,
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    show_experimental_section(ui, config, &p, &mut action);
+                    show_experimental_section(ui, config, &p, &Default::default(), &mut action);
                 });
             });
             let update = out
@@ -4105,7 +4112,11 @@ mod tests {
         assert!(action.config_changed && config.microvm.enabled);
         assert!(texts.iter().any(|t| t == "Workspace"));
         assert!(texts.iter().any(|t| t == "Network"));
-        assert!(controls.iter().any(|(name, _)| name == "Check again"));
+        assert!(controls.iter().any(|(name, _)| name == "Recheck"));
+        assert!(texts.iter().any(|t| t.contains("hidden workspace files such as .env")));
+        for check in ["smolvm binary", "smolvm runtime", "Hardware virtualization", "Hypervisor access"] {
+            assert!(texts.iter().any(|t| t.contains(check)), "missing {check}");
+        }
         assert!(!config.experimental_resource_qos && !config.auto_optimize);
         let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Auto-optimize");
         assert!(action.config_changed && config.experimental_resource_qos);

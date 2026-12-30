@@ -119,7 +119,7 @@ pub(super) struct Requests {
     /// True once the daemon answered at least one ping on this connection.
     pub(super) seen_pong: bool,
     pub(super) terminals: Option<TerminalsWatch>,
-    pub(super) terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
+    pub(super) terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>, Option<String>)>,
     pub(super) turbopaseo_version: u8,
     pub(super) pending_shm_path: Option<String>,
     pub(super) pending_shm_fd_pass: bool,
