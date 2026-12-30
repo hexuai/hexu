@@ -1017,22 +1017,16 @@ impl AppState {
         }
     }
 
-    /// Clears an agent's self-reported progress indicator locally and on the daemon.
+    /// Requests that the daemon clear the agent's self-reported progress.
     pub fn clear_agent_progress(&mut self, agent_id: &str) {
-        let workspace = self.agents.get_mut(agent_id).and_then(|entry| {
-            entry
-                .snapshot
-                .metadata
-                .remove(crate::protocol::AGENT_PROGRESS_METADATA_KEY);
-            entry.snapshot.workspace_id.clone()
-        });
-        self.changes.listed(agent_id, workspace.as_deref());
-        self.changes.pane(crate::pane::Pane::Composer);
-        if let Some(client) = &self.client {
-            let _ = client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
+        let sent = self.client.as_ref().is_some_and(|client| {
+            client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
                 agent_id: agent_id.to_owned(),
                 patch: serde_json::json!({ crate::protocol::AGENT_PROGRESS_METADATA_KEY: null }),
-            });
+            }).is_ok()
+        });
+        if !sent {
+            self.show_toast("Could not clear progress: the daemon is not connected");
         }
     }
 

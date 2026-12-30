@@ -1,4 +1,5 @@
 import { dispatchUi, forgetMemory } from "./guards";
+import { preview } from "./targets";
 import { surfaceTools } from "./surface";
 import { scheduleActionHandler } from "./schedules";
 import {
@@ -91,7 +92,7 @@ export function buildManagerSystemPrompt(
     "",
     "Product map",
     "tpui is the native Rust desktop. The Rust CLI tp handles installs, updates, SSH, resource limits, tp service, tp doctor and tp config. Hosts run the standard Paseo daemon or optional Porffor-compiled native paseo-tp. Check the connected host before acting.",
-    "Pick a workspace in the sidebar. Use Ctrl+K for the Command Palette and manager_layout_action for horizontal or vertical tabs, tab groups and split panes.",
+    "Use Ctrl+K for the Command Palette. Use manager_layout_action for tabs, groups, splits and pinned workspace order. List IDs and preview order with dryRun.",
     "Spydr's workspace tab coordinates subtasks. Use manager_views_action spydr_timeline for the focused run's Execution Timeline. Use manager_spydr_list and manager_spydr_action. Arena compares competing solutions.",
     "Explorer has Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Sortie and CUA. Auto-optimize shows the QoS decision log in Resources.",
     "Settings levels are Simple, Standard, Expert and Experimental. Look under Appearance for themes and Zen, Voice for hold-Space dictation, Git for configured and effective ugit, Plugins and Updates for maintenance. Vibe is a separate mode.",
@@ -132,16 +133,20 @@ export function buildManagerAgentTools(deps: {
     defineAgentTool({
       name: "manager_set_setting",
       title: "Change a Setting",
-      description: "Change a setting listed by manager_list_settings. Supply its key and JSON value, or unset: true to restore the default. Reports the old and new values and whether the daemon requires a restart.",
+      description: "Change a setting listed by manager_list_settings. Supply its key and JSON value, or unset: true to restore the default. Preview changes with dryRun. Daemon settings require confirm: true. Reports old and new values and restart requirements.",
       input: z.object({
         key: z.string().trim().min(1).max(160),
         value: z.unknown().optional(),
         unset: z.literal(true).optional(),
+        dryRun: z.boolean().optional(),
+        confirm: z.boolean().optional(),
         scope: z.enum(["tpui", "daemon"]).optional(),
       }).refine((input) => (input.value !== undefined) !== (input.unset === true), {
         message: "Provide either value or unset: true.",
       }),
       async execute(input) {
+        const check = preview(input, input.scope === "daemon", "change " + input.key);
+        if (check) return jsonResult(check);
         const result = await deps.bridge.setSetting(input);
         return jsonResult(redactSnapshot(result), !result.ok);
       },
@@ -619,9 +624,12 @@ export function buildManagerAgentTools(deps: {
     defineAgentTool({
       name: "manager_sortie_sessions",
       title: "List Sortie Sessions",
-      description: "List Sortie VMs and sessions on this host, optionally scoped to a workspaceId.",
+      description: "List live Sortie sessions and fleet counts. Filter by exact branch or workspaceId, and page with offset and limit.",
       input: z.object({
         workspaceId: z.string().optional(),
+        branch: z.string().min(1).max(120).optional(),
+        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(50).default(20),
       }),
       async execute(input, context) {
         let workspace:
@@ -639,7 +647,21 @@ export function buildManagerAgentTools(deps: {
           signal: context.signal,
           workspace,
         });
-        return jsonResult(res, Boolean(res.error));
+        const sessions = res.sessions.filter((session) => !input.branch || session.branch === input.branch);
+        const counts = (key: "machine" | "backend" | "profile") =>
+          Object.fromEntries(Object.entries(Object.groupBy(sessions, (s) => s[key] || "unknown"))
+            .map(([name, group]) => [name, group?.length ?? 0])
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .slice(0, 12));
+        const offset = input.offset ?? 0;
+        return jsonResult({
+          ...res,
+          total: sessions.length,
+          states: counts("machine"),
+          backends: counts("backend"),
+          profiles: counts("profile"),
+          sessions: sessions.slice(offset, offset + (input.limit ?? 20)),
+        }, Boolean(res.error));
       },
     }),
 
@@ -661,7 +683,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_sortie_action",
       title: "Run Sortie Session Action",
       description:
-        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
+        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Launch, attach and resume require confirm: true. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
       input: z.object({
         action: sortieActionKindSchema,
         workspaceId: z.string().min(1),

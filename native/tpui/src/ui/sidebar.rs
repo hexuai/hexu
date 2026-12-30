@@ -30,8 +30,8 @@ use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
     hairline,
-    has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
-    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
+    has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, menu_width, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
+    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, scroll_into_view, search_field,
     select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -1153,7 +1153,7 @@ fn reveal_page(ui: &Ui, page: Option<egui::Id>, pill: &Pill) {
         && before != page
         && let Some(row) = pill.place()
     {
-        ui.scroll_to_rect(row, None);
+        scroll_into_view(ui, row);
     }
 }
 
@@ -2051,7 +2051,7 @@ fn show_list(
                 let y = layout.row_tops[i];
                 let h = layout.row_bottoms[i] - y;
                 let top = Pos2::new(origin.x, origin.y + y);
-                ui.scroll_to_rect(Rect::from_min_size(top, Vec2::new(1.0, h)), None);
+                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h)));
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
@@ -3785,23 +3785,36 @@ fn footer_host_label(state: &AppState) -> &str {
         .map_or("Select host", |host| host.label.as_str())
 }
 
-fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -> bool {
+pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'static str) {
     let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
     let current = host.is_at(&state.daemon_url) || at_relay;
-    let (status, dot) = if current {
+    let status = if current {
         match &state.connection {
-            ConnectionState::Connected(_) => ("Online", p.status_success),
-            ConnectionState::Connecting(_) => ("Connecting", p.status_warning),
-            ConnectionState::Disconnected(_) if state.reconnecting => ("Reconnecting", p.status_warning),
-            ConnectionState::Disconnected(_) => ("Offline", p.status_danger),
+            ConnectionState::Connected(_) => "Online",
+            ConnectionState::Connecting(_) => "Connecting",
+            ConnectionState::Disconnected(_) if state.reconnecting => "Reconnecting",
+            ConnectionState::Disconnected(_) => "Offline",
         }
     } else {
         match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
-            Some(HostStatus::Online) => ("Online", p.status_success),
-            Some(HostStatus::Offline) => ("Offline", p.status_danger),
-            Some(HostStatus::Connecting) => ("Connecting", p.status_warning),
-            Some(HostStatus::Unknown) | None => ("Unknown", p.foreground_muted),
+            Some(HostStatus::Online) => "Online",
+            Some(HostStatus::Offline) => "Offline",
+            Some(HostStatus::Connecting) => "Connecting",
+            Some(HostStatus::Unknown) | None => "Unknown",
         }
+    };
+    (current, status)
+}
+
+/// Whether the window is at the host, with its status color and display text.
+fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::Color32, String) {
+    let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
+    let (current, status) = saved_host_status(state, host);
+    let dot = match status {
+        "Online" => p.status_success,
+        "Connecting" | "Reconnecting" => p.status_warning,
+        "Offline" => p.status_danger,
+        _ => p.dot_idle,
     };
     let detail = if host.is_relay || at_relay {
         format!("relay · {status}")
@@ -3814,6 +3827,11 @@ fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -
     } else {
         status.to_owned()
     };
+    (current, dot, detail)
+}
+
+fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -> bool {
+    let (current, dot, detail) = host_status(state, p, host);
     menu_row(ui, p, MenuRow {
         dot: Some(dot),
         label: &host.label,
@@ -3848,12 +3866,15 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     let mut open_settings = false;
     let mut open_local_daemon = false;
     let is_local = crate::local_diff::is_local_daemon(&state.daemon_url);
+    let states: Vec<String> = state.config.hosts.iter().map(|host| host_status(state, p, host).2).collect();
+    let rows = state.config.hosts.iter().zip(&states).map(|(host, detail)| (&*host.label, &**detail));
     let style = SelectStyle {
         icon: Some(Icon::Server),
         tooltip: &tip,
         width: Some(max_width),
         opens_up: true,
-        menu_width: 280.0,
+        // With the room of the dots.
+        menu_width: menu_width(ui, rows) + 22.0,
         ..Default::default()
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
@@ -4024,11 +4045,44 @@ mod tests {
             is_relay: true,
             ..Default::default()
         };
-        assert_host_row(&state, &host, "relay · Unknown", state.palette.foreground_muted);
+        assert_host_row(&state, &host, "relay · Unknown", state.palette.dot_idle);
         state.host_presence.insert("remote".into(), HostStatus::Online);
         assert_host_row(&state, &host, "relay · Online", state.palette.status_success);
         state.host_presence.insert("remote".into(), HostStatus::Offline);
         assert_host_row(&state, &host, "relay · Offline", state.palette.status_danger);
+    }
+
+    #[test]
+    fn the_host_menu_is_as_wide_as_its_rows() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.hosts.push(SavedHost {
+            id: "basement".into(),
+            label: "Build server in the basement".into(),
+            is_relay: true,
+            ..Default::default()
+        });
+        let mut cut = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("sidebar_host_switcher"));
+                let p = state.palette;
+                // The menu opens upwards.
+                ui.add_space(600.0);
+                show_host_select(ui, &mut state, &p, 160.0);
+            });
+            out.textures_delta.clear();
+            cut = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Build") || text.galley.text().starts_with("relay") => {
+                    Some((text.galley.text().to_owned(), text.galley.elided))
+                }
+                _ => None,
+            }).collect();
+        }
+        assert_eq!(cut, [("relay · Unknown".to_owned(), false), ("Build server in the basement".to_owned(), false)]);
     }
 
     #[test]

@@ -320,11 +320,6 @@ fn overview(
             (Filter::Usage, Icon::ChartColumn, "Usage", None, Tone::Accent),
         ] {
             let active = current == filter;
-            let color = if active || (filter != Filter::All && count.is_some_and(|count| count > 0)) {
-                tone.color(p)
-            } else {
-                p.foreground_muted
-            };
             let card_width = if filter == Filter::Usage { last_width } else { card_width };
             let size = Vec2::new(card_width, ui_row(56.0));
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -347,6 +342,11 @@ fn overview(
                 egui::StrokeKind::Inside,
             );
             let p = &p.when_selected(active);
+            let color = if active || (filter != Filter::All && count.is_some_and(|count| count > 0)) {
+                tone.color(p)
+            } else {
+                p.foreground_muted
+            };
             let cy = rect.center().y;
             paint_icon(ui, icon, egui::pos2(rect.left() + 24.0, cy), 18.0, color);
             let left = rect.left() + 44.0;
@@ -715,8 +715,8 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
             let label = ui.label(muted(p, format!("~{} instruction tokens", format_tokens(tokens))));
             tooltip(label, p, "Estimated from SKILL.md size at about four bytes per token", None);
         }
-        if let Some(day) = last_used.and_then(|value| value.get(..10)) {
-            let label = ui.label(muted(p, format!("Used {day}")));
+        if let Some(at) = last_used.and_then(|at| at.parse::<jiff::Timestamp>().ok()) {
+            let label = ui.label(muted(p, format!("Used {}", usage::day(at.as_second()))));
             tooltip(label, p, "Based on successful SKILL.md reads in local agent history", None);
         }
     });

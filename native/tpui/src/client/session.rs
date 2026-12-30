@@ -167,6 +167,20 @@ pub(super) fn handle_inbound_session_value(
 ) -> Option<Vec<String>> {
     let answered = payload.get("requestId").and_then(Value::as_str);
     observe_daemon_error(msg_type, payload, answered, requests, tx, ctx);
+    if let Some(mutation) = answered.and_then(|id| requests.mutations.remove(id)) {
+        let rejected = payload.get("accepted") == Some(&Value::Bool(false));
+        if msg_type == "rpc_error" || msg_type == "agent.metadata.update.response" && rejected {
+            let reason = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
+                .unwrap_or("Daemon refused the change");
+            if let Some(event) = super::commands::command_error(mutation, reason) {
+                emit(tx, ctx, event);
+            }
+            return None;
+        }
+    }
     if let Some(ask) = answered.and_then(|id| requests.asks.remove(id)) {
         let release = matches!(ask, Ask::Queue { .. })
             .then(|| replace_subscription(&mut requests.queue_subscription, payload))
@@ -507,7 +521,7 @@ pub(super) fn handle_inbound_session_value(
                 }
             }
         }
-        "set_workspace_pin_response" => {
+        "workspace.pin.set.response" | "set_workspace_pin_response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str);
             let tracked = req_id.and_then(|id| requests.workspace_pins.remove(id));
             let err = payload
@@ -515,18 +529,26 @@ pub(super) fn handle_inbound_session_value(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             let rejected = payload.get("accepted") == Some(&Value::Bool(false));
-            if (err.is_some() || rejected)
-                && let Some((workspace_id, pinned)) = tracked
-            {
-                emit(
-                    tx,
-                    ctx,
+            if let Some((workspace_id, pinned)) = tracked {
+                let event = if err.is_some() || rejected {
                     DaemonEvent::WorkspacePinFailed {
                         workspace_id,
                         pinned,
-                        error: err.unwrap_or("Daemon refused workspace pin change").to_owned(),
-                    },
-                );
+                        error: err
+                            .unwrap_or("Daemon refused workspace pin change")
+                            .to_owned(),
+                    }
+                } else {
+                    DaemonEvent::WorkspacePinned {
+                        workspace_id,
+                        pinned,
+                        pinned_at: payload
+                            .get("pinnedAt")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    }
+                };
+                emit(tx, ctx, event);
             }
         }
         "speech.local_models.list.response" => {

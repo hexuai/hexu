@@ -245,12 +245,35 @@ impl AppState {
             self.request_daemon_db_compact(mode);
             return Ok(json!({"requested":mode.as_str()}));
         }
-        if matches!(action, "set_auto_optimize" | "set_agent_priority") {
-            if !self.config.experimental_resource_qos {
-                return Err("Enable Automatic resource QoS in Settings > Experimental first.");
-            }
+        if action == "qos_log" {
+            use crate::processes::qos;
             if !self.resource_qos_available() {
                 return Err("QoS needs a supported local host.");
+            }
+            let outcome = p.get("outcome").map(|value| serde_json::from_value::<qos::DecisionKind>(value.clone()))
+                .transpose().map_err(|_| "Unknown QoS outcome.")?;
+            let limit = p["limit"].as_u64().unwrap_or(15).clamp(1, 50) as usize;
+            let report = &self.processes.qos;
+            let recent: Vec<_> = report.recent.iter()
+                .filter(|event| outcome.is_none_or(|kind| event.kind == kind))
+                .take(limit)
+                .collect();
+            return Ok(json!({
+                "enabled": self.config.auto_optimize,
+                "pressure": report.headroom,
+                "policy": qos::policy_facts().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+                "throttledCount": report.throttled.len(),
+                "throttled": report.throttled.iter().take(limit).collect::<Vec<_>>(),
+                "error": report.error,
+                "decisions": recent
+            }));
+        }
+        if matches!(action, "set_auto_optimize" | "set_agent_priority" | "qos_restore") {
+            if !self.config.experimental_resource_qos {
+                return Err("Turn on Auto-optimize in Settings > Experimental first.");
+            }
+            if !self.resource_qos_available() {
+                return Err("Auto-optimize needs a supported local host.");
             }
         }
         if !self.sees_processes() {
@@ -261,6 +284,16 @@ impl AppState {
                 let enabled = p["enabled"].as_bool().ok_or("Supply enabled.")?;
                 self.set_auto_optimize(enabled, ctx);
                 Ok(json!({"autoOptimize":enabled}))
+            }
+            "qos_restore" => {
+                let id = p["agentId"].as_str().filter(|id| {
+                    self.agents.contains_key(*id) && self.processes.qos.throttled.contains(*id)
+                }).ok_or("Agent is no longer throttled.")?;
+                if !self.config.auto_optimize || self.config.agent_priorities.get(id) == Some(&Priority::High) {
+                    return Err("Restore is unavailable or already requested.");
+                }
+                self.set_agent_priority(id.into(), Priority::High, ctx);
+                Ok(json!({"agentId":id,"priority":"high","restoreRequested":true}))
             }
             "set_agent_priority" => {
                 let id = p["agentId"]
@@ -411,7 +444,12 @@ impl AppState {
             "cpuLimitCores":limits.and_then(|l| l.cores),"cpuLimitPending":self.processes.limiter.pending().is_some(),
             "canSetLimits":local && limits.is_some_and(|l| l.group.is_some()),"diskLimit":disk_limit,
             "experimentalResourceQos":self.config.experimental_resource_qos,"autoOptimize":self.config.auto_optimize,
-            "qosAvailable":self.resource_qos_available(),"qos":self.processes.qos,
+            "qosAvailable":self.resource_qos_available(),"qos":{
+                "throttledCount":self.processes.qos.throttled.len(),
+                "decisionCount":self.processes.qos.recent.len(),
+                "headroom":self.processes.qos.headroom,
+                "error":self.processes.qos.error
+            },
             "scratch":scratch,"scratchCount":listing.map(|l| l.entries.len()),
             "suggestions":crate::ui::suggestions::manager_suggestions(self),
             "awaitingWindowConfirmation":self.manager.resources.confirming(),"outcome":self.manager.resources.outcome,

@@ -37,7 +37,7 @@ export class UiBridge {
     return this.request("settings", { ...input, action: "list" });
   }
 
-  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon" }) {
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
     return this.request("settings", { ...input, action: "set" });
   }
 
@@ -247,15 +247,33 @@ async function pickProvider(
   );
 }
 
-export async function ensureManagerAgent(
+type ManagerAgentInput = { provider?: string; model?: string; forceNew?: boolean };
+
+const pendingManagerAgents = new WeakMap<ManagerStore, ReturnType<typeof ensureManagerAgentInner>>();
+
+export function ensureManagerAgent(
   paseo: PaseoApi,
   store: ManagerStore,
   bridge: UiBridge,
-  input: {
-    provider?: string;
-    model?: string;
-    forceNew?: boolean;
-  } = {},
+  input: ManagerAgentInput = {},
+): ReturnType<typeof ensureManagerAgentInner> {
+  const pending = pendingManagerAgents.get(store);
+  if (pending && !input.forceNew) return pending;
+  const run = () => ensureManagerAgentInner(paseo, store, bridge, input);
+  const next = pending ? pending.then(run, run) : run();
+  pendingManagerAgents.set(store, next);
+  const clear = () => {
+    if (pendingManagerAgents.get(store) === next) pendingManagerAgents.delete(store);
+  };
+  void next.then(clear, clear);
+  return next;
+}
+
+async function ensureManagerAgentInner(
+  paseo: PaseoApi,
+  store: ManagerStore,
+  bridge: UiBridge,
+  input: ManagerAgentInput,
 ): Promise<{
   name: string;
   agentId: string;
@@ -268,28 +286,37 @@ export async function ensureManagerAgent(
   const state = await store.loadState();
   const displayName = normalizeManagerName(state.name);
 
-  if (state.agentId && !input.forceNew) {
-    try {
-      const existing = (await paseo.agents.ref(state.agentId).refresh())?.agent;
-      if (existing && existing.status !== "closed") {
-        const updated = await store.updateState((draft) => {
-          draft.agentId = existing.id;
-          draft.workspaceId = existing.workspaceId ?? draft.workspaceId;
-          draft.provider = existing.provider ?? draft.provider;
-          draft.model = existing.model ?? draft.model;
-        });
-        return {
-          name: normalizeManagerName(updated.name),
-          agentId: existing.id,
-          workspaceId: updated.workspaceId,
-          created: false,
-          provider: updated.provider || existing.provider || "claude",
-          model: updated.model,
-          pinned: updated.pinned,
-        };
-      }
-    } catch {
-      // Previous agent may have been archived or deleted; recreate below.
+  if (!input.forceNew) {
+    let existing = state.agentId
+      ? (await paseo.agents.ref(state.agentId).refresh())?.agent
+      : undefined;
+    if (!existing || existing.status === "closed" || existing.archivedAt) {
+      const candidates = await listRawAgents(paseo);
+      const candidate = candidates.find((agent) =>
+        agent.cwd === store.agentDirectory &&
+        agent.status !== "closed" && !agent.archivedAt &&
+        (agent.labels as Record<string, unknown> | undefined)?.role === MANAGER_PLUGIN_ID
+      );
+      existing = typeof candidate?.id === "string"
+        ? (await paseo.agents.ref(candidate.id).refresh())?.agent
+        : undefined;
+    }
+    if (existing && existing.status !== "closed" && !existing.archivedAt) {
+      const updated = await store.updateState((draft) => {
+        draft.agentId = existing.id;
+        draft.workspaceId = existing.workspaceId ?? draft.workspaceId;
+        draft.provider = existing.provider ?? draft.provider;
+        draft.model = existing.model ?? draft.model;
+      });
+      return {
+        name: normalizeManagerName(updated.name),
+        agentId: existing.id,
+        workspaceId: updated.workspaceId,
+        created: false,
+        provider: updated.provider || existing.provider || "claude",
+        model: updated.model,
+        pinned: updated.pinned,
+      };
     }
   }
 

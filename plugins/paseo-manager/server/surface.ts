@@ -52,7 +52,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_layout_action",
-      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Organize with order_pinned_workspaces (daemon-wide), order_tabs or order_groups (workspace). Use order, moveBefore or moveAfter with the source id, agentId or groupId, or sortBy for a one-time sort. Use dryRun to preview the resulting order. Set group color or collapsed state by groupId and resize_split with ratio and optional paneId. Confirm close_tab.",
       layoutAction.input,
       layout,
     ),
@@ -73,14 +73,14 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_resource_action",
-      "Inspect Resources, page with offset, or refresh. Set enabled for Auto-optimize or agentId and priority under Experimental Automatic resource QoS. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
+      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes. Set enabled for Auto-optimize or agentId and priority with Experimental Auto-optimize. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
       resourceAction.input,
       resources,
     ),
     tool(
       bridge,
       "manager_system_action",
-      "Inspect host diagnostics and daemon connection, installed plugins or installed skills. Filter by query.",
+      "Inspect host diagnostics and daemon connection, installed plugins or installed skills. Filter plugins and skills by query. List saved hosts and their live status with hosts. Preview and confirm switch_host with hostId. Read tp_status, tp_doctor, tp_update_check or tp_migrate_preview on the daemon host.",
       systemAction.input,
       system,
     ),
@@ -94,7 +94,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_views_action",
-      "Inspect sweep_list then keep, snooze, open_workspace or archive. Open arena, arena_inspect or arena_launch with prompt and optional choices in contestant, contestant, judge order. Use spydr_timeline for the focused run and auto_optimize to open the Resources QoS decision log. Select explorer tab, open_file by relative path and line, board_read or board_post text, vibe, minimize_vibe, zen, bug_triage or cases. Confirm archive, arena_launch and board_post.",
+      "Inspect sweep_list then keep, snooze, open_workspace or archive. Open arena, arena_inspect or arena_launch with prompt and optional choices in contestant, contestant, judge order. Preview and confirm sortie_open or sortie_stats with sessionIds (stats can wake VMs). Use review_open, review_turn, review_stage (agentId, path, line, side, text), or confirm review_send with the exact draft text. Use timeline_inspect, timeline_open or timeline_jump with agentId, optional promptRowId (latest by default), and spanRowId for jump. Page spans with offset. Read usage_summary (days) or profiles, or use profile_select with profileId in the launch form. Use stroll, graph_classic (dimension, replay), focus_sets or focus_set (null clears), vibe_options (musicStyle, syncResources, potato), vibe_next_question or arena_options (scene, sound, showDuel). Preview and confirm memory_compress and dictation_start. Use dictation_stop to finish recording. Use spydr_timeline for the focused run and auto_optimize to open the Resources QoS decision log. Select explorer tab, open_file by relative path and line, board_read or board_post text, vibe, minimize_vibe, zen, bug_triage, cases, bug_triage_follow or confirmed bug_triage_start by caseId. Confirm archive, arena_launch and board_post.",
       viewsAction.input,
       views,
     ),

@@ -1,6 +1,6 @@
 import { scheduleActionHandler } from "./schedules";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PaseoApi } from "./context";
@@ -110,6 +110,7 @@ function createFakePaseo(overrides: {
       model: String(cfg.provider ?? "").includes("/") ? String(cfg.provider).split("/")[1] : null,
       status: "idle",
       title: opts.title ?? null,
+      labels: opts.labels ?? {},
       cwd: opts.cwd ?? "/tmp",
     };
     agentMap.set(id, snap);
@@ -407,7 +408,98 @@ describe("ManagerStore persistence and memory", () => {
   });
 });
 
+describe("Manager store recovery", () => {
+  test("quarantines truncated state and memory before replacing them", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const truncated = '{"version":1,';
+    for (const name of ["memory.json", "state.json"]) {
+      writeFileSync(path.join(dir, name), truncated);
+    }
+    await store.remember({ key: "keep", value: "new memory" });
+    await store.updateState((draft) => { draft.name = "New name"; });
+    for (const name of ["memory.json", "state.json"]) {
+      const copies = readdirSync(dir).filter((file) => file.startsWith(name + ".broken."));
+      expect(copies).toHaveLength(1);
+      expect(readFileSync(path.join(dir, copies[0]!), "utf8")).toBe(truncated);
+    }
+  });
+
+  test("rejects newer store versions without replacing or moving the files", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.loadState();
+    await store.loadMemories();
+    const newer = '{"version":2}';
+    for (const name of ["memory.json", "state.json"]) {
+      writeFileSync(path.join(dir, name), newer);
+    }
+    await expect(store.remember({ key: "keep", value: "new memory" })).rejects.toThrow("Unsupported store version");
+    await expect(store.updateState(() => {})).rejects.toThrow("Unsupported store version");
+    expect(readdirSync(dir).sort()).toEqual(["memory.json", "state.json"]);
+    for (const name of ["memory.json", "state.json"]) {
+      expect(readFileSync(path.join(dir, name), "utf8")).toBe(newer);
+    }
+  });
+
+  test("preserves valid entries and quarantines the raw bytes of a mixed memory file", async () => {
+    const dir = makeTempDir();
+    const filename = path.join(dir, "memory.json");
+    const store = new ManagerStore(dir);
+    const left = await store.remember({ key: "left", value: "left memory" });
+    const right = await store.remember({ key: "right", value: "right memory" });
+    const raw = JSON.stringify({ version: 1, entries: [left.entry, { bad: true }, right.entry] });
+    writeFileSync(filename, raw);
+    await new ManagerStore(dir).remember({ key: "added", value: "new memory" });
+    const saved = JSON.parse(readFileSync(filename, "utf8"));
+    expect(saved.entries.map((entry: { key: string }) => entry.key).sort()).toEqual(["added", "left", "right"]);
+    const copy = readdirSync(dir).find((file) => file.startsWith("memory.json.broken."));
+    expect(copy).toBeDefined();
+    expect(readFileSync(path.join(dir, copy!), "utf8")).toBe(raw);
+  });
+});
+
 describe("Manager agent persistence and UI bridge", () => {
+  test("concurrent creation, orphan adoption, and refresh errors preserve one Manager agent", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const bridge = new UiBridge();
+    const fake = createFakePaseo();
+    const [first, second] = await Promise.all([
+      ensureManagerAgent(fake.paseo, store, bridge),
+      ensureManagerAgent(fake.paseo, store, bridge),
+    ]);
+    expect(first.agentId).toBe(second.agentId);
+    expect(fake.createdAgents).toHaveLength(1);
+
+    const pathToState = path.join(dir, "state.json");
+    rmSync(pathToState);
+    const recovered = new ManagerStore(dir);
+    expect(await ensureManagerAgent(fake.paseo, recovered, bridge)).toMatchObject({
+      agentId: first.agentId,
+      created: false,
+    });
+    const offline = {
+      ...fake.paseo,
+      agents: {
+        ...fake.paseo.agents,
+        ref: () => ({ refresh: async () => { throw new Error("transport failed"); } }),
+      },
+    } as unknown as PaseoApi;
+    await expect(ensureManagerAgent(offline, recovered, bridge)).rejects.toThrow("transport failed");
+    expect(fake.createdAgents).toHaveLength(1);
+
+    const [reused, forced, queued] = await Promise.all([
+      ensureManagerAgent(fake.paseo, recovered, bridge),
+      ensureManagerAgent(fake.paseo, recovered, bridge, { forceNew: true }),
+      ensureManagerAgent(fake.paseo, recovered, bridge),
+    ]);
+    expect(reused.agentId).toBe(first.agentId);
+    expect(forced.agentId).not.toBe(first.agentId);
+    expect(queued.agentId).toBe(forced.agentId);
+    expect(fake.createdAgents).toHaveLength(2);
+  });
+
   test("creates and reuses a single persistent Manager agent across ensure_agent calls", async () => {
     const dir = makeTempDir();
     const store = new ManagerStore(dir);
@@ -889,7 +981,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
         sessionId: "",
         profile: "shell",
         backend: "grok",
-        confirm: false,
+        confirm: true,
         confirmation: "",
       },
       {

@@ -176,6 +176,12 @@ impl AppState {
         self.spydr.owns(agent_id) || self.bug_reports.owns(agent_id)
     }
 
+    fn can_reopen(&self, id: &str) -> bool {
+        !self.cancelling_closed_tabs.contains(id)
+            && !self.is_panel_managed_agent(id)
+            && self.subagents.owner(id).is_none()
+    }
+
     /// Reopens a closed top-level tab whenever its agent is actively working so running work never
     /// continues unseen. Returns `true` when the tab was reopened.
     pub(crate) fn sync_closed_tab_activity(&mut self, agent_id: &str) -> bool {
@@ -183,16 +189,12 @@ impl AppState {
             self.cancelling_closed_tabs.remove(agent_id);
             return false;
         }
-        if self.cancelling_closed_tabs.contains(agent_id)
-            || !self.closed_tabs.contains(agent_id)
-            || self.is_panel_managed_agent(agent_id)
-            || self.subagents.owner(agent_id).is_some()
-        {
+        if !self.closed_tabs.contains(agent_id) || !self.can_reopen(agent_id) {
             return false;
         }
-        self.closed_tabs.remove(agent_id);
-        if !self.open_tabs.contains(&agent_id.to_owned()) {
-            self.open_tabs.push(agent_id.to_owned());
+        let id = self.closed_tabs.take(agent_id).unwrap();
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id);
         }
         self.changes.pane(crate::pane::Pane::Tabs);
         self.changes.pane(crate::pane::Pane::Sidebar);
@@ -203,19 +205,27 @@ impl AppState {
         if self.closed_tabs.is_empty() && self.cancelling_closed_tabs.is_empty() {
             return;
         }
-        let ids: Vec<String> = self
-            .closed_tabs
-            .iter()
-            .chain(self.cancelling_closed_tabs.iter())
-            .cloned()
-            .collect();
-        let mut reopened = false;
-        for id in ids {
-            reopened |= self.sync_closed_tab_activity(&id);
+        let mut cancelling = std::mem::take(&mut self.cancelling_closed_tabs);
+        cancelling.retain(|id| self.tab_has_active_work(id));
+        self.cancelling_closed_tabs = cancelling;
+
+        let mut closed = std::mem::take(&mut self.closed_tabs);
+        let mut reopened: Vec<_> = closed.extract_if(|id| self.tab_has_active_work(id) && self.can_reopen(id)).collect();
+        self.closed_tabs = closed;
+        if reopened.is_empty() {
+            return;
         }
-        if reopened {
-            self.subscribe_timelines();
+        // The closed set already guarantees the new IDs are unique.
+        if reopened.len() > 8 {
+            let open: HashSet<_> = self.open_tabs.iter().collect();
+            reopened.retain(|id| !open.contains(id));
+        } else {
+            reopened.retain(|id| !self.open_tabs.contains(id));
         }
+        self.open_tabs.extend(reopened);
+        self.changes.pane(crate::pane::Pane::Tabs);
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        self.subscribe_timelines();
     }
 
     /// Closes every idle visible tab in the current strip except `keep_id`. Running tabs stay open.
@@ -315,21 +325,7 @@ impl AppState {
     /// Saves a new tab order for the active workspace (or `open_tabs` when no workspace is active).
     pub fn set_workspace_tab_order(&mut self, order: Vec<String>) {
         if let Some(ws_id) = self.selected_workspace_id.clone() {
-            let mut deduped = Vec::with_capacity(order.len());
-            let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
-            for id in order {
-                if seen.insert(id.clone()) {
-                    deduped.push(id);
-                }
-            }
-            if let Some(prev) = self.tab_order.get(&ws_id) {
-                for id in prev {
-                    if self.agents.contains_key(id) && seen.insert(id.clone()) {
-                        deduped.push(id.clone());
-                    }
-                }
-            }
-            self.tab_order.insert(ws_id, deduped);
+            self.set_tab_order_for_workspace(&ws_id, order);
         } else {
             let mut remaining: HashSet<&str> = self.open_tabs.iter().map(String::as_str).collect();
             let mut next = Vec::with_capacity(remaining.len());
@@ -345,6 +341,24 @@ impl AppState {
             }
             self.open_tabs = next;
         }
+    }
+
+    pub(crate) fn set_tab_order_for_workspace(&mut self, workspace_id: &str, order: Vec<String>) {
+        let mut deduped = Vec::with_capacity(order.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
+        for id in order {
+            if seen.insert(id.clone()) {
+                deduped.push(id);
+            }
+        }
+        if let Some(prev) = self.tab_order.get(workspace_id) {
+            for id in prev {
+                if self.agents.contains_key(id) && seen.insert(id.clone()) {
+                    deduped.push(id.clone());
+                }
+            }
+        }
+        self.tab_order.insert(workspace_id.to_owned(), deduped);
     }
 
     /// Reorders a pinned tab among pins or updates an unpinned tab’s order and group.
@@ -431,13 +445,18 @@ impl AppState {
         self.subscribe_timelines();
     }
 
-    pub fn set_broadcast_targets(&mut self, targets: Vec<String>) {
-        let valid: Vec<String> = targets
-            .into_iter()
-            .filter(|id| self.agents.contains_key(id))
-            .collect();
-        self.broadcast.set_targets(valid);
-        self.subscribe_timelines();
+    pub fn set_broadcast_targets(&mut self, mut targets: Vec<String>) {
+        // Each known ID maps to one stable entry while the agent map is borrowed.
+        // Deduplicate by that address so we only hash the ID once.
+        let agents = &self.agents;
+        let mut seen = HashSet::with_capacity_and_hasher(
+            targets.len().min(agents.len()),
+            crate::ui::widgets::FxBuildHasher,
+        );
+        targets.retain(|id| agents.get(id).is_some_and(|entry| seen.insert(std::ptr::from_ref(entry))));
+        drop(seen);
+        self.broadcast.set_unique_targets(targets);
+        self.subscribe_with_broadcast(|_| true);
     }
 
     pub fn broadcast_to_group(&mut self, group_id: &str) {
@@ -452,8 +471,8 @@ impl AppState {
     /// Points the message box at `targets`, which takes at least two of them.
     fn start_broadcast(&mut self, targets: Vec<String>, noun: &str) {
         self.set_broadcast_targets(targets);
-        let count = self.broadcast_valid_targets().len();
-        if count == 0 {
+        let count = self.broadcast.targets.len();
+        if count < 2 {
             self.broadcast.clear();
             self.show_toast("Multi-send needs at least two open tabs");
             return;

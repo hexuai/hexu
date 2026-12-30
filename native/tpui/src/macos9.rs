@@ -20,6 +20,8 @@ pub const SELECTION: Color32 = rgb(0xCCCCFF);
 pub const THUMB: Color32 = rgb(0x9999CC);
 pub const ACCENT_EDGE: Color32 = rgb(0x666699);
 pub const ACCENT: Color32 = rgb(0x333366);
+/// The corner radius of boxes.
+pub const RADIUS: u8 = 4;
 
 // Unique pens keep the scrollbar pass from consuming ordinary Platinum surfaces.
 pub const TRACK_PEN: Color32 = rgb(0xCCCCCB);
@@ -80,13 +82,14 @@ pub fn frame(p: &Painter, r: Rect, fill: Color32, inset: bool) {
     p.add(Shape::mesh(m));
 }
 
-pub fn group(p: &Painter, r: Rect) {
+/// The etched box of a group of controls, with lines as thick as `w`.
+pub fn group(r: Rect, fill: Color32, w: f32) -> Mesh {
     let mut m = Mesh::default();
-    let w = pixel(p);
-    let r = aligned(p, r);
+    let r = r.round_to_pixels(1.0 / w);
+    m.add_colored_rect(r, fill);
     edge(&mut m, r, w, SHADOW, SHADOW);
     edge(&mut m, r.shrink(w), w, PAPER, PAPER);
-    p.add(Shape::mesh(m));
+    m
 }
 
 pub fn ridges(p: &Painter, span: Rect, center: f32, gap: f32) {
@@ -271,6 +274,27 @@ pub fn thumb(m: &mut Mesh, rect: Rect, vertical: bool, pen: Color32, ppp: f32) {
             m.add_colored_rect(line, ACCENT);
             m.add_colored_rect(shine, PAPER);
         }
+    }
+}
+
+/// A slider along `rect` with its thumb at `x`.
+pub fn slider(p: &Painter, rect: Rect, x: f32, resp: &Response) {
+    let w = pixel(p);
+    let mut m = Mesh::default();
+    let groove = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
+    bevel(&mut m, aligned(p, groove), TRACK, true, w);
+    let pen = if resp.is_pointer_button_down_on() {
+        DOWN_PEN
+    } else if resp.hovered() || resp.has_focus() {
+        HOT_PEN
+    } else {
+        THUMB_PEN
+    };
+    let knob = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(12.0, 18.0));
+    thumb(&mut m, aligned(p, knob), false, pen, 1.0 / w);
+    p.add(Shape::mesh(m));
+    if resp.has_focus() {
+        p.rect_stroke(rect.expand2(Vec2::new(2.0, 1.0)), 0, Stroke::new(2.0, ACCENT_EDGE), StrokeKind::Inside);
     }
 }
 

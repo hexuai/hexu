@@ -798,7 +798,7 @@ fn crash_rows_and_details_show_each_component() {
         (Component::Paseo, "paseo-tp", Icon::Server),
         (Component::Tp, "tp CLI", Icon::SquareTerminal),
     ] {
-        assert_eq!(component_badge(component), (icon, label));
+        assert_eq!(component_icon(component), icon);
         let mut crash = case(Step::Cause, Stage::New);
         crash.component = component;
         let mut screen = Screen::new(vec![crash.clone()]);
@@ -809,6 +809,13 @@ fn crash_rows_and_details_show_each_component() {
             let palette = state.palette;
             show_case(ui, &palette, state, &crash, &mut Vec::new());
         });
-        assert!(screen.texts.lines().any(|text| text == label), "{}", screen.texts);
+        let facts = case_facts(&screen.state, &crash);
+        assert!(facts.starts_with(&format!("{label} · Crash")) && screen.texts.contains(&facts), "{}", screen.texts);
+        // The status, the facts, the ID and its button stand on one line.
+        let center = |name: &str| screen.nodes.iter().find(|node| node.1 == name).unwrap_or_else(|| panic!("no {name}")).2.y;
+        let line = center("Copy the bug ID");
+        for name in [facts, crash.id.clone()] {
+            assert!((center(&name) - line).abs() <= 1.0, "{name} at {}, the button at {line}", center(&name));
+        }
     }
 }

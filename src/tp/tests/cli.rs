@@ -833,8 +833,10 @@ fn panic_hook_counts_failures_and_ignores_normal_exits() {
     let entries = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
+    assert!(fs::read(entries[0].with_extension("lock")).unwrap().is_empty());
     private(&entries[0]);
     let body = read(&entries[0]);
     assert!(!body.contains("example-secret"));

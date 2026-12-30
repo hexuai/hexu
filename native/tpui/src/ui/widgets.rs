@@ -1,3 +1,4 @@
+use super::composer::{MarkdownColors, style_editor_markdown};
 use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
 use crate::flow;
@@ -993,6 +994,17 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     };
     let colors = [fill.gamma_multiply(shown), Color32::TRANSPARENT];
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
+}
+
+/// `rect` with the room it needs above and below to be clear of the fades of its scroll area.
+pub fn clear_of_fades(ui: &Ui, rect: Rect) -> Rect {
+    let egui::style::ScrollFadeStyle { strength, size } = ui.spacing().scroll.fade;
+    rect.expand2(Vec2::new(0.0, if strength > 0.0 { size } else { 0.0 }))
+}
+
+/// Scrolls a row of a list to where all of it is readable.
+pub fn scroll_into_view(ui: &Ui, row: Rect) {
+    ui.scroll_to_rect(clear_of_fades(ui, row), None);
 }
 
 /// Fades horizontal `text` overflow at `view` edges against background `fill`.
@@ -2683,6 +2695,8 @@ pub fn select(
     } else if p.winxp && framed {
         let center = drop_button(ui, rect).center();
         paint_icon(ui, Icon::ChevronDown, center, 11.0, winxp::BORDER_DARK);
+    } else if p.macos9 && !icon_only {
+        win2k::paint_glyph(ui.painter(), Glyph::Down, Pos2::new(rect.right() - pad - 5.0, cy), color);
     } else if !icon_only {
         paint_icon(
             ui,
@@ -3789,15 +3803,12 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> 
     let shown = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(if p.macos9 { CornerRadius::ZERO } else { CornerRadius::same(8) })
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
         });
-    if p.macos9 {
-        macos9::group(ui.painter(), shown.response.rect);
-    }
     if let Some(g) = p.glass {
         super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 8.0, g, 0.78);
     }
@@ -4382,6 +4393,11 @@ pub fn message_box_height(ui: &Ui, font_size: f32) -> f32 {
     (space / line).floor() * line
 }
 
+#[cfg(test)]
+thread_local! {
+    static COMPOSER_MARKDOWN_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A text area for messages, at least `rows` lines tall, on the same line height as message text.
 pub fn message_editor(
     ui: &mut Ui,
@@ -4392,7 +4408,7 @@ pub fn message_editor(
     hint: &str,
     rows: usize,
 ) -> Response {
-    message_editor_inner(ui, p, text, id, font, hint, rows, None).0
+    message_editor_inner(ui, p, text, id, font, hint, rows, None, None).0
 }
 
 /// Message textarea that also attaches clipboard images on context-menu Paste.
@@ -4407,7 +4423,8 @@ pub fn message_editor_for_chat(
     rows: usize,
     next_image_id: u64,
 ) -> (Response, Vec<crate::clipboard::PastedImage>) {
-    message_editor_inner(ui, p, text, id, font, hint, rows, Some(next_image_id))
+    let markdown = MarkdownColors::for_palette(p);
+    message_editor_inner(ui, p, text, id, font, hint, rows, Some(next_image_id), Some(markdown))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4420,6 +4437,7 @@ fn message_editor_inner(
     hint: &str,
     rows: usize,
     next_image_id: Option<u64>,
+    markdown: Option<MarkdownColors>,
 ) -> (Response, Vec<crate::clipboard::PastedImage>) {
     let hint_color = p.foreground_extra_muted;
     let hint = wrapped_galley(ui, hint, font.clone(), hint_color, ui.available_width());
@@ -4430,57 +4448,50 @@ fn message_editor_inner(
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
     let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
-    // `TextEdit::multiline` calls the layouter twice per edited frame, first with the unchanged
-    // text of the last frame. Keeping the last galley, by widget id, saves that clone and shaping.
-    type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<egui::Galley>);
+    // On edited frames TextEdit lays out the previous draft before processing input.
+    // Reuse its galley, whose layout job also holds the exact text for the cache comparison.
+    #[derive(PartialEq)]
+    struct GalleyKey {
+        id: Id,
+        font: FontId,
+        color: Color32,
+        markdown: Option<MarkdownColors>,
+        width: u32,
+        ppp: u32,
+        atlas: u32,
+    }
     thread_local! {
-        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<EditorGalleyEntry>> =
+        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<(GalleyKey, Arc<egui::Galley>)>> =
             const { std::cell::RefCell::new(None) };
     }
-    let font_bits = font.size.to_bits();
     let edit_font = font.clone();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let s = text.as_str();
-        let w_bits = width.to_bits();
+        let key = GalleyKey {
+            id,
+            font: font.clone(),
+            color,
+            markdown,
+            width: width.to_bits(),
+            ppp: ppp_bits,
+            atlas: atlas_resets,
+        };
         if let Some(hit) = LAST_EDITOR_GALLEY.with(|cell| {
             let guard = cell.borrow();
-            let (cid, ctext, cfont, ccol, cw, cppp, catlas, galley) = guard.as_ref()?;
-            (*cid == id
-                && *cfont == font_bits
-                && *ccol == color
-                && *cw == w_bits
-                && *cppp == ppp_bits
-                && *catlas == atlas_resets
-                && ctext.as_str() == s)
-                .then(|| Arc::clone(galley))
+            let (cached_key, galley) = guard.as_ref()?;
+            (*cached_key == key && galley.job.text == s).then(|| Arc::clone(galley))
         }) {
             return hit;
         }
-        let galley = ui.painter().layout_job(wrapped_job(s, font.clone(), color, width));
+        let mut job = wrapped_job(s, font.clone(), color, width);
+        if let Some(markdown) = markdown {
+            #[cfg(test)]
+            COMPOSER_MARKDOWN_LAYOUTS.with(|count| count.set(count.get() + 1));
+            style_editor_markdown(&mut job, markdown);
+        }
+        let galley = ui.painter().layout_job(job);
         LAST_EDITOR_GALLEY.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            if let Some((cid, ctext, cfont, ccol, cw, cppp, catlas, cgalley)) = guard.as_mut() {
-                *cid = id;
-                ctext.clear();
-                ctext.push_str(s);
-                *cfont = font_bits;
-                *ccol = color;
-                *cw = w_bits;
-                *cppp = ppp_bits;
-                *catlas = atlas_resets;
-                *cgalley = Arc::clone(&galley);
-            } else {
-                *guard = Some((
-                    id,
-                    s.to_owned(),
-                    font_bits,
-                    color,
-                    w_bits,
-                    ppp_bits,
-                    atlas_resets,
-                    Arc::clone(&galley),
-                ));
-            }
+            *cell.borrow_mut() = Some((key, Arc::clone(&galley)));
         });
         galley
     };
@@ -4754,6 +4765,7 @@ pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str
 
 /// Widest line of an empty state's hint.
 const EMPTY_STATE_WIDTH: f32 = 440.0;
+const EMPTY_STATE_MARGIN: f32 = 16.0;
 
 /// An icon, a title and a hint in the middle of the remaining space. Returns whether the action
 /// button was clicked.
@@ -4796,7 +4808,7 @@ pub fn empty_state(
         if !detail.is_empty() {
             ui.add_space(4.0);
             ui.scope(|ui| {
-                ui.set_max_width(ui.available_width().min(EMPTY_STATE_WIDTH));
+                ui.set_max_width((ui.available_width() - 2.0 * EMPTY_STATE_MARGIN).min(EMPTY_STATE_WIDTH));
                 ui.add(egui::Label::new(muted(p, detail)).selectable(true));
             });
         }
@@ -4976,12 +4988,12 @@ pub fn middle_elided_galley(
         let prefix_room = budget - tail_width(tail);
         let head = glyphs[..tail].partition_point(|glyph| glyph.max_x() <= prefix_room);
         let suffix = &text[indices[tail]..];
-        let candidate = layout(format!("{}…{suffix}", &text[..indices[head]]));
-        if candidate.size().x <= width {
-            return candidate;
-        }
-        let suffix = layout(format!("…{suffix}"));
-        if suffix.size().x <= width { suffix } else { ellipsis }
+        // Kerning beside the ellipsis can make the line wider than the sum of its parts.
+        (0..=head)
+            .rev()
+            .map(|head| layout(format!("{}…{suffix}", &text[..indices[head]])))
+            .find(|line| line.size().x <= width)
+            .unwrap_or(ellipsis)
     })
 }
 
@@ -5057,6 +5069,40 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_scrolled_to_is_clear_of_the_fades() {
+        let ctx = egui::Context::default();
+        let spacing = ctx.global_style().spacing.clone();
+        let clear = spacing.scroll.fade.size..=spacing.scroll.fade.size + spacing.item_spacing.y;
+        let row_of = |shown: usize| {
+            let mut place = (Rect::NOTHING, Rect::NOTHING);
+            for pass in 0..40 {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let list = egui::ScrollArea::vertical().max_height(120.0).animated(false).show(ui, |ui| {
+                        for i in 0..20 {
+                            let (row, _) = ui.allocate_exact_size(Vec2::new(100.0, 30.0), Sense::hover());
+                            if i == shown {
+                                place.0 = row;
+                                if pass == 1 {
+                                    scroll_into_view(ui, row);
+                                }
+                            }
+                        }
+                    });
+                    place.1 = list.inner_rect;
+                });
+                output.drop_without_applying_deltas();
+            }
+            place
+        };
+        let (row, view) = row_of(10);
+        assert!(clear.contains(&(view.bottom() - row.bottom())), "{row:?} in {view:?}");
+        let (row, view) = row_of(4);
+        assert!(clear.contains(&(row.top() - view.top())), "{row:?} in {view:?}");
+        let (row, view) = row_of(0);
+        assert_eq!(row.top(), view.top());
+    }
 
     #[test]
     fn a_disabled_button_wraps_like_an_enabled_one() {
@@ -5311,6 +5357,23 @@ mod tests {
                     assert!(!Arc::ptr_eq(&cut, &changed));
                 }
                 assert_eq!(galley(text, 13.0, Color32::WHITE, 500.0).text(), text);
+            }
+        });
+    }
+
+    #[test]
+    fn middle_elision_fills_the_line_at_every_width() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let name = "a-very-long-file-name-that-needs-truncation-in-the-dock.test.tsx";
+        frame(&ctx, Vec::new(), |ui| {
+            for width in 100..300 {
+                let width = width as f32;
+                let color = Color32::WHITE;
+                let cut = middle_elided_galley(ui.painter(), name, ui_font(Weight::Regular, 13.0), color, width);
+                let (text, size) = (cut.text(), cut.size().x);
+                assert!(text.starts_with("a-") && text.ends_with(".tsx"), "{text} at {width}");
+                assert!(size <= width && size > width - 14.0, "{text} is {size} wide at {width}");
             }
         });
     }
@@ -6126,6 +6189,54 @@ mod tests {
         });
         assert!(find_menu_label(&out, "Paste").is_none(), "Escape should close context menu");
         assert!(ctx.memory(|m| m.has_focus(id)), "Escape closing menu should keep textbox focus");
+    }
+
+    #[test]
+    fn composer_styles_on_the_closing_keystroke_and_reuses_matching_galley() {
+        fn text_galley(shape: &egui::Shape, text: &str) -> Option<Arc<egui::Galley>> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => Some(Arc::clone(&shape.galley)),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_galley(shape, text)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut p = Palette::for_theme(ThemeKind::Light);
+        let id = Id::unique("composer_markdown_test");
+        let font = FontId::proportional(14.0);
+        let mut text = "`👩‍🔬".to_owned();
+        let mut time = 0.0;
+        let mut draw = |text: &mut String, p: &Palette, events| {
+            let output = run_step(&ctx, &mut time, events, |ui| {
+                message_editor_for_chat(ui, p, text, id, font.clone(), "Message", 2, 1);
+            });
+            output.shapes.iter().find_map(|shape| text_galley(&shape.shape, text)).unwrap()
+        };
+        assert_eq!(draw(&mut text, &p, vec![]).job.sections.len(), 1);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        super::super::composer::set_cursor_to_end(&ctx, id, &text);
+
+        let styled = draw(&mut text, &p, vec![egui::Event::Text("`".into())]);
+        assert_eq!(text, "`👩‍🔬`");
+        assert_eq!(styled.job.sections[1].format.font_id, FontId::monospace(14.0));
+        assert_eq!(styled.job.sections[1].format.background, p.surface2);
+        assert_eq!(super::super::composer::cursor_char_index(&ctx, id), Some(text.chars().count()));
+        let layouts = COMPOSER_MARKDOWN_LAYOUTS.with(std::cell::Cell::get);
+        draw(&mut text, &p, vec![]);
+        assert_eq!(COMPOSER_MARKDOWN_LAYOUTS.with(std::cell::Cell::get), layouts);
+
+        p.surface2 = p.surface3;
+        let recolored = draw(&mut text, &p, vec![]);
+        assert_eq!(recolored.job.sections[1].format.background, p.surface2);
+        p.foreground_muted = p.foreground_extra_muted;
+        let recolored = draw(&mut text, &p, vec![]);
+        assert_eq!(recolored.job.sections[0].format.color, p.foreground_muted);
+
+        let plain = draw(&mut text, &p, press(egui::Key::Backspace));
+        assert_eq!(text, "`👩‍🔬");
+        assert_eq!(plain.job.sections.len(), 1);
+        assert_eq!(super::super::composer::cursor_char_index(&ctx, id), Some(text.chars().count()));
     }
 
     #[test]

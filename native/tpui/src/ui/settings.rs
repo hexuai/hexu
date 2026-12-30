@@ -41,8 +41,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
-    row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
-    wrapped_galley,
+    row_galley_top, row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch,
+    tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -225,8 +225,8 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     },
     ExperimentalFeature {
         id: "experimental_resource_qos",
-        title: "Automatic resource QoS",
-        description: "Show Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        title: "Auto-optimize",
+        description: "Offer Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
         get: |config| config.experimental_resource_qos,
         set: |config, enabled| {
             config.experimental_resource_qos = enabled;
@@ -1435,19 +1435,11 @@ fn theme_choice(
 
     let cy = preview.bottom() + label_h * 0.5;
     let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
-    paint_truncated_text(
-        ui.painter(),
-        rect.left() + 11.0,
-        cy,
-        label_max_w,
-        name,
-        ui_font(Weight::Medium, 13.0),
-        if selected {
-            p.foreground
-        } else {
-            p.foreground_muted
-        },
-    );
+    let color = if selected { p.foreground } else { p.foreground_muted };
+    let label = truncated_galley(ui.painter(), name, ui_font(Weight::Medium, 13.0), color, label_max_w);
+    let is_cut = label.elided;
+    let label_top = row_galley_top(ui.painter(), cy, &label);
+    ui.painter().galley(Pos2::new(rect.left() + 11.0, label_top), label, color);
     if selected {
         paint_icon(
             ui,
@@ -1460,7 +1452,7 @@ fn theme_choice(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
-    tooltip(resp, p, name, None)
+    if is_cut { tooltip(resp, p, name, None) } else { resp }
 }
 
 /// A miniature terminal canvas and ANSI color-swatch card for selecting a terminal color scheme.
@@ -2000,6 +1992,7 @@ pub(super) fn slider(
         }
     }
     *value = value.clamp(*range.start(), *range.end());
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
     let x = egui::remap_clamp(*value, range, track);
     if p.win2k {
         let cy = rect.center().y;
@@ -2011,9 +2004,10 @@ pub(super) fn slider(
         if resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect, Color32::BLACK);
         }
-        resp.widget_info(|| {
-            egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-        });
+        return resp;
+    }
+    if p.macos9 {
+        crate::macos9::slider(ui.painter(), rect, x, &resp);
         return resp;
     }
     let rail = |from: f32, to: f32| {
@@ -2047,9 +2041,6 @@ pub(super) fn slider(
             },
         ),
     );
-    resp.widget_info(|| {
-        egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-    });
     resp
 }
 
@@ -2075,6 +2066,9 @@ fn microphone_check(ui: &mut Ui, p: &Palette) {
     });
 }
 
+/// The title of the part of the Voice page that needs no daemon. The search looks for it.
+const VOICE_INPUT: &str = "Microphone and keys";
+
 fn show_voice_shortcuts_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -2092,8 +2086,8 @@ fn show_voice_shortcuts_section(
         ui,
         p,
         Icon::MicVocal,
-        "Dictation",
-        "Your microphone and the keys that start it.",
+        VOICE_INPUT,
+        "The microphone you speak into and the keys that start dictation.",
     );
     card(ui, p, |ui| {
         microphone_check(ui, p);
@@ -2371,7 +2365,7 @@ fn show_skills_section(
                     p,
                     "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
-                skill_card_footer(ui, p, "This computer", p.accent_bright);
+                skill_card_footer(ui, p, "This computer", p.dot_success);
                 // The update above is the main action while there is one.
                 let kind = if skills::can_update(ui.ctx()) { ButtonKind::Secondary } else { ButtonKind::Primary };
                 action.install_tpui_skills |=
@@ -4131,7 +4125,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
         assert!(!config.experimental_resource_qos && !config.auto_optimize);
-        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Automatic resource QoS");
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Auto-optimize");
         assert!(action.config_changed && config.experimental_resource_qos);
         assert!(!config.auto_optimize);
         config.auto_optimize = true;

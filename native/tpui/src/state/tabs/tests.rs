@@ -395,6 +395,66 @@ fn closed_tab_reopens_when_agent_is_running_or_starts_running() {
 }
 
 #[test]
+fn reopening_a_batch_moves_working_ids_in_order_and_keeps_cancellations() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    for i in 0..128 {
+        let id = format!("a{i}");
+        let snapshot = AgentSnapshot {
+            id: id.clone(),
+            status: if i == 1 { "idle" } else { "running" }.into(),
+            ..Default::default()
+        };
+        state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        state.closed_tabs.insert(id);
+    }
+    state.open_tabs = vec!["before".into(), "a0".into()];
+    state.cancelling_closed_tabs.extend(["a1".into(), "a2".into()]);
+    let mut expected = state.open_tabs.clone();
+    expected.extend(state.closed_tabs.iter().filter(|id| !matches!(id.as_str(), "a0" | "a1" | "a2")).cloned());
+    let moved = state.closed_tabs.get("a3").unwrap().as_ptr();
+    state.reopen_working_tabs();
+    assert_eq!(state.open_tabs, expected);
+    assert_eq!(state.open_tabs.iter().find(|id| *id == "a3").unwrap().as_ptr(), moved);
+    assert_eq!(state.closed_tabs, HashSet::from(["a1".into(), "a2".into()]));
+    assert_eq!(state.cancelling_closed_tabs, HashSet::from(["a2".into()]));
+}
+
+#[test]
+fn broadcast_filters_once_and_later_subscriptions_recheck_removed_agents() {
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    let ids: Vec<_> = (0..128).map(|i| format!("a{i}")).collect();
+    for id in &ids {
+        let snapshot = AgentSnapshot { id: id.clone(), ..Default::default() };
+        state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+    }
+    state.open_tabs = vec!["a3".into(), "a3".into(), "absent".into()];
+    let mut picks: Vec<_> = ids.iter().rev().chain(&ids).cloned().collect();
+    let first = picks[0].as_ptr();
+    picks.insert(0, "missing".into());
+    state.set_broadcast_targets(picks);
+    assert!(state.broadcast.targets.iter().eq(ids.iter().rev()));
+    assert_eq!(state.broadcast.targets[0].as_ptr(), first);
+    let mut expected = state.open_tabs.clone();
+    expected.extend(ids.iter().rev().filter(|id| *id != "a3").cloned());
+    let mut subscription = || match commands.try_recv().unwrap() {
+        UiCommand::SubscribeTimelines { agent_ids } => agent_ids,
+        _ => panic!("expected a timeline subscription"),
+    };
+    assert_eq!(subscription(), expected);
+    state.agents.remove("a90");
+    expected.retain(|id| id != "a90");
+    state.subscribe_timelines();
+    assert_eq!(subscription(), expected);
+}
+
+#[test]
 fn broadcast_sends_same_message_to_multiple_tabs_at_once() {
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_event_tx, event_rx) = crossbeam_channel::unbounded();

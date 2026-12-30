@@ -166,3 +166,10 @@ mod platform {
         }
     }
 }
+
+pub(crate) fn pick_board_files() -> Result<Vec<std::path::PathBuf>, String> {
+    #[cfg(any(target_os = "linux", windows))]
+    return platform::pick("Attach files to board", true).map_err(|err| err.to_string());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    Err("Use drag and drop to attach files on this platform.".into())
+}

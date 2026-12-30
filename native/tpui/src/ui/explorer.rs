@@ -1710,6 +1710,68 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+pub(crate) fn manager_turn_edits(
+    rows: &[crate::state::TimelineRow],
+    prompt: Option<u64>,
+    offset: usize,
+    cwd: &str,
+) -> Result<serde_json::Value, &'static str> {
+    use crate::state::TimelineRowKind;
+    use serde_json::json;
+    let (prompt, rows, _) = super::execution_timeline::prompt_turn(rows, prompt)?;
+    let mut edits = rows.iter().filter_map(|row| {
+        let TimelineRowKind::ToolCall { detail: Some(detail), status, error: None, .. } = &row.kind else {
+            return None;
+        };
+        if status == "failed" || !(detail.unified_diff.as_ref().is_some_and(|d| !d.is_empty())
+            || detail.old_string.is_some() || detail.new_string.is_some()) {
+            return None;
+        }
+        let path = detail.file_path.as_deref().or(detail.path.as_deref()).unwrap_or("Patch");
+        Some((row.id, path, detail))
+    }).skip(offset);
+    let changes: Vec<_> = edits.by_ref().take(20).map(|(row, path, detail)| {
+        let (added, removed) = detail.diff_stats();
+        json!({"rowId":row.to_string(),"path":super::timeline::relative_path(path, Some(cwd)),
+            "added":added,"removed":removed})
+    }).collect();
+    Ok(json!({"promptRowId":prompt.id.to_string(),"edits":changes,"more":edits.next().is_some()}))
+}
+
+pub(crate) fn manager_stage_review(
+    state: &mut AppState,
+    path: &str,
+    line: u32,
+    side: &str,
+    comment: &str,
+) -> Result<serde_json::Value, &'static str> {
+    fn safe_line(s: &str) -> bool {
+        !s.chars().any(char::is_control)
+    }
+    if !matches!(side, "old" | "new") || !safe_line(path) || path.len() > 4096 || comment.len() > 4096 {
+        return Err("Invalid review line or comment.");
+    }
+    let content = state.explorer.diff_index.get(path)
+        .and_then(|&index| state.explorer.diff_files.get(index))
+        .filter(|file| file.path == path && !file.is_loading())
+        .and_then(|file| file.hunks.iter().flat_map(|h| &h.lines).find(|row| {
+            if side == "old" { row.old_line_number == Some(line) } else { row.new_line_number == Some(line) }
+        }))
+        .ok_or("Line unavailable in the loaded workspace diff.")?;
+    if content.content.len() > 2048 || content.content.contains(['\r', '\n']) {
+        return Err("The selected line does not fit in a review draft.");
+    }
+    let quote = &content.content;
+    let reference = format!("Review {path}:{line} ({side})\n> {quote}\n\n{comment}");
+    if state.composer_text.len() + reference.len() + 2 > 2048 {
+        return Err("Review draft would exceed 2048 bytes.");
+    }
+    if !add_to_draft(state, &reference) {
+        return Err("Open a single conversation to stage comments.");
+    }
+    Ok(serde_json::json!({"staged":true,"draft":state.composer_text.trim()}))
+}
+
 /// Adds a diff line to the message draft. Returns whether there is a conversation to take it.
 fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
     if state.selected_agent_id.is_none()

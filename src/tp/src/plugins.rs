@@ -266,16 +266,9 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         .map(String::from)
         .collect::<BTreeSet<_>>();
     let initial = ids.clone();
-    let exists = config.exists();
-    let mut cfg = if exists {
-        json_file(&config)
-    } else {
-        json!({
-            "version": 1,
-            "daemon": {"listen":"127.0.0.1:6767","cors":{"allowedOrigins":["https://app.paseo.sh"]},"relay":{"enabled":false}},
-            "app": {"baseUrl":"https://app.paseo.sh"},
-        })
-    };
+    let snapshot = config_snapshot(&config)?;
+    let exists = snapshot.is_some();
+    let cfg = parse_config(snapshot.as_deref());
     let bad = !cfg.is_object();
     if bad {
         warn(format!(
@@ -283,7 +276,7 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
             config.display()
         ))
     }
-    let mut dirty = false;
+    let mut entries = Vec::new();
     for (id, src) in sources {
         recover(&root, &id)?;
         let target = root.join(&id);
@@ -315,17 +308,10 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
                 )?
             }
             if !points && !bad {
-                if !cfg["plugins"].is_object() {
-                    cfg["plugins"] = json!({})
-                }
-                if cfg["plugins"].get(&id).is_none() {
-                    cfg["plugins"][&id] =
-                        json!({"source":"directory","path":target,"enabled":enabled(&id,&p.home)})
-                }
-                if cfg.get("pluginsEnabled").is_none() {
-                    cfg["pluginsEnabled"] = json!(true)
-                }
-                dirty = true
+                entries.push((
+                    id.clone(),
+                    json!({"source":"directory","path":target,"enabled":enabled(&id,&p.home)}),
+                ));
             }
             ids.insert(id.clone());
             if !present {
@@ -338,8 +324,13 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         };
         data[category].as_array_mut().unwrap().push(json!(id));
     }
-    if dirty {
-        files::save(&config, &cfg)?
+    if !entries.is_empty() {
+        merge_plugin_config(
+            &config,
+            &entries,
+            cfg.get("pluginsEnabled").is_none(),
+            || {},
+        )?;
     }
     if ids != initial || !state.exists() && !bad && !data.arr("skipped_user").is_empty() {
         files::save(&state, &json!({"version":1,"seeded":ids}))?
@@ -347,6 +338,75 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
     data["changed"] = json!(!data.arr("seeded").is_empty() || !data.arr("updated").is_empty());
     Ok(data)
 }
+fn config_snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_config(bytes: Option<&[u8]>) -> Json {
+    match bytes {
+        Some(bytes) => serde_json::from_slice(bytes).unwrap_or_default(),
+        None => json!({
+            "version": 1,
+            "daemon": {"listen":"127.0.0.1:6767","cors":{"allowedOrigins":["https://app.paseo.sh"]},"relay":{"enabled":false}},
+            "app": {"baseUrl":"https://app.paseo.sh"},
+        }),
+    }
+}
+
+fn merge_plugin_config(
+    path: &Path,
+    entries: &[(String, Json)],
+    seed_plugins_enabled: bool,
+    mut before_compare: impl FnMut(),
+) -> Result {
+    for _ in 0..5 {
+        let snapshot = config_snapshot(path)?;
+        let mut cfg = parse_config(snapshot.as_deref());
+        if !cfg.is_object()
+            || cfg
+                .get("plugins")
+                .is_some_and(|value| !value.is_object() && !value.is_null())
+        {
+            return Err(error(
+                "conflict",
+                format!(
+                    "{} no longer contains a valid plugin configuration",
+                    path.display()
+                ),
+            ));
+        }
+        for (id, entry) in entries {
+            if cfg["plugins"].get(id).is_none() {
+                cfg["plugins"][id] = entry.clone();
+            }
+        }
+        if seed_plugins_enabled && cfg.get("pluginsEnabled").is_none() {
+            cfg["pluginsEnabled"] = json!(true);
+        }
+        let body = format!("{cfg:#}\n");
+        // The daemon does not take this lock, so check again after staging and syncing the file.
+        if files::atomic_if(
+            path,
+            0o600,
+            |file| file.write_all(body.as_bytes()),
+            || {
+                before_compare();
+                Ok(config_snapshot(path)? == snapshot)
+            },
+        )? {
+            return Ok(());
+        }
+    }
+    Err(error(
+        "conflict",
+        format!("{} changed repeatedly during plugin sync", path.display()),
+    ))
+}
+
 pub fn auto(c: &Cli, p: &Paths, tag: &str) -> Result<bool> {
     if preserve(&p.home) {
         c.note(format!(
@@ -406,4 +466,42 @@ pub fn command(c: &Cli, p: &Paths) -> Result {
         c.note("switch a running daemon to the synced plugins with tp restart")
     }
     c.emit(data, lines.join("\n"))
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn daemon_config_change_during_plugin_sync_is_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        files::save(&path, &json!({"daemon":{"password":"original"}})).unwrap();
+        let mut hook_ran = false;
+        merge_plugin_config(
+            &path,
+            &[("sortie".into(), json!({"enabled":true}))],
+            true,
+            || {
+                if !hook_ran {
+                    files::save(
+                        &path,
+                        &json!({
+                            "daemon":{"password":"changed"},
+                            "pluginsEnabled":false,
+                            "plugins":{"other":{"enabled":true}}
+                        }),
+                    )
+                    .unwrap();
+                    hook_ran = true;
+                }
+            },
+        )
+        .unwrap();
+        let saved = json_file(path);
+        assert_eq!(saved["daemon"]["password"], "changed");
+        assert_eq!(saved["pluginsEnabled"], false);
+        assert_eq!(saved["plugins"]["other"]["enabled"], true);
+        assert_eq!(saved["plugins"]["sortie"]["enabled"], true);
+    }
 }

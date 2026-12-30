@@ -280,7 +280,11 @@ mod releases {
                 .unwrap();
             assert_eq!(out.status.code(), Some(code), "{out:?}");
             server.join().unwrap();
-            assert!(!tmp.path().join("opt/.turbopaseo.lock").exists());
+            assert!(
+                fs::read(tmp.path().join("opt/.turbopaseo.lock"))
+                    .unwrap()
+                    .is_empty()
+            );
             if code == 0 {
                 assert_eq!(json_output(out)["tp_changed"], true);
                 assert_eq!(fs::read_to_string(target).unwrap(), SCRIPT)

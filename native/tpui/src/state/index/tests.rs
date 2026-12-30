@@ -125,6 +125,76 @@ fn rebuilding_a_large_workspace_reuses_ids_and_removes_stale_agents() {
 }
 
 #[test]
+fn distinct_timestamp_seconds_skip_string_comparisons() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<super::AgentRank<'_>>(), 24);
+    let stamps = [
+        None, Some("0000-00-00T00:00:00"), Some("2026-09-01T01:02:03.1Z"),
+        Some("2026-09-01T01:02:03.2Z"), Some("2026-09-01T01:02:04-05:00"),
+        Some("2026-09-01T01:03:03Z"), Some("2026-09-01T02:02:03Z"),
+        Some("2026-09-02T01:02:03Z"), Some("2026-10-01T01:02:03Z"), Some("2027-01-01T01:02:03Z"),
+        Some("2090-01-01T00:00:00Z"), Some("9999-12-31T23:59:59Z"),
+    ];
+    let keys = stamps.map(|stamp| super::timestamp_prefix(stamp).unwrap());
+    let mut full = 0;
+    for (i, a) in stamps.iter().enumerate() {
+        for (j, b) in stamps.iter().enumerate() {
+            let order = super::compare_timestamps(true, keys[i], keys[j], || {
+                full += 1;
+                a.cmp(b)
+            });
+            assert_eq!(order, a.cmp(b));
+        }
+    }
+    assert_eq!(full, stamps.len() + 4);
+    for stamp in ["", "2026-12-01 00:00:00", "2026-1X-01T00:00:00"] {
+        assert_eq!(super::timestamp_prefix(Some(stamp)), None);
+    }
+}
+
+#[test]
+fn agent_orders_match_lexical_sort_with_ties_and_irregular_timestamps() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    let stamp = |n: usize| (n % 7 != 0).then(|| format!("2026-12-01T00:00:{:02}.{}Z", n % 11, n % 3));
+    for i in 0..128 {
+        let snapshot = AgentSnapshot {
+            id: format!("ag-{i}"),
+            workspace_id: Some("ws".into()),
+            created_at: stamp(i),
+            updated_at: stamp(i * 5),
+            status: if i % 4 == 0 { "running" } else { "idle" }.into(),
+            ..Default::default()
+        };
+        if i % 9 == 0 {
+            state.pinned_ids.insert(snapshot.id.clone());
+        }
+        state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+    }
+    for irregular in [false, true] {
+        if irregular {
+            let agent = &mut state.agents.get_mut("ag-31").unwrap().snapshot;
+            agent.updated_at = Some("2026-01-01".into());
+            agent.created_at = Some("2027-01-01".into());
+        }
+        state.workspaces.clear();
+        for id in ["ws", "other"] {
+            state.workspaces.insert(id.into(), WorkspaceDescriptor { id: id.into(), ..Default::default() });
+            for mode in SidebarSort::ALL {
+                state.config.sidebar_sort = mode;
+                state.rebuild_sorted_agents();
+                let mut ids: Vec<_> = state.agents.keys().collect();
+                ids.sort_by_key(|&id| (&state.agents[id].snapshot.created_at, id));
+                assert!(state.agents_in("ws").iter().eq(ids.iter().copied()));
+                ids.sort_by(|a, b| state.compare_agent_ids(a, b));
+                assert!(state.sorted_agent_ids.iter().eq(ids), "{mode:?}, irregular={irregular}, added={id}");
+            }
+        }
+    }
+}
+
+#[test]
 fn lists_are_in_the_order_of_a_plain_comparison() {
     let mut state = AppState::new(
         String::new(),
@@ -373,4 +443,21 @@ fn repinned_workspaces_follow_the_custom_order_with_new_pins() {
     state.rebuild_sorted_workspaces();
     assert!(state.reorder_pinned_workspace("d", "a", false));
     assert!(!state.pinned_workspace_order.contains_key("b"));
+}
+
+
+#[test]
+fn pin_acknowledgement_and_failed_unpin_preserve_custom_order() {
+    let mut state = pinned_workspace_state();
+    state.toggle_workspace_pin("unpinned".into());
+    assert!(state.reorder_pinned_workspace("unpinned", "a", false));
+    let confirmed_at = Some("2026-12-02T00:00:00Z".to_owned());
+    state.finish_workspace_pin("unpinned", Some((true, confirmed_at.clone())));
+    assert_eq!(state.pinned_workspace_order["unpinned"].1, confirmed_at);
+    assert_eq!(state.sorted_workspace_ids[0], "unpinned");
+
+    state.toggle_workspace_pin("unpinned".into());
+    state.finish_workspace_pin("unpinned", None);
+    assert_eq!(state.workspaces["unpinned"].pinned_at, confirmed_at);
+    assert_eq!(state.sorted_workspace_ids[0], "unpinned");
 }

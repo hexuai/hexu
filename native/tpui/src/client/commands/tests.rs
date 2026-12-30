@@ -246,3 +246,58 @@ fn a_refused_delete_surfaces_the_connection_error() {
     let event = command_error(cmd, NOT_CONNECTED);
     assert!(matches!(event, Some(DaemonEvent::ErrorBanner(reason)) if reason == NOT_CONNECTED));
 }
+
+#[test]
+fn mutation_replies_remove_the_request_and_report_rpc_failures() {
+    let mut requests = Requests::default();
+    requests.mutations.insert(
+        "close".into(),
+        UiCommand::CloseTerminal {
+            terminal_id: "term".into(),
+        },
+    );
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "rpc_error", "payload": { "requestId": "close", "error": "refused" }
+        }),
+    );
+    assert!(
+        matches!(events.as_slice(), [DaemonEvent::TerminalClosed { terminal_id, success: false }] if terminal_id == "term")
+    );
+    assert!(requests.mutations.is_empty());
+
+    requests.mutations.insert(
+        "delete".into(),
+        UiCommand::DeleteAgent {
+            agent_id: "agent".into(),
+        },
+    );
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "agent_deleted", "payload": { "requestId": "delete", "agentId": "agent" }
+        }),
+    );
+    assert!(matches!(events.as_slice(), [DaemonEvent::AgentRemove(id)] if id == "agent"));
+    assert!(requests.mutations.is_empty());
+}
+
+#[test]
+fn workspace_pin_success_acknowledges_the_current_daemon_reply() {
+    let mut requests = Requests::default();
+    requests
+        .workspace_pins
+        .insert("pin".into(), ("ws".into(), true));
+    let (events, _) = receive(
+        &mut requests,
+        &json!({
+            "type": "workspace.pin.set.response",
+            "payload": { "requestId": "pin", "workspaceId": "ws", "accepted": true, "pinnedAt": "now" }
+        }),
+    );
+    assert!(matches!(events.as_slice(), [DaemonEvent::WorkspacePinned {
+        workspace_id, pinned: true, pinned_at: Some(at)
+    }] if workspace_id == "ws" && at == "now"));
+    assert!(requests.workspace_pins.is_empty());
+}

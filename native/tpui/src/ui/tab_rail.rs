@@ -322,8 +322,10 @@ pub(super) fn show_tab_rail(
     }
 
     right -= 14.0 + 8.0;
+    // In the classic themes the icons are below the middle of the bar.
+    let beside_icons = |right: f32| Rect::from_x_y_ranges(bar.left()..=right, cy - BAR_HEIGHT * 0.5..=cy + BAR_HEIGHT * 0.5);
     if state.active_view == ActiveView::Conversation && state.is_split() {
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
@@ -337,7 +339,7 @@ pub(super) fn show_tab_rail(
     }
     // The sidebar has a button for it too.
     if state.update_ready && sidebar_hidden {
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Primary, "Restart to update");
@@ -349,7 +351,7 @@ pub(super) fn show_tab_rail(
     if state.yolo_mode && sidebar_hidden {
         crate::render_cache::mark_dynamic_animation();
         let phase = pulse_phase(ui.input(|i| i.time));
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Danger, "YOLO");
