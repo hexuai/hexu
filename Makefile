@@ -762,7 +762,7 @@ porffor-package: porffor-web-ui
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \
-	  payload_dir=$$($(if $(EXE),cygpath -m .,pwd)); \
+	  payload_dir=$$($(if $(EXE),cygpath -am .,pwd)); \
 	  PASEO_TP_PAYLOAD="$$payload_dir/payload" PASEO_TP_PAYLOAD_ID="$$payload_dir/payload-id" \
 	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
 	    --manifest-path "$(ROOT_NATIVE)/native/single/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \
