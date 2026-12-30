@@ -978,7 +978,7 @@ def main() -> None:
         } <= cfg_names
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
-        assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
+        assert sorted(os.listdir(Path(root) / "turbopaseo")) == ["config.json", "config.json.lock"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
 
