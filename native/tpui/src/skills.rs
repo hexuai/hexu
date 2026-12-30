@@ -3756,18 +3756,21 @@ mod tests {
         fs::write(paseo.join("SKILL.md"), "current").unwrap();
         fs::write(plugin.join("SKILL.md"), include_bytes!("../skills/tpui-plugin/SKILL.md")).unwrap();
         let check = bundled::Check::scan(&home, &bundle);
-        assert_eq!(check.warning, Some(format!("Outdated local skills\n{}", plugin.display())));
+        let outdated = |folder: &str, skill: &str| bundled::Outdated { folder: folder.into(), skills: vec![skill.into()] };
+        assert_eq!(check.outdated, [outdated("~/.claude/skills", "tpui-plugin")]);
+        assert_eq!(check.installed, 2);
         fs::write(paseo.join("SKILL.md"), "old").unwrap();
         fs::write(paseo.join("notes"), "mine").unwrap();
         fs::write(paseo.join(".paseo-managed-files.json"), r#"{"version":1,"files":{"SKILL.md":"old"}}"#).unwrap();
         let before = check.recheck();
-        assert_eq!(before.warning.as_ref().unwrap().lines().count(), 3);
+        let both = [outdated("~/.claude/skills", "tpui-plugin"), outdated("~/.gemini/config/skills", "paseo")];
+        assert_eq!(before.outdated, both);
         let old = home.join("previous");
         fs::hard_link(paseo.join("SKILL.md"), &old).unwrap();
         let after = before.update();
         assert!(after.errors.is_empty(), "{:?}", after.errors);
         assert_eq!(after.updated, 2);
-        assert!(after.warning.is_none() && !after.can_update());
+        assert!(after.outdated.is_empty() && !after.can_update());
         assert_eq!(fs::read(old).unwrap(), b"old");
         let backup = fs::read_dir(paseo.parent().unwrap()).unwrap().flatten()
             .find(|entry| entry.file_name().to_string_lossy().starts_with(".tpui-backup-paseo-")).unwrap();
@@ -3811,7 +3814,7 @@ mod tests {
         fs::write(skill.join("SKILL.md"), "old").unwrap();
         link_directory(&skill, &alias).unwrap();
         let check = bundled::Check::scan(&home, &home.join("no-release"));
-        assert_eq!(check.warning.as_ref().unwrap().lines().count(), 2);
+        assert_eq!((check.outdated_count(), check.installed), (1, 1));
         fs::rename(&skill, &external).unwrap();
         link_directory(&external, &skill).unwrap();
         let result = check.update();

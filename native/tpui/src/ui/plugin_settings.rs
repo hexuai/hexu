@@ -500,29 +500,32 @@ pub(super) fn show(
     let count = if index.updates > 0 { format!("{count}, {}", plural(index.updates, "update")) } else { count };
     group_heading(ui, p, Icon::Puzzle, "Plugins", &count);
     if let Some(installing) = view.manager_install {
-        let label = if installing { "Installing Manager" } else { "Install Manager" };
-        let button = TextButton::new(ButtonKind::Primary, label);
-        if busy_button(button, installing).enabled(!installing).show(ui, p).clicked() {
-            action.plugin_action = Some(PluginAction::InstallManager);
-        }
-        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
+            setting_row(ui, p, "Manager", about, |ui| {
+                let label = if installing { "Installing Manager" } else { "Install Manager" };
+                let button = TextButton::new(ButtonKind::Secondary, label);
+                if busy_button(button, installing).enabled(!installing).show(ui, p).clicked() {
+                    action.plugin_action = Some(PluginAction::InstallManager);
+                }
+            });
+        });
+        ui.add_space(12.0);
     }
-    let updating = (!gallery.updates.is_empty())
-        .then(|| format!("Updating {} of {}", gallery.update_total - gallery.updates.len() + 1, gallery.update_total));
-    let compiling = Some(view.aot.compiling()).filter(|count| *count > 0);
-    let compiling = compiling.map(|count| format!("Compiling {}", plural(count, "plugin")));
-    if updating.is_some() || compiling.is_some() {
+    let compiling = view.aot.compiling();
+    if compiling > 0 {
         ui.horizontal_wrapped(|ui| {
-            for text in [updating, compiling].into_iter().flatten() {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                progress_label(ui, p, &text);
-                ui.add_space(10.0);
-            }
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+            progress_label(ui, p, &format!("Compiling {}", plural(compiling, "plugin")));
         });
         ui.add_space(8.0);
     }
-    let update_all = (gallery.updates.is_empty() && view.features.plugin_source_updates && index.actionable > 0)
-        .then(|| format!("Update all ({})", index.actionable));
+    let updating = !gallery.updates.is_empty();
+    let update_all = if updating {
+        Some(format!("Updating {} of {}", gallery.update_total - gallery.updates.len() + 1, gallery.update_total))
+    } else {
+        (view.features.plugin_source_updates && index.actionable > 0).then(|| format!("Update all ({})", index.actionable))
+    };
     let wide = ui.available_width() >= ui_row(if update_all.is_some() { 560.0 } else { 430.0 });
     let mut search = |ui: &mut Ui, width| {
         search_field(
@@ -536,21 +539,18 @@ pub(super) fn show(
     };
     let mut buttons = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        if let Some(label) = &update_all {
-            let button = TextButton::new(ButtonKind::Primary, label).icon(Icon::CircleArrowUp);
-            if button.enabled(!gallery.busy()).show(ui, p).clicked() {
-                action.plugin_action = Some(PluginAction::UpdateAll);
-            }
-        }
+        // First and with one label, so that it and the button which a check may add keep their places.
         let checking = gallery.checking || gallery.loading;
-        let label = match (checking, check) {
-            (true, _) => "Checking",
-            (false, true) => "Check for updates",
-            (false, false) => "Refresh",
-        };
+        let label = if check { "Check for updates" } else { "Refresh" };
         let button = TextButton::new(ButtonKind::Secondary, label).icon(Icon::RefreshCw);
         if busy_button(button, checking).enabled(!gallery.busy()).show(ui, p).clicked() {
             action.plugin_action = Some(PluginAction::CheckUpdates);
+        }
+        if let Some(label) = &update_all {
+            let button = TextButton::new(ButtonKind::Primary, label).icon(Icon::CircleArrowUp);
+            if busy_button(button, updating).enabled(!gallery.busy()).show(ui, p).clicked() {
+                action.plugin_action = Some(PluginAction::UpdateAll);
+            }
         }
     };
     if wide {
@@ -809,9 +809,8 @@ fn show_row(
                 {
                     action.plugin_action = Some(PluginAction::Reload(entry.id.to_owned()));
                 }
-            } else {
-                update_button(&mut controls, p, view, entry, row, action);
             }
+            update_button(&mut controls, p, view, entry, row, action);
         }
     }
     let cy = rect.center().y;
@@ -865,7 +864,10 @@ fn show_row(
         p.foreground_muted,
     );
     let y = cy + ui_row(21.0);
-    if failed && wide && !expanded {
+    // The controls stand above this line.
+    let (mut left, mut width) = (left, (status_left - 8.0 - left).max(0.0));
+    let has_log = failed && wide && !expanded;
+    if has_log {
         // The label stands under the text above it.
         let inset = if p.win2k { 0.0 } else { 8.0 };
         let mut slot = ui.new_child(
@@ -880,7 +882,10 @@ fn show_row(
         if browse.open.logs.as_deref() == Some(entry.id) {
             browse.open.details = Some(entry.id.to_owned());
         }
-    } else if row.update {
+        let taken = slot.min_rect().right() + 8.0 - left;
+        (left, width) = (left + taken, (width - taken).max(0.0));
+    }
+    if row.update {
         let font = ui_font(Weight::Medium, 12.0);
         let badge_width = (ui
             .painter()
@@ -912,7 +917,7 @@ fn show_row(
         );
         ui.interact(badge, resp.id.with("update"), Sense::hover())
             .widget_info(|| WidgetInfo::labeled(Role::Label, true, &row.version));
-    } else {
+    } else if !has_log {
         paint_truncated_text(
             ui.painter(),
             left,
@@ -936,7 +941,7 @@ fn update_button(
     if row.update
         && view.features.plugin_source_updates
         && entry.plugin.is_some_and(|plugin| view.gallery.proposal(plugin).is_some())
-        && TextButton::new(ButtonKind::Primary, "Update")
+        && TextButton::new(ButtonKind::Secondary, "Update")
             .icon(Icon::CircleArrowUp)
             .enabled(!view.gallery.busy())
             .show(ui, p)
@@ -1854,6 +1859,25 @@ mod tests {
         section.pass(vec![]);
         assert!(!section.has("Update"));
         assert!(!section.has("Update all (1)"));
+    }
+
+    #[test]
+    fn an_update_leaves_the_check_in_place_and_is_offered_for_a_failed_plugin() {
+        let failed = PluginListItem { error: Some("Cannot find module".into()), ..alias() };
+        let mut section = Section::with_settings(AppConfig::default(), vec![failed], 700.0);
+        let place = |section: &Section, name: &str| section.controls.iter().find(|(n, _)| n == name).map(|(_, rect)| *rect);
+        section.pass(vec![]);
+        let check = place(&section, "Check for updates").unwrap();
+        let target = serde_json::json!({"kind":"npm","version":"2.0.0"});
+        section.gallery.previews.insert("paseo-alias".into(), serde_json::json!({
+            "id":"paseo-alias","outcome":"update","target":target,
+            "proposal":{"id":"paseo-alias","expected":{"revision":"1.2.0"},"target":target}
+        }));
+        section.pass(vec![]);
+        assert!(section.has("Update all (1)"));
+        assert_eq!(place(&section, "Check for updates"), Some(check));
+        assert!(section.has("Restart") && section.has("Update") && section.has("Show the log"));
+        assert!(section.has("Update available (v1.2.0 → v2.0.0)"));
     }
 
     #[test]

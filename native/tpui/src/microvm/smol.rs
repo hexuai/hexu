@@ -53,11 +53,9 @@ impl Limits {
 
 impl std::fmt::Display for Limits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} vCPU · {} MiB RAM · {} GiB disk",
-            self.cpus, self.memory_mib, self.disk_gib
-        )
+        let cpus = crate::display::plural(self.cpus as usize, "CPU");
+        let memory = f64::from(self.memory_mib) / 1024.0;
+        write!(f, "{cpus} · {memory} GB memory · {} GB disk", self.disk_gib)
     }
 }
 

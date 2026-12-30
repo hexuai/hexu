@@ -653,6 +653,7 @@ impl AppState {
                     if !self.skills.busy() {
                         self.skills.refresh(ctx, false);
                     }
+                    crate::ui::settings::skills::refresh(ctx);
                 }
                 DaemonEvent::DaemonConfigLoaded(config) => self.receive_daemon_config(config),
                 DaemonEvent::DaemonConfigSaved { config, profiles } => {
@@ -1771,7 +1772,7 @@ impl AppState {
                             .clamp(0.0, 100.0) as u32;
                         self.show_toast(format!("Uploading {file_name} ({pct}%)"));
                     } else {
-                        self.show_toast(format!("Uploading {file_name}..."));
+                        self.show_toast(format!("Uploading {file_name}"));
                     }
                 }
                 DaemonEvent::FileUploadFinished {

@@ -250,7 +250,7 @@ fn cli_assets() -> &'static [&'static str] {
     }
 }
 
-pub(crate) const CLI_DOWNLOAD_PROGRESS: &str = "Downloading tp CLI...";
+pub(crate) const CLI_DOWNLOAD_PROGRESS: &str = "Downloading the tp CLI";
 
 pub(crate) fn install_local_cli() -> Result<(), String> {
     if cfg!(test) {
@@ -432,9 +432,9 @@ impl Installer {
         self.cli_error = None;
         let cli_only = self.installed;
         self.progress = Some(if cli_only {
-            "Installing tp CLI…"
+            "Installing the tp CLI"
         } else {
-            "Installing TurboPaseo…"
+            "Installing TurboPaseo"
         });
         if cfg!(test) {
             return;
@@ -479,7 +479,7 @@ impl Installer {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        self.progress = Some("Opening the installed app…");
+        self.progress = Some("Opening the installed app");
         self.spawn(ctx, move |send| {
             let target = plan.destination;
             #[cfg(target_os = "macos")]
@@ -512,7 +512,7 @@ impl Installer {
                 Event::Detected(plan) => self.plan = plan,
                 Event::DesktopReady => {
                     self.installed = true;
-                    self.progress = Some("Installing tp CLI…");
+                    self.progress = Some("Installing the tp CLI");
                     continue;
                 }
                 Event::Cli(result) => {
@@ -629,7 +629,7 @@ mod tests {
         };
         tx.send(Event::DesktopReady).unwrap();
         assert_eq!(installer.poll(&ctx), (true, false));
-        assert_eq!(installer.progress, Some("Installing tp CLI…"));
+        assert_eq!(installer.progress, Some("Installing the tp CLI"));
         tx.send(Event::Cli(Err("offline".into()))).unwrap();
         assert_eq!(installer.poll(&ctx), (true, false));
         assert!(installer.installed);

@@ -182,6 +182,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);
         }
+        settings::skills::refresh(ui.ctx());
     }
     if action.install_paseo_skills {
         state.send_cmd(UiCommand::ReconcileAgentSkills);

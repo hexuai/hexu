@@ -788,6 +788,12 @@ impl Palette {
         if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
     }
 
+    /// One of [`PROFILE_COLORS`] by its name.
+    pub fn profile_color(&self, name: &str) -> Option<Color32> {
+        let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
+        Some(if self.dark { dark } else { light })
+    }
+
     /// Keeps small text readable against its painted background.
     pub fn status_text(&self, color: Color32, background: Color32) -> Color32 {
         if contrast(color, background) >= 4.5 {
@@ -882,7 +888,7 @@ impl Palette {
             foreground_muted: Color32::from_rgb(0xA1, 0xA5, 0xA4),
             foreground_extra_muted: Color32::from_rgb(0x8B, 0x8F, 0x8E),
             accent: Color32::from_rgb(0x20, 0x74, 0x4A),
-            accent_hover: Color32::from_rgb(0x27, 0x89, 0x58),
+            accent_hover: Color32::from_rgb(0x25, 0x84, 0x55),
             accent_bright: Color32::from_rgb(0x7C, 0xCB, 0xA0),
             accent_foreground: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             destructive: Color32::from_rgb(0xC6, 0x4F, 0x43),
@@ -952,7 +958,7 @@ impl Palette {
         p.foreground_muted = Color32::from_rgb(0x9A, 0x9D, 0xB0);
         p.foreground_extra_muted = Color32::from_rgb(0x81, 0x84, 0x9A);
         p.accent = Color32::from_rgb(0x3B, 0x6F, 0xCF);
-        p.accent_hover = Color32::from_rgb(0x4B, 0x7F, 0xE0);
+        p.accent_hover = Color32::from_rgb(0x33, 0x60, 0xB8);
         p.accent_bright = Color32::from_rgb(0x7E, 0xAA, 0xEB);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x52);
@@ -1127,7 +1133,7 @@ impl Palette {
         p.foreground_muted = Color32::from_rgb(0xC8, 0xCC, 0xD8);
         p.foreground_extra_muted = Color32::from_rgb(0xA0, 0xA4, 0xB2);
         p.accent = Color32::from_rgb(0x35, 0x70, 0xE0);
-        p.accent_hover = Color32::from_rgb(0x4A, 0x82, 0xEB);
+        p.accent_hover = Color32::from_rgb(0x2D, 0x61, 0xC6);
         p.accent_bright = Color32::from_rgb(0xB4, 0xD0, 0xFC);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x55);
@@ -1186,7 +1192,7 @@ impl Palette {
         p.foreground_muted = Color32::from_rgb(0xA1, 0xA1, 0xAA);
         p.foreground_extra_muted = Color32::from_rgb(0x7E, 0x7E, 0x87);
         p.accent = Color32::from_rgb(0x20, 0x74, 0x4A);
-        p.accent_hover = Color32::from_rgb(0x27, 0x89, 0x58);
+        p.accent_hover = Color32::from_rgb(0x25, 0x84, 0x55);
         p.accent_bright = Color32::from_rgb(0x7C, 0xCB, 0xA0);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x4A);
@@ -1212,7 +1218,7 @@ impl Palette {
         p.foreground_muted = Color32::from_rgb(0xB0, 0xB1, 0xBA);
         p.foreground_extra_muted = Color32::from_rgb(0x8B, 0x8C, 0x96);
         p.accent = Color32::from_rgb(0x2F, 0x71, 0xE3);
-        p.accent_hover = Color32::from_rgb(0x45, 0x82, 0xEC);
+        p.accent_hover = Color32::from_rgb(0x28, 0x62, 0xC9);
         p.accent_bright = Color32::from_rgb(0x7F, 0xB0, 0xF0);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC9, 0x48, 0x48);
@@ -1397,6 +1403,21 @@ pub const IDENTITY_SQUARE_FILLS: [Color32; 10] = [
     Color32::from_rgb(0xB0, 0x62, 0x60), // red
     Color32::from_rgb(0x8F, 0x78, 0x38), // amber
     Color32::from_rgb(0x51, 0x79, 0xB0), // blue
+];
+
+/// The colors an agent profile can have, by their names in the settings of a daemon, for icons and
+/// dots on a dark and on a light surface.
+pub const PROFILE_COLORS: [(&str, Color32, Color32); 10] = [
+    ("violet", Color32::from_rgb(0xA7, 0x8B, 0xFA), Color32::from_rgb(0x7C, 0x3A, 0xED)),
+    ("sky", Color32::from_rgb(0x38, 0xBD, 0xF8), Color32::from_rgb(0x02, 0x84, 0xC7)),
+    ("emerald", Color32::from_rgb(0x34, 0xD3, 0x99), Color32::from_rgb(0x05, 0x8A, 0x60)),
+    ("orange", Color32::from_rgb(0xFB, 0x92, 0x3C), Color32::from_rgb(0xD9, 0x50, 0x0A)),
+    ("pink", Color32::from_rgb(0xF4, 0x72, 0xB6), Color32::from_rgb(0xDB, 0x27, 0x77)),
+    ("indigo", Color32::from_rgb(0x81, 0x8C, 0xF8), Color32::from_rgb(0x4F, 0x46, 0xE5)),
+    ("teal", Color32::from_rgb(0x2D, 0xD4, 0xBF), Color32::from_rgb(0x0C, 0x87, 0x7C)),
+    ("red", Color32::from_rgb(0xF8, 0x71, 0x71), Color32::from_rgb(0xDC, 0x26, 0x26)),
+    ("amber", Color32::from_rgb(0xFB, 0xBF, 0x24), Color32::from_rgb(0xBD, 0x6A, 0x05)),
+    ("blue", Color32::from_rgb(0x60, 0xA5, 0xFA), Color32::from_rgb(0x25, 0x63, 0xEB)),
 ];
 
 /// Deterministic hash matching project/host name to one of the 10 Paseo identity colors.
@@ -1757,13 +1778,29 @@ mod tests {
     }
 
     #[test]
-    fn solid_accent_ink_is_readable_in_every_theme() {
+    fn solid_accent_ink_is_readable_and_stays_the_same_in_every_theme() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
             for step in 0..=32 {
                 let fill = p.accent.lerp_to_gamma(p.accent_hover, step as f32 / 32.0);
                 assert!(contrast(p.on_accent(fill), fill) >= 4.5, "{kind:?} at {step}");
+                assert_eq!(p.on_accent(fill), p.on_accent(p.accent), "the label of {kind:?} changes at {step}");
             }
+        }
+    }
+
+    #[test]
+    fn profile_colors_are_visible_on_cards_in_every_theme() {
+        // Windows 2000 draws its icons in colors of their own.
+        for kind in ThemeKind::ALL.into_iter().filter(|kind| *kind != ThemeKind::Windows2000) {
+            let p = Palette::for_theme(kind);
+            for (name, ..) in PROFILE_COLORS {
+                let color = p.profile_color(name).unwrap();
+                for surface in [p.surface0, p.surface1] {
+                    assert!(contrast(color, surface) >= 3.0, "{name} in {kind:?}");
+                }
+            }
+            assert_eq!(p.profile_color("none"), None);
         }
     }
 

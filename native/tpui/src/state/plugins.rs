@@ -66,8 +66,8 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Conversation);
         while let Some(id) = self.gallery.updates.front() {
             if !self.features().plugin_source_updates {
-                let pending = self.gallery.updates.drain(..).collect::<Vec<_>>().join(", ");
-                self.gallery.update_failed(&pending, "Disconnected or updates no longer supported.");
+                let pending: Vec<_> = self.gallery.updates.drain(..).collect();
+                self.plugin_update_failed(&pending, "The daemon disconnected or no longer supports updates.");
                 break;
             }
             // A list refresh can remove or replace a plugin while it waits.
@@ -78,9 +78,15 @@ impl AppState {
                 return;
             }
             let skipped = self.gallery.updates.pop_front().unwrap();
-            self.gallery.update_failed(&skipped, "The installation changed. Check for updates again.");
+            self.plugin_update_failed(&[skipped], "The installation changed. Check for updates again.");
         }
         self.gallery.update_total = 0;
+    }
+
+    pub(crate) fn plugin_update_failed(&mut self, ids: &[String], reason: &str) {
+        let names: Vec<_> = ids.iter().map(|id| self.plugin_name(id)).collect();
+        let names = names.join(", ");
+        self.gallery.update_failed(&names, reason);
     }
 
     pub fn has_plugin(&self, id: &str) -> bool {

@@ -205,9 +205,6 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             ui.add_space(6.0);
         }
         show_workspace_destination(ui, p, state);
-        if state.config.microvm.enabled {
-            super::microvm::entrance(ui, state);
-        }
         if let Some(preview) = alias_preview {
             let row = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
@@ -276,7 +273,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     create
 }
 
-fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
+fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let folder = state.new_agent_folder();
     let (icon, title, detail, is_path) = if state.new_workspace.placement
         == WorkspacePlacement::NoProject
@@ -325,13 +322,22 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
     };
 
     let shown = if is_path { home_relative(Path::new(detail)) } else { detail.to_owned() };
-    let size = Vec2::new(ui.available_width(), ui_row(22.0));
+    let tip = format!("{title}\n{detail}");
+    let has_microvm = state.config.microvm.enabled;
+    let size = Vec2::new(ui.available_width(), ui_row(if has_microvm { CONTROL_HEIGHT } else { 22.0 }));
     let (row, response) = ui.allocate_exact_size(size, Sense::hover());
+    let mut right = row.right() - 9.0;
+    if has_microvm {
+        let layout = Layout::right_to_left(Align::Center);
+        let mut end = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+        super::microvm::entrance(&mut end, state);
+        right = right.min(end.min_rect().left() - 8.0);
+    }
     // In line with the pills above.
     let (left, cy) = (row.left() + 18.0, row.center().y);
     paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, p.foreground_muted);
     let left = left + 22.0;
-    let room = row.right() - 9.0 - left;
+    let room = right - left;
     let font = ui_font(Weight::Regular, 12.0);
     let after = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, title, font.clone(), p.foreground_muted);
     let (left, room) = (left + after, room - after);
@@ -340,7 +346,7 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
     } else {
         paint_truncated_text(ui.painter(), left, cy, room, &shown, font, p.foreground_extra_muted);
     }
-    tooltip(response, p, &format!("{title}\n{detail}"), None);
+    tooltip(response, p, &tip, None);
     ui.add_space(6.0);
 }
 

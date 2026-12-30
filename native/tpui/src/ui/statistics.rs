@@ -174,7 +174,7 @@ fn long_value(metric: Metric, sum: &Sum) -> String {
 }
 
 fn day_text(day: Date) -> String {
-    day.strftime("%a, %b %-d %Y").to_string()
+    day.strftime("%a, %b %-d, %Y").to_string()
 }
 
 /// The colour of a provider stays the same whatever else is shown. The order is that of
@@ -592,7 +592,7 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
             (format!("{change} from {before}"), format!("{before} in {span}"))
         }
         (None, Some(first)) if own.filter.range == Range::All && own.filter.day.is_none() => {
-            (format!("since {}", first.strftime("%b %-d %Y")), String::new())
+            (format!("since {}", first.strftime("%b %-d, %Y")), String::new())
         }
         _ => ("nothing before".to_owned(), String::new()),
     };
@@ -687,8 +687,8 @@ fn bar_name(step: Step, bar: &Bar, short: bool) -> String {
     let format = match (step, short) {
         (Step::Hour, _) => "%H:%M",
         (Step::Day | Step::Week, true) => "%b %-d",
-        (Step::Day, false) => "%a, %b %-d %Y",
-        (Step::Week, false) => "Week from %b %-d %Y",
+        (Step::Day, false) => "%a, %b %-d, %Y",
+        (Step::Week, false) => "Week from %b %-d, %Y",
         (Step::Month, true) => "%b %Y",
         (Step::Month, false) => "%B %Y",
     };

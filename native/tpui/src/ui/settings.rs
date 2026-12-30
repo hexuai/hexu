@@ -4,7 +4,7 @@ mod keybindings;
 pub(crate) mod pairing;
 mod preview;
 mod search;
-mod skills;
+pub mod skills;
 pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
@@ -1794,30 +1794,8 @@ fn show_typography_section(
         });
     });
 
-    section_gap(ui);
-    let gap_card = ui.vertical(|ui| {
-        card(ui, p, |ui| {
-            changed |= ping_row(ui, "settings.split_pane_gap", |ui| {
-                let mut gap = f32::from(config.split_pane_gap);
-                if slider_row(
-                    ui,
-                    p,
-                    ("Split pane gap", "Space between split panes."),
-                    &mut gap,
-                    0.0..=f32::from(MAX_SPLIT_PANE_GAP),
-                    f32::from(DEFAULT_SPLIT_PANE_GAP),
-                    (1.0, " px"),
-                ) {
-                    config.split_pane_gap = gap as u8;
-                    return true;
-                }
-                false
-            });
-        });
-    });
-    search::highlight(ui, p, "Split pane gap", gap_card.response.rect);
-
     if config.settings_level < SettingsLevel::Standard {
+        changed |= split_view(ui, p, config);
         action.config_changed |= changed;
         return;
     }
@@ -1867,7 +1845,25 @@ fn show_typography_section(
             changed = true;
         }
     });
+    changed |= split_view(ui, p, config);
     action.config_changed |= changed;
+}
+
+fn split_view(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
+    section_gap(ui);
+    section_heading(ui, p, "Split view", "Set how conversations, terminals and pages share the window.");
+    card(ui, p, |ui| {
+        ping_row(ui, "settings.split_pane_gap", |ui| {
+            let mut gap = f32::from(config.split_pane_gap);
+            let range = 0.0..=f32::from(MAX_SPLIT_PANE_GAP);
+            let text = ("Split pane gap", "Space between split panes.");
+            let changed = slider_row(ui, p, text, &mut gap, range, f32::from(DEFAULT_SPLIT_PANE_GAP), (1.0, " px"));
+            if changed {
+                config.split_pane_gap = gap as u8;
+            }
+            changed
+        })
+    })
 }
 
 fn mono_font_note(ctx: &egui::Context, name: &str) -> &'static str {
@@ -2319,7 +2315,8 @@ fn show_skills_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::Blocks, "Skills", "Choose where to install agent instructions.");
-    skills::banner(ui, p, None);
+    skills::show(ui, p);
+    ui.add_space(12.0);
 
     let (destination, status_color) = match connection {
         ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
@@ -2356,8 +2353,10 @@ fn show_skills_section(
                     "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
+                // The update above is the main action while there is one.
+                let kind = if skills::can_update(ui.ctx()) { ButtonKind::Secondary } else { ButtonKind::Primary };
                 action.install_tpui_skills |=
-                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
+                    TextButton::new(kind, "Install TPUI skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -3017,7 +3016,14 @@ fn show_connection_section(
     });
 
     section_gap(ui);
-    action.pairing = lan_view.pairing.show(ui, p, tone, lan_view.pairing_supported, lan_view.relay_status);
+    action.pairing = lan_view.pairing.show(
+        ui,
+        p,
+        tone,
+        lan_view.pairing_supported,
+        lan_view.relay_status,
+        lan_view.standard_paseo,
+    );
 
     // Cross-host clipboard sync (opt-in, off by default for privacy)
     section_gap(ui);

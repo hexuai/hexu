@@ -312,7 +312,7 @@ impl AppState {
                     },
                     file_name.clone(),
                 );
-                self.show_toast(format!("Uploading {file_name}..."));
+                self.show_toast(format!("Uploading {file_name}"));
             }
         }
     }
@@ -350,7 +350,7 @@ impl AppState {
                 },
                 file_name.clone(),
             );
-            self.show_toast(format!("Uploading {file_name}..."));
+            self.show_toast(format!("Uploading {file_name}"));
             return;
         }
 
@@ -459,9 +459,9 @@ impl AppState {
                 );
             }
             self.show_toast(if count == 1 {
-                format!("Uploading {first_name}...")
+                format!("Uploading {first_name}")
             } else {
-                format!("Uploading {}...", plural(count, "file"))
+                format!("Uploading {}", plural(count, "file"))
             });
             return;
         }
@@ -564,11 +564,11 @@ impl AppState {
         } else if queued_uploads > 0 {
             self.show_toast(if queued_uploads == 1 {
                 format!(
-                    "Uploading {}...",
+                    "Uploading {}",
                     first_upload_name.as_deref().unwrap_or("file")
                 )
             } else {
-                format!("Uploading {}...", plural(queued_uploads, "file"))
+                format!("Uploading {}", plural(queued_uploads, "file"))
             });
         }
     }

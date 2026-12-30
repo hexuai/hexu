@@ -33,12 +33,12 @@ impl PluginListItem {
 }
 
 impl Gallery {
-    pub fn update_failed(&mut self, id: &str, reason: &str) {
+    pub fn update_failed(&mut self, name: &str, reason: &str) {
         let errors = self.error.get_or_insert_default();
         if !errors.is_empty() {
             errors.push('\n');
         }
-        errors.push_str(&format!("Could not update {id}. {reason}"));
+        errors.push_str(&format!("Could not update {name}. {reason}"));
     }
 
     pub fn busy(&self) -> bool {

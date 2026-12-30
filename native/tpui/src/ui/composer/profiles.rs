@@ -34,14 +34,7 @@ impl AgentProfile {
     }
 
     pub(crate) fn tint(&self, p: &Palette) -> egui::Color32 {
-        match self.color.as_deref().unwrap_or_default() {
-            "violet" | "indigo" | "pink" => p.status_merged,
-            "sky" | "blue" => p.dot_running,
-            "emerald" | "teal" => p.status_success,
-            "orange" | "amber" => p.status_warning,
-            "red" => p.status_danger,
-            _ => p.foreground_muted,
-        }
+        self.color.as_deref().and_then(|name| p.profile_color(name)).unwrap_or(p.foreground_muted)
     }
 
     pub(crate) fn icon(&self) -> Icon {

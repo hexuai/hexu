@@ -126,7 +126,7 @@ fn options(ui: &mut Ui, state: &mut AppState, id: Id) {
         apply_taste(ctx, state, before, taste);
     }
     menu_separator(ui, p);
-    if choice(ui, p, Icon::Settings, "Open Voice & Vibe settings…", false) {
+    if choice(ui, p, Icon::Settings, "Open Voice & Vibe settings", false) {
         state.minimize_vibe_mode(ctx);
         crate::ui::settings::open_section_for_target("settings.voice", &mut state.config.settings_level);
         state.open_view(ActiveView::Settings);

@@ -43,6 +43,11 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        Self { program: PathBuf::new(), smol: smol::Support { allow: true, sessions: true, ram: true } }
+    }
+
     pub fn policy(&self, settings: &Settings) -> Result<(), &'static str> {
         if !settings.limits.valid() {
             return Err("Invalid smolvm resource limits.");
@@ -94,10 +99,21 @@ pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: 
 pub struct Panel {
     pub target: Option<(String, String, String)>,
     pub prompt: String,
+    /// Whether the task field takes the focus once it is drawn.
+    pub starts_typing: bool,
     pub return_to_chat: bool,
     pub result: Option<Job<String>>,
     pub persistent: bool,
+    /// The last question to the machine of the workspace.
     pub session: Option<Job<smol::Session>>,
+    /// What that question does, for the reader.
+    pub doing: &'static str,
+    /// Whether its answer has been taken.
+    pub settled: bool,
+    /// The last answer that tells about the machine.
+    pub machine: Option<Job<smol::Session>>,
+    /// What the last task of the machine printed, or why an action failed.
+    pub output: Option<Result<String, String>>,
     pub confirm_destroy: Option<String>,
 }
 

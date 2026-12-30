@@ -5,6 +5,7 @@ use super::{
 use crate::ask::Ask;
 use crate::qr::Qr;
 use crate::state::AppState;
+use crate::ui::widgets::{CONTROL_HEIGHT, command_box, loading_mark};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use serde_json::Value;
 use std::cell::OnceCell;
@@ -32,12 +33,10 @@ enum View {
     Ready {
         link: String,
         texture: OnceCell<Option<TextureHandle>>,
-        copied: bool,
     },
 }
 
-const DISABLED: &str =
-    "Relay pairing is off. To enable it, run tp pair --relay on the daemon host and reconnect.";
+const DISABLED: &str = "Relay pairing is off. To enable it, run this command on the daemon host and reconnect.";
 
 impl Pairing {
     pub fn hide(&mut self) {
@@ -61,7 +60,6 @@ impl Pairing {
                     View::Ready {
                         link: link.to_owned(),
                         texture: OnceCell::new(),
-                        copied: false,
                     }
                 } else {
                     View::Failed("The daemon did not return a valid pairing link.")
@@ -78,7 +76,9 @@ impl Pairing {
         tone: ConnectionTone,
         supported: bool,
         relay: Option<&DaemonRelayStatus>,
+        standard_paseo: bool,
     ) -> Option<Action> {
+        let enable = if standard_paseo { "paseo daemon pair --relay" } else { "tp pair --relay" };
         section_heading(
             ui,
             p,
@@ -101,6 +101,10 @@ impl Pairing {
             if let Some(reason) = unavailable {
                 self.hide();
                 ui.label(muted(p, reason));
+                if reason == DISABLED {
+                    ui.add_space(8.0);
+                    command_box(ui, p, enable);
+                }
                 return;
             }
             notice(
@@ -122,7 +126,11 @@ impl Pairing {
             match &self.view {
                 View::Hidden | View::Failed(_) => {
                     if let View::Failed(message) = self.view {
-                        notice(ui, p, Icon::TriangleAlert, Tone::Danger, message);
+                        notice(ui, p, Icon::CircleAlert, Tone::Danger, message);
+                        if message == DISABLED {
+                            ui.add_space(8.0);
+                            command_box(ui, p, enable);
+                        }
                         ui.add_space(12.0);
                     }
                     if TextButton::new(ButtonKind::Secondary, "Show pairing QR code")
@@ -133,8 +141,11 @@ impl Pairing {
                     }
                 }
                 View::Waiting(_) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(muted(p, "Requesting pairing link…"));
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(CONTROL_HEIGHT);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        loading_mark(ui, p);
+                        ui.label(muted(p, "Requesting pairing link"));
                         if TextButton::new(ButtonKind::Secondary, "Cancel")
                             .show(ui, p)
                             .clicked()
@@ -143,11 +154,7 @@ impl Pairing {
                         }
                     });
                 }
-                View::Ready {
-                    link,
-                    texture,
-                    copied,
-                } => {
+                View::Ready { link, texture } => {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         if TextButton::new(ButtonKind::Secondary, "Hide pairing QR code")
@@ -157,14 +164,11 @@ impl Pairing {
                             action = Some(Action::Hide);
                         }
                         if TextButton::new(ButtonKind::Secondary, "Copy pairing link")
-                            .icon(Icon::Copy)
+                            .icon(Icon::Link)
                             .show(ui, p)
                             .clicked()
                         {
                             action = Some(Action::Copy);
-                        }
-                        if *copied {
-                            ui.label(muted(p, "Copied"));
                         }
                     });
                     ui.add_space(12.0);
@@ -176,7 +180,7 @@ impl Pairing {
                         )
                     });
                     if let Some(texture) = texture {
-                        paint(ui, texture);
+                        paint(ui, p, texture);
                     } else {
                         ui.label(muted(
                             p,
@@ -200,11 +204,11 @@ impl AppState {
             }
             Action::Hide if !matches!(self.pairing.view, View::Hidden) => self.pairing.hide(),
             Action::Copy => {
-                let View::Ready { link, copied, .. } = &mut self.pairing.view else {
+                let View::Ready { link, .. } = &self.pairing.view else {
                     return;
                 };
                 crate::clipboard::write_clipboard_text(ctx, link);
-                *copied = true;
+                self.show_toast("Copied pairing link");
             }
             _ => return,
         }
@@ -227,7 +231,7 @@ fn image(qr: &Qr) -> ColorImage {
     ColorImage::new([n, n], pixels)
 }
 
-fn paint(ui: &mut Ui, texture: &TextureHandle) {
+fn paint(ui: &mut Ui, p: &Palette, texture: &TextureHandle) {
     let scale = ui.ctx().pixels_per_point();
     let n = texture.resolution()[0] as f32;
     let module = (ui.available_width().min(320.0) * scale / n)
@@ -239,12 +243,10 @@ fn paint(ui: &mut Ui, texture: &TextureHandle) {
     let origin = (rect.min.to_vec2() * scale).round() / scale;
     let rect = Rect::from_min_size(origin.to_pos2(), size);
     if ui.is_rect_visible(rect) {
-        ui.painter().image(
-            texture.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let radius = if p.win2k { 0.0 } else { 6.0 };
+        ui.painter()
+            .add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture.id(), uv));
     }
 }
 
@@ -351,7 +353,7 @@ mod tests {
             state.config.theme = theme;
             let out = frame(&ctx, &mut state, vec![]);
             assert_eq!(first, texture_id(&state));
-            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == first && m.vertices.iter().all(|v| v.color == Color32::WHITE))), "{theme:?}");
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill_texture_id() == first && r.fill == Color32::WHITE)), "{theme:?}");
         }
         let copy = click(&ctx, &mut state, "Copy pairing link");
         assert!(
@@ -360,6 +362,7 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == LINK))
         );
+        assert_eq!(state.toast.as_ref().map(|(text, _)| text.as_str()), Some("Copied pairing link"));
         state.config.clipboard_sync.enabled = true;
         state.config.clipboard_sync.exclude_sensitive = false;
         assert!(matches!(
@@ -379,7 +382,9 @@ mod tests {
         let (ctx, mut state, mut sent) = connected();
         state.daemon_status =
             Some(serde_json::from_value(json!({"relay":{"enabled":false}})).unwrap());
-        assert!(label(&frame(&ctx, &mut state, vec![]), "Relay pairing is off").is_some());
+        let off = frame(&ctx, &mut state, vec![]);
+        assert!(label(&off, "Relay pairing is off").is_some());
+        assert!(label(&off, "pair --relay").is_some());
         state.connection = ConnectionState::Connected(serde_json::from_value(json!({})).unwrap());
         assert!(
             label(
@@ -466,14 +471,14 @@ mod tests {
             ctx.set_pixels_per_point(scale);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.add_space(3.5);
-                paint(ui, &texture);
+                paint(ui, &Palette::for_theme(ThemeKind::Light), &texture);
             });
             out.textures_delta.clear();
             let rect = out
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Mesh(m) if m.texture_id == texture.id() => Some(m.calc_bounds()),
+                    egui::Shape::Rect(r) if r.fill_texture_id() == texture.id() => Some(r.rect),
                     _ => None,
                 })
                 .unwrap();

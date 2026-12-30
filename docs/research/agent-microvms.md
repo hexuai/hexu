@@ -19,25 +19,25 @@ TPUI uses smolvm directly on Linux, macOS, and Windows, running a non-interactiv
 
 Text-only panel with a separate draft (ordinary chat uses the daemon). Shows output tail on exit and keeps the draft on failure; closing clears the in-memory result. 30-min job limit. Keep TPUI open and check for leftover VMs after an interruption or timeout.
 
-The composer pill shows the workspace machine's state when MicroVM agents are enabled or a persistent machine is running or paused. Click, right-click, or press Shift+F10 while focused to manage the machine or open its panel. Network, workspace access, and resource choices set defaults for new machines.
+The composer control shows the workspace machine's state when MicroVM agents are enabled or a persistent machine is running or suspended. Click, right-click, or press Shift+F10 while focused to manage the machine or open its page. Network, workspace access, and resource choices set defaults for new machines.
 
 The launcher inherits only OS profile, search path, runtime-dir, and temp-dir variables; review the runtime's own profile and integrations before running a guest.
 
 ### Set smolvm limits
 
-In **Settings → Experimental**, set **Default session** to **One-shot** or **Persistent**. Sliders and reset buttons also appear under **New machines**.
+In **Settings → Experimental**, set **Default session** to **One-shot** or **Persistent**. Sliders and reset buttons also appear under **Size of new machines** on the page. TPUI shows binary units (1 GB = 1024 MiB).
 
 | Setting | Default | TPUI range | Flag |
 | --- | --- | --- | --- |
 | CPUs | 2 | 1–16 vCPUs | `--cpus` |
-| Memory | 2048 MiB | 512–32768 MiB | `--mem` |
-| Disk | 10 GiB | 1–128 GiB | `--storage` |
+| Memory | 2 GB | 0.5–32 GB | `--mem` |
+| Disk | 10 GB | 1–128 GB | `--storage` |
 
-Passed to `machine run` and `machine create`. **Disk** covers image layers and guest data (not shared host writes or RAM snapshots). **Active** shows current limits; changing defaults leaves existing machines unchanged. [Manager](../../plugins/paseo-manager/README.md#action-reference) inspects smolvm support and machine status, sets defaults, and manages local sessions.
+Passed to `machine run` and `machine create`. **Disk** covers image layers and guest data (not shared host writes or RAM snapshots). The status of a persistent machine shows its limits; changing defaults leaves existing machines unchanged. [Manager](../../plugins/paseo-manager/README.md#action-reference) inspects smolvm support and machine status, sets defaults, and manages local sessions.
 
 ### Keep a smolvm machine
 
-Open **New microVM agent** → **Persistent smolvm** (requires `machine create --label` and `machine ls --json`). One machine per canonical folder; survives panel/TPUI close.
+Open **New microVM agent** → **Persistent** (requires `machine create --label` and `machine ls --json`). One machine per canonical folder; survives panel/TPUI close.
 
 1. Select **Create and start** with a trusted image whose default workload is safe to start. Existing folder records are verified via `smolvm machine ls --json` and attached.
 2. When **Running**, click **Run in microVM** to run `machine exec` in `/workspace`. Guest files and processes persist; the harness owns its history.
@@ -46,7 +46,7 @@ Open **New microVM agent** → **Persistent smolvm** (requires `machine create -
 
 Probes [RAM pause/resume](https://github.com/smol-machines/smolvm/blob/main/docs/pause-resume.md), starts compatible machines `--branchable`; **Suspend** = `machine pause`. Host-backed layers (unpacked root dirs) block capture; use an archive. Saved RAM holds secrets; shared folder can drift while suspended.
 
-After interruptions/external edits: **Refresh status**. Checks label, mount, net policy pre-op (plus limits on interrupted-create adopt). Gone machine clears record. Changed image/access requires restore or destroy; never revokes running access. Failed resume never boots fresh.
+After interruptions/external edits: **Check again** beside the status. Checks label, mount, net policy pre-op (plus limits on interrupted-create adopt). Gone machine clears record. Changed image/access requires restore or destroy; never revokes running access. Failed resume never boots fresh.
 
 ## Cross-OS abstraction and suspend support
 

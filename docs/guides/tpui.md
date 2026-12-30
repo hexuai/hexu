@@ -107,7 +107,7 @@ Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-If `tp` is missing, choose **Download & install tp**. TPUI verifies the download with SHA-256 and refreshes the daemon status after installation. **Install tp and paseo-tp** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
+If `tp` is missing, choose **Install tp**. TPUI verifies the download with SHA-256 and refreshes the daemon status after installation. **Install tp and paseo-tp** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
 
 1. Compare **TurboPaseo (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
@@ -163,7 +163,7 @@ Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` 
 - [paseo-tidy](../../native/tpui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun).
 - [tpui-bug-triage](../../native/tpui/skills/tpui-bug-triage/SKILL.md) & [tpui-bug-fix](../../native/tpui/skills/tpui-bug-fix/SKILL.md): diagnose/fix TPUI bugs (used by **Bug reports** agents).
 
-**Doctor** and **Skills** flag modified/outdated copies (**Open Skills** shows paths). **Update outdated skills** overwrites bundled files (incl. local edits), backs up to `.tpui-backup-<name>-<timestamp>/original`, and rechecks. Reload agent skills afterward.
+**Doctor** and **Skills** flag modified/outdated copies (**Open Skills** shows their folders). **Update** overwrites bundled files (incl. local edits), backs up to `.tpui-backup-<name>-<timestamp>/original`, and rechecks. Reload agent skills afterward.
 
 ## Workspaces and agents
 
@@ -305,7 +305,7 @@ Settings: **Limits**, **Models** (roles), **Presets** (replaces roles). Disable 
 
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
-Auto-QoS (default off; local non-Flatpak): enable **Settings → Experimental → Automatic resource QoS** + **Auto-optimize**. Priority: **High**, **Normal** (default), **Low**, **Background** (focused/High stay responsive). Sustained CPU/RAM/disk/free-space pressure lowers Low/Background and heavy Normal priority; hover badge for log.
+Auto-QoS (default off; local non-Flatpak): enable **Settings → Experimental → Automatic resource QoS** + **Auto-optimize** above the process list. Priority: **High**, **Normal** (default), **Low**, **Background** (focused/High stay responsive). Sustained CPU/RAM/disk/free-space pressure lowers Low/Background and heavy Normal priority; hover badge for log.
 
 Off/disconnect/quit restores; post-crash checks private restore journal (skips reused PIDs). Linux uses writable workspace weights only for isolated agents. Without nice-restore rights, lowers I/O only. Badge flags restrictions/errors.
 

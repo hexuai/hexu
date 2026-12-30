@@ -86,7 +86,7 @@ impl Composer {
     pub fn fixture(&mut self, target: (String, String, String), status: Status) {
         self.target = Some(target);
         self.inspection = Some(Arc::new(OnceLock::from(Ok(Some((
-            Runtime { program: PathBuf::new(), smol: Support { allow: true, sessions: true, ram: true } },
+            Runtime::fixture(),
             Session {
                 machine: Some(Machine {
                     record: Record {

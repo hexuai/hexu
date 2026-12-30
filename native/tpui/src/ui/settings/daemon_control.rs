@@ -852,7 +852,7 @@ fn show_status_card(
                 ),
                 |ui| {
                     let enabled = !state.loading_status && installer.progress.is_none();
-                    let label = installer.progress.unwrap_or("Download & install tp");
+                    let label = installer.progress.unwrap_or("Install tp");
                     let button = busy_button(TextButton::new(ButtonKind::Primary, label), !enabled);
                     if ui.add_enabled_ui(enabled, |ui| button.show(ui, p)).inner.clicked() {
                         installer.install_missing_cli(ui.ctx());
@@ -2312,7 +2312,7 @@ mod tests {
             output.textures_delta.clear();
             output
         };
-        let label = "Download & install tp";
+        let label = "Install tp";
         let out = frame(vec![], &mut state, &mut installer);
         let button = button_center(&out, label).expect("missing tp download button");
         frame(click_at(button), &mut state, &mut installer);
