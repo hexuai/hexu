@@ -1486,6 +1486,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());
         state.frame_stats.show_hud = state.config.show_fps_hud;
+        state
+            .dictation
+            .set_mute_output_while_dictating(state.config.mute_output_while_dictating);
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();

@@ -914,6 +914,10 @@ fn show_section_body(
         SettingsSection::Voice => {
             show_voice_shortcuts_section(ui, config, p, action);
             section_gap(ui);
+            if voice_settings::show_audio_settings(ui, config, p) {
+                action.config_changed = true;
+            }
+            section_gap(ui);
             let outcome = voice_settings::show(
                 ui,
                 p,

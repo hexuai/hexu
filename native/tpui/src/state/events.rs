@@ -2411,6 +2411,9 @@ impl AppState {
         } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
             self.open_first();
         }
+        if listed || workspaces_listed || agents_dirty || workspaces_dirty {
+            self.resolve_pending_deep_link(listed, workspaces_listed);
+        }
         if warm {
             self.queue_timelines();
         }

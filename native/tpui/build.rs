@@ -133,12 +133,26 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
     println!("cargo:rerun-if-changed=../ghostty/tpui.c");
     println!("cargo:rerun-if-changed=src/processes/macos_inspect.c");
+    println!("cargo:rerun-if-changed=src/alerts_macos.m");
+    println!("cargo:rerun-if-changed=src/audio_mute_windows.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/processes/macos_inspect.c")
             .compile("tpui_macos_inspect");
+        cc::Build::new()
+            .file("src/alerts_macos.m")
+            .flag("-fobjc-arc")
+            .compile("tpui_macos_alerts");
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        cc::Build::new()
+            .file("src/audio_mute_windows.c")
+            .compile("tpui_windows_audio_mute");
+        println!("cargo:rustc-link-lib=dylib=ole32");
     }
     println!("cargo:rerun-if-changed=src/glibc.c");
     let is_target = |key: &str, value: &str| env::var(key).as_deref() == Ok(value);

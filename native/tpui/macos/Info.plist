@@ -13,5 +13,15 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Turn what you say into messages for your agents.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to your Paseo daemon on the local network.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>sh.paseo.tpui.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>paseo</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
