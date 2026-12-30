@@ -31,6 +31,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.microvm.action` / `manager_microvm_action` | `inspect` ([system checks and suggested installation](../../docs/research/agent-microvms.md#set-up-smolvm), settings, workspace machine); `configure` (partial `settings`); `suspend`/`resume`/`destroy` (workspace). | `destroy` |
 | `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `tp_*` diagnostics. | `switch_host` |
 | `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](../../docs/guides/tpui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
+| (same) | `history` ([recent peaks and samples](#resource-history)). | |
 | (same) | `set_cpu_limit` (`percent` 1–100/`null`), `set_disk_limit` (`diskMode`: `off`/`auto`/`gentle`/`heavy`/`strict`); local Linux daemon group only. | Both |
 | (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in TPUI; Manager/TPUI/daemon protected. | All three |
 | `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive` (quiet workspaces; native archive confirm). | `archive` |
@@ -48,6 +49,16 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 MicroVM defaults: `enabled`, `persistent`, `image`, `mount` (`read-only`/`read-write`), `network` (`offline`/`allow`), `cpus`, `memoryMiB`, `diskGiB` (see [limits/lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits)). Requires local TPUI; enable MicroVMs before changing state.
 
 Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace + provider = fresh runs. Updates keep omitted fields (workspace changes cwd for fresh runs; heartbeats keep agent); `maxRuns`/`expiresAt: null` clears limit.
+
+### Resource history
+
+After a slowdown, use `manager_resource_action` with `{"action":"history","windowSec":300,"limit":20}`. TPUI samples its own host about every eight seconds in the background and about every two seconds while live Resources sampling runs. It keeps up to 450 samples in memory and exposes the last 15 minutes. A TPUI restart clears the history. When connected to a remote daemon, the history still describes the TPUI host.
+
+`windowSec` defaults to 900. Use `since` (inclusive Unix seconds) to narrow that window. The response reports the newest sample as `sampledAt` (Unix seconds) and `dataAt` (ISO 8601). `sampleCount` counts all samples in the requested interval. `series` includes up to `limit` evenly spaced samples (default 20, maximum 50). Peaks use every sample in the interval. Peak values use the same units as the series.
+
+CPU uses percent of one core. Memory uses resident bytes. Both cover Paseo-tracked processes, as does disk I/O in bytes per second (Windows also counts non-disk I/O). GPU reports peak device utilization and summed device VRAM when available, with tracked process readings as fallbacks. Frame timings use milliseconds of TPUI UI-thread time as reported by the frame monitor. Frame percentiles use 16 buckets per power of two. Maximum frame time is exact for the frames recorded in the interval.
+
+Missing readings and peaks are `null`. Availability is reported per metric for the requested window. Each peak identifies the highest-usage tracked process in the same sample if one has a positive reading. Frame-time peaks identify TPUI. Process labels come from a fixed list, with `process` for unrecognized names. Owner IDs appear when available in the sampler.
 
 ### Organize the interface
 

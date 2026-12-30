@@ -801,6 +801,25 @@ impl AppState {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             return Err("Daemon disconnected.");
         }
+        if action == "history" {
+            use crate::processes::history::{History, WINDOW_SEC};
+
+            let window = match p.get("windowSec") {
+                Some(value) => value.as_i64().filter(|n| (1..=WINDOW_SEC).contains(n))
+                    .ok_or("windowSec must be an integer from 1 to 900.")?,
+                None => WINDOW_SEC,
+            };
+            let since = p.get("since").map(|value| {
+                value.as_i64().filter(|n| *n >= 0).ok_or("since must be a Unix timestamp in seconds.")
+            }).transpose()?;
+            let limit = p["limit"].as_u64().unwrap_or(DEFAULT_PAGE_LIMIT as u64)
+                .clamp(1, MAX_PAGE_LIMIT as u64) as usize;
+            let mut report = History::report(
+                self.processes.diagnostics(), jiff::Timestamp::now().as_second(), window, since, limit,
+            );
+            report["dataAt"] = json!(iso_unix(report["sampledAt"].as_i64()));
+            return Ok(report);
+        }
         if matches!(action, "summary" | "inspect" | "refresh") {
             let refresh = action == "refresh";
             self.manager.resources.until = Some(Instant::now() + Duration::from_secs(8));
@@ -2438,6 +2457,21 @@ mod tests {
             ..Default::default()
         });
         state
+    }
+
+    #[test]
+    fn history_is_read_only_and_reports_missing_data_before_the_first_sample() {
+        let mut state = test_state();
+        let ctx = egui::Context::default();
+        let data = state.manager_resources(&ctx, "history", &json!({"windowSec":30,"limit":2})).unwrap();
+        assert_eq!(data["scope"], "tpui_host");
+        assert_eq!(data["sampleCount"], 0);
+        assert_eq!(data["windowSec"], 30);
+        assert_eq!(data["availability"]["cpu"], "unavailable");
+        assert!(data["dataAt"].is_null());
+        assert!(!state.manager.resources.sampling());
+        assert!(state.manager_resources(&ctx, "history", &json!({"windowSec":901})).is_err());
+        assert!(state.manager_resources(&ctx, "history", &json!({"since":-1})).is_err());
     }
 
     fn proc_entry(

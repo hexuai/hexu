@@ -326,7 +326,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
-| Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
@@ -1333,6 +1333,27 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 ## Process sampler
 
 2026-12-29, daily use (1,750-2,030 procs), `release`, sequential 30-80 s `/proc` @ 2 s (CPU % of 1 core): `d45162f` (FDs+watches every sample; 76% perf FDs) **14.6%** → `cd20e2d` (idle FDs every 5th sample; 55% inotify `fdinfo`) **12.9%** → `4aee2cc` (idle watches every 15th) **6.2%**. Active FD openers read immediately; thread sleeps when unread (hidden window ~10% pre-`8f7cd84`).
+
+### Manager resource history
+
+The capture loop updates one of 512 fixed counters per measured frame. The process worker drains the counters and visits each tracked process once per history sample. The history storage test caps the ring and cells at 512 KiB and checks for zero recording allocations after initialization.
+
+On the Ryzen 9 9950X, an optimized isolated loop ran 22 million frame-stat updates per binary, alternating three baseline and three capture runs on CPU 6. Each tick took a frame duration from a repeating range of 512 values. The per-run median update cost was 4.67/4.67/5.11 ns before capture and 7.75/7.86/7.63 ns with capture. Median user-space instructions per tick rose from 148 to 194 and cycles rose from 24 to 41. This isolates the CPU recording path.
+
+The first variant sampled every two seconds even in the background. In three alternating optimized Vulkan software runs, scroll p95 frame time was 1,988/1,605/1,765 µs before history and 3,536/2,791/2,205 µs with that cadence. History-only turns now wait about eight seconds between readings.
+
+A separate Linux helper benchmark sent 45 requests per run with 235 tracked processes at the start. User plus kernel CPU time was 2.69/2.58/2.71 s for detailed readings and 1.48/1.58/12.84 s for history readings. The third history run also used 38,708 KiB of peak RSS, compared with 15,728 and 15,556 KiB in the first two. These helper runs include snapshot JSON encoding.
+
+The eight-second variant ran against the baseline in three alternating `release` runs on the same host and four logical CPUs. Xvfb used software Vulkan at 1050 × 780 with two llvmpipe threads. `TPUI_SCRIPT` selected Settings and replayed scroll and hover. The table uses the median of the three runs for each statistic. Times are p50/p95/p99 in µs. The render column includes presentation waits. GPU hardware time is unavailable in this fixture.
+
+| Input | Build | UI frame | UI thread CPU | Render thread | Instructions p50 | Cycles p50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Scroll | Baseline | 337/2,067/3,062 | 154/326/430 | 419/909/1,225 | 639,444 | 468,965 |
+| Scroll | History | 316/1,833/2,512 | 161/268/351 | 425/750/1,044 | 639,973 | 498,856 |
+| Hover | Baseline | 931/2,119/3,062 | 163/269/363 | 523/2,017/2,622 | 651,960 | 504,363 |
+| Hover | History | 831/2,289/3,428 | 184/330/414 | 592/2,299/2,858 | 652,583 | 594,794 |
+
+Scroll frame p95 fell in all three pairs. Hover frame p95 changed by +137, +597, and -485 µs. UI-thread CPU p95 stayed below 500 µs in all six runs for these inputs. Whole-frame wall p95 exceeded 1 ms on both builds in this software fixture. All 1,363 frame digests matched with identical settings paths.
 
 ## Static Linux programs
 
