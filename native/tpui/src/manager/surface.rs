@@ -1,6 +1,8 @@
 use super::*;
 use crate::browser::{self, BrowserCommand};
 use crate::port_forward::{PortForwardDirection, PortForwardStatus};
+use std::borrow::Cow;
+use std::sync::LazyLock;
 
 type Reply = Result<Value, &'static str>;
 
@@ -1094,17 +1096,20 @@ impl AppState {
         let Some(id) = self.manager.pending_surface.remove(&call) else {
             return;
         };
-        let reply = match output {
-            Err(_) => Err("Plugin request failed."),
+        let reply: Result<Value, Cow<'static, str>> = match output {
+            Err(err) if method.starts_with("subscriptions.") => {
+                Err(subscription_error(&err).unwrap_or(Cow::Borrowed("Plugin request failed.")))
+            }
+            Err(_) => Err(Cow::Borrowed("Plugin request failed.")),
             Ok(value) if method == "manager.open" => {
                 if value["pending"] == true {
                     Ok(json!({"pending":true}))
                 } else if let Some(url) = value["url"].as_str().filter(|url| crate::state::sortie_manager_link(url)) {
                     browser::open_link_in_built_in_browser(ctx, url)
                         .map(|()| json!({"opened":true}))
-                        .map_err(|_| "Could not open Sortie Manager.")
+                        .map_err(|_| Cow::Borrowed("Could not open Sortie Manager."))
                 } else {
-                    Err("Sortie Manager could not start.")
+                    Err(Cow::Borrowed("Sortie Manager could not start."))
                 }
             }
             Ok(value) if method == "sessions.load" => {
@@ -1118,22 +1123,105 @@ impl AppState {
                     "disk":latest("disk"),"network":latest("network"),
                     "errorCount":value["errors"].as_array().map(Vec::len)}))
             }
-            Ok(value) if method == "subscriptions.state" => account_summary(value),
+            Ok(value) if method == "subscriptions.state" => {
+                account_summary(value).map_err(Cow::Borrowed)
+            }
             Ok(value) if method == "post" => Ok(json!({
                 "postId": value["post"]["id"],
                 "failedDeliveries": value["failed"].as_array().map(Vec::len)
             })),
             Ok(value) => {
                 self.ask_accounts("subscriptions.state", json!({"refreshUsage":false}));
-                if value["failed"].as_array().is_some_and(|f| !f.is_empty()) {
-                    Err("Some account changes failed.")
+                if let Some(failed) = value["failed"].as_array().filter(|f| !f.is_empty()) {
+                    Err(format_subscriptions_failed(failed))
                 } else {
                     Ok(json!({}))
                 }
             }
         };
-        self.surface_reply(&id, reply);
+        match reply {
+            Ok(data) => self.surface_reply(&id, Ok(data)),
+            Err(message) => self.surface_reply(&id, Err(&message)),
+        }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SubscriptionErrors<'a> {
+    #[serde(borrow)]
+    exact: Vec<&'a str>,
+    #[serde(borrow)]
+    prefixes: Vec<(&'a str, &'a str)>,
+    #[serde(borrow)]
+    suffixes: Vec<(&'a str, &'a str)>,
+}
+
+fn format_subscriptions_failed(failed: &[Value]) -> Cow<'static, str> {
+    failed
+        .iter()
+        .filter_map(|item| item["error"].as_str())
+        .find_map(subscription_error)
+        .unwrap_or(Cow::Borrowed("Some account changes failed."))
+}
+
+fn subscription_error(raw: &str) -> Option<Cow<'static, str>> {
+    static ERRORS: LazyLock<SubscriptionErrors<'static>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/paseo-manager/shared/subscription-errors.json"
+        )))
+        .expect("valid subscription error messages")
+    });
+
+    // Plugin errors can contain provider responses or user labels. Only emit known
+    // messages and bounded numeric details from the first line.
+    let raw = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = strip_ansi_escapes(raw);
+    let line = line.strip_prefix("Error: ").unwrap_or(&line).trim();
+    if let Some(&reason) = ERRORS.exact.iter().find(|&&reason| reason == line) {
+        return Some(Cow::Borrowed(reason));
+    }
+    if let Some(reason) = ERRORS
+        .prefixes
+        .iter()
+        .find_map(|&(prefix, reason)| line.starts_with(prefix).then_some(reason))
+        .or_else(|| {
+            ERRORS.suffixes.iter().find_map(|&(suffix, reason)| {
+                line.ends_with(suffix).then_some(reason)
+            })
+        })
+    {
+        return Some(Cow::Borrowed(reason));
+    }
+    if let Some(status) = line.strip_prefix("HTTP ").and_then(|s| s.parse::<u16>().ok())
+        && (400..=599).contains(&status)
+    {
+        return Some(Cow::Owned(format!("HTTP {status}")));
+    }
+    let seconds = line
+        .strip_prefix("Switch cooldown active; retry in ")?
+        .strip_suffix("s.")?
+        .parse::<u16>()
+        .ok()?;
+    (seconds <= 9999).then(|| Cow::Owned(format!("Switch cooldown active; retry in {seconds}s.")))
+}
+
+fn strip_ansi_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 pub(super) fn account_summary(value: Value) -> Reply {

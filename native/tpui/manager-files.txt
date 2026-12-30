@@ -21,3 +21,4 @@ server/ui-request.ts
 server/views.ts
 shared/contracts.ts
 shared/surface.ts
+shared/subscription-errors.json
