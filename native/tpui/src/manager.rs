@@ -1559,7 +1559,7 @@ impl AppState {
             return;
         }
         if self.manager.dictation.sending.is_some() {
-            self.show_toast("Waiting for Manager to accept the previous message");
+            self.show_toast(Toast::note("The previous message is on its way to the Manager"));
             return;
         }
         let selection = crate::ui::manager_dictation::selected_chat_text(ctx, |agent| {
@@ -1656,7 +1656,7 @@ impl AppState {
         }
         if !self.manager_available() {
             self.manager.dictation.focus_input = true;
-            self.show_toast("Could not send to Manager: plugin is not connected");
+            self.show_toast(Toast::warning("Message not sent").detail("The Manager plugin does not run"));
             return false;
         }
         let Some(agent_id) = self.manager.agent_id.clone() else {
@@ -1669,7 +1669,7 @@ impl AppState {
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
             self.forget_manager_prompt(&id);
             self.manager.dictation.focus_input = true;
-            self.show_toast("Could not send to Manager: connection is closed");
+            self.show_toast(Toast::failed("Message not sent").detail(crate::client::NOT_CONNECTED));
             return false;
         }
         let prompt = ManagerPrompt {
@@ -1716,7 +1716,7 @@ impl AppState {
             call,
         };
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
-            self.show_toast("Could not open Manager chat: connection is closed");
+            self.show_toast(Toast::failed("Could not open the Manager").detail(crate::client::NOT_CONNECTED));
             return false;
         }
         self.manager.ensuring = true;
@@ -1763,7 +1763,7 @@ impl AppState {
         {
             if let Some(error) = error {
                 self.manager.dictation.restore(prompt);
-                self.show_toast(format!("Message not sent: {error}"));
+                self.show_toast(Toast::failed("Message not sent").detail(error));
                 self.changes.everything();
             } else {
                 self.report_manager_message_sent(ctx);
