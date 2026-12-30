@@ -73,7 +73,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_resource_action",
-      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes. Set enabled for Auto-optimize or agentId and priority with Experimental Auto-optimize. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
+      "Read Resources with concise summary (totals, top consumers, counts, timestamps, availability) or inspect a section (overview, processes, agents, workspaces, folders, filesystems, kernel, worktrees, units, scratch, agent_data, suggestions, ports, port_forwards, gpus, cgroups). Filter by query, agentId or workspaceId; sort by sortBy (cpu, memory, gpu, disk, network, agent, workspace, name) and sortOrder (asc, desc); paginate with limit (max 50) and offset or cursor. Unavailable metrics return null with availability markers instead of 0. Process suggestions include pid, started, startTime, startedAt, cwd, owningAgentId and owningArchivedAgent. Raw CLI args and prompt texts are omitted. Also refresh, read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes: set_auto_optimize, set_agent_priority, set_cpu_limit, set_disk_limit, compact_database, clean_scratch and stop_process (file removal and stops also need window confirmation).",
       resourceAction.input,
       resources,
     ),

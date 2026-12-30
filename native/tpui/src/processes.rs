@@ -305,6 +305,10 @@ pub struct ProcessSnapshot {
     /// Whether per-process network I/O telemetry is available for this snapshot.
     #[serde(default)]
     pub has_net_io: bool,
+    /// Whether per-process disk I/O telemetry is available for this snapshot.
+    /// `None` indicates availability was not explicitly reported.
+    #[serde(default)]
+    pub has_disk_io: Option<bool>,
     /// Inotify instances & watches held by tracked processes.
     pub inotify_instances: u64,
     pub inotify_watches: u64,
@@ -882,6 +886,7 @@ impl Sampler {
         self.samples = self.samples.wrapping_add(1);
         let mut total_inotify_instances = 0u64;
         let mut total_inotify_watches = 0u64;
+        let mut saw_disk_io = false;
         #[cfg(target_os = "linux")]
         let mut pid_inodes: Vec<(u32, u32, Vec<u64>)> = Vec::with_capacity(tracked.len());
         let mut processes: Vec<ProcessInfo> = self
@@ -906,6 +911,7 @@ impl Sampler {
                         own + children.saturating_sub(reported_time)
                     },
                 );
+                saw_disk_io |= now.disk.is_some();
                 let moved = match (now.disk, old.map(|old| old.disk)) {
                     (Some(now), None) => now,
                     (Some(now), Some(Some(old))) => {
@@ -989,6 +995,7 @@ impl Sampler {
             space: self.home.as_deref().and_then(disk_space),
             gpus: gpu_snapshot.gpus,
             has_net_io,
+            has_disk_io: elapsed.is_some().then_some(saw_disk_io),
             inotify_instances: total_inotify_instances,
             inotify_watches: total_inotify_watches,
             cpu_limits: Vec::new(),
@@ -1347,6 +1354,7 @@ pub struct ProcessMonitor {
     /// Short per-agent/owner trend rings and session I/O totals for row sparklines & tooltips.
     pub owner_history: HashMap<String, OwnerHistory>,
     last_sample_at: Option<Instant>,
+    last_sample_unix: Option<i64>,
     /// Counts changes to `snapshot`.
     pub revision: u64,
     signal: Arc<Signal>,
@@ -1377,6 +1385,7 @@ impl Default for ProcessMonitor {
             coarse_count: 0,
             owner_history: HashMap::new(),
             last_sample_at: None,
+            last_sample_unix: None,
             revision: 0,
             signal: Arc::default(),
             worker: None,
@@ -1574,7 +1583,13 @@ impl ProcessMonitor {
         self.coarse_count = 0;
         self.owner_history.clear();
         self.last_sample_at = None;
+        self.last_sample_unix = None;
         self.revision += 1;
+    }
+
+    /// Unix timestamp in seconds when the latest process snapshot was recorded.
+    pub fn last_sample_unix(&self) -> Option<i64> {
+        self.last_sample_unix
     }
 
     pub fn controls_io(&self) -> bool {
@@ -1596,6 +1611,7 @@ impl ProcessMonitor {
 
     fn record_snapshot(&mut self, latest: ProcessSnapshot) {
         let now = Instant::now();
+        self.last_sample_unix = Some(jiff::Timestamp::now().as_second());
         let dt_secs = self
             .last_sample_at
             .replace(now)

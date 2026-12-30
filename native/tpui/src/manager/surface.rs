@@ -94,6 +94,7 @@ impl AppState {
         } else if p["workspaceId"]
             .as_str()
             .is_some_and(|id| !self.workspaces.contains_key(id))
+            && !(domain == "resources" && matches!(action, "summary" | "inspect"))
         {
             Err("Workspace unavailable in this window.")
         } else {

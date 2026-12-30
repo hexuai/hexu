@@ -101,6 +101,63 @@ enum TrailingAction {
     },
 }
 
+#[derive(Clone, Debug, Default)]
+struct SuggestionMeta {
+    kind: &'static str,
+    pid: Option<u32>,
+    started: Option<u64>,
+    start_time: Option<i64>,
+    cwd: Option<String>,
+    owning_agent_id: Option<String>,
+    owning_archived_agent: Option<serde_json::Value>,
+    owner_kind: Option<&'static str>,
+    workspace_id: Option<String>,
+    descendant_count: Option<usize>,
+    cpu: Option<f32>,
+    memory: Option<u64>,
+    path: Option<String>,
+    unit_name: Option<String>,
+    unit_state: Option<String>,
+    mount_point: Option<String>,
+    nvme_ctrl: Option<String>,
+}
+
+impl SuggestionMeta {
+    fn for_process(
+        kind: &'static str,
+        tree: &RootTree<'_>,
+        owner_kind: &'static str,
+        owning_agent_id: Option<String>,
+        owning_archived_agent: Option<serde_json::Value>,
+        workspace_id: Option<String>,
+    ) -> Self {
+        let p = tree.root;
+        let cwd = p.live_cwd.clone().or_else(|| match &p.owner {
+            Owner::Agent { cwd, .. } => cwd.clone(),
+            _ => None,
+        });
+        Self {
+            kind,
+            pid: Some(p.pid),
+            started: Some(p.started),
+            start_time: (p.started_at > 0).then_some(p.started_at),
+            cwd,
+            owning_agent_id,
+            owning_archived_agent,
+            owner_kind: Some(owner_kind),
+            workspace_id,
+            descendant_count: Some(tree.children),
+            cpu: Some(tree.cpu),
+            memory: Some(tree.memory),
+            ..Self::default()
+        }
+    }
+
+    fn of_kind(kind: &'static str) -> Self {
+        Self { kind, ..Self::default() }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Suggestion {
     key: String,
@@ -115,6 +172,7 @@ struct Suggestion {
     click: ClickAction,
     trailing: Option<TrailingAction>,
     cleanup: Option<PendingCleanupPrompt>,
+    meta: SuggestionMeta,
 }
 
 /// The process tree below a root PID: total CPU, memory and number of descendants.
@@ -297,9 +355,78 @@ Please check whether this process is still needed, and cleanly stop it if it is 
 }
 
 pub(crate) fn manager_suggestions(state: &AppState) -> Vec<serde_json::Value> {
-    suggestions(state, false).into_iter().take(50).map(|s| serde_json::json!({
-        "title": s.title, "detail": s.detail, "figure": s.figure, "severity": format!("{:?}", s.severity)
-    })).collect()
+    let remote = state.is_remote_resources();
+    let by_pid: HashMap<u32, &ProcessInfo> = state
+        .processes
+        .snapshot
+        .processes
+        .iter()
+        .map(|p| (p.pid, p))
+        .collect();
+    suggestions(state, false)
+        .into_iter()
+        .map(|s| {
+            let m = &s.meta;
+            let mut item = serde_json::json!({
+                "key": s.key,
+                "kind": m.kind,
+                "title": s.title,
+                "detail": s.detail,
+                "figure": s.figure,
+                "severity": format!("{:?}", s.severity),
+                "impact": s.impact,
+                "workspaceId": m.workspace_id,
+                "agentId": m.owning_agent_id,
+            });
+            if let Some(pid) = m.pid {
+                let protected = by_pid
+                    .get(&pid)
+                    .is_some_and(|p| state.protected_process(p));
+                let started_iso = m
+                    .start_time
+                    .and_then(|ts| jiff::Timestamp::from_second(ts).ok())
+                    .map(|ts| ts.to_string());
+                let obj = item.as_object_mut().expect("json object");
+                obj.insert("pid".into(), serde_json::json!(pid));
+                obj.insert(
+                    "started".into(),
+                    serde_json::json!(m.started.unwrap_or(0).to_string()),
+                );
+                obj.insert("startTime".into(), serde_json::json!(m.start_time));
+                obj.insert("startedAt".into(), serde_json::json!(started_iso));
+                obj.insert("cwd".into(), serde_json::json!(m.cwd));
+                obj.insert("owningAgentId".into(), serde_json::json!(m.owning_agent_id));
+                obj.insert(
+                    "owningArchivedAgent".into(),
+                    m.owning_archived_agent.clone().unwrap_or(serde_json::Value::Null),
+                );
+                obj.insert("ownerKind".into(), serde_json::json!(m.owner_kind));
+                obj.insert("descendantCount".into(), serde_json::json!(m.descendant_count));
+                obj.insert("cpu".into(), serde_json::json!(m.cpu));
+                obj.insert("memory".into(), serde_json::json!(m.memory));
+                obj.insert("protected".into(), serde_json::json!(protected));
+                obj.insert("actionable".into(), serde_json::json!(!remote && !protected));
+            } else {
+                let obj = item.as_object_mut().expect("json object");
+                if let Some(path) = &m.path {
+                    obj.insert("path".into(), serde_json::json!(path));
+                }
+                if let Some(unit_name) = &m.unit_name {
+                    obj.insert("unitName".into(), serde_json::json!(unit_name));
+                }
+                if let Some(unit_state) = &m.unit_state {
+                    obj.insert("unitState".into(), serde_json::json!(unit_state));
+                }
+                if let Some(mount) = &m.mount_point {
+                    obj.insert("mountPoint".into(), serde_json::json!(mount));
+                }
+                if let Some(ctrl) = &m.nvme_ctrl {
+                    obj.insert("nvmeCtrl".into(), serde_json::json!(ctrl));
+                }
+            }
+            item
+        })
+        .collect()
 }
 
 fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
@@ -344,6 +471,7 @@ fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Sugge
         },
         trailing: None,
         cleanup: None,
+        meta: SuggestionMeta::of_kind("btrfs_cow"),
     })
 }
 
@@ -372,13 +500,43 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
         });
 
         if agent_id.is_none() {
-            let source = match &p.owner {
-                Owner::Agent { cwd: Some(cwd), .. } => {
-                    format!("an archived agent in {}", home_relative(Path::new(cwd)))
+            let (source, owner_kind, archived_agent, workspace_id) = match &p.owner {
+                Owner::Agent { id, cwd: Some(cwd), workspace } => {
+                    let folder = cwd.trim_end_matches('/').rsplit('/').next();
+                    let label = folder.map_or_else(|| id.clone(), |f| format!("Agent in {f}"));
+                    (
+                        format!("an archived agent in {}", home_relative(Path::new(cwd))),
+                        "archived_agent",
+                        Some(serde_json::json!({
+                            "id": id,
+                            "label": label,
+                            "cwd": cwd,
+                        })),
+                        workspace.clone(),
+                    )
                 }
-                Owner::Agent { .. } => "an archived agent".to_owned(),
-                Owner::Terminal { .. } => "a closed terminal".to_owned(),
-                Owner::Script { name, .. } => format!("the script {name}"),
+                Owner::Agent { id, cwd: None, workspace } => (
+                    "an archived agent".to_owned(),
+                    "archived_agent",
+                    Some(serde_json::json!({
+                        "id": id,
+                        "label": id,
+                        "cwd": serde_json::Value::Null,
+                    })),
+                    workspace.clone(),
+                ),
+                Owner::Terminal { workspace } => (
+                    "a closed terminal".to_owned(),
+                    "terminal",
+                    None,
+                    workspace.clone(),
+                ),
+                Owner::Script { name, workspace } => (
+                    format!("the script {name}"),
+                    "script",
+                    None,
+                    workspace.clone(),
+                ),
                 Owner::Paseo => continue,
             };
             let severity = if tree.cpu >= 100.0 || tree.memory >= GIB {
@@ -389,6 +547,14 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             let title = format!("Leftover process: {}", p.name);
             let detail = format!("Started by {source}");
             let tip = format!("{title}\n{detail}\nPID {}\nClick to show it in Running", p.pid);
+            let meta = SuggestionMeta::for_process(
+                "leftover_process",
+                &tree,
+                owner_kind,
+                None,
+                archived_agent,
+                workspace_id,
+            );
             out.push(Suggestion {
                 key: format!("leftover:{}:{}", p.pid, p.started),
                 severity,
@@ -404,6 +570,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing,
                 cleanup: None,
+                meta,
             });
             continue;
         }
@@ -415,6 +582,12 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             continue;
         };
         let agent_title = entry.snapshot.display_title().to_owned();
+        let owner_workspace = entry.snapshot.workspace_id.clone().or_else(|| match &p.owner {
+            Owner::Agent { workspace, .. }
+            | Owner::Terminal { workspace }
+            | Owner::Script { workspace, .. } => workspace.clone(),
+            Owner::Paseo => None,
+        });
 
         if !entry.snapshot.is_running()
             && (tree.cpu >= IDLE_AGENT_CPU || tree.memory >= IDLE_AGENT_MEM)
@@ -432,6 +605,14 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 "The agent may end this process.".into(),
                 idle_process_cleanup_prompt(&p.name, p.pid, &figure),
             ));
+            let meta = SuggestionMeta::for_process(
+                "idle_agent_process",
+                &tree,
+                "agent",
+                Some(aid.to_owned()),
+                None,
+                owner_workspace,
+            );
             out.push(Suggestion {
                 key: format!("idle:{}:{}:{}", aid, p.pid, p.started),
                 severity,
@@ -444,11 +625,20 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 click: ClickAction::OpenAgent(aid.to_owned()),
                 trailing,
                 cleanup,
+                meta,
             });
         } else if tree.cpu >= runaway_cpu || tree.memory >= runaway_mem {
             let title = format!("High resource use: {}", p.name);
             let detail = format!("Started by {agent_title}");
             let tip = format!("{title}\n{detail}\nPID {}\nClick to open the agent", p.pid);
+            let meta = SuggestionMeta::for_process(
+                "high_resource_process",
+                &tree,
+                "agent",
+                Some(aid.to_owned()),
+                None,
+                owner_workspace,
+            );
             out.push(Suggestion {
                 key: format!("runaway:{}:{}", p.pid, p.started),
                 severity: Severity::High,
@@ -461,6 +651,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 click: ClickAction::OpenAgent(aid.to_owned()),
                 trailing,
                 cleanup: None,
+                meta,
             });
         }
     }
@@ -530,10 +721,19 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                     filter: unit.name.clone(),
                 },
                 trailing: Some(TrailingAction::CopyPath {
-                    path: file_str,
+                    path: file_str.clone(),
                     tip: "Copy the path of the unit file",
                 }),
                 cleanup,
+                meta: SuggestionMeta {
+                    kind: "unit",
+                    path: Some(file_str),
+                    unit_name: Some(unit.name.clone()),
+                    unit_state: Some(unit.state.label().to_owned()),
+                    owning_agent_id: target_agent.map(|a| a.snapshot.id.clone()),
+                    workspace_id: target_agent.and_then(|a| a.snapshot.workspace_id.clone()),
+                    ..SuggestionMeta::default()
+                },
             });
         }
     }
@@ -577,6 +777,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 click: ClickAction::SwitchTab { view, filter: String::new() },
                 trailing: None,
                 cleanup: None,
+                meta: SuggestionMeta::of_kind("disk_pressure"),
             });
         }
     }
@@ -640,10 +841,17 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 filter: label,
             },
             trailing: Some(TrailingAction::CopyPath {
-                path: folder,
+                path: folder.clone(),
                 tip: "Copy folder path",
             }),
             cleanup,
+            meta: SuggestionMeta {
+                kind: "large_workspace",
+                path: Some(folder),
+                owning_agent_id: Some(agent.snapshot.id.clone()),
+                workspace_id: agent.snapshot.workspace_id.clone(),
+                ..SuggestionMeta::default()
+            },
         });
     }
 
@@ -681,6 +889,11 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             },
             trailing: None,
             cleanup: None,
+            meta: SuggestionMeta {
+                kind: "filesystem_health",
+                mount_point: Some(fs.mount_point.clone()),
+                ..SuggestionMeta::default()
+            },
         });
     }
     for nvme in &fs_snap.kernel.nvme {
@@ -714,6 +927,11 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             },
             trailing: None,
             cleanup: None,
+            meta: SuggestionMeta {
+                kind: "nvme_temp",
+                nvme_ctrl: Some(nvme.ctrl.clone()),
+                ..SuggestionMeta::default()
+            },
         });
     }
     if fs_snap.kernel.swap.oom_kills_delta > 0 {
@@ -735,6 +953,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             },
             trailing: None,
             cleanup: None,
+            meta: SuggestionMeta::of_kind("kernel_oom"),
         });
     }
     if let Some(mem_psi) = &fs_snap.kernel.psi_mem
@@ -761,6 +980,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
             },
             trailing: None,
             cleanup: None,
+            meta: SuggestionMeta::of_kind("memory_psi"),
         });
     }
     let max_watches = fs_snap.kernel.vfs.inotify.max_user_watches;
@@ -790,6 +1010,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing: None,
                 cleanup: None,
+                meta: SuggestionMeta::of_kind("inotify"),
             });
         }
     }
@@ -813,6 +1034,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing: None,
                 cleanup: None,
+                meta: SuggestionMeta::of_kind("worktrees_prunable"),
             });
         }
         let mut archived_paths = Vec::new();
@@ -855,6 +1077,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing: None,
                 cleanup,
+                meta: SuggestionMeta::of_kind("worktrees_archived"),
             });
         }
         if wt.stale_7d >= 5 {
@@ -875,6 +1098,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing: None,
                 cleanup: None,
+                meta: SuggestionMeta::of_kind("worktrees_stale"),
             });
         }
         if wt.loose_objects >= 50_000 {
@@ -896,6 +1120,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 },
                 trailing: None,
                 cleanup: None,
+                meta: SuggestionMeta::of_kind("worktrees_loose_objects"),
             });
         }
     }
@@ -941,6 +1166,7 @@ fn collect_agent_data_suggestions(state: &AppState, out: &mut Vec<Suggestion>) {
             click: ClickAction::SwitchTab { view: ProcessView::AgentData, filter: GONE.to_owned() },
             trailing: None,
             cleanup: None,
+            meta: SuggestionMeta::of_kind("agent_data_gone"),
         });
     }
     let is_large = |item: &&crate::agent_data::Item| item.bytes.is_some_and(|b| b >= LARGE_DATA_MIN);
@@ -964,6 +1190,11 @@ fn collect_agent_data_suggestions(state: &AppState, out: &mut Vec<Suggestion>) {
             click: ClickAction::SwitchTab { view: ProcessView::AgentData, filter: item.path.clone() },
             trailing: Some(TrailingAction::CopyPath { path: item.path.clone(), tip: "Copy path" }),
             cleanup: None,
+            meta: SuggestionMeta {
+                kind: "agent_data_large",
+                path: Some(item.path.clone()),
+                ..SuggestionMeta::default()
+            },
         });
     }
 }
@@ -1027,6 +1258,12 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                         },
                         trailing: None,
                         cleanup,
+                        meta: SuggestionMeta {
+                            kind: "scratch_archived",
+                            workspace_id: Some(id.clone()),
+                            owning_agent_id: target_agent.map(|a| a.snapshot.id.clone()),
+                            ..SuggestionMeta::default()
+                        },
                     });
                 } else if !archived && group.bytes >= ACTIVE_SCRATCH_MIN {
                     let title = format!("Large scratch files: {title_name}");
@@ -1055,6 +1292,12 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                         },
                         trailing: None,
                         cleanup,
+                        meta: SuggestionMeta {
+                            kind: "scratch_large",
+                            workspace_id: Some(id.clone()),
+                            owning_agent_id: target_agent.map(|a| a.snapshot.id.clone()),
+                            ..SuggestionMeta::default()
+                        },
                     });
                 }
             }
@@ -1090,6 +1333,11 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                     },
                     trailing: None,
                     cleanup,
+                    meta: SuggestionMeta {
+                        kind: "scratch_folder",
+                        path: Some(folder.clone()),
+                        ..SuggestionMeta::default()
+                    },
                 });
             }
             scratch::Owner::Unknown if group.bytes >= UNLINKED_SCRATCH_MIN => {
@@ -1112,6 +1360,7 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                     },
                     trailing: None,
                     cleanup: None,
+                    meta: SuggestionMeta::of_kind("scratch_unlinked"),
                 });
             }
             _ => {}
