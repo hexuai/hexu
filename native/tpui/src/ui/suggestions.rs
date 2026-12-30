@@ -6,7 +6,7 @@ use crate::clipboard::write_clipboard_text;
 use crate::config::SendBehavior;
 use crate::display::{home_relative, plural, provider_name};
 use crate::folder_sizes::{FolderSize, workspace_folders};
-use crate::fs_stats::{HealthLevel, format_compact_count};
+use crate::fs_stats::{HealthLevel, MountedFs, format_compact_count};
 use crate::icons::Icon;
 use crate::processes::{Owner, ProcessInfo};
 use crate::scratch::{self, Listing};
@@ -27,7 +27,7 @@ use crate::ui::widgets::{
 use crate::units::{Unit, UnitState};
 use egui::{Align2, CornerRadius, Key, Pos2, RichText, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const ROW_H: f32 = 36.0;
@@ -82,6 +82,7 @@ impl Severity {
 
 #[derive(Clone, Debug)]
 enum ClickAction {
+    OpenLocalDaemonSettings,
     OpenAgent(String),
     SwitchTab { view: ProcessView, filter: String },
 }
@@ -303,6 +304,47 @@ pub(crate) fn manager_suggestions(state: &AppState) -> Vec<serde_json::Value> {
 
 fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     suggestions(state, true)
+}
+
+fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Suggestion> {
+    let mounts: BTreeSet<_> = filesystems
+        .iter()
+        .filter(|fs| fs.fstype.eq_ignore_ascii_case("btrfs"))
+        .flat_map(|fs| std::iter::once(&fs.mount_point).chain(&fs.extra_mounts))
+        .map(String::as_str)
+        .filter(|mount| !mount.is_empty())
+        .collect();
+    if mounts.is_empty() {
+        return None;
+    }
+
+    let title = "Btrfs CoW thrashing risk".to_owned();
+    let detail = mounts.into_iter().collect::<Vec<_>>().join(", ");
+    let mitigation = if remote {
+        "On the daemon host, put worktrees on a non-CoW filesystem or use tmpfs for disposable caches."
+    } else {
+        "In Settings → Local daemon → Mounts and daemon settings, choose a non-CoW worktree directory or use tmpfs for disposable ~/.cache or /tmp data."
+    };
+    let tooltip = format!(
+        "{title}\nMounts: {detail}\n\nCopy-on-write can fragment files and cause heavy disk I/O during frequent Git operations, SQLite writes, and agent builds.\n\nRun chattr +C <directory> on a new, empty Btrfs worktree or cache directory before adding files. New files inherit the no-CoW flag, which disables Btrfs data checksums and compression.\n\n{mitigation}"
+    );
+    Some(Suggestion {
+        key: "btrfs-cow".into(),
+        severity: Severity::Medium,
+        impact: 0,
+        icon: Icon::TriangleAlert,
+        title,
+        detail,
+        figure: if remote { "Filesystem" } else { "Local daemon" }.into(),
+        tooltip,
+        click: if remote {
+            ClickAction::SwitchTab { view: ProcessView::Filesystem, filter: "btrfs".into() }
+        } else {
+            ClickAction::OpenLocalDaemonSettings
+        },
+        trailing: None,
+        cleanup: None,
+    })
 }
 
 fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
@@ -607,6 +649,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
 
     // 5. Filesystem health, NVMe thermals, Memory PSI/OOM, inotify, and worktree hygiene
     let fs_snap = &state.fs_stats.snapshot;
+    out.extend(btrfs_cow_suggestion(&fs_snap.filesystems, remote));
     for fs in &fs_snap.filesystems {
         if fs.health.level == HealthLevel::Ok {
             continue;
@@ -1160,6 +1203,7 @@ fn show_suggestion(
     let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
     paint_hover(ui, p, id, rect, radius, hovered);
     let mut action = resp.clicked().then(|| match &item.click {
+        ClickAction::OpenLocalDaemonSettings => Action::OpenLocalDaemonSettings,
         ClickAction::OpenAgent(agent_id) => Action::Open(agent_id.clone()),
         ClickAction::SwitchTab { view, filter } => Action::SwitchView(*view, filter.clone()),
     });
@@ -1207,7 +1251,11 @@ fn show_suggestion(
     paint_name(ui, p, rect.left() + 40.0, cy, figure.left() - 16.0, names, Weight::Medium);
 
     resp.widget_info(|| {
-        let label = format!("{}, {}", item.title, item.figure);
+        let label = if item.key == "btrfs-cow" {
+            format!("{}\nOpen {}", item.tooltip, item.figure)
+        } else {
+            format!("{}, {}", item.title, item.figure)
+        };
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
     });
     text_tooltip(resp, p, &item.tooltip, font);
@@ -1292,7 +1340,7 @@ pub fn show_cleanup_confirm_modal(
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use crate::fs_stats::{FsDetail, FsHealth, FsSpace, MountedFs};
+    use crate::fs_stats::{FsDetail, FsHealth, FsSpace};
     use crate::processes::{DiskSpace, DiskUse};
     use crate::protocol::{AgentSnapshot, ServerInfo};
     use crate::state::{AgentEntry, ConnectionState};
@@ -1309,6 +1357,50 @@ mod tests {
             None,
             AppConfig::default(),
         )
+    }
+
+    fn test_mount(mount: &str, fstype: &str) -> MountedFs {
+        MountedFs {
+            id: mount.into(),
+            mount_point: mount.into(),
+            extra_mounts: Vec::new(),
+            fstype: fstype.into(),
+            source: String::new(),
+            options: Vec::new(),
+            read_only: false,
+            space: None,
+            device_rate: None,
+            health: FsHealth::ok("Healthy", ""),
+            detail: FsDetail::Generic,
+        }
+    }
+
+    #[test]
+    fn btrfs_mount_adds_a_cow_suggestion() {
+        let mut state = test_state();
+        state.fs_stats.snapshot.filesystems = vec![test_mount("/worktrees", "BTRFS")];
+        let items = collect_suggestions(&state);
+        let item = items.iter().find(|item| item.key == "btrfs-cow").unwrap();
+        assert_eq!(item.detail, "/worktrees");
+        assert!(item.tooltip.contains("chattr +C"));
+        assert!(matches!(item.click, ClickAction::OpenLocalDaemonSettings));
+    }
+
+    #[test]
+    fn other_filesystems_do_not_add_a_btrfs_cow_suggestion() {
+        let mounts = ["ext4", "tmpfs", "xfs", "apfs", "ntfs"]
+            .map(|fstype| test_mount("/data", fstype));
+        assert!(btrfs_cow_suggestion(&mounts, false).is_none());
+    }
+
+    #[test]
+    fn btrfs_cow_suggestion_lists_unique_mounts_and_subvolumes() {
+        let mut root = test_mount("/", "btrfs");
+        root.extra_mounts = vec!["/worktrees".into(), "/home".into()];
+        let mounts = [test_mount("/worktrees", "btrfs"), test_mount("/tmp", "tmpfs"), root];
+        let item = btrfs_cow_suggestion(&mounts, true).unwrap();
+        assert_eq!(item.detail, "/, /home, /worktrees");
+        assert!(matches!(item.click, ClickAction::SwitchTab { view: ProcessView::Filesystem, .. }));
     }
 
     fn proc_info(pid: u32, owner: Owner, cpu: f32, memory: u64) -> ProcessInfo {
@@ -1474,7 +1566,7 @@ mod tests {
         assert!(items.iter().all(|s| s.cleanup.is_none()));
         let find = |filter: &str| match &items[0].click {
             ClickAction::SwitchTab { view, filter: set } => *view == ProcessView::AgentData && set == filter,
-            ClickAction::OpenAgent(_) => false,
+            _ => false,
         };
         assert!(find("/data/history.sqlite"));
     }
