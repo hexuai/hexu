@@ -69,11 +69,39 @@ impl AppState {
     /// Returns the surviving split pane content if closing this tab collapsed a split layout.
     fn drop_tab(&mut self, id: &str) -> Option<PaneContent> {
         self.closed_tabs.insert(id.to_owned());
-        self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);
         self.broadcast.remove_target(id);
+        self.finish_drop_tab(id)
+    }
+
+    /// Filter the shared lists once. Pane removal still follows the original close order.
+    fn drop_tabs(&mut self, ids: Vec<String>) {
+        match ids.as_slice() {
+            [] => return,
+            [id] => {
+                self.drop_tab(id);
+                return;
+            }
+            _ => {}
+        }
+        let closing: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let keep = |id: &str| !closing.contains(id);
+        self.open_tabs.retain(|id| keep(id));
+        self.tab_groups.prune(keep);
+        self.broadcast.prune(keep);
+        let count = closing.len();
+        drop(closing);
+        self.closed_tabs.reserve(count);
+        for id in &ids {
+            self.finish_drop_tab(id);
+        }
+        self.closed_tabs.extend(ids);
+    }
+
+    fn finish_drop_tab(&mut self, id: &str) -> Option<PaneContent> {
+        self.closing_tabs.remove(id);
         let mut remaining_single = None;
         if let Some(mut layout) = self.split_layout.take() {
             let mut keep_split = true;
@@ -175,21 +203,19 @@ impl AppState {
 
     /// Closes every idle visible tab in the current strip except `keep_id`. Running tabs stay open.
     pub fn close_other_tabs(&mut self, keep_id: &str) {
-        let mut to_close = Vec::new();
+        let mut to_close = self.displayed_workspace_tabs();
         let mut skipped = 0usize;
-        for id in self.displayed_workspace_tabs() {
+        to_close.retain(|id| {
             if id == keep_id {
-                continue;
+                return false;
             }
-            if self.tab_has_active_work(&id) {
+            if self.tab_has_active_work(id) {
                 skipped += 1;
-            } else {
-                to_close.push(id);
+                return false;
             }
-        }
-        for id in to_close {
-            self.drop_tab(&id);
-        }
+            true
+        });
+        self.drop_tabs(to_close);
         if self.agents.contains_key(keep_id) {
             self.select_agent(keep_id.to_owned());
         }
@@ -201,19 +227,19 @@ impl AppState {
 
     /// Closes every idle visible tab to the right of `anchor_id`. Running tabs stay open.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
-        let tabs = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
-        let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
+        let mut to_close = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
+        let Some(pos) = to_close.iter().position(|t| t == anchor_id) else {
             return;
         };
-        let mut to_close = Vec::new();
+        to_close.drain(..=pos);
         let mut skipped = 0usize;
-        for id in &tabs[pos + 1..] {
+        to_close.retain(|id| {
             if self.tab_has_active_work(id) {
                 skipped += 1;
-            } else {
-                to_close.push(id.clone());
+                return false;
             }
-        }
+            true
+        });
         if to_close.is_empty() {
             if skipped > 0 {
                 self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
@@ -224,9 +250,7 @@ impl AppState {
             .selected_agent_id
             .as_deref()
             .is_some_and(|sel| to_close.iter().any(|id| id == sel));
-        for id in &to_close {
-            self.drop_tab(id);
-        }
+        self.drop_tabs(to_close);
         if closing_selected && self.agents.contains_key(anchor_id) {
             self.select_agent(anchor_id.to_owned());
         }
@@ -283,15 +307,15 @@ impl AppState {
             }
             self.tab_order.insert(ws_id, deduped);
         } else {
-            let mut next = Vec::with_capacity(self.open_tabs.len());
-            let mut seen: HashSet<String> = HashSet::with_capacity(self.open_tabs.len());
+            let mut remaining: HashSet<&str> = self.open_tabs.iter().map(String::as_str).collect();
+            let mut next = Vec::with_capacity(remaining.len());
             for id in order {
-                if self.open_tabs.contains(&id) && seen.insert(id.clone()) {
+                if remaining.remove(id.as_str()) {
                     next.push(id);
                 }
             }
             for id in &self.open_tabs {
-                if seen.insert(id.clone()) {
+                if remaining.remove(id.as_str()) {
                     next.push(id.clone());
                 }
             }

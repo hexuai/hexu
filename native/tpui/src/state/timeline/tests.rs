@@ -26,6 +26,58 @@ fn timeline(items: &[serde_json::Value]) -> AgentTimeline {
 }
 
 #[test]
+fn prepared_rows_share_their_timestamp_with_tool_updates() {
+    let start = "1969-12-31T23:59:58.123456Z";
+    let finish = "1970-01-01T00:00:01.456789Z";
+    let mut history = page(1, 10, false);
+    for entry in &mut history.entries {
+        start.clone_into(&mut entry.timestamp);
+    }
+    let prepared = AgentTimeline::build_prepared("a", history);
+    assert_eq!(prepared.timestamp_parses, 1);
+    let mut tl = AgentTimeline::new("a");
+    assert!(tl.apply_cached("a", prepared));
+    let call = |status: &str| item(json!({
+        "type": "tool_call", "callId": "c", "name": "Bash", "status": status,
+    }));
+    tl.push_item(call("running"), start, None);
+    assert_eq!(tl.timestamp_parses, 0);
+    tl.push_item(call("completed"), finish, None);
+    assert_eq!(tl.timestamp_parses, 1);
+    let row = tl.rows.last().unwrap();
+    let TimelineRowKind::ToolCall { timing, .. } = &row.kind else { panic!("expected tool") };
+    assert_eq!(row.time, crate::display::clock_time(start));
+    assert_eq!(row.ts_secs, Some(-1));
+    assert_eq!(timing.start_ms, Some(-1876));
+    assert_eq!(timing.finish_ms, Some(1456));
+    assert_eq!(tl.last_activity_secs, Some(1));
+}
+
+#[test]
+fn assistant_chunks_reuse_the_clock_and_keep_the_last_valid_time() {
+    let mut tl = AgentTimeline::new("a");
+    let chunk = || TimelineItem::AssistantMessage { text: "x".into(), message_id: None };
+    let stamp = "1970-01-01T00:00:02Z";
+    tl.push_item(chunk(), stamp, None);
+    let clock = tl.rows[0].time.as_ptr();
+    for _ in 0..20 {
+        tl.push_item(chunk(), stamp, None);
+        assert_eq!(tl.rows[0].time.as_ptr(), clock);
+    }
+    assert_eq!(tl.timestamp_parses, 1);
+    for stamp in ["invalid", "invalid", ""] {
+        tl.push_item(chunk(), stamp, None);
+    }
+    assert_eq!(tl.rows.len(), 1);
+    assert_eq!(tl.rows[0].time, crate::display::clock_time(stamp));
+    assert_eq!(tl.rows[0].ts_secs, Some(2));
+    tl.push_row("", TimelineRowKind::Error { message: "error".into() }, None);
+    assert!(tl.rows[1].time.is_empty());
+    assert_eq!(tl.rows[1].ts_secs, None);
+    assert_eq!(tl.last_activity_secs, Some(2));
+}
+
+#[test]
 fn a_plan_is_named_after_its_heading_and_what_became_of_it() {
     let mut timeline = AgentTimeline::new("agent");
     let mut push = |status: &str, metadata: serde_json::Value| {

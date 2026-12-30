@@ -76,6 +76,15 @@ fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
         .and_then(parse_iso_secs)
 }
 
+/// Fill an existing ID buffer when rebuilding the same list.
+fn write_id(ids: &mut Vec<String>, at: usize, id: &String) {
+    if let Some(slot) = ids.get_mut(at) {
+        slot.clone_from(id);
+    } else {
+        ids.push(id.clone());
+    }
+}
+
 /// Same as `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`, without allocations.
 fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
     for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
@@ -879,10 +888,13 @@ impl AppState {
 
     pub fn rebuild_sorted_agents(&mut self) {
         self.subagents = Subagents::new(&self.agents);
+        let flat = self.subagents.is_empty();
         // Rebuild O(1) per-workspace agent index in a single O(A) pass, reusing map capacity.
         let mut ws_index = std::mem::take(&mut self.workspace_index);
         for slot in ws_index.values_mut() {
-            slot.top_level_agents.clear();
+            if !flat {
+                slot.top_level_agents.clear();
+            }
             slot.all_agent_count = 0;
             slot.best_agent_status = None;
             slot.latest_agent_updated_secs = None;
@@ -890,14 +902,25 @@ impl AppState {
         }
         ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
         let manager = self.pinned_manager_agent();
-        for (id, entry) in &self.agents {
+        let sort_mode = self.config.sidebar_sort;
+        let mut keyed: Vec<_> = self.agents.iter().map(|(id, entry)| {
+            let status = self.status_with_subagents(id, entry.snapshot.agent_status());
+            (!self.pinned_ids.contains(id), status, entry, id)
+        }).collect();
+        // With one large workspace, use the same scratch space for both orders.
+        let by_creation = self.workspaces.len() <= 1 && keyed.len() >= 16;
+        if by_creation {
+            keyed.sort_unstable_by(|(_, _, a, id_a), (_, _, b, id_b)| {
+                a.snapshot.created_at.cmp(&b.snapshot.created_at).then_with(|| id_a.cmp(id_b))
+            });
+        }
+        for &(_, status, entry, id) in &keyed {
             if manager == Some(id.as_str()) {
                 continue;
             }
             let Some(ws_id) = entry.snapshot.workspace_id.as_deref() else {
                 continue;
             };
-            let status = self.agent_status(id);
             let slot = if let Some(slot) = ws_index.get_mut(ws_id) {
                 slot
             } else {
@@ -915,14 +938,28 @@ impl AppState {
                     None => secs,
                 });
             }
-            if self.subagents.owner(id).is_none() && !self.subagents.is_orphan(id) {
+            if flat {
+                write_id(&mut slot.top_level_agents, slot.all_agent_count - 1, id);
+            } else if self.subagents.owner(id).is_none() && !self.subagents.is_orphan(id) {
                 slot.top_level_agents.push(id.clone());
             }
         }
         ws_index.retain(|_, slot| slot.all_agent_count > 0);
         for slot in ws_index.values_mut() {
-            if slot.top_level_agents.len() > 1 {
-                slot.top_level_agents.sort_by(|a, b| {
+            let ids = &mut slot.top_level_agents;
+            if flat {
+                ids.truncate(slot.all_agent_count);
+            }
+            if by_creation {
+                continue;
+            }
+            if ids.len() >= 16 {
+                ids.sort_by_cached_key(|id| {
+                    let (id, entry) = self.agents.get_key_value(id).unwrap();
+                    (entry.snapshot.created_at.as_deref(), id)
+                });
+            } else if ids.len() > 1 {
+                ids.sort_unstable_by(|a, b| {
                     let ca = self.agents[a].snapshot.created_at.as_deref();
                     let cb = self.agents[b].snapshot.created_at.as_deref();
                     ca.cmp(&cb).then_with(|| a.cmp(b))
@@ -931,21 +968,8 @@ impl AppState {
         }
         self.workspace_index = ws_index;
 
-        let sort_mode = self.config.sidebar_sort;
-        let mut keyed: Vec<_> = self
-            .agents
-            .iter()
-            .map(|(id, entry)| {
-                let status = self.agent_status(id);
-                let sort_status = match sort_mode {
-                    SidebarSort::StatusPriority => status,
-                    _ => AgentStatus::Idle,
-                };
-                (!self.pinned_ids.contains(id), sort_status, status, entry, id.as_str())
-            })
-            .collect();
         keyed.sort_unstable_by(
-            |(unpinned_a, status_a, _, a, id_a), (unpinned_b, status_b, _, b, id_b)| {
+            |(unpinned_a, status_a, a, id_a), (unpinned_b, status_b, b, id_b)| {
                 unpinned_a
                     .cmp(unpinned_b)
                     .then_with(|| match sort_mode {
@@ -968,34 +992,30 @@ impl AppState {
         }
         let mut listed_len = 0usize;
         let mut non_idle_agents = 0usize;
-        self.attention_rows.clear();
-        self.running_agent_ids.clear();
-        for (i, (_, _, status, _, id)) in keyed.into_iter().enumerate() {
-            let is_running = self.agents.get(id).is_some_and(|a| a.snapshot.is_running());
-            if is_running {
-                self.running_agent_ids.push(id.to_owned());
+        let mut running = 0;
+        for (i, (_, status, entry, id)) in keyed.into_iter().enumerate() {
+            if entry.snapshot.is_running() {
+                write_id(&mut self.running_agent_ids, running, id);
+                running += 1;
             }
-            if let Some(slot) = self.sorted_agent_ids.get_mut(i) {
-                slot.clear();
-                slot.push_str(id);
-            } else {
-                self.sorted_agent_ids.push(id.to_owned());
-            }
+            write_id(&mut self.sorted_agent_ids, i, id);
             if self.listed_agent(id) == id && !self.is_left_out(id) {
                 if status != AgentStatus::Idle {
+                    if let Some((slot, old)) = self.attention_rows.get_mut(non_idle_agents) {
+                        slot.clone_from(id);
+                        *old = status;
+                    } else {
+                        self.attention_rows.push((id.clone(), status));
+                    }
                     non_idle_agents += 1;
-                    self.attention_rows.push((id.to_owned(), status));
                 }
-                if let Some(slot) = self.listed_agent_ids.get_mut(listed_len) {
-                    slot.clear();
-                    slot.push_str(id);
-                } else {
-                    self.listed_agent_ids.push(id.to_owned());
-                }
+                write_id(&mut self.listed_agent_ids, listed_len, id);
                 listed_len += 1;
             }
         }
         self.listed_agent_ids.truncate(listed_len);
+        self.running_agent_ids.truncate(running);
+        self.attention_rows.truncate(non_idle_agents);
         self.attention_rows
             .sort_by_key(|(_, status)| Self::attention_priority(*status));
         self.non_idle_agent_count = non_idle_agents;

@@ -2517,8 +2517,7 @@ fn draw_workspace_row(
     let agents_listed = *expandable && !*collapsed;
     let agent_selected = agents_listed
         && state.selected_agent_id.as_deref().is_some_and(|id| {
-            let agents = state.workspace_agents(workspace_id);
-            state.agent_in_row(ws, &agents) != Some(id)
+            state.agent_in_row(ws, state.agents_in(workspace_id)) != Some(id)
         });
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
@@ -2643,7 +2642,7 @@ fn draw_workspace_row(
                 right -= paint_diff_stats(ui, p, right, title_y, stats);
             }
             SidebarTrailing::Provider => {
-                if let Some(first_agent) = state.workspace_agents(workspace_id).first()
+                if let Some(first_agent) = state.agents_in(workspace_id).first()
                     && let Some(entry) = state.agents.get(first_agent)
                 {
                     let icon = Icon::for_provider(&entry.snapshot.provider);

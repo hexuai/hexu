@@ -302,8 +302,10 @@ pub struct AgentTimeline {
     pub(super) last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
     last_ts_raw: String,
-    last_ts_secs: Option<i64>,
+    last_timestamp: Option<jiff::Timestamp>,
     last_clock: String,
+    #[cfg(test)]
+    timestamp_parses: usize,
     /// Latest observed timeline activity timestamp (Unix seconds), for stalled/quiet detection.
     pub last_activity_secs: Option<i64>,
 }
@@ -343,8 +345,10 @@ impl AgentTimeline {
             extracted_tasks: tasks::ExtractedTaskState::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
-            last_ts_secs: None,
+            last_timestamp: None,
             last_clock: String::new(),
+            #[cfg(test)]
+            timestamp_parses: 0,
             last_activity_secs: None,
         }
     }
@@ -479,18 +483,15 @@ impl AgentTimeline {
         })
     }
 
-    fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
-        if !timestamp.is_empty() && timestamp == self.last_ts_raw {
-            return (self.last_clock.clone(), self.last_ts_secs);
+    fn resolve_timestamp(&mut self, timestamp: &str) {
+        if timestamp == self.last_ts_raw {
+            return;
         }
-        let parsed = timestamp.parse::<jiff::Timestamp>().ok();
-        let ts_secs = parsed.map(jiff::Timestamp::as_second);
-        let clock = parsed.map_or_else(String::new, clock_time_from_timestamp);
-        self.last_ts_raw.clear();
-        self.last_ts_raw.push_str(timestamp);
-        self.last_ts_secs = ts_secs;
-        self.last_clock.clone_from(&clock);
-        (clock, ts_secs)
+        #[cfg(test)]
+        { self.timestamp_parses += 1; }
+        timestamp.clone_into(&mut self.last_ts_raw);
+        self.last_timestamp = timestamp.parse().ok();
+        self.last_clock = self.last_timestamp.map_or_else(String::new, clock_time_from_timestamp);
     }
 
     /// The place in the history before which messages are not loaded, if there are any.
@@ -599,7 +600,7 @@ impl AgentTimeline {
         self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
         self.last_ts_raw = prepared.last_ts_raw;
-        self.last_ts_secs = prepared.last_ts_secs;
+        self.last_timestamp = prepared.last_timestamp;
         self.last_clock = prepared.last_clock;
         self.older = prepared.older;
         self.end = prepared.end;
@@ -977,12 +978,12 @@ impl AgentTimeline {
     }
 
     pub(super) fn push_row(&mut self, timestamp: &str, kind: TimelineRowKind, seq: Option<u64>) {
-        self.push_row_inner(timestamp, kind, seq, true);
+        self.resolve_timestamp(timestamp);
+        self.push_row_at_last_timestamp(kind, seq, true);
     }
 
-    fn push_row_inner(
+    fn push_row_at_last_timestamp(
         &mut self,
-        timestamp: &str,
         mut kind: TimelineRowKind,
         seq: Option<u64>,
         recall_open: bool,
@@ -1023,11 +1024,10 @@ impl AgentTimeline {
             }
             _ => {}
         }
-        let (time, ts_secs) = self.resolve_timestamp(timestamp);
         self.rows.push(TimelineRow {
             id,
-            time,
-            ts_secs,
+            time: self.last_clock.clone(),
+            ts_secs: self.last_timestamp.map(jiff::Timestamp::as_second),
             last_height: 0.0,
             kind,
             turn_id: None,
@@ -1069,8 +1069,8 @@ impl AgentTimeline {
                 row.turn_metrics = metrics;
             }
         };
-        let (_, activity_ts) = self.resolve_timestamp(timestamp);
-        if let Some(ts) = activity_ts {
+        self.resolve_timestamp(timestamp);
+        if let Some(ts) = self.last_timestamp.map(jiff::Timestamp::as_second) {
             self.last_activity_secs =
                 Some(self.last_activity_secs.map_or(ts, |prev| prev.max(ts)));
         }
@@ -1107,14 +1107,13 @@ impl AgentTimeline {
                     message_id.as_deref(),
                     turn_id.as_deref(),
                 ) {
-                    let (clock, ts_secs) = self.resolve_timestamp(timestamp);
                     if let Some(target) = self.rows.get_mut(idx)
                         && let TimelineRowKind::Assistant { md, .. } = &mut target.kind
                     {
                         md.append_incoming(&text, fade_incoming);
-                        if ts_secs.is_some() {
-                            target.ts_secs = ts_secs;
-                            target.time = clock;
+                        if let Some(ts) = self.last_timestamp {
+                            target.ts_secs = Some(ts.as_second());
+                            target.time.clone_from(&self.last_clock);
                         }
                         set_metrics(target, turn_id, turn_metrics);
                     }
@@ -1161,7 +1160,7 @@ impl AgentTimeline {
                 let summary = summary.map(|s| single_line_summary(s, SUMMARY_LENGTH)).unwrap_or_default();
                 let error = error.as_ref().map(tool_error_text);
                 let diff_stats = detail.as_ref().map(ToolCallDetail::diff_stats);
-                let at_ms = timestamp.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_millisecond);
+                let at_ms = self.last_timestamp.map(jiff::Timestamp::as_millisecond);
                 if !call_id.is_empty()
                     && let Some(&existing_idx) = self.call_id_index.get(&call_id)
                     && let Some(TimelineRow {
@@ -1313,7 +1312,7 @@ impl AgentTimeline {
             } => plugin_marker(&plugin_id, &kind, &data),
             TimelineItem::Other => return,
         };
-        self.push_row_inner(timestamp, kind, seq, recall_open);
+        self.push_row_at_last_timestamp(kind, seq, recall_open);
         if let Some(row) = self.rows.last_mut() {
             set_metrics(row, turn_id, turn_metrics);
         }

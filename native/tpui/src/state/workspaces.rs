@@ -105,6 +105,39 @@ pub(crate) struct WorkspaceArchiveSnapshot {
     pub selected_agent_id: Option<String>,
 }
 
+/// Add placed agents in first-seen order, then move the explicitly ordered tabs to the front.
+fn merge_workspace_tabs<'a, T: Clone + Eq + std::hash::Hash + 'a>(
+    defaults: impl Iterator<Item = &'a T>,
+    placed: impl Iterator<Item = &'a T>,
+    custom: &[T],
+) -> Vec<T> {
+    let capacity = defaults.size_hint().1.unwrap_or_default();
+    let mut placed = placed.peekable();
+    let first = placed.next();
+    // Usually only the selected agent needs checking.
+    if custom.is_empty() && placed.peek().is_none() {
+        let mut tabs = Vec::with_capacity(capacity);
+        tabs.extend(defaults.cloned());
+        if let Some(id) = first && !tabs.contains(id) {
+            tabs.push(id.clone());
+        }
+        return tabs;
+    }
+
+    let mut ids = Vec::with_capacity(capacity);
+    ids.extend(defaults);
+    let mut present: HashSet<_> = ids.iter().copied().collect();
+    ids.extend(first.into_iter().chain(placed).filter(|id| present.insert(*id)));
+    let mut tabs = Vec::with_capacity(ids.len());
+    if custom.is_empty() {
+        tabs.extend(ids.into_iter().cloned());
+    } else {
+        tabs.extend(custom.iter().filter(|id| present.remove(*id)).cloned());
+        tabs.extend(ids.into_iter().filter(|id| present.contains(*id)).cloned());
+    }
+    tabs
+}
+
 impl AppState {
     /// Returns the cached `(uri, bytes)` real project icon for `cwd` (longest-prefix match on project root).
     pub fn project_icon_for_cwd(&self, cwd: &str) -> Option<&(String, Arc<[u8]>)> {
@@ -161,39 +194,18 @@ impl AppState {
     pub fn workspace_tabs(&self) -> Vec<String> {
         let manager = self.pinned_manager_agent();
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-            let mut default_tabs: Vec<String> = self
-                .workspace_agents(ws_id)
-                .into_iter()
-                .filter(|id| !self.closed_tabs.contains(id))
-                .collect();
+            let defaults = self.agents_in(ws_id).iter().filter(|id| !self.closed_tabs.contains(*id));
             let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
             let panes = self.split_visible_agents();
             let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(&panes).filter(|id| {
                 let agent = self.agents.get(*id);
                 agent.is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id))
             });
-            for id in placed.chain(self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id))) {
-                if manager != Some(id.as_str()) && !self.closed_tabs.contains(id) && !default_tabs.contains(id) {
-                    default_tabs.push(id.clone());
-                }
-            }
-            if let Some(custom) = self.tab_order.get(ws_id) {
-                let present: HashSet<&str> = default_tabs.iter().map(String::as_str).collect();
-                let mut ordered = Vec::with_capacity(default_tabs.len());
-                let mut seen: HashSet<&str> = HashSet::with_capacity(default_tabs.len());
-                for id in custom {
-                    if present.contains(id.as_str()) && seen.insert(id.as_str()) {
-                        ordered.push(id.clone());
-                    }
-                }
-                for id in default_tabs {
-                    if !seen.contains(id.as_str()) {
-                        ordered.push(id);
-                    }
-                }
-                return ordered;
-            }
-            return default_tabs;
+            let selected = self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id));
+            let placed = placed.chain(selected)
+                .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id));
+            let custom = self.tab_order.get(ws_id).map(Vec::as_slice).unwrap_or_default();
+            return merge_workspace_tabs(defaults, placed, custom);
         }
         self.open_tabs
             .iter()
@@ -350,11 +362,10 @@ impl AppState {
         for (aid, entry) in snap.removed_agents {
             self.agents.entry(aid).or_insert(entry);
         }
-        for tab in snap.open_tabs {
-            if self.agents.contains_key(&tab) && !self.open_tabs.contains(&tab) {
-                self.open_tabs.push(tab);
-            }
-        }
+        let mut present: HashSet<_> = self.open_tabs.iter().collect();
+        let mut restored = snap.open_tabs;
+        restored.retain(|tab| self.agents.get_key_value(tab).is_some_and(|(id, _)| present.insert(id)));
+        self.open_tabs.extend(restored);
         for (ws_id, order) in snap.tab_order {
             self.tab_order.entry(ws_id).or_insert(order);
         }
@@ -537,5 +548,51 @@ impl AppState {
     /// Opens the New Workspace view pre-filled with a project's root directory.
     pub fn open_new_workspace_in_dir(&mut self, dir: String) {
         self.open_new_workspace_for_project(None, dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_workspace_tabs;
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn placements_append_once_and_custom_order_only_moves_present_tabs() {
+        let tabs = |placed: &[u8], order: &[u8]| merge_workspace_tabs([1, 2, 3].iter(), placed.iter(), order);
+        assert_eq!(tabs(&[], &[]), [1, 2, 3]);
+        assert_eq!(tabs(&[2], &[]), [1, 2, 3]);
+        assert_eq!(tabs(&[4], &[]), [1, 2, 3, 4]);
+        assert_eq!(tabs(&[2, 4, 5, 4], &[]), [1, 2, 3, 4, 5]);
+        assert_eq!(tabs(&[2, 4, 5, 4], &[9, 4, 2, 4]), [4, 2, 1, 3, 5]);
+    }
+
+    #[test]
+    fn grouped_tabs_do_linear_membership_work() {
+        #[derive(Clone)]
+        struct Id(usize);
+        thread_local! {
+            static CHECKS: Cell<usize> = const { Cell::new(0) };
+        }
+        impl PartialEq for Id {
+            fn eq(&self, other: &Self) -> bool {
+                CHECKS.set(CHECKS.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl Eq for Id {}
+        impl Hash for Id {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+
+        let ids: Vec<_> = (0..10_000).map(Id).collect();
+        for custom in [&[][..], ids.as_slice()] {
+            CHECKS.set(0);
+            let tabs = merge_workspace_tabs(ids.iter(), ids.iter().rev(), custom);
+            assert!(tabs.iter().map(|id| id.0).eq(0..ids.len()));
+            assert!(CHECKS.get() < 10 * ids.len(), "{} comparisons", CHECKS.get());
+        }
     }
 }

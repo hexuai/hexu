@@ -22,7 +22,7 @@ Use the links in each row to compare changes to the same part of the system.
 
 | Area | Measurements |
 | --- | --- |
-| Desktop scaling | [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
+| Desktop scaling | [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
@@ -32,6 +32,97 @@ Use the links in each row to compare changes to the same part of the system.
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Large tab sets and agent indexes
+
+These measurements compare `fc880e4c` from [#241](https://github.com/maci0/turbopaseo/pull/241) with the follow-up based on `c6b70d6e`. Both use the same benchmark fixtures. Numbers are medians of three alternating pairs of locked release builds with the `bench` feature on a shared Linux 7.3.10 host with a Ryzen 9 7950X and a Radeon RX 7900 XTX. Release benchmark processes have a 3 GiB limit and no swap. Scale runs use one logical CPU and rendering uses four.
+
+### Tab and agent operations
+
+[Scale cases](../../native/tpui/src/bench.rs) use 10,000 items or bytes, except `first.graph` with 750 agents. CPU time and hardware counters cover the calling thread. Allocations cover the process. The tab fixture puts all agents in one workspace, selects the first and groups the rest in reverse order. The multi-send case selects every open tab. Closing other tabs keeps running agents open. The bulk close case is measured separately after the final change to ID ownership. Other cases and the mixed sweep precede that change.
+
+| Case | CPU µs | Instructions (M) | Cycles (M) | Cache misses |
+| --- | ---: | ---: | ---: | ---: |
+| `tabs.grouped` | 192,452 → 2,434 | 2,483.94 → 30.88 | 1,015.09 → 12.88 | 10,037,828 → 146,567 |
+| `tabs.broadcast` | 195,364 → 823 | 2,475.75 → 12.39 | 1,030.49 → 4.28 | 106,602 → 61,490 |
+| `tabs.close_others` | 311,289 → 4,760 | 4,231.07 → 40.27 | 1,632.39 → 25.28 | 71,297,748 → 239,862 |
+| `sort.one_workspace` | 8,541 → 2,479 | 116.89 → 29.03 | 44.52 → 13.17 | 429,583 → 288,052 |
+| `sort.agents` | 6,885 → 4,777 | 36.08 → 25.88 | 36.78 → 25.73 | 336,810 → 262,217 |
+| `palette.type` | 4,801 → 3,656 | 27.29 → 20.33 | 25.26 → 19.74 | 189,456 → 184,813 |
+| `stream.table` | 281 → 269 | 2.88 → 2.69 | 1.50 → 1.43 | 50,530 → 49,173 |
+| `frame.hover` | 480 → 475 | 6.02 → 6.05 | 2.53 → 2.53 | 88,309 → 85,844 |
+| `first.graph` | 3,939 → 3,650 | 39.59 → 28.60 | 20.63 → 19.07 | 123,444 → 121,593 |
+
+Allocated bytes include reallocations. Peak extra bytes measure the largest increase in live heap during the operation.
+
+| Case | Allocation calls | Allocated bytes | Peak extra bytes |
+| --- | ---: | ---: | ---: |
+| `tabs.grouped` | 20,019 → 20,009 | 2,162,749 → 1,495,125 | 1,769,629 → 1,267,653 |
+| `tabs.broadcast` | 20,003 → 20,004 | 857,780 → 775,252 | 617,780 → 617,780 |
+| `tabs.close_others` | 29,040 → 20,018 | 2,151,542 → 1,399,529 | 970,950 → 587,631 |
+| `sort.one_workspace` | 12,003 → 2 | 674,668 → 272,000 | 320,000 → 240,000 |
+| `sort.agents` | 12,002 → 2 | 434,668 → 272,000 | 320,000 → 240,000 |
+| `palette.type` | 2,660 → 2,649 | 2,153,321 → 2,142,265 | 1,306,087 → 1,255,015 |
+| `stream.table` | 1,257 → 1,184 | 859,347 → 832,452 | 1,767,324 → 1,767,328 |
+| `frame.hover` | 1,222 → 1,222 | 1,136,883 → 1,136,856 | 1,125,078 → 1,125,078 |
+| `first.graph` | 10,471 → 10,468 | 29,819,999 → 29,823,723 | 27,735,189 → 27,738,933 |
+
+- The [agent index](../../native/tpui/src/state/index.rs) reuses ID buffers and shares status results between the workspace and global lists. With one large workspace both sort orders use the same buffer. A second buffer raised peak extra heap to 565,333 bytes in that case.
+- The [command palette](../../native/tpui/src/ui/command_center.rs) checks ASCII prefixes before scanning other candidate positions. It distributes large sets of closely spaced scores into 64 bins in source order. Other score ranges use comparison sorting.
+- [History loading](../../native/tpui/src/state/timeline.rs) reuses a parsed timestamp for activity, row clocks and millisecond tool timing. At 10,000 rows with a shared timestamp, CPU per row was 0.820 → 0.762 µs, instructions 9,092 → 8,668, cycles 4,362 → 4,024 and allocations 8.2 → 7.2.
+- The first [multi-send and bulk close](../../native/tpui/src/state/tabs.rs) variants allocated 1,184,868 and 2,657,558 bytes respectively. Skipping an identical subscription list avoids a second multi-send index. Filtering the original tab vector in place brought bulk close to 1,871,222 bytes but raised the peak to 1,120,335. The final version releases the temporary index first and moves the IDs to the closed set. Peak RSS for the mixed sweep was 534,248 → 538,520 KiB.
+
+A separate run at 100,000 tabs used 358,888 KiB peak RSS. Thread CPU time was 68.8 ms for `tabs.grouped`, 25.9 ms for `tabs.broadcast`, 96.0 ms for `tabs.close_others`, 76.6 ms for `sort.one_workspace`. This run includes synthetic state and command construction only. It does not open live sessions.
+
+### Whole frames with tabs
+
+[Render cases](../../native/tpui/src/bench/render.rs) measure 150 frames at 1280×820 after 40 warmups. Both tab scenes redraw the tab pane on each frame. GroupedTabs has 2,000 tabs, with all but the first collapsed into one chip. OpenTabs has 500 ungrouped tabs. Triples are p50/p95/p99. CPU includes layout, tessellation, upload and submit. GPU timestamps cover the render pass.
+
+| Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: |
+| GroupedTabs | 8,263/9,387/10,096 → 630/755/1,024 | 39/41/41 → 38/40/40 | 104.55/104.76/105.00 → 7.77/7.98/8.22 | 42.53/48.42/53.13 → 3.23/3.84/5.17 |
+| OpenTabs | 766/935/1,154 → 700/796/860 | 38/40/41 → 38/40/40 | 7.70/7.90/8.12 → 6.96/7.17/7.41 | 3.96/4.77/6.01 → 3.64/4.06/4.41 |
+| StreamTable | 384/485/525 → 371/396/465 | 41/42/43 → 41/42/43 | 3.14/3.16/3.17 → 3.09/3.09/3.10 | 1.95/2.26/2.61 → 1.89/2.02/2.36 |
+| AgentGraph | 162/195/215 → 164/205/220 | 36/37/37 → 36/37/38 | 0.96/0.96/0.96 → 0.97/0.97/0.97 | 0.75/0.86/0.96 → 0.75/0.92/0.99 |
+| Conversation | 173/231/299 → 181/258/354 | 41/42/44 → 41/42/44 | 0.94/1.17/1.26 → 0.94/1.17/1.26 | 0.82/1.07/1.23 → 0.85/1.20/1.52 |
+| LongChat | 617/979/1,299 → 591/737/913 | 41/42/43 → 41/42/43 | 6.00/6.27/6.39 → 6.03/6.30/6.42 | 3.06/4.63/5.49 → 2.98/3.80/4.59 |
+
+The [tab strip](../../native/tpui/src/ui/tabs.rs) builds one ordering per draw. Pins lead the list and collapsed groups borrow their member IDs. The four most urgent status dots fit in a fixed array. GroupedTabs allocation calls per frame were 8,431/8,547/8,711 → 4,400/4,516/4,680. Peak RSS across the six scenes was 228,268 → 227,080 KiB.
+
+[Streamed tables](../../native/tpui/src/markdown.rs) keep width maxima only for completed rows. An unfinished link can shrink the last cell. A lone pipe still displays as a paragraph until the next cell arrives. A test appending to 128 rows checks that at most two rows need width measurements.
+
+Ordinary conversation and settled graph frames showed no speedup. One optimized run was slow across all scenes, with GroupedTabs at 2,285 µs p50 versus 630 and 612 µs in the other two. The 1 ms p95 target does not hold on every run.
+
+Back-to-back `--bench-digest` runs matched on all 1,363 frames, including 18 with a 360-tab group. Keeping the chip collapsed during expansion in a test copy changed all six expanded frames. A repeat of the reference binary at a different time changed some sidebar frames.
+
+With fresh state, the task board and command palette screenshots matched byte for byte across both builds and between retained and fresh draws. Both Xvfb/glow sessions logged two X11 `BadWindow` errors on exit and returned status 0.
+
+Run the tab cases with the [instrumented build](#whole-frames).
+
+```sh
+native/tpui/target/release/tpui --bench-scale tabs.grouped=10000,tabs.broadcast=10000,tabs.close_others=10000,sort.one_workspace=10000
+TPUI_FRAMES=150 TPUI_SCENES=GroupedTabs,OpenTabs native/tpui/target/release/tpui --bench-render
+```
+
+### Isolated measurements
+
+These Linux `rustc -O` runs exercise individual operations. Times are medians across alternating pairs. They exclude rendering and GPU work.
+
+- For [sidebar search](../../native/tpui/src/sidebar_tree.rs), five pairs with simplified names and 10,000 agents in one workspace took 728 → 0.193 µs for a first-title hit and 673 → 367 µs for a miss. Both went from 10,008 allocations to 5 (359,006 → 191 bytes). Searching 10,000 single-agent workspaces for three words took 14.30 → 7.46 ms. Checking the workspace names first avoids fetching IDs when they already match. Rejected eager ID lookup after a 0.80 → 2.88 ms all-name-hit run.
+- For the [timeline cache](../../native/tpui/src/timeline_cache.rs), three pairs on in-memory SQLite with a minimal row decoder took 7,010 → 13.84 µs for two active messages separated by 100,000 retired text chunks. The reader groups sequence starts up to 64 apart and reuses the prepared statement. Reading 100 messages spaced two apart took 56.88 → 56.10 µs. Seeking across every gap took 156–173 µs versus 95–103 µs in a separate pilot. The large-row fixture now retains 262,144 bytes of scratch after the read. Previously the worker held 16,777,480 bytes until its next request.
+- The [line diff](../../native/tpui/src/line_diff.rs) can match every shared line directly when their sequences agree, including duplicates. Otherwise the original search decides the alignment. Five pairs of 20 calls on 1,000 lines with every twentieth line unchanged took 8,907 → 55.3 µs for operations on pre-split lines and 4,183 → 91.8 µs for counts from strings. Reordered pairs still took 42.89M instructions. A 1,200-line case above the edit cutoff took 56 → 61 µs. Operations and counts matched on 580,168 pairs. Rejected always allocating the presence vector for reorders (+1,000 bytes and 2,319 → 2,383 µs for 1,000 lines).
+- For [tab ordering](../../native/tpui/src/tabs_layout.rs), three pairs with 10,000 equal-length IDs took 117.6 → 1.01 ms for one reversed collapsed group, 113.9 → 1.26 ms for reversed pins and 205.2 → 0.94 ms for the group with every third tab pinned. Reusing the strip order for the count and last tab reduced allocated bytes from 3.51 to 0.74 MB for the collapsed group. A single ordering call on eight plain tabs took 235 → 95 ns and on eight grouped tabs 457 → 634 ns. The old UI called it twice. Rejected Fx hashing after two pairs with 100,000 sequential IDs took 214–280 ms versus 31–40 ms with Rust's default hasher.
+- For [workspace placement](../../native/tpui/src/state/workspaces.rs), three pairs in a 10,000-ID model with reverse custom order took 101.9 → 1.30 ms. Restoring 10,000 tabs with 5,000 already open took 99.6 → 0.95 ms. Ordinary ten-tab results overlapped at 174 → 144 ns. Placement and restoration matched the original across 10,000 randomized states.
+
+### Graph collision checks
+
+The [agent graph](../../native/tpui/src/agent_graph.rs) packs each project’s positions and radii into groups of eight for vectorized distance tests. If any pair could collide, the solver checks the batch in the original order. A collision can move a node into range of the next one. Three pairs with seeded positions and no springs gave matching tick counts and position checksums. The largest project needs 96 bytes of scratch per eight agents, rounded to vector capacity.
+
+| Graph tick | Elapsed p50/p95/p99 µs | Instructions (M) | Cycles (M) | Peak RSS (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 750 agents, 48 projects | 136/212/493 → 53/145/311 | 1.97 → 0.85 | 0.59 → 0.30 | 3,500 → 3,384 |
+| 1,000 agents, one project | 1,108/1,703/2,031 → 289/605/1,061 | 17.46 → 4.18 | 4.95 → 1.66 | 3,596 → 3,640 |
+| 320 agents, 16 projects | 14.6/16.1/22.1 → 12.9/14.3/20.5 | 0.198 → 0.191 | 0.074 → 0.068 | 3,288 → 3,120 |
 
 ## Render pipeline and occlusion
 

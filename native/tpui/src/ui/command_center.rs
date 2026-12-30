@@ -1523,7 +1523,19 @@ impl Matcher {
         }
         if *is_ascii && text.is_ascii() {
             let bytes = text.as_bytes();
-            let together = ascii_matches(bytes, query_ascii).next();
+            let together = if bytes.get(..query_ascii.len()).is_some_and(|p| p.eq_ignore_ascii_case(query_ascii)) {
+                Some(0)
+            } else {
+                let mut possible = false;
+                let found = ascii_starts(bytes, query_ascii).inspect(|_| possible = true).find(|&at| {
+                    at != 0 && bytes[at + 1..at + query_ascii.len()].eq_ignore_ascii_case(&query_ascii[1..])
+                });
+                if !possible {
+                    marked.clear();
+                    return None;
+                }
+                found
+            };
             let is_letter = |letter: usize, at: usize| bytes[at].eq_ignore_ascii_case(&query_ascii[letter]);
             let starts_word = |at| is_word_boundary_ascii(bytes, at);
             return score_letters(query_ascii.len(), bytes.len(), together, marked, is_letter, starts_word);
@@ -1590,15 +1602,24 @@ impl Matcher {
         if self.single_ascii_word && label.is_ascii() && hidden.iter().all(|text| text.is_ascii()) {
             let mut first = None;
             for &text in hidden {
+                if text.len() < self.query_ascii.len() {
+                    continue;
+                }
                 let bytes = text.as_bytes();
                 for at in ascii_matches(bytes, &self.query_ascii) {
                     if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
                         return Some(SCORE);
                     }
-                    first.get_or_insert(text);
+                    first.get_or_insert((bytes, at));
                 }
             }
-            return if allow_substring { self.score_only(first?) } else { None };
+            if !allow_substring {
+                return None;
+            }
+            let (bytes, at) = first?;
+            return Some(contiguous_score(self.query_ascii.len(), bytes.len(), at, &mut self.marked, |at| {
+                is_word_boundary_ascii(bytes, at)
+            }));
         }
         if self.words_match(label, hidden) {
             return Some(SCORE);
@@ -1623,6 +1644,24 @@ impl Matcher {
     }
 }
 
+fn contiguous_score(
+    query: usize,
+    len: usize,
+    start: usize,
+    marked: &mut Vec<usize>,
+    starts_word: impl Fn(usize) -> bool,
+) -> i32 {
+    marked.clear();
+    marked.extend(start..start + query);
+    let place = match start {
+        0 if query == len => 900,
+        0 => 420,
+        _ if starts_word(start) => 180,
+        _ => 0,
+    };
+    260 + place - start as i32 * 3 - len as i32
+}
+
 /// Scores `len` characters against a query of `query` letters and notes in `marked` where these are.
 /// `together` is where the whole query stands in the text.
 fn score_letters(
@@ -1635,17 +1674,10 @@ fn score_letters(
 ) -> Option<i32> {
     /// Places tried in one text before it counts as not found.
     const MAX_TRIES: usize = 500;
-    marked.clear();
     if let Some(start) = together {
-        marked.extend(start..start + query);
-        let place = match start {
-            0 if query == len => 900,
-            0 => 420,
-            _ if starts_word(start) => 180,
-            _ => 0,
-        };
-        return Some(260 + place - start as i32 * 3 - len as i32);
+        return Some(contiguous_score(query, len, start, marked, starts_word));
     }
+    marked.clear();
     if query == 1 || query >= len {
         return None;
     }
@@ -1718,14 +1750,18 @@ fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
         || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
 }
 
+/// Positions of the first letter with enough remaining bytes for even a gapped match.
+#[inline]
+fn ascii_starts<'a>(text: &'a [u8], query: &[u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = query[0];
+    let end = text.len().saturating_sub(query.len() - 1);
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &text[..end])
+}
+
 /// Overlapping starts of a nonempty, lowercase ASCII query.
 #[inline]
 fn ascii_matches<'a>(text: &'a [u8], query: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
-    let first = query[0];
-    let rest = &query[1..];
-    let end = text.len().saturating_sub(rest.len());
-    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &text[..end])
-        .filter(move |&at| text[at + 1..at + query.len()].eq_ignore_ascii_case(rest))
+    ascii_starts(text, query).filter(move |&at| text[at + 1..at + query.len()].eq_ignore_ascii_case(&query[1..]))
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
@@ -1745,6 +1781,44 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
     if query_non_empty {
         list.sort_by(|a, b| b.score.cmp(&a.score));
+    }
+}
+
+/// Broad prefix matches often differ only by title length. Both the original scan and
+/// its narrowed indices arrive in source order, so ties need no comparisons.
+fn bucket_hits(hits: &[(i32, u32)]) -> Option<Vec<(i32, u32)>> {
+    let mut offsets = [0usize; 64];
+    if hits.len() < 4 * offsets.len() {
+        return None;
+    }
+    let best = hits.iter().map(|&(score, _)| score).max()?;
+    let bucket = |score| best.abs_diff(score) as usize;
+    for &(score, _) in hits {
+        *offsets.get_mut(bucket(score))? += 1;
+    }
+    let mut next = 0;
+    for offset in &mut offsets {
+        let count = *offset;
+        *offset = next;
+        next += count;
+    }
+    let mut sorted = vec![(0, 0); hits.len()];
+    for &hit in hits {
+        let slot = &mut offsets[bucket(hit.0)];
+        sorted[*slot] = hit;
+        *slot += 1;
+    }
+    Some(sorted)
+}
+
+fn rank_hits(hits: &mut Vec<(i32, u32)>) {
+    if hits.is_sorted_by(|a, b| a.0 >= b.0) {
+        return;
+    }
+    if let Some(sorted) = bucket_hits(hits) {
+        *hits = sorted;
+    } else {
+        hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
     }
 }
 
@@ -1854,9 +1928,6 @@ fn matching_sections_with_hint(
                 if let Some(score) = matcher.candidate_parts(title, &parts) {
                     agent_lengths |= length_bit(title);
                     agent_hits.push((score, idx as u32));
-                    if let Some(ref mut out) = matched_agents_out {
-                        out.push(idx as u32);
-                    }
                 }
             };
             if let Some(indices) = hint.agents {
@@ -1871,9 +1942,12 @@ fn matching_sections_with_hint(
                 }
             }
         }
+        if let Some(out) = &mut matched_agents_out {
+            out.extend(agent_hits.iter().map(|&(_, idx)| idx));
+        }
         if state.workspaces.is_empty() {
             if has_query {
-                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+                rank_hits(&mut agent_hits);
             }
             workspaces = agent_hits
                 .into_iter()
@@ -1890,19 +1964,22 @@ fn matching_sections_with_hint(
                 let Some(ws) = state.workspaces.get(id) else {
                     return;
                 };
-                let title = ws.title_across_projects();
+                let name = ws.display_name();
+                let project = ws.effective_project_name();
+                let (title, beside) = if crate::protocol::is_main_name(name) {
+                    (project, name)
+                } else {
+                    (name, project)
+                };
                 let parts = [
-                    ws.name_beside_title(),
+                    beside,
                     ws.branch.as_deref().unwrap_or(""),
-                    ws.project_display_name.as_deref().unwrap_or(""),
+                    ws.project_display_name.as_deref().filter(|p| *p != beside).unwrap_or(""),
                     ws.directory(),
                 ];
                 if let Some(score) = matcher.candidate_parts(title, &parts) {
                     ws_hits.push((score, idx as u32));
-                    if let Some(ref mut out) = matched_workspaces_out {
-                        out.push(idx as u32);
-                    }
-                    if agent_lengths != 0 && agent_lengths & length_bit(ws.display_name()) != 0 {
+                    if agent_lengths & length_bit(name) != 0 {
                         in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
                     }
                 }
@@ -1918,12 +1995,15 @@ fn matching_sections_with_hint(
                     score_ws(idx, id);
                 }
             }
+            if let Some(out) = &mut matched_workspaces_out {
+                out.extend(ws_hits.iter().map(|&(_, idx)| idx));
+            }
             if !in_rows.is_empty() {
                 agent_hits.retain(|&(_, idx)| !in_rows.contains(searched[idx as usize].as_str()));
             }
             if has_query {
-                ws_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
-                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+                rank_hits(&mut ws_hits);
+                rank_hits(&mut agent_hits);
             }
             workspaces = ws_hits
                 .into_iter()
@@ -4203,6 +4283,65 @@ mod tests {
     }
 
     #[test]
+    fn broad_prefix_hits_rank_without_comparing_ties() {
+        let mut hits: Vec<_> = (0..10_000u32).map(|i| (-((i * 17 % 64) as i32), 2 * i)).collect();
+        let by_comparison = |hits: &[(i32, u32)]| {
+            let mut expected = hits.to_vec();
+            expected.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+            expected
+        };
+        let expected = by_comparison(&hits);
+        assert_eq!(bucket_hits(&hits).unwrap(), expected);
+        rank_hits(&mut hits);
+        assert_eq!(hits, expected);
+        hits.reserve(100);
+        let capacity = hits.capacity();
+        rank_hits(&mut hits);
+        assert_eq!(hits.capacity(), capacity, "already ordered hits keep their allocation");
+        hits[0].0 = i32::MIN;
+        hits[1].0 = i32::MAX;
+        assert!(bucket_hits(&hits).is_none());
+        let expected = by_comparison(&hits);
+        rank_hits(&mut hits);
+        assert_eq!(hits, expected);
+    }
+
+    #[test]
+    fn narrowing_keeps_agent_indices_before_merging_workspace_rows_and_ranking() {
+        let mut state = test_state();
+        let ws = WorkspaceDescriptor { id: "w".into(), name: "Task".into(), ..Default::default() };
+        state.workspaces.insert(ws.id.clone(), ws);
+        for (id, title, workspace, provider) in [
+            ("a", "Subtask", None, "other"),
+            ("b", "Task", Some("w"), "taskmaster"),
+            ("c", "Task", None, "other"),
+        ] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                title: Some(title.into()),
+                workspace_id: workspace.map(String::from),
+                provider: provider.into(),
+                ..Default::default()
+            };
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        let build = |query: &str, agents: Option<&[u32]>, workspaces: Option<&[u32]>| {
+            matching_sections_with_hint(
+                &state, CommandScope::Workspaces, query, NarrowHint { agents, workspaces, files: None }, true,
+            )
+        };
+        let first = build("task", None, None);
+        assert_eq!(first.matched_agents.as_deref(), Some(&[0, 1, 2][..]));
+        assert_eq!(first.matched_workspaces.as_deref(), Some(&[0][..]));
+        let next = build("taskm", first.matched_agents.as_deref(), first.matched_workspaces.as_deref());
+        assert_eq!(next.sections.len(), 1);
+        assert_eq!(next.sections[0].1.len(), 1);
+        assert_eq!(next.sections[0].1[0].row.to_item(&state), Some(Item::Agent("b".into())));
+    }
+
+    #[test]
     fn indexed_results_fit_in_24_bytes() {
         assert!(size_of::<ScoredItem>() <= 24);
     }
@@ -4227,6 +4366,9 @@ mod tests {
             ("Alpha", &["subTask-task", ""]),
             ("openCommandCenter", &["aabaaba", "1.3/tasK"]),
             ("Tâche", &["déjà vu", "İstanbul", "Kelvin"]),
+            ("TxxTask", &["fallback"]),
+            ("aaaaat", &["Tasking"]),
+            ("Ta_s-k", &["none"]),
             ("", &[]),
         ];
         for query in ["", "T", "Ta", "tAsK", "ts", "cc", "aba", "3", "cme/web", "/", "shop login", "i", "é", "kelvin", "İ"] {
