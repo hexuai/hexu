@@ -1,4 +1,4 @@
-mod board;
+pub(super) mod board;
 mod files;
 mod memory;
 mod processes;

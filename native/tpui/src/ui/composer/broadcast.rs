@@ -314,13 +314,16 @@ pub(super) fn show_broadcast_picker(
         paint_icon(ui, Icon::Users, rect.center(), 15.0, tint);
     }
 
-    let tip = if active {
-        format!("Multi-send to {}, click to choose", plural(broadcast_count, "tab"))
+    let label = if active {
+        format!("Multi-send to {}", plural(broadcast_count, "tab"))
     } else {
-        "Send to multiple tabs at once".to_owned()
+        "Multi-send".to_owned()
     };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+    let tip = if active { label.as_str() } else { "Send to multiple tabs at once" };
+    crate::ui::widgets::paint_focus_ring(ui, p, rect, &resp);
     let keys = state.config.keybindings.display_for(ShortcutAction::ToggleBroadcast);
-    let resp = tooltip(resp, p, &tip, Some(&keys));
+    let resp = tooltip(resp, p, tip, Some(&keys));
 
     egui::Popup::menu(&resp)
         .id(popup_id)
@@ -495,6 +498,24 @@ pub(super) fn show_broadcast_picker(
 mod tests {
     use super::*;
     use crate::state::AgentEntry;
+
+    #[test]
+    fn multi_send_picker_has_an_accessible_button_name_with_or_without_targets() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let id = egui::Id::unique("multi_send_test");
+        for (count, label) in [(0, "Multi-send"), (2, "Multi-send to 2 tabs")] {
+            state.broadcast.active = count > 0;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                show_broadcast_picker(ui, &state, &state.palette, 300.0, 36.0, id, count, &mut None);
+            });
+            let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+            out.textures_delta.clear();
+            assert!(nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            }), "missing accessible button named {label}");
+        }
+    }
 
     #[test]
     fn summary_visits_each_known_target_once_and_borrows_only_the_first_chips() {
