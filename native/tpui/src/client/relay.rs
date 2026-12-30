@@ -3,7 +3,8 @@ use super::{DaemonEvent, next_req_id};
 use crate::daemon_socket::DaemonSocket;
 use crate::protocol::{
     build_access_policy_set_relay_auth, build_daemon_get_pairing_offer, build_daemon_get_status,
-    build_daemon_relay_set, build_hello_proof, build_hello_with_device,
+    build_daemon_relay_set, build_hello_proof, build_hello_with_device, hello_close_message,
+    hello_rejection_message,
 };
 use base64::Engine as _;
 use crossbeam_channel::Sender;
@@ -49,7 +50,7 @@ pub(super) fn spawn_add_relay_to_remote(
                     &ctx,
                     DaemonEvent::RemoteRelayFailed {
                         host_id,
-                        error: "Timed out while configuring relay on the remote daemon".into(),
+                        error: "The daemon did not finish setting up relay access. Check that the host is online and the daemon is up to date.".into(),
                     },
                 );
             }
@@ -67,7 +68,13 @@ async fn next_json_message(socket: &mut DaemonSocket) -> Result<Value, String> {
                 return serde_json::from_str(&text).map_err(|_| "Invalid JSON from remote daemon".into());
             }
             Message::Ping(_) | Message::Pong(_) => {}
-            Message::Close(_) => return Err("Remote daemon closed the connection".into()),
+            Message::Close(frame) => {
+                return Err(frame.as_ref()
+                    .and_then(|f| hello_close_message(f.code.into(), &f.reason))
+                    .or_else(|| crate::relay::close_reason(frame.as_ref()))
+                    .unwrap_or("Remote daemon closed the connection during relay setup. Check the host's daemon logs and retry.")
+                    .to_owned());
+            }
             _ => {}
         }
     }
@@ -116,7 +123,7 @@ async fn run_add_relay_to_remote(
             if let Some(expected) = pinned_key.as_deref()
                 && expected != daemon_pub
             {
-                return Err("Remote daemon public key did not match pinned key".into());
+                return Err("The daemon key differs from the pairing link. Verify the host and get a fresh pairing link.".into());
             }
             let sig = dev.sign_challenge(sid, daemon_pub, nonce);
             socket
@@ -126,12 +133,7 @@ async fn run_add_relay_to_remote(
             continue;
         }
         if top == "hello.rejected" {
-            let reason = val
-                .get("message")
-                .and_then(Value::as_str)
-                .or_else(|| val.get("reason").and_then(Value::as_str))
-                .unwrap_or("Authentication rejected by remote daemon");
-            return Err(reason.to_owned());
+            return Err(hello_rejection_message(&val));
         }
         if top == "session"
             && let Some(msg) = val.get("message")

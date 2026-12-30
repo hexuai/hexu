@@ -134,6 +134,31 @@ impl AppState {
         self.send_cmd(UiCommand::RefreshAll);
     }
 
+    pub(super) fn restore_failed_send(
+        &mut self,
+        id: &str,
+        entry: UnansweredEntry,
+        committed: bool,
+        reason: &str,
+    ) {
+        self.forget_manager_prompt(id);
+        let was_switch = entry.provider_switch.is_some();
+        if was_switch {
+            self.in_flight_switches.remove(&entry.agent_id);
+        }
+        self.take_back(
+            id,
+            &entry.agent_id,
+            entry.draft,
+            if committed { None } else { entry.previous_status },
+        );
+        if !committed && let Some(sw) = entry.provider_switch {
+            self.staged_switches.entry(entry.agent_id).or_insert(sw);
+        }
+        let title = if was_switch { "Provider not switched" } else { "Message not sent" };
+        self.show_toast(Toast::failed(title).detail(reason));
+    }
+
     /// Sends `prompt` to `agent_id`, opening that conversation while preserving any unsent draft.
     pub fn send_prompt_to_agent(&mut self, agent_id: String, prompt: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
@@ -145,14 +170,15 @@ impl AppState {
             return;
         }
         self.select_agent(agent_id.clone());
-        self.dispatch_message_to_agent(
+        if self.dispatch_message_to_agent(
             agent_id,
             trimmed,
             Vec::new(),
-            ComposerDraft::default(),
+            ComposerDraft { text: prompt, images: Vec::new() },
             self.config.send_behavior,
-        );
-        self.show_toast(Toast::done("Prompt sent"));
+        ) {
+            self.show_toast(Toast::done("Prompt sent"));
+        }
     }
 
     /// Appends the user's message in the frame of the key press, before the daemon confirms it.
@@ -317,8 +343,9 @@ impl AppState {
             .map(|im| (im.base64_png, "image/png".to_owned()))
             .collect();
         let multi_count = targets.len();
+        let mut all_sent = true;
         for target_id in targets {
-            self.dispatch_message_to_agent(
+            all_sent &= self.dispatch_message_to_agent(
                 target_id,
                 text.clone(),
                 images.clone(),
@@ -326,7 +353,7 @@ impl AppState {
                 behavior,
             );
         }
-        if multi_count > 1 {
+        if multi_count > 1 && all_sent {
             self.subscribe_timelines();
             self.show_toast(Toast::done(format!("Sent to {}", plural(multi_count, "tab"))));
         }
@@ -339,7 +366,7 @@ impl AppState {
         images: Vec<(String, String)>,
         draft: ComposerDraft,
         behavior: SendBehavior,
-    ) {
+    ) -> bool {
         let client_message_id = format!("ui-msg-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
         self.track_manager_prompt(&agent_id, &client_message_id);
@@ -400,8 +427,8 @@ impl AppState {
             }
         }
 
-        if let Some(sw) = staged_switch {
-            self.send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
+        let command = if let Some(sw) = staged_switch {
+            UiCommand::SwitchProvider(SwitchProviderParams {
                 agent_id,
                 provider: sw.provider,
                 model: sw.model,
@@ -409,10 +436,10 @@ impl AppState {
                 thinking_option_id: sw.thinking_option_id,
                 provider_options: sw.provider_options,
                 text: Some(text),
-                client_message_id,
+                client_message_id: client_message_id.clone(),
                 images,
                 queue_if_running: queue_switch,
-            }));
+            })
         } else {
             let active_turn_behavior = match behavior {
                 SendBehavior::Steer => "steer",
@@ -421,14 +448,21 @@ impl AppState {
             }
             .to_owned();
 
-            self.send_cmd(UiCommand::SendMessage {
+            UiCommand::SendMessage {
                 agent_id,
                 text,
-                client_message_id,
+                client_message_id: client_message_id.clone(),
                 active_turn_behavior,
                 images,
-            });
+            }
+        };
+        if self.try_send_cmd(command) {
+            return true;
         }
+        if let Some(entry) = self.unanswered.remove(&client_message_id) {
+            self.restore_failed_send(&client_message_id, entry, false, NOT_CONNECTED);
+        }
+        false
     }
 
     /// Migrates an idle agent to its staged provider immediately without sending a prompt.
@@ -466,7 +500,7 @@ impl AppState {
                 previous_status: None,
             },
         );
-        self.send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
+        if !self.try_send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
             agent_id: agent_id.to_owned(),
             provider: sw.provider,
             model: sw.model,
@@ -474,10 +508,12 @@ impl AppState {
             thinking_option_id: sw.thinking_option_id,
             provider_options: sw.provider_options,
             text: None,
-            client_message_id,
+            client_message_id: client_message_id.clone(),
             images: Vec::new(),
             queue_if_running: false,
-        }));
+        })) && let Some(entry) = self.unanswered.remove(&client_message_id) {
+            self.restore_failed_send(&client_message_id, entry, false, NOT_CONNECTED);
+        }
     }
 
     pub fn stage_provider_switch(&mut self, agent_id: &str, provider: String) {

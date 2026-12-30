@@ -5,6 +5,80 @@ use crate::state::{ActiveView, AppState, ComposerDraft};
 use crate::theme::ThemeKind;
 
 #[test]
+fn schedule_failure_keeps_the_editor_and_board_failure_keeps_the_reply() {
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    state.schedules.editor = Some(crate::state::ScheduleDraft {
+        name: "Daily review".into(), prompt: "Review new issues".into(), ..Default::default()
+    });
+    state.save_schedule(serde_json::json!({}));
+    assert!(matches!(commands.try_recv(), Ok(UiCommand::SaveSchedule(_))));
+    events.send(DaemonEvent::ScheduleSaved(Err("Permission denied".into()))).unwrap();
+    state.drain_daemon_events(&ctx);
+    let editor = state.schedules.editor.as_ref().unwrap();
+    assert!(!editor.saving && state.schedules.saving_seq.is_none());
+    assert_eq!(editor.prompt, "Review new issues");
+    assert_eq!(editor.name, "Daily review");
+    assert_eq!(editor.error.as_deref(), Some("Permission denied"));
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
+
+    state.board.workspace = Some("workspace".into());
+    state.board.feed = Some(crate::board::Feed::default());
+    let thread = ("workspace".to_owned(), 42);
+    state.board.thread_drafts.entry(thread.clone()).or_default().text = "A reply I can retry".into();
+    let Some(UiCommand::PluginCall { plugin_id, method, call, .. }) = state.board.submit_reply(42, true) else {
+        panic!("expected a reply command");
+    };
+    events.send(DaemonEvent::PluginCallAnswered {
+        plugin_id, method, call, output: Ok(serde_json::Value::Null),
+    }).unwrap();
+    state.drain_daemon_events(&ctx);
+    let reply = &state.board.thread_drafts[&thread];
+    assert!(reply.pending.is_none());
+    assert_eq!(reply.text, "A reply I can retry");
+    assert!(reply.error.as_deref().unwrap().contains("Check the board"));
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
+}
+
+#[test]
+fn a_closed_client_restores_chat_and_terminal_rename_drafts() {
+    let (cmd_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+    let (_, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    state.connection = crate::state::ConnectionState::Connected(ServerInfo::default());
+    let agent = state.agent_entry(AgentSnapshot { id: "agent".into(), status: "idle".into(), ..Default::default() }, None);
+    state.agents.insert("agent".into(), agent);
+    state.selected_agent_id = Some("agent".into());
+    state.composer_text = "Keep this text".into();
+    drop(commands);
+
+    state.send_composer_message();
+    assert_eq!(state.composer_text, "Keep this text");
+    assert_eq!(state.agents["agent"].snapshot.status, "idle");
+    assert!(state.timelines["agent"].rows.is_empty());
+    assert!(state.unanswered.is_empty());
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
+
+    let target = crate::ask::RenameTarget::Terminal("terminal".into());
+    let name = "Build logs".to_owned();
+    state.rename(target.clone(), name.clone());
+    assert_eq!(state.rename_drafts[&target], name);
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Warning);
+    state.take_answer(crate::ask::Ask::Rename { target: target.clone(), name }, Ok(serde_json::json!({"success": false})));
+    assert_eq!(state.rename_drafts[&target], "Build logs");
+    assert_eq!(state.toast.as_ref().unwrap().title, "Terminal not renamed");
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
+}
+
+#[test]
 fn first_workspace_opens_when_it_arrives_after_an_empty_agent_list() {
     let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

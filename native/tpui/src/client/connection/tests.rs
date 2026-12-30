@@ -261,7 +261,7 @@ fn hello_challenge_answers_with_valid_ed25519_proof_and_rejects_mismatched_pinne
     assert!(proof["signatureB64"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(rx.try_recv().is_err());
 
-    // Mismatched pinned key -> refuses to sign and emits Disconnected.
+    // A mismatched key ends sign-in before sending proof.
     let replies_bad = handle_inbound_value(
         &json!({
             "type": "hello.challenge",
@@ -274,8 +274,47 @@ fn hello_challenge_answers_with_valid_ed25519_proof_and_rejects_mismatched_pinne
         &mut requests,
     );
     assert!(replies_bad.is_none());
-    let ev = rx.try_recv().expect("should emit disconnect on key mismatch");
-    assert!(matches!(ev, DaemonEvent::Disconnected { .. }));
+    assert!(requests.handshake_failure.as_deref().unwrap().contains("fresh pairing link"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_legacy_hello_rejection_closes_the_socket_and_keeps_its_reason() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        handshake::server::{Request, Response},
+        http::HeaderValue,
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, events) = unbounded();
+    let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+    let test = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut daemon = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+            let headers = response.headers_mut();
+            headers.insert("sec-websocket-protocol", HeaderValue::from_static("turbopaseo"));
+            headers.insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+            Ok(response)
+        }).await.unwrap();
+        let hello = daemon.next().await.unwrap().unwrap();
+        assert!(hello.to_string().contains("device_auth"));
+        daemon.send(Message::Text(json!({
+            "type": "hello.rejected", "reason": "incompatible_protocol",
+        }).to_string().into())).await.unwrap();
+        assert!(matches!(daemon.next().await, None | Some(Err(_) | Ok(Message::Close(_)))));
+        let reasons: Vec<_> = events.try_iter().filter_map(|event| match event {
+            DaemonEvent::Disconnected { reason } => Some(reason),
+            _ => None,
+        }).collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("Check for updates on both devices"));
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), test).await;
+    client.abort();
+    result.expect("the client should close the rejected connection promptly");
 }
 
 #[test]

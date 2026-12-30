@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 use snow::{Builder, TransportState};
 use std::time::Duration;
 use tokio::{net::TcpStream, time};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, protocol::CloseFrame},
+};
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const PROLOGUE: &[u8] = b"paseo-relay-e2ee/1";
@@ -14,7 +17,25 @@ const CHUNK_OVERHEAD: usize = 2 + CHUNK_HEADER_LEN + TAG_LEN;
 const MAX_CHUNK: usize = u16::MAX as usize - TAG_LEN - CHUNK_HEADER_LEN;
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const INVALID_RECORD: &str = "Invalid protected relay record";
-const HANDSHAKE_FAILED: &str = "Could not authenticate the daemon through the relay";
+const HANDSHAKE_FAILED: &str = "Could not verify the daemon through the relay. Check the host and try a fresh pairing link.";
+const DAEMON_UNREACHABLE: &str = "The daemon did not answer through the relay. Check that the host is online and relay access is enabled.";
+const RELAY_INTERRUPTED: &str = "The relay connection closed during pairing. Check that the host is online and retry.";
+
+pub fn close_reason(frame: Option<&CloseFrame>) -> Option<&str> {
+    let frame = frame?;
+    handshake_close_reason(frame).or_else(|| {
+        let reason = frame.reason.trim();
+        (!reason.is_empty()).then_some(reason)
+    })
+}
+
+fn handshake_close_reason(frame: &CloseFrame) -> Option<&'static str> {
+    match (u16::from(frame.code), frame.reason.trim()) {
+        (1012, "Server disconnected") => Some(DAEMON_UNREACHABLE),
+        (_, "E2EE re-handshake key mismatch" | "E2EE re-handshake transcript mismatch") => Some(HANDSHAKE_FAILED),
+        _ => None,
+    }
+}
 
 pub struct Channel {
     noise: TransportState,
@@ -27,7 +48,7 @@ impl Channel {
     pub async fn open(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
         time::timeout(Duration::from_secs(12), Self::handshake(socket, daemon_key))
             .await
-            .map_err(|_| "Relay handshake timed out. Check that the daemon is online.")?
+            .map_err(|_| DAEMON_UNREACHABLE)?
     }
 
     async fn handshake(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
@@ -54,7 +75,7 @@ impl Channel {
         loop {
             tokio::select! {
                 _ = retry.tick() => socket.send(Message::Text(hello.clone().into())).await
-                    .map_err(|_| HANDSHAKE_FAILED)?,
+                    .map_err(|_| RELAY_INTERRUPTED)?,
                 message = socket.next() => match message {
                     Some(Ok(Message::Text(ready))) => {
                         let ready: Value = serde_json::from_str(&ready).map_err(|_| HANDSHAKE_FAILED)?;
@@ -63,7 +84,7 @@ impl Channel {
                         }
                         let protected = &ready["protected"];
                         if protected.is_null() {
-                            return Err("This daemon does not support protected relay pairing");
+                            return Err("This daemon does not support protected relay pairing. Update the daemon on the host and get a fresh pairing link.");
                         }
                         if protected["v"] != 1 {
                             return Err(HANDSHAKE_FAILED);
@@ -83,7 +104,11 @@ impl Channel {
                         });
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                    _ => return Err(HANDSHAKE_FAILED),
+                    Some(Ok(Message::Close(frame))) => {
+                        return Err(frame.as_ref().and_then(handshake_close_reason).unwrap_or(RELAY_INTERRUPTED));
+                    }
+                    Some(Ok(_)) => return Err(HANDSHAKE_FAILED),
+                    Some(Err(_)) | None => return Err(RELAY_INTERRUPTED),
                 }
             }
         }
@@ -214,6 +239,33 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
     use tokio_tungstenite::{accept_async, connect_async};
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    #[tokio::test]
+    async fn relay_closes_with_distinct_offline_and_key_mismatch_errors() {
+        for (code, reason, action) in [
+            (CloseCode::Restart, "Server disconnected", "Check that the host is online"),
+            (CloseCode::Policy, "E2EE re-handshake key mismatch", "try a fresh pairing link"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                socket.close(Some(CloseFrame { code, reason: reason.into() })).await.unwrap();
+            };
+            let client = async {
+                let key = Builder::new("Noise_NK_25519_ChaChaPoly_SHA256".parse().unwrap())
+                    .generate_keypair().unwrap();
+                let (mut socket, _) = connect_async(format!("ws://{address}")).await.unwrap();
+                let result = Channel::open(&mut socket, &key.public.try_into().unwrap()).await;
+                assert!(matches!(result, Err(error) if error.contains(action)));
+            };
+            time::timeout(Duration::from_secs(2), async { tokio::join!(client, peer); })
+                .await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn pairing_requires_a_protected_handshake() {
@@ -237,7 +289,7 @@ mod tests {
         let (mut socket, _) = connect_async(format!("ws://{address}")).await.unwrap();
         assert!(matches!(
             Channel::open(&mut socket, &daemon_key.public.try_into().unwrap()).await,
-            Err("This daemon does not support protected relay pairing")
+            Err(error) if error.contains("Update the daemon on the host")
         ));
         peer.await.unwrap();
     }

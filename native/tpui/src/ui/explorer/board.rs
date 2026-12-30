@@ -784,15 +784,15 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.send_cmd(UiCommand::PickBoardAvatar);
     }
     if let Some(cmd) = pending_cmd {
-        state.send_cmd(cmd);
+        state.send_board_write(cmd);
     }
     if submit_main && let Some(command) = state.board.submit() {
-        state.send_cmd(command);
+        state.send_board_write(command);
     }
     if let Some(parent_id) = submit_thread
         && let Some(command) = state.board.submit_reply(parent_id, supports_server_threads)
     {
-        state.send_cmd(command);
+        state.send_board_write(command);
     }
     let reference = board::take_pending_reference(ui.ctx());
     if let Some(reference) = reference {

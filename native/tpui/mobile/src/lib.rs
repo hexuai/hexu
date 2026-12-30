@@ -285,11 +285,7 @@ impl Session {
 
     fn receive(&mut self, frame: &Value, out: &mut Vec<String>) -> Result<bool, String> {
         if frame["type"] == "hello.rejected" {
-            return Err(frame["message"]
-                .as_str()
-                .or(frame["reason"].as_str())
-                .unwrap_or("Handshake rejected")
-                .into());
+            return Err(hello_rejection_message(frame));
         }
         let msg = &frame["message"];
         let p = &msg["payload"];
@@ -412,10 +408,19 @@ async fn run(
                 true
             }
             frame = ws.next() => {
-                let frame = frame.ok_or("Disconnected")?.map_err(|e| e.to_string())?;
+                let closed = if session.view.connected {
+                    "The daemon closed the connection"
+                } else {
+                    "The daemon closed the connection during sign-in. Check the host's daemon logs and try again."
+                };
+                let frame = frame.ok_or(closed)?.map_err(|e| e.to_string())?;
                 last = Instant::now();
                 let decoded = match (&mut channel, frame) {
-                    (_, Message::Close(_)) => return Err("Disconnected".into()),
+                    (_, Message::Close(frame)) => return Err(frame.as_ref()
+                        .and_then(|f| hello_close_message(f.code.into(), &f.reason))
+                        .or_else(|| relay::close_reason(frame.as_ref()))
+                        .unwrap_or(closed)
+                        .into()),
                     (Some(channel), frame) => channel.receive(frame)?,
                     (None, frame) => Some(frame),
                 };
@@ -451,8 +456,11 @@ async fn run(
                 }
             }
             _ = tick.tick() => {
-                if last.elapsed().as_secs() > 40 || (!session.view.connected && ping.elapsed().as_secs() > 12) {
-                    return Err("Daemon timed out".into());
+                if !session.view.connected && ping.elapsed().as_secs() > 12 {
+                    return Err("The daemon did not finish signing in. Check that the host is online and that the app and daemon are up to date.".into());
+                }
+                if last.elapsed().as_secs() > 40 {
+                    return Err("The daemon stopped responding. Check that the host is online and reconnect.".into());
                 }
                 if ping.elapsed().as_secs() >= 15 {
                     out.push(build_session_ping(&id(), std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64));
@@ -622,6 +630,15 @@ extern "system" fn Java_sh_paseo_tpui_MainActivity_exchange(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mobile_surfaces_legacy_hello_rejection_with_a_recovery_step() {
+        let error = Session::default().receive(
+            &json!({"type":"hello.rejected","reason":"incorrect_password"}),
+            &mut Vec::new(),
+        ).unwrap_err();
+        assert!(error.contains("Check it in the connection settings"));
+    }
 
     #[tokio::test]
     async fn tls_websocket_sends_a_client_hello() {

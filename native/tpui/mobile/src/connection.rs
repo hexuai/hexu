@@ -59,6 +59,23 @@ impl Connection {
         config: Option<WebSocketConfig>,
         disable_nagle: bool,
     ) -> Result<crate::relay::Socket, String> {
+        if self.relay.is_some() {
+            return tokio::time::timeout(
+                Duration::from_secs(12),
+                connect_async_with_config(self.url.as_str(), config, disable_nagle),
+            )
+            .await
+            .map_err(|_| "The Paseo relay did not answer. Check your internet connection and retry.")?
+            .map(|(socket, _)| socket)
+            .map_err(|error| match error {
+                Error::Http(response) => format!(
+                    "The Paseo relay refused the connection (HTTP {}). Check the relay address and retry.",
+                    response.status().as_u16(),
+                ),
+                _ => "Could not reach the Paseo relay. Check the relay address and your internet connection.".into(),
+            });
+        }
+
         tokio::time::timeout(Duration::from_secs(12), async {
             let mut request = self.url.as_str().into_client_request()?;
             request.headers_mut().insert(
@@ -84,13 +101,7 @@ impl Connection {
         })
         .await
         .map_err(|_| "Connection timed out")?
-        .map_err(|error| {
-            if self.relay.is_some() {
-                "Could not connect to the Paseo relay".into()
-            } else {
-                error.to_string()
-            }
-        })
+        .map_err(|error| error.to_string())
     }
 
     pub fn parse(input: &str) -> Result<Self, &'static str> {
@@ -241,6 +252,36 @@ fn valid_route_id(route: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn relay_upgrades_once_without_a_subprotocol() {
+        use futures_util::StreamExt;
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::{
+            accept_hdr_async,
+            tungstenite::handshake::server::{Request, Response},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("relay://{}/daemon?key={}", listener.local_addr().unwrap(), STANDARD.encode([17; 32]));
+        let client = async {
+            let mut socket = Connection::parse(&url).unwrap().open_socket(None, false).await.unwrap();
+            socket.close(None).await.unwrap();
+        };
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_hdr_async(stream, |request: &Request, response: Response| {
+                assert!(!request.headers().contains_key(SEC_WEBSOCKET_PROTOCOL));
+                Ok(response)
+            }).await.unwrap();
+            tokio::select! {
+                frame = socket.next() => assert!(matches!(frame, Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))))),
+                _ = listener.accept() => panic!("relay received a second connection"),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(client, server); })
+            .await.unwrap();
+    }
 
     #[tokio::test]
     async fn prefers_turbopaseo_and_retries_legacy_upgrades() {

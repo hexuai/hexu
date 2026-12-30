@@ -434,7 +434,9 @@ impl Tab<'_> {
         context_menu(&tab, |ui| {
             if let Some(name) = self.name {
                 ui.set_width(260.0);
-                if let Some(name) = name_field(ui, palette, &tab, name, None) {
+                let target = RenameTarget::Terminal(self.id.to_owned());
+                let retry = state.rename_drafts.get(&target).map(String::as_str);
+                if let Some(name) = name_field(ui, palette, &tab, name, retry) {
                     action = Some(Action::Rename(name));
                 }
             }

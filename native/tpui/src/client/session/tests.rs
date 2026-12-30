@@ -3,6 +3,54 @@ use crate::client::{DaemonEvent, next_req_id, receive};
 use serde_json::json;
 
 #[test]
+fn structured_errors_reach_rename_and_board_failure_handlers() {
+    use crate::ask::{Ask, RenameTarget};
+
+    let mut requests = Requests::default();
+    let ask = Ask::Rename { target: RenameTarget::Terminal("term".into()), name: "Build".into() };
+    requests.asks.insert("rename".into(), ask.clone());
+    requests.plugin_calls.insert("post".into(), (crate::board::PLUGIN.into(), "post".into(), 10));
+    let reply = |kind, id| json!({
+        "type": kind, "payload": {"requestId": id, "error": {"code": "denied", "message": "Access denied"}},
+    });
+    let (renamed, _) = receive(&mut requests, &reply("rpc_error", "rename"));
+    assert!(renamed.iter().any(|event| matches!(event,
+        DaemonEvent::Answered { ask: received, output: Err(error) } if received == &ask && error == "Access denied"
+    )));
+    let (posted, _) = receive(&mut requests, &reply("plugin.rpc.invoke.response", "post"));
+    assert!(matches!(posted.as_slice(), [
+        DaemonEvent::PluginCallAnswered { call: 10, output: Err(error), .. }
+    ] if error == "Access denied"));
+    assert!(requests.asks.is_empty() && requests.plugin_calls.is_empty());
+}
+
+#[test]
+fn an_unreadable_schedule_action_reply_releases_the_pending_action() {
+    let mut requests = Requests::default();
+    requests.schedules.insert("pause".into(), ScheduleRequest::Action("schedule".into()));
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "schedule/pause/response",
+        "payload": {"requestId": "pause", "schedule": {"cadence": null}},
+    }));
+    assert!(matches!(events.as_slice(), [
+        DaemonEvent::ScheduleActionFailed { schedule_id, reason }
+    ] if schedule_id == "schedule" && reason.contains("Refresh the list")));
+    assert!(requests.schedules.is_empty());
+
+    requests.schedules.insert("delete".into(), ScheduleRequest::Action("schedule".into()));
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "schedule/delete/response",
+        "payload": {
+            "requestId": "delete", "scheduleId": "schedule",
+            "error": {"code": "denied", "message": "Access denied"},
+        },
+    }));
+    assert!(matches!(events.as_slice(), [
+        DaemonEvent::ScheduleActionFailed { schedule_id, reason }
+    ] if schedule_id == "schedule" && reason == "Access denied"));
+}
+
+#[test]
 fn a_plugin_hears_when_its_agent_has_reloaded() {
     let mut requests = Requests::default();
     requests.plugin_calls.insert("preload-1".into(), ("p".into(), "agents.reload".into(), 7));

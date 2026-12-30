@@ -558,19 +558,18 @@ impl Board {
         UiCommand::WatchBoard(self.workspace.clone().map(|id| (self.watch, id)))
     }
 
-    pub fn disconnect(&mut self) {
+    pub fn disconnect(&mut self) -> bool {
+        let mut interrupted = self.pin_pending.is_some();
         self.prefetching = None;
         self.prefetched.clear();
         self.select(None);
         for draft in self.drafts.values_mut().chain(self.thread_drafts.values_mut()) {
             if draft.pending.take().is_some() {
                 draft.error = Some("Connection lost. Check the board before posting again.".into());
+                interrupted = true;
             }
         }
-        if let Some((_, previous)) = self.pin_pending.take() {
-            self.pinned_ids = previous;
-            self.pin_error = Some("Connection lost before pin update completed.".into());
-        }
+        interrupted
     }
 
     pub fn receive(&mut self, watch: u64, result: Result<Feed, String>) {
@@ -790,6 +789,10 @@ impl Board {
         if self.error.is_some() || self.feed.is_none() {
             return None;
         }
+        if self.pin_pending.is_some() {
+            self.pin_error = Some("Wait for the current pin update to finish.".into());
+            return None;
+        }
         let next_pinned = !self.is_pinned(post_id);
         let previous = self.pinned_ids.clone();
         if next_pinned {
@@ -819,13 +822,13 @@ impl Board {
         })
     }
 
-    pub fn pin_answered(&mut self, call: u64, result: Result<Value, String>) {
+    pub fn pin_answered(&mut self, call: u64, result: Result<Value, String>) -> bool {
         let Some((pending_call, previous)) = self.pin_pending.take() else {
-            return;
+            return false;
         };
         if pending_call != call {
             self.pin_pending = Some((pending_call, previous));
-            return;
+            return false;
         }
         match result {
             Err(reason) => {
@@ -841,9 +844,10 @@ impl Board {
                 self.pin_error = None;
             }
         }
+        true
     }
 
-    pub fn answered(&mut self, call: u64, result: Result<Value, String>) {
+    pub fn answered(&mut self, call: u64, result: Result<Value, String>) -> bool {
         let found_main = self
             .drafts
             .iter_mut()
@@ -858,7 +862,7 @@ impl Board {
         {
             (ws.clone(), d)
         } else {
-            return;
+            return false;
         };
         draft.pending = None;
         match result {
@@ -882,10 +886,49 @@ impl Board {
                 }
             }
         }
+        true
     }
 }
 
 impl AppState {
+    pub(crate) fn send_board_write(&mut self, command: UiCommand) {
+        let UiCommand::PluginCall { call, ref method, .. } = command else {
+            return;
+        };
+        let pin = method == "pin";
+        if !self.try_send_cmd(command) {
+            self.answer_board_write(call, pin, Err(crate::client::NOT_CONNECTED.into()));
+        }
+    }
+
+    pub(crate) fn answer_board_write(&mut self, call: u64, pin: bool, output: Result<Value, String>) {
+        let output = output.and_then(|value| {
+            let acknowledged = if pin {
+                value["pinnedIds"].as_array().is_some_and(|ids| ids.iter().all(Value::is_u64))
+            } else {
+                value.pointer("/post/id").is_some_and(Value::is_u64)
+            };
+            if acknowledged {
+                Ok(value)
+            } else {
+                Err("The daemon did not confirm the update. Check the board before retrying.".into())
+            }
+        });
+        let error = output.as_ref().err().cloned();
+        let matched = if pin {
+            self.board.pin_answered(call, output)
+        } else {
+            self.board.answered(call, output)
+        };
+        if matched {
+            self.changes.pane(crate::pane::Pane::Explorer);
+            if let Some(reason) = error {
+                let title = if pin { "Board pin not changed" } else { "Board post not sent" };
+                self.show_toast(crate::toast::Toast::failed(title).detail(reason));
+            }
+        }
+    }
+
     pub fn open_board_reference(&mut self, target: Reference) -> Result<(), &'static str> {
         match target {
             Reference::Conversation { agent, row } => {
@@ -1156,6 +1199,8 @@ mod tests {
         assert_eq!(method, "pin");
         assert_eq!(input, json!({ "workspaceId": "ws-pins", "postId": 1, "pinned": true }));
         assert!(board.is_pinned(1));
+        assert!(board.toggle_pin(2, true).is_none());
+        assert!(!board.is_pinned(2));
 
         // Failure reverts optimistic pin and reports the error.
         board.pin_answered(call, Err("Permission denied".into()));
