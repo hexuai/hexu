@@ -3427,6 +3427,8 @@ pub struct AppState {
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    /// Deferred `paseo://` deep link waiting for initial host/workspace/agent snapshots.
+    pub pending_deep_link: Option<crate::deep_link::DeepLink>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -3534,6 +3536,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let mute_output_while_dictating = config.mute_output_while_dictating;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -3773,7 +3776,10 @@ impl AppState {
             yolo_approved: HashSet::new(),
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
-            dictation: crate::dictation::DictationController::new(),
+            dictation: crate::dictation::DictationController::with_mute_output(
+                mute_output_while_dictating,
+            ),
+            pending_deep_link: None,
             space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
@@ -5294,6 +5300,183 @@ impl AppState {
             .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
             .map(|relay| (relay, host.password.clone()));
         self.connect_to_inner(host.ws_url.clone(), host.password.clone());
+    }
+
+    fn find_saved_host(&self, query: &str) -> Option<crate::config::SavedHost> {
+        self.config
+            .hosts
+            .iter()
+            .find(|h| {
+                h.id == query
+                    || h.server_id.as_deref() == Some(query)
+                    || h.label.eq_ignore_ascii_case(query)
+                    || h.is_at(query)
+            })
+            .cloned()
+    }
+
+    fn is_connected_to_host(&self, host: &crate::config::SavedHost) -> bool {
+        if host.is_at(&self.daemon_url) {
+            return true;
+        }
+        if let ConnectionState::Connected(info) = &self.connection
+            && host.server_id.as_deref() == Some(info.server_id.as_str())
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Routes a validated `paseo://` deep link safely without executing external commands.
+    pub fn handle_deep_link(&mut self, link: crate::deep_link::DeepLink, ctx: &egui::Context) {
+        use crate::deep_link::DeepLink;
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.command_center.open = false;
+
+        match link {
+            DeepLink::Focus => {}
+            DeepLink::Pair { link } => {
+                self.pending_deep_link = None;
+                self.settings_url_draft = link;
+                self.settings_password_draft.clear();
+                crate::ui::settings::open_connection_section();
+                self.open_view(ActiveView::Settings);
+                self.show_toast("Pairing link loaded. Review and click Save and reconnect.");
+            }
+            DeepLink::Host { host } => {
+                self.pending_deep_link = None;
+                if let Some(saved) = self.find_saved_host(&host) {
+                    let label = saved.label.clone();
+                    if !self.is_connected_to_host(&saved) {
+                        self.connect_to_saved_host(&saved);
+                    }
+                    self.show_toast(format!("Switching to {label}"));
+                } else {
+                    crate::ui::settings::open_connection_section();
+                    self.open_view(ActiveView::Settings);
+                    self.show_toast(format!("Saved host \"{host}\" not found"));
+                }
+            }
+            DeepLink::Agent { host, agent_id } => {
+                if let Some(host_query) = host {
+                    match self.find_saved_host(&host_query) {
+                        Some(saved) if !self.is_connected_to_host(&saved) => {
+                            self.pending_deep_link = Some(DeepLink::Agent {
+                                host: None,
+                                agent_id,
+                            });
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
+                            self.show_toast(format!("Switching to {label}"));
+                            return;
+                        }
+                        Some(_) => {}
+                        None => {
+                            crate::ui::settings::open_connection_section();
+                            self.open_view(ActiveView::Settings);
+                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            return;
+                        }
+                    }
+                }
+                if self.agents.contains_key(&agent_id) {
+                    self.pending_deep_link = None;
+                    self.select_agent(agent_id);
+                } else if !matches!(self.connection, ConnectionState::Connected(_))
+                    || self.agents.is_empty()
+                {
+                    self.pending_deep_link = Some(DeepLink::Agent {
+                        host: None,
+                        agent_id,
+                    });
+                } else {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                }
+            }
+            DeepLink::Workspace { host, workspace_id } => {
+                if let Some(host_query) = host {
+                    match self.find_saved_host(&host_query) {
+                        Some(saved) if !self.is_connected_to_host(&saved) => {
+                            self.pending_deep_link = Some(DeepLink::Workspace {
+                                host: None,
+                                workspace_id,
+                            });
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
+                            self.show_toast(format!("Switching to {label}"));
+                            return;
+                        }
+                        Some(_) => {}
+                        None => {
+                            crate::ui::settings::open_connection_section();
+                            self.open_view(ActiveView::Settings);
+                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            return;
+                        }
+                    }
+                }
+                if self.workspaces.contains_key(&workspace_id) {
+                    self.pending_deep_link = None;
+                    self.select_workspace(workspace_id);
+                } else if !matches!(self.connection, ConnectionState::Connected(_))
+                    || self.workspaces.is_empty()
+                {
+                    self.pending_deep_link = Some(DeepLink::Workspace {
+                        host: None,
+                        workspace_id,
+                    });
+                } else {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                }
+            }
+            DeepLink::BugReport { case_id } => {
+                self.pending_deep_link = None;
+                self.open_view(ActiveView::BugReports);
+                self.bug_reports.open_case = Some(case_id);
+            }
+            DeepLink::Terminal { terminal_id } => {
+                self.pending_deep_link = None;
+                self.open_alert(crate::alerts::AlertTarget::Terminal(terminal_id), None, ctx);
+            }
+            DeepLink::Settings { section } => {
+                self.pending_deep_link = None;
+                if let Some(name) = section {
+                    let _ = crate::ui::settings::open_section_by_name(&name);
+                }
+                self.open_view(ActiveView::Settings);
+            }
+        }
+    }
+
+    fn resolve_pending_deep_link(&mut self, agents_listed: bool, workspaces_listed: bool) {
+        use crate::deep_link::DeepLink;
+
+        match self.pending_deep_link.clone() {
+            Some(DeepLink::Agent { agent_id, .. }) => {
+                if self.agents.contains_key(&agent_id) {
+                    self.pending_deep_link = None;
+                    self.command_center.open = false;
+                    self.select_agent(agent_id);
+                } else if agents_listed {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                }
+            }
+            Some(DeepLink::Workspace { workspace_id, .. }) => {
+                if self.workspaces.contains_key(&workspace_id) {
+                    self.pending_deep_link = None;
+                    self.command_center.open = false;
+                    self.select_workspace(workspace_id);
+                } else if workspaces_listed {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
@@ -8204,6 +8387,9 @@ impl AppState {
             }
         } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
             self.open_first();
+        }
+        if listed || workspaces_listed || agents_dirty || workspaces_dirty {
+            self.resolve_pending_deep_link(listed, workspaces_listed);
         }
         if warm {
             self.queue_timelines();
