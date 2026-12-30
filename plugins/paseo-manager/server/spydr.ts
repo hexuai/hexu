@@ -715,25 +715,12 @@ export async function spydrActionHandler(
       });
     }
 
-    let targetWs = resolvedWs;
-    if (!targetWs) {
-      const preferredId =
-        uiState?.selectedWorkspaceId ?? spydrState?.draft?.workspaceId ?? null;
-      if (preferredId) {
-        const res = resolveWorkspaceFromList(workspaces, { workspaceId: preferredId });
-        if (res.status === "resolved") targetWs = res.workspace;
-      } else if (workspaces.length === 1) {
-        const res = resolveWorkspaceFromList(workspaces, { workspaceId: workspaces[0].id });
-        if (res.status === "resolved") targetWs = res.workspace;
-      }
-    }
-
+    const targetWs = resolvedWs;
     if (!targetWs) {
       return baseResult(action, {
         ok: false,
         dryRun,
-        message:
-          "Specify a workspace (by name or workspaceId) to start a Spydr run, or select a workspace first.",
+        message: "Specify a workspace by name or workspaceId to start a Spydr run.",
       });
     }
     if (!targetWs.directory.trim()) {

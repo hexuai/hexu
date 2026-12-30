@@ -9,7 +9,7 @@ use crate::arena::{ModelChoice, available};
 use crate::display::{format_duration_secs, model_name, plural, provider_name};
 use crate::flow;
 use crate::icons::{BrandIcon, Icon};
-use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
+use crate::protocol::{AgentStatus, ProviderSnapshotEntry, WorkspaceDescriptor};
 use crate::session::{recall, remember};
 use crate::spydr::{
     AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
@@ -129,6 +129,9 @@ pub struct View {
     notes: String,
     draft: Option<Draft>,
     pub(crate) pending_workspace: Option<String>,
+    in_place: bool,
+    creating: Option<String>,
+    worktree_error: Option<String>,
 }
 
 impl View {
@@ -139,6 +142,9 @@ impl View {
 
     /// Closes what is open on top of the web. Returns whether there was something.
     pub fn step_back(&mut self) -> bool {
+        if self.creating.is_some() {
+            return true;
+        }
         if self.screen == Screen::Settings {
             self.screen = self.return_to;
             return true;
@@ -195,8 +201,19 @@ impl View {
     }
 
     pub(crate) fn open_new_screen(&mut self) {
+        self.clear_workspace();
         self.asking = None;
         self.screen = Screen::New;
+    }
+
+    pub(crate) fn clear_workspace(&mut self) {
+        if self.creating.is_none() {
+            if let Some(draft) = &mut self.draft {
+                draft.workspace = None;
+            }
+            self.in_place = false;
+            self.worktree_error = None;
+        }
     }
 
     pub(crate) fn open_settings_screen(&mut self) {
@@ -218,6 +235,9 @@ impl View {
     }
 
     pub(crate) fn set_draft(&mut self, draft: Draft) {
+        self.creating = None;
+        self.pending_workspace = None;
+        self.in_place = false;
         remember(DRAFT_KEY, &draft);
         self.draft = Some(draft);
     }
@@ -350,7 +370,7 @@ pub(crate) fn apply_model_preset(
 enum Action {
     RetrySave,
     Open(String),
-    Start(Draft, Place, Box<Settings>),
+    Start(Box<Settings>),
     Set(Box<Settings>),
     Pause(TaskId, bool),
     Retry(TaskId),
@@ -374,9 +394,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         Some(Action::Approve(id)) => spydr.approve(id),
         Some(Action::Reject(id, notes)) => spydr.reject(id, &notes),
         Some(Action::Delete(id)) => spydr.delete(id),
-        Some(Action::Start(draft, place, settings)) => {
+        Some(Action::Start(settings)) => {
             spydr.set_settings(*settings);
-            view.open_run(Some(spydr.submit(&draft, place)));
+            state.spydr.view = view;
+            start_run(state);
+            return;
         }
         Some(Action::Open(id)) => {
             spydr.view = view;
@@ -385,6 +407,94 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     }
     state.spydr.view = view;
+}
+
+fn git_workspace(state: &AppState, ws: &WorkspaceDescriptor) -> bool {
+    let project = ws.project_id.as_ref().and_then(|id| state.projects.get(id));
+    ws.is_worktree() || match ws.project_kind.as_deref() {
+        Some(kind) => kind == "git",
+        None => project.is_some_and(|project| project.is_git()) || ws.branch.is_some() || ws.git_runtime.is_some(),
+    }
+}
+
+fn start_run(state: &mut AppState) {
+    let view = &state.spydr.view;
+    let Some(draft) = &view.draft else { return };
+    let Some(ws) = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id)) else { return };
+    if !view.in_place && git_workspace(state, ws) {
+        let slug = draft.title.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty()).take(5).collect::<Vec<_>>().join("-").to_ascii_lowercase();
+        // Keep the sequence within the daemon's 50-character worktree slug.
+        let slug = if slug.is_empty() { "run" } else { slug[..slug.len().min(26)].trim_end_matches('-') };
+        let branch = format!("spydr/{slug}-{:x}", state.client_msg_seq);
+        state.client_msg_seq += 1;
+        let cwd = ws.project_root_path.as_deref().filter(|path| !path.is_empty()).unwrap_or_else(|| ws.directory());
+        let cmd = crate::client::UiCommand::Ask(crate::ask::Ask::SpydrWorktree {
+            cwd: cwd.to_owned(),
+            project_id: ws.project_id.clone(),
+            branch: branch.clone(),
+        });
+        if state.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
+            state.spydr.view.creating = Some(branch);
+            state.spydr.view.worktree_error = None;
+        } else {
+            state.spydr.view.worktree_error = Some("Could not request a worktree. Reconnect and try again.".into());
+        }
+    } else {
+        submit_run(&mut state.spydr, Place { workspace: ws.id.clone(), cwd: ws.directory().to_owned() });
+    }
+}
+
+fn submit_run(spydr: &mut Spydr, place: Place) {
+    let Some(draft) = spydr.view.draft.take() else { return };
+    let run = spydr.submit(&draft, place);
+    spydr.view.set_draft(Draft { depth: draft.depth, force_split: draft.force_split, ..Draft::default() });
+    spydr.view.worktree_error = None;
+    spydr.view.open_run(Some(run));
+}
+
+pub(crate) fn worktree_created(
+    state: &mut AppState,
+    branch: &str,
+    root: &str,
+    project: Option<&str>,
+    result: Result<WorkspaceDescriptor, String>,
+) {
+    let view = &mut state.spydr.view;
+    if view.creating.as_deref() != Some(branch) {
+        return;
+    }
+    view.creating = None;
+    let source = view.draft.as_ref().and_then(|draft| draft.workspace.as_ref());
+    let result = result.and_then(|ws| {
+        // WorkspaceDescriptor::directory falls back to the project root without a checkout path.
+        let cwd = ws.workspace_directory.as_deref().unwrap_or_default();
+        let actual_branch = ws.branch.as_deref().or_else(|| ws.git_runtime.as_ref()?["currentBranch"].as_str());
+        if !ws.is_worktree() || ws.id.is_empty() || source == Some(&ws.id)
+            || cwd.trim().is_empty() || cwd == root
+            || ws.project_root_path.as_deref() == Some(cwd)
+            || source.and_then(|id| state.workspaces.get(id)).is_some_and(|old| cwd == old.directory())
+            || actual_branch.is_some_and(|name| name != branch)
+            || project.zip(ws.project_id.as_deref()).is_some_and(|(expected, actual)| expected != actual)
+        {
+            return Err("The daemon did not return the requested worktree.".to_owned());
+        }
+        Ok(ws)
+    });
+    match result {
+        Ok(ws) => {
+            let place = Place { workspace: ws.id.clone(), cwd: ws.directory().to_owned() };
+            state.workspaces.insert(ws.id.clone(), ws);
+            state.rebuild_sorted_workspaces();
+            state.sidebar_tree.mark_dirty();
+            submit_run(&mut state.spydr, place);
+        }
+        Err(reason) => {
+            let error = format!("Could not create the worktree. No run started. {reason}");
+            view.worktree_error = Some(error.clone());
+            state.show_toast(error);
+        }
+    }
 }
 
 struct Page<'a> {
@@ -654,7 +764,7 @@ impl Page<'_> {
             ui.spacing_mut().item_spacing.x = 6.0;
             let new = if is_tight { "New" } else { "New task" };
             if TextButton::new(ButtonKind::Primary, new).icon(Icon::Plus).show(ui, &p).clicked() {
-                self.view.screen = Screen::New;
+                self.view.open_new_screen();
             }
             if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
                 self.view.open_settings();
@@ -839,7 +949,7 @@ impl Page<'_> {
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if pressed(Key::N) {
-            self.view.screen = Screen::New;
+            self.view.open_new_screen();
             return;
         }
         if pressed(Key::Enter) && self.view.selected.is_none() {
@@ -1232,12 +1342,22 @@ impl Page<'_> {
     fn show_form(&mut self, ui: &mut Ui) -> Option<Action> {
         let p = self.p;
         let state = self.state;
-        let mut draft = self.view.draft.take().unwrap_or_else(|| recall(DRAFT_KEY).unwrap_or_default());
+        if let Some(branch) = &self.view.creating {
+            empty_state(ui, &p, Icon::GitBranch, "Creating worktree", branch, None);
+            return None;
+        }
+        let mut draft = self.view.draft.take().unwrap_or_else(|| Draft {
+            workspace: None,
+            ..recall(DRAFT_KEY).unwrap_or_default()
+        });
         let before = draft.clone();
-        if let Some(id) = self.view.pending_workspace.take().filter(|id| state.workspaces.contains_key(id)) {
+        if let Some(id) = self.view.pending_workspace.take() {
             draft.workspace = Some(id);
-        } else if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
-            draft.workspace.clone_from(&state.selected_workspace_id);
+            self.view.in_place = false;
+        }
+        if draft.workspace.as_ref().is_some_and(|id| !state.workspaces.contains_key(id)) {
+            draft.workspace = None;
+            self.view.in_place = false;
         }
         let mut settings = state.spydr.settings().clone();
         choose_provider(&mut settings.model, &state.providers);
@@ -1310,7 +1430,27 @@ impl Page<'_> {
         growing_field(ui, &p, "spydr_description", &mut draft.description, "Goals, constraints and expected output", width);
         ui.add_space(12.0);
         label(ui, "Workspace");
-        super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None);
+        if super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None) {
+            self.view.in_place = false;
+            self.view.worktree_error = None;
+        }
+        if let Some(ws) = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id))
+            && git_workspace(state, ws)
+        {
+            ui.add_space(6.0);
+            let was_checked = !self.view.in_place;
+            let mut create = was_checked;
+            checkbox(ui, &p, &mut create, "Create a new worktree for this run");
+            if create != was_checked {
+                self.view.worktree_error = None;
+                self.view.in_place = !create;
+            }
+            let detail = if create { "Starts from the default branch." } else { ws.directory() };
+            ui.label(muted(&p, detail));
+        }
+        if let Some(error) = &self.view.worktree_error {
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
+        }
         ui.add_space(12.0);
         model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
         let overrides = settings.role_models.iter().flatten().count();
@@ -1326,27 +1466,42 @@ impl Page<'_> {
         row_rule(ui, &p);
         let expanded = self.view.options;
         let icon = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
-        if TextButton::new(ButtonKind::Ghost, "Run options").icon(icon).show(ui, &p).clicked() {
-            self.view.options = !expanded;
-        }
+        let defaults = Settings::default();
+        ui.horizontal_wrapped(|ui| {
+            if TextButton::new(ButtonKind::Ghost, "Run options").icon(icon).show(ui, &p).clicked() {
+                self.view.options = !expanded;
+            }
+            if reset_defaults(ui, &p, settings, &defaults, draft.depth.is_some() || draft.force_split) {
+                draft.depth = None;
+                draft.force_split = false;
+            }
+        });
         if self.view.options {
             ui.add_space(6.0);
             label(ui, "Split depth for this run");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
             let text = depth.map(depth_label);
-            let picked = depth_select(ui, &p, "spydr_draft_depth", width, text.as_deref().unwrap_or(&default), Some(&default), depth);
-            if let Some(picked) = picked {
-                draft.depth = picked.map(|levels| levels.map_or(Depth::Unlimited, Depth::Levels));
-            }
+            ui.horizontal(|ui| {
+                let room = width - 24.0 - ui.spacing().item_spacing.x;
+                let picked = depth_select(ui, &p, "spydr_draft_depth", room, text.as_deref().unwrap_or(&default), Some(&default), depth);
+                if let Some(picked) = picked {
+                    draft.depth = picked.map(|levels| levels.map_or(Depth::Unlimited, Depth::Levels));
+                }
+                reset(ui, &p, "Split depth for this run", &mut draft.depth, None, depth_label(settings.max_depth));
+            });
             if draft.depth.map(levels_of).unwrap_or(settings.max_depth) != Some(0) {
                 ui.add_space(8.0);
-                checkbox(ui, &p, &mut draft.force_split, "Request a split even for a small task");
+                ui.horizontal_wrapped(|ui| {
+                    let name = "Request a split even for a small task";
+                    checkbox(ui, &p, &mut draft.force_split, name);
+                    reset(ui, &p, name, &mut draft.force_split, false, "Off");
+                });
             }
             ui.add_space(12.0);
             ui.label(muted(&p, "These limits also affect running tasks on this daemon."));
             ui.add_space(6.0);
-            self.show_numbers(ui, width, settings);
+            self.show_numbers(ui, width, settings, &defaults);
         } else {
             let depth = draft.depth.map(levels_of).unwrap_or(settings.max_depth);
             let split = if draft.force_split && depth != Some(0) { " · Split requested" } else { "" };
@@ -1379,44 +1534,59 @@ impl Page<'_> {
         ui.add_space(8.0);
         let text = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
         ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
-        if !start {
-            return None;
-        }
-        let workspace = draft.workspace.clone()?;
-        let cwd = state.workspaces.get(&workspace)?.directory().to_owned();
-        let next = Draft { workspace: Some(workspace.clone()), depth: draft.depth, force_split: draft.force_split, ..Draft::default() };
-        Some(Action::Start(std::mem::replace(draft, next), Place { workspace, cwd }, Box::new(std::mem::take(settings))))
+        start.then(|| Action::Start(Box::new(std::mem::take(settings))))
     }
 
     /// How many agents a run gets.
-    fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings) {
-        let p = self.p;
-        let numbers = [
-            Some(("Agents at once", &mut settings.concurrency, AGENTS, 1)),
-            Some(("Workers on a task", &mut settings.workers, WORKERS, 1)),
-            settings.max_tasks.as_mut().map(|most| ("Tasks at most", most, TASKS, 5)),
-        ].into_iter().flatten();
-        if width < 460.0 {
-            for (name, value, range, step) in numbers {
+    fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings, defaults: &Settings) {
+        fn number(ui: &mut Ui, p: &Palette, narrow: bool, name: &str, control: impl FnOnce(&mut Ui)) {
+            if narrow {
                 ui.horizontal(|ui| {
-                    ui.label(muted(&p, name));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        stepper(ui, &p, name, value, range, step);
+                    ui.label(muted(p, name));
+                    ui.with_layout(Layout::right_to_left(Align::Center), control);
+                });
+            } else {
+                ui.vertical(|ui| {
+                    ui.label(muted(p, name));
+                    ui.add_space(2.0);
+                    let size = Vec2::new(STEPPER.x + 4.0 + 24.0, STEPPER.y);
+                    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        control(ui);
                     });
                 });
             }
-            return;
         }
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 44.0;
-            for (name, value, range, step) in numbers {
-                ui.vertical(|ui| {
-                    ui.label(muted(&p, name));
-                    ui.add_space(2.0);
-                    stepper(ui, &p, name, value, range, step);
+        let p = self.p;
+        let narrow = width < 460.0;
+        let mut controls = |ui: &mut Ui| {
+            for (name, value, default, range) in [
+                ("Agents at once", &mut settings.concurrency, defaults.concurrency, AGENTS),
+                ("Workers on a task", &mut settings.workers, defaults.workers, WORKERS),
+            ] {
+                number(ui, &p, narrow, name, |ui| {
+                    reset_number(ui, &p, name, value, default);
+                    stepper(ui, &p, name, value, range, 1);
                 });
             }
-        });
+            let name = "Tasks at most";
+            number(ui, &p, narrow, name, |ui| {
+                reset_tasks(ui, &p, name, settings, defaults);
+                if let Some(limit) = &mut settings.max_tasks {
+                    stepper(ui, &p, name, limit, TASKS, 5);
+                } else {
+                    ui.label(muted(&p, "No limit"));
+                }
+            });
+        };
+        if narrow {
+            ui.scope(controls);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 32.0;
+                controls(ui);
+            });
+        }
     }
 
     fn start_error(&self, draft: &Draft, settings: &Settings) -> Option<Cow<'static, str>> {
@@ -1479,9 +1649,15 @@ impl Page<'_> {
                 (SettingsTab::Models, "Models"),
                 (SettingsTab::Presets, "Presets"),
             ];
-            if let Some(tab) = segmented_control(ui, &p, &choices, self.view.settings_tab) {
-                self.view.settings_tab = tab;
-            }
+            let defaults = Settings::default();
+            ui.horizontal_wrapped(|ui| {
+                if let Some(tab) = segmented_control(ui, &p, &choices, self.view.settings_tab) {
+                    self.view.settings_tab = tab;
+                }
+                if self.view.settings_tab == SettingsTab::Limits {
+                    reset_defaults(ui, &p, set, &defaults, false);
+                }
+            });
             section_gap(ui);
             if self.view.settings_tab == SettingsTab::Presets {
                 section_heading(ui, &p, "Model presets", "Applying a preset replaces role assignments. Review them in Models.");
@@ -1496,14 +1672,18 @@ impl Page<'_> {
             section_heading(ui, &p, "Splitting", "Depth limits nesting. The task limit covers the whole run, including the root.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Maximum subtasks", "For each task that is split.", |ui| {
+                    reset_number(ui, &p, "Maximum subtasks", &mut set.max_subtasks, defaults.max_subtasks);
                     stepper(ui, &p, "Maximum subtasks", &mut set.max_subtasks, 2..=32, 1);
+                    set.min_subtasks = set.min_subtasks.min(set.max_subtasks);
                 });
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Minimum subtasks", "Tasks with fewer subtasks stay whole.", |ui| {
+                    reset_number(ui, &p, "Minimum subtasks", &mut set.min_subtasks, defaults.min_subtasks);
                     stepper(ui, &p, "Minimum subtasks", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
                 });
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Depth", "How often a task may be split again.", |ui| {
+                    reset(ui, &p, "Depth", &mut set.max_depth, defaults.max_depth, depth_label(defaults.max_depth));
                     let text = depth_label(set.max_depth);
                     let picked = depth_select(ui, &p, "spydr_depth", 210.0, &text, None, Some(set.max_depth));
                     if let Some(Some(levels)) = picked {
@@ -1513,9 +1693,10 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 let subtitle = "At the limit, agents finish the remaining tasks without splitting them.";
                 setting_row(ui, &p, "Limit tasks in a run", subtitle, |ui| {
+                    reset_tasks(ui, &p, "Limit tasks in a run", set, &defaults);
                     let mut is_limited = set.max_tasks.is_some();
                     if toggle_switch(ui, &p, &mut is_limited, "Limit tasks in a run") {
-                        set.max_tasks = if is_limited { Settings::default().max_tasks } else { None };
+                        set.max_tasks = if is_limited { defaults.max_tasks } else { None };
                     }
                     if let Some(limit) = &mut set.max_tasks {
                         stepper(ui, &p, "Tasks in a run", limit, TASKS, 5);
@@ -1527,17 +1708,21 @@ impl Page<'_> {
             section_heading(ui, &p, "Work", "Set concurrency, time limits and retries.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Agents at once", "Shared across all runs.", |ui| {
+                    reset_number(ui, &p, "Agents at once", &mut set.concurrency, defaults.concurrency);
                     stepper(ui, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
                 });
                 row_rule(ui, &p);
                 let subtitle = "With multiple workers, agents reply without editing files.";
                 setting_row(ui, &p, "Workers on a task", subtitle, |ui| {
+                    reset_number(ui, &p, "Workers on a task", &mut set.workers, defaults.workers);
                     stepper(ui, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
                 });
                 if set.workers > 1 {
                     row_rule(ui, &p);
                     setting_row(ui, &p, "Worker results", "Choose how to combine answers.", |ui| {
                         let choices = [(Merge::Best, "Pick the best"), (Merge::Reconcile, "Merge all")];
+                        let label = if defaults.merge == Merge::Best { choices[0].1 } else { choices[1].1 };
+                        reset(ui, &p, "Worker results", &mut set.merge, defaults.merge, label);
                         if let Some(merge) = segmented_control(ui, &p, &choices, set.merge) {
                             set.merge = merge;
                         }
@@ -1545,6 +1730,7 @@ impl Page<'_> {
                 }
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Time limit", "Minutes per agent response.", |ui| {
+                    reset_number(ui, &p, "Time limit", &mut set.timeout_minutes, defaults.timeout_minutes);
                     let mut minutes = set.timeout_minutes as usize;
                     stepper(ui, &p, "Time limit", &mut minutes, *TIMEOUT_MINUTES.start() as usize..=*TIMEOUT_MINUTES.end() as usize, 1);
                     set.timeout_minutes = minutes as u32;
@@ -1552,6 +1738,7 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 let subtitle = "Retry agent failures or unreadable answers.";
                 setting_row(ui, &p, "Agent retries", subtitle, |ui| {
+                    reset_number(ui, &p, "Agent retries", &mut set.agent_retries, defaults.agent_retries);
                     let mut retries = set.agent_retries as usize;
                     stepper(ui, &p, "Agent retries", &mut retries, 0..=20, 1);
                     set.agent_retries = retries as u32;
@@ -1559,6 +1746,7 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 let subtitle = "When off, chats are archived as agents finish.";
                 setting_row(ui, &p, "Keep chats", subtitle, |ui| {
+                    reset(ui, &p, "Keep chats", &mut set.keep_chats, defaults.keep_chats, if defaults.keep_chats { "On" } else { "Off" });
                     toggle_switch(ui, &p, &mut set.keep_chats, "Keep chats");
                 });
             });
@@ -1582,6 +1770,46 @@ impl Page<'_> {
         settings.clamp();
         (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())).or(retry.then_some(Action::RetrySave))
     }
+}
+
+fn reset<T: Copy + PartialEq>(ui: &mut Ui, p: &Palette, name: &str, value: &mut T, default: T, label: impl std::fmt::Display) {
+    let tip = format!("Reset {name} to default ({label})");
+    let button = IconButton::new(Icon::RotateCcw, &tip).small();
+    let response = ui.add_enabled_ui(*value != default, |ui| button.show(ui, p)).inner;
+    if response.on_disabled_hover_ui(|ui| super::widgets::tooltip_text(ui, p, &tip, None)).clicked() {
+        *value = default;
+    }
+}
+
+fn reset_number<T: Copy + PartialEq + std::fmt::Display>(ui: &mut Ui, p: &Palette, name: &str, value: &mut T, default: T) {
+    reset(ui, p, name, value, default, default);
+}
+
+fn reset_tasks(ui: &mut Ui, p: &Palette, name: &str, set: &mut Settings, defaults: &Settings) {
+    let label = defaults.max_tasks.map_or_else(|| "No limit".to_owned(), |n| n.to_string());
+    reset(ui, p, name, &mut set.max_tasks, defaults.max_tasks, label);
+}
+
+fn reset_defaults(ui: &mut Ui, p: &Palette, set: &mut Settings, defaults: &Settings, run_changed: bool) -> bool {
+    if !run_changed && set.max_subtasks == defaults.max_subtasks && set.min_subtasks == defaults.min_subtasks
+        && set.max_depth == defaults.max_depth && set.max_tasks == defaults.max_tasks
+        && set.concurrency == defaults.concurrency && set.workers == defaults.workers && set.merge == defaults.merge
+        && set.timeout_minutes == defaults.timeout_minutes && set.agent_retries == defaults.agent_retries
+        && set.keep_chats == defaults.keep_chats
+    {
+        return false;
+    }
+    if !TextButton::new(ButtonKind::Ghost, "Reset to defaults").icon(Icon::RotateCcw).show(ui, p).clicked() {
+        return false;
+    }
+    *set = Settings {
+        model: std::mem::take(&mut set.model),
+        role_models: std::mem::take(&mut set.role_models),
+        review_retries: set.review_retries,
+        approve_root: set.approve_root,
+        ..Settings::default()
+    };
+    true
 }
 
 /// Bound a fully split tree by both limits, even for an unbounded or very deep draft.
@@ -2095,7 +2323,8 @@ fn model_selects(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::WorkspaceDescriptor;
+    use crate::ask::Ask;
+    use crate::client::{DaemonClientHandle, UiCommand};
     use crate::state::ActiveView;
     use egui::{Event, PointerButton, Shape, pos2, vec2};
 
@@ -2139,7 +2368,7 @@ mod tests {
             (app, root)
         }
 
-        fn frame(&mut self, events: Vec<Event>) -> Texts {
+        fn render(&mut self, events: Vec<Event>) -> egui::FullOutput {
             self.time += 0.1;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -2150,6 +2379,30 @@ mod tests {
             let state = &mut self.state;
             let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
             out.textures_delta.clear();
+            out
+        }
+
+        fn reset_button(&mut self, label: &str, enabled: bool) -> Pos2 {
+            self.ctx.enable_accesskit();
+            let mut out = self.render(Vec::new());
+            let tree = out.platform_output.accesskit_update.take().unwrap();
+            let (_, button) = tree.nodes.iter().find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert_eq!(button.role(), egui::accesskit::Role::Button);
+            assert_eq!(!button.is_disabled(), enabled, "{label}");
+            let rect = button.bounds().unwrap();
+            assert!(rect.x0 >= 0.0 && rect.x1 <= f64::from(self.size.x), "{label} at {rect:?}");
+            pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+        }
+
+        fn reset(&mut self, label: &str) {
+            let button = self.reset_button(label, true);
+            self.click_at(button);
+            self.reset_button(label, false);
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Texts {
+            let out = self.render(events);
             // Catches points that are not numbers.
             self.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
             let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
@@ -2209,12 +2462,13 @@ mod tests {
     }
 
     #[test]
-    fn opening_spydr_defaults_to_the_active_workspace_once() {
+    fn opening_spydr_requires_an_explicit_workspace() {
         let mut app = App::new(vec2(1280.0, 820.0));
         let state = &mut app.state;
         state.workspaces.insert("other".into(), WorkspaceDescriptor {
             id: "other".into(),
             workspace_directory: Some("/other".into()),
+            branch: Some("wip/unrelated".into()),
             ..Default::default()
         });
         state.sorted_workspace_ids.push("other".into());
@@ -2223,15 +2477,167 @@ mod tests {
             workspace: Some("other".into()),
             ..Default::default()
         });
-        state.selected_workspace_id = Some("ws".into());
+        state.selected_workspace_id = Some("other".into());
         state.open_view(ActiveView::Spydr);
+        assert!(find(&app.settle(), "Choose a workspace").is_some());
+        assert_eq!(app.state.spydr.view.draft().unwrap().workspace, None);
+        app.click("Start");
+        assert!(app.state.spydr.tasks().is_empty());
+        app.state.spydr.view.pending_workspace = Some("ws".into());
         app.settle();
-        let draft = app.state.spydr.view.draft.as_mut().unwrap();
+        let draft = app.state.spydr.view.draft().unwrap();
         assert_eq!(draft.workspace.as_deref(), Some("ws"));
         assert_eq!(draft.title, "Keep this");
-        draft.workspace = Some("other".into());
+        app.state.spydr.view.open_new_screen();
         app.settle();
-        assert_eq!(app.state.spydr.view.draft.as_ref().unwrap().workspace.as_deref(), Some("other"));
+        assert_eq!(app.state.spydr.view.draft().unwrap().workspace, None);
+    }
+
+    #[test]
+    fn git_runs_wait_for_their_own_worktree_and_never_fall_back() {
+        let mut app = App::new(vec2(1280.0, 1200.0));
+        let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        app.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        let ws = app.state.workspaces.get_mut("ws").unwrap();
+        ws.project_kind = Some("git".into());
+        ws.project_root_path = Some("/project".into());
+        ws.branch = Some("wip/other".into());
+        app.state.spydr.view.pending_workspace = Some("ws".into());
+        let title = "Write a guide for administrators and maintainers";
+        app.state.spydr.view.draft.as_mut().unwrap().title = title.into();
+        let mut start = |app: &mut App| {
+            assert!(find(&app.click("Start"), "Creating worktree").is_some());
+            assert!(app.state.spydr.tasks().is_empty());
+            std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                UiCommand::Ask(ask @ Ask::SpydrWorktree { .. }) => Some(ask),
+                _ => None,
+            }).unwrap()
+        };
+        let first = start(&mut app);
+        let message: serde_json::Value = serde_json::from_str(&first.message("test")).unwrap();
+        let source = &message["message"]["source"];
+        assert_eq!(source["action"], "branch-off");
+        assert_eq!(source["cwd"], "/project");
+        assert!(source.get("refName").is_none());
+        let branch = source["branchName"].as_str().unwrap();
+        assert!(branch.starts_with("spydr/write-a-guide-") && branch.len() <= 50 && !branch.contains("--"));
+        app.state.take_answer(first.clone(), Err("permission denied".into()));
+        assert!(app.settle().iter().any(|(text, _)| text.contains("permission denied")));
+        assert_eq!(app.state.spydr.view.draft().unwrap().title, title);
+        let second = start(&mut app);
+        assert_ne!(app.state.spydr.view.creating.as_deref(), Some(branch));
+        let response = |dir| serde_json::json!({"workspace": {
+            "id": "fresh", "workspaceKind": "worktree", "workspaceDirectory": dir,
+        }});
+        app.state.take_answer(second, Ok(response("/repo")));
+        assert!(app.state.spydr.tasks().is_empty());
+        let third = start(&mut app);
+        app.state.take_answer(first, Ok(response("/stale")));
+        assert!(app.state.spydr.tasks().is_empty());
+        let mut wrong = response("/different");
+        wrong["workspace"]["gitRuntime"] = serde_json::json!({"currentBranch": "wip/unrelated"});
+        app.state.take_answer(third, Ok(wrong));
+        assert!(app.state.spydr.tasks().is_empty());
+        let last = start(&mut app);
+        let mut fresh = response("/fresh");
+        fresh["workspace"]["gitRuntime"] = serde_json::json!({"currentBranch": app.state.spydr.view.creating});
+        app.state.take_answer(last, Ok(fresh));
+        assert_eq!(app.state.spydr.tasks().len(), 1);
+        let task = app.state.spydr.tasks().values().next().unwrap();
+        assert_eq!(task.place().unwrap(), &Place { workspace: "fresh".into(), cwd: "/fresh".into() });
+        assert!(app.state.spydr.view.draft().unwrap().workspace.is_none());
+    }
+
+    #[test]
+    fn a_closed_worktree_channel_leaves_the_draft_ready_for_retry() {
+        let mut app = App::new(vec2(1280.0, 1100.0));
+        app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
+        app.state.spydr.view.pending_workspace = Some("ws".into());
+        app.state.spydr.view.draft.as_mut().unwrap().title = "Keep me".into();
+        app.click("Start");
+        let view = &app.state.spydr.view;
+        assert!(view.creating.is_none() && view.worktree_error.is_some());
+        assert_eq!(view.draft().unwrap().title, "Keep me");
+        assert!(app.state.spydr.tasks().is_empty());
+    }
+
+    #[test]
+    fn git_workspaces_allow_explicit_in_place_runs() {
+        let mut app = App::new(vec2(1280.0, 1100.0));
+        app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
+        app.state.spydr.view.pending_workspace = Some("ws".into());
+        app.state.spydr.view.draft.as_mut().unwrap().title = "Read the manual".into();
+        app.click("Create a new worktree for this run");
+        app.click("Start");
+        let task = app.state.spydr.tasks().values().next().unwrap();
+        assert_eq!(task.place().unwrap().cwd, "/repo");
+    }
+
+    fn changed_limits(app: &mut App) -> Settings {
+        let unchanged = Settings {
+            model: app.state.spydr.settings().model.clone(),
+            role_models: std::array::from_fn(|_| Some(ModelChoice::default())),
+            approve_root: false,
+            review_retries: 7,
+            ..Settings::default()
+        };
+        app.state.spydr.set_settings(Settings {
+            max_subtasks: 9, min_subtasks: 8, max_depth: None, max_tasks: None,
+            concurrency: 5, workers: 2, merge: Merge::Reconcile, timeout_minutes: 30,
+            agent_retries: 3, keep_chats: true, ..unchanged.clone()
+        });
+        unchanged
+    }
+
+    #[test]
+    fn limits_reset_individually_and_together_without_changing_review_or_models() {
+        let mut app = App::new(vec2(1280.0, 2400.0));
+        app.state.spydr.view.screen = Screen::Settings;
+        let expected = changed_limits(&mut app);
+        app.settle();
+        app.reset("Reset Maximum subtasks to default (4)");
+        let set = app.state.spydr.settings();
+        assert_eq!(set.min_subtasks, set.max_subtasks);
+        assert_eq!(set.max_subtasks, Settings::default().max_subtasks);
+        for label in [
+            "Minimum subtasks to default (2)", "Depth to default (3 levels)",
+            "Limit tasks in a run to default (40)", "Agents at once to default (4)",
+            "Worker results to default (Pick the best)", "Workers on a task to default (1)",
+            "Time limit to default (60)", "Agent retries to default (2)", "Keep chats to default (Off)",
+        ] {
+            app.reset(&format!("Reset {label}"));
+        }
+        assert_eq!(app.state.spydr.settings(), &expected);
+        assert!(find(&app.settle(), "Reset to defaults").is_none());
+        changed_limits(&mut app);
+        app.click("Reset to defaults");
+        assert_eq!(app.state.spydr.settings(), &expected);
+    }
+
+    #[test]
+    fn run_options_reset_at_both_widths_without_losing_the_task() {
+        for width in [420.0, 1280.0] {
+            let mut app = App::new(vec2(width, 1800.0));
+            let expected = changed_limits(&mut app);
+            let draft = Draft { title: "Keep this".into(), workspace: Some("ws".into()), ..Draft::default() };
+            let changed = Draft { depth: Some(Depth::Levels(1)), force_split: true, ..draft.clone() };
+            app.state.spydr.view.set_draft(changed.clone());
+            app.click("Run options");
+            app.reset("Reset Split depth for this run to default (No limit)");
+            app.reset("Reset Request a split even for a small task to default (Off)");
+            app.reset("Reset Agents at once to default (4)");
+            app.reset("Reset Workers on a task to default (1)");
+            app.reset("Reset Tasks at most to default (40)");
+            assert_eq!(app.state.spydr.view.draft(), Some(&draft));
+            assert_eq!(app.state.spydr.settings().max_tasks, expected.max_tasks);
+            app.click("Run options");
+            app.state.spydr.view.set_draft(changed);
+            app.click("Reset to defaults");
+            assert_eq!(app.state.spydr.settings(), &expected);
+            assert_eq!(app.state.spydr.view.draft(), Some(&draft));
+            assert!(find(&app.settle(), "Reset to defaults").is_none());
+        }
     }
 
     #[test]
