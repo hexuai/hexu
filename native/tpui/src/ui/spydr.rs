@@ -1750,6 +1750,7 @@ impl Page<'_> {
             card(ui, &p, |ui| {
                 let subtitle = "Once retries run out, the next rejection fails the task.";
                 setting_row(ui, &p, "Review retries", subtitle, |ui| {
+                    reset_number(ui, &p, "Review retries", &mut set.review_retries, defaults.review_retries);
                     let mut retries = set.review_retries as usize;
                     stepper(ui, &p, "Review retries", &mut retries, 0..=20, 1);
                     set.review_retries = retries as u32;
@@ -1757,6 +1758,7 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 let subtitle = "Require your approval before a run finishes.";
                 setting_row(ui, &p, "Approve results", subtitle, |ui| {
+                    reset(ui, &p, "Approve results", &mut set.approve_root, defaults.approve_root, if defaults.approve_root { "On" } else { "Off" });
                     toggle_switch(ui, &p, &mut set.approve_root, "Approve results");
                 });
             });
@@ -2606,6 +2608,10 @@ mod tests {
         changed_limits(&mut app);
         app.click("Reset to defaults");
         assert_eq!(app.state.spydr.settings(), &expected);
+        app.reset("Reset Review retries to default (2)");
+        app.reset("Reset Approve results to default (On)");
+        let settings = app.state.spydr.settings();
+        assert_eq!((settings.review_retries, settings.approve_root), (2, true));
     }
 
     #[test]
