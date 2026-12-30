@@ -7,6 +7,7 @@ server/agent-tools.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts
+server/plugin-summaries.ts
 server/resources.ts
 server/schedules.ts
 server/settings-guide.ts
@@ -20,4 +21,5 @@ server/terminals.ts
 server/ui-request.ts
 server/views.ts
 shared/contracts.ts
+shared/plugin-summary.ts
 shared/surface.ts
