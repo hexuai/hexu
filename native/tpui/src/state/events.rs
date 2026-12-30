@@ -254,7 +254,7 @@ impl AppState {
                         self.remote_resources.in_flight = false;
                     }
                     self.plugins_listed = false;
-                    self.manager.bundle = None;
+                    self.manager.reset_bundle();
                     // Remote process snapshots have no dedicated capability flag.
                     self.remote_resources.unsupported = (!info.is_turbopaseo_daemon())
                         .then(|| super::resources::STANDARD_RESOURCES.into());

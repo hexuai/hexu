@@ -82,7 +82,7 @@ fn schema_help_and_aliases() {
     assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
     expected["version"] = json!(version.trim());
     let commands = expected["commands"].as_array_mut().unwrap();
-    assert_eq!(commands.len(), 31);
+    assert_eq!(commands.len(), 32);
     for item in commands {
         item.as_object_mut().unwrap().shift_remove("examples");
         let name = item["name"].as_str().unwrap();
@@ -189,7 +189,11 @@ fn home_overrides_and_logs() {
     let j = f.data(&["status", "--home", "custom"]);
     assert_eq!(
         j["home"],
-        json!(f.path("custom").canonicalize().unwrap_or_else(|_| f.path("custom")))
+        json!(
+            f.path("custom")
+                .canonicalize()
+                .unwrap_or_else(|_| f.path("custom"))
+        )
     );
     assert_eq!(j["configured_endpoint"], "127.0.0.1:23827");
     let j = f.data(&["logs", "--home", "custom", "--lines", "2"]);
@@ -197,7 +201,11 @@ fn home_overrides_and_logs() {
     let j = f.data(&["status"]);
     assert_eq!(
         j["home"],
-        json!(f.path("test home").canonicalize().unwrap_or_else(|_| f.path("test home")))
+        json!(
+            f.path("test home")
+                .canonicalize()
+                .unwrap_or_else(|_| f.path("test home"))
+        )
     );
     assert!(j["daemon"].is_null());
     let j = data(
@@ -209,7 +217,11 @@ fn home_overrides_and_logs() {
     );
     assert_eq!(
         j["home"],
-        json!(f.path(".paseo").canonicalize().unwrap_or_else(|_| f.path(".paseo")))
+        json!(
+            f.path(".paseo")
+                .canonicalize()
+                .unwrap_or_else(|_| f.path(".paseo"))
+        )
     );
 }
 #[cfg(unix)]
@@ -454,6 +466,129 @@ fn ssh_config_bootstrap_forward_and_register() {
 }
 #[cfg(target_os = "linux")]
 #[test]
+fn foreign_systemd_status_and_migration() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    let original = "[Service]\nExecStart=/usr/bin/paseo-bun daemon run\n";
+    let unit = f.put("cfg/systemd/user/paseo.service", original);
+    f.exe(
+        "prefix/bin/systemctl",
+        r#"case "$2" in
+            is-active) echo inactive; exit 3;;
+            is-enabled) echo static;;
+            daemon-reload) echo reload >> "$HOME/calls";;
+        esac"#,
+    );
+
+    let j = f.data(&["service"]);
+    assert_eq!(j["service"]["path"], json!(unit));
+    assert_eq!(j["service"]["exec"], "/usr/bin/paseo-bun daemon run");
+    assert_eq!(j["service"]["active"], "inactive");
+    assert_eq!(j["service"]["enabled"], "static");
+    assert_eq!(j["service"]["managed"], false);
+    let text = f.run(&["service", "status", "-o", "text"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    for expected in [
+        "running: inactive",
+        "boot: static",
+        "exec: /usr/bin/paseo-bun daemon run",
+        "not TurboPaseo-managed",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(text.contains(unit.to_str().unwrap()));
+
+    let dry = f.data(&["migrate", "--dry-run"]);
+    let finding = dry["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "service.stale_systemd_user")
+        .unwrap();
+    assert_eq!(finding["path"], json!(unit));
+    let detail = finding["detail"].as_str().unwrap();
+    assert!(detail.contains("inactive, static"));
+    assert!(detail.contains("ExecStart=/usr/bin/paseo-bun daemon run"));
+    assert_eq!(read(&unit), original);
+    assert!(!f.path("calls").exists());
+
+    let applied = f.data(&["migrate", "--apply"]);
+    let action = applied["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "service.update_systemd_paseo_service")
+        .unwrap();
+    assert_eq!(read(action["backup_path"].as_str().unwrap()), original);
+    assert!(read(&unit).contains("/bin/paseo-tp daemon run"));
+    assert_eq!(read(f.path("calls")), "reload\n");
+    assert_eq!(f.data(&["service"])["service"]["managed"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn force_service_install_preserves_foreign_unit_and_rolls_back_on_failure() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    let original = "[Service]\nExecStart=/usr/bin/paseo daemon run\n";
+    let unit = f.put("cfg/systemd/user/paseo.service", original);
+    f.exe(
+        "prefix/bin/systemctl",
+        r#"echo "$*" >> "$HOME/calls"
+        case "$2" in
+            is-active) echo active;;
+            is-enabled) echo enabled;;
+            enable) test ! -f "$HOME/fail";;
+        esac"#,
+    );
+    let output = f.run(&["service", "install", "-o", "text"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for expected in [
+        "ExecStart=/usr/bin/paseo daemon run",
+        "tp service install --force",
+        "tp migrate --apply",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert_eq!(read(&unit), original);
+
+    fs::write(f.path("fail"), "").unwrap();
+    f.fails(&["service", "install", "--force"], 11, "daemon");
+    assert_eq!(read(&unit), original);
+    fs::remove_file(f.path("fail")).unwrap();
+    let status = f.data(&["service", "install", "--force"]);
+    assert_eq!(status["service"]["active"], "active");
+    assert_eq!(status["service"]["enabled"], "enabled");
+    assert_eq!(status["service"]["managed"], true);
+    assert!(
+        fs::read_dir(unit.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("paseo.service.backup-")
+                    && read(entry.path().join("paseo.service")) == original
+            })
+    );
+    f.put(
+        "cfg/systemd/user/paseo.service.d/override.conf",
+        "[Service]\nExecStart=\nExecStart=/usr/bin/paseo-bun daemon run\n",
+    );
+    let status = f.data(&["service", "status"]);
+    assert_eq!(status["service"]["exec"], "/usr/bin/paseo-bun daemon run");
+    assert_eq!(status["service"]["managed"], false);
+    f.fails(&["service", "install", "--force"], 4, "conflict");
+    let calls = read(f.path("calls"));
+    assert!(!calls.contains("--user stop"));
+    assert!(!calls.contains("--user restart"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn service_lifecycle_in_fake_user_manager() {
     let f = Fixture::new();
     f.release("echo '{}'");
@@ -487,7 +622,10 @@ fn doctor_reports_foreign_executable_and_computer_use() {
     let driver = f.exe("prefix/bin/cua-driver", "echo 'cua-driver 1.2.3'");
     // Put a deterministic container runtime ahead of host podman/docker so a
     // cold host podman startup cannot flip the runtime between the two calls.
-    f.exe("fakebin/podman", "case \"$1\" in info) exit 0;; *) exit 1;; esac");
+    f.exe(
+        "fakebin/podman",
+        "case \"$1\" in info) exit 0;; *) exit 1;; esac",
+    );
     let path_env = format!(
         "{}:{}",
         f.path("fakebin").display(),

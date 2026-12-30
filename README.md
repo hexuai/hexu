@@ -7,9 +7,15 @@
 
 **[Website & Tour](https://maci0.github.io/turbopaseo/)** · **[Docs](docs/README.md)** · [Quickstart](#quickstart) · [Downloads](https://maci0.github.io/turbopaseo/#install) · [Benchmarks](#performance)
 
-[![TPUI release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=TPUI&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) [![Daemon release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fmaci0%2Fturbopaseo%2Freleases%2Flatest&query=%24.tag_name&label=daemon&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
+[![TPUI release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=TPUI&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) [![tp CLI release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tp%20CLI&filter=tp-v*&sort=date&color=2b7a78)](https://github.com/maci0/turbopaseo/releases) [![Daemon release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=paseo-tp%20daemon&filter=v*-tp-*&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
 </div>
+
+| Component | Latest | What it is |
+| --- | --- | --- |
+| **TurboPaseo (`tpui`)** | [![TPUI](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tpui&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) | Native Rust desktop app for Linux, macOS, and Windows (no Electron/WebView). |
+| **`tp` CLI** | [![tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tp&filter=tp-v*&sort=date&color=2b7a78)](https://github.com/maci0/turbopaseo/releases) | Standalone Rust CLI for installs, updates, daemon control, resource limits, SSH, and `tp doctor`. |
+| **`paseo-tp` daemon** | [![paseo-tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=paseo-tp&filter=v*-tp-*&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases) | Optional experimental Paseo daemon compiled ahead of time with Porffor (runs without Node.js). |
 
 <p align="center"><a href="docs/guides/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-hero-dark.webp"><img src="docs/images/screenshots/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>Demo workspace in TPUI v0.23.0-tp-6</sub></p>
 
@@ -38,7 +44,7 @@ On a fresh home, run `tp start`, then `tp status`, and open `tpui` (`open -a Tur
 
 ## TPUI
 
-[TPUI v1.0.0](native/tpui/Cargo.toml): Rust + fastframe (no Electron/WebView), on an [independent release track](docs/releases/releases.md#release-tracks).
+[TPUI](native/tpui/Cargo.toml): Rust + fastframe (no Electron/WebView), on an [independent release track](docs/releases/releases.md#release-tracks).
 
 | [Spydr](docs/guides/tpui.md#spydr) | [Subscriptions](docs/guides/tpui.md#subscriptions) |
 | --- | --- |
@@ -59,6 +65,15 @@ Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/mac
 
 - [`tp status` / `tp doctor`](docs/guides/daemon.md#diagnostics); review Standard Paseo warning before [switching local daemons](docs/guides/tpui.md#local-daemon-control) or setting [resource limits](docs/guides/daemon.md#memory-and-cpu-limits)
 - [`tp ssh`](docs/guides/daemon.md#connect-over-ssh-tp-ssh), [`tp term` / `tp events`](docs/guides/daemon.md#scriptable-terminals-and-events), [`tp update --only ui|daemon`](docs/guides/daemon.md#updates-and-rollback)
+
+### Service management
+
+Keep `paseo-tp` starting automatically after a reboot with `tp service`:
+
+- `tp service install`: registers the user service (`~/.config/systemd/user/paseo.service` on Linux, LaunchAgent on macOS, Scheduled Task on Windows) without stopping a running daemon. On Linux, run `loginctl enable-linger "$USER"` if you want it to start before login.
+- `tp service status`: checks whether the user service is registered, enabled, and active.
+- `tp service remove`: disables and removes the TurboPaseo user service.
+- `tp start` / `tp stop` / `tp restart` / `tp reload`: manage the running daemon directly (see [daemon guide](docs/guides/daemon.md)).
 
 ## Performance
 

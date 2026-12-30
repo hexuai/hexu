@@ -432,6 +432,7 @@ mod tests {
         );
         let logs = HashMap::new();
         let view = PluginsView {
+            manager_install: None,
             gallery: &gallery,
             features: Default::default(),
             plugins: &plugins,

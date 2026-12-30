@@ -449,6 +449,7 @@ pub struct AppState {
     pub overview_over: bool,
     pub right_explorer_width: f32,
     pub focus_mode: bool,
+    pub zen_panels: crate::motion::ZenPanels,
 
     pub explorer: ExplorerState,
     /// Latest daemon git checkout status keyed by workspace `cwd`.
@@ -823,6 +824,7 @@ impl AppState {
             overview_over: false,
             right_explorer_width: 340.0,
             focus_mode: false,
+            zen_panels: Default::default(),
             explorer: ExplorerState::default(),
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
@@ -1529,7 +1531,7 @@ impl AppState {
         self.project_icons_version = self.project_icons_version.wrapping_add(1);
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
-        self.manager.bundle = None;
+        self.manager.reset_bundle();
         self.plugins.clear();
         self.plugins_revision = self.plugins_revision.wrapping_add(1);
         self.plugins_listed = false;

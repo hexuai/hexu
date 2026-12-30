@@ -25,6 +25,7 @@ pub(super) fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::
 }
 
 pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let manager_install = state.manager_install_available().then(|| state.manager_install_busy());
     let profile_controls = state.daemon_drafts.profiles.controls_key()
         .filter(|_| state.supports_profiles())
         .and_then(|key| state.ensure_provider_controls_loaded(key, &Default::default()));
@@ -124,6 +125,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             drafts: &mut state.voice_drafts,
         },
         settings::PluginsView {
+            manager_install,
             gallery: &state.gallery,
             features,
             plugins: &state.plugins,
@@ -187,6 +189,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if let Some(pa) = action.plugin_action {
         match pa {
+            settings::PluginAction::InstallManager => state.install_bundled_manager_now(ui.ctx()),
             settings::PluginAction::Browse => {
                 state.gallery.loading = true;
                 state.gallery.error = None;

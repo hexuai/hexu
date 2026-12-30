@@ -316,13 +316,13 @@ impl Cli {
         if words[0] == "settings" {
             words[0] = "config".into()
         }
-        if matches!(words[0].as_str(), "version" | "computer-use" | "service") {
+        if matches!(words[0].as_str(), "version" | "computer-use") {
             self.command = words.remove(0);
             if self.has("help") {
                 self.command = "help".into();
                 return Ok(());
             }
-            if !words.is_empty() && self.command != "service" {
+            if !words.is_empty() {
                 return Err(usage(format!("unexpected argument \"{}\"", words[0])));
             }
             self.words = words;

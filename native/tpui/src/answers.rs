@@ -159,16 +159,8 @@ impl AppState {
                     Err(error) => self.gallery.error = Some(error),
                 }
             }
-            Ask::EnablePluginsForManager(path) => match output {
-                Ok(_) => self.install_missing_manager(path),
-                Err(error) => self.show_toast(format!("Could not enable plugins for Manager. {error}")),
-            },
-            Ask::InstallManager(_) => {
-                if let Err(error) = output {
-                    self.show_toast(format!("Could not install Manager. {error}"));
-                }
-                self.send_cmd(UiCommand::PluginList);
-            }
+            Ask::EnablePluginsForManager(path) => self.manager_plugins_enabled(path, output),
+            Ask::InstallManager(_) => self.manager_install_finished(output),
             Ask::InstallPlugin(source) => {
                 if self.gallery.installing.as_ref() != Some(&source) {
                     return;

@@ -8,7 +8,7 @@ struct Params {
     state: vec4f,
     // Card cutout in points: xy = center, zw = half_size (z <= 0 => full backdrop mode)
     card: vec4f,
-    // x = corner radius (pt), y = style (0.0 = Vista Aero, 1.0 = macOS Liquid Glass), zw = unused
+    // x = corner radius (pt), y = style (0.0 = Vista Aero, 1.0 = macOS Liquid Glass), z = grayscale (0/1), w = unused
     metrics: vec4f,
     // Backdrop palette (gamma-encoded RGB)
     base: vec4f,
@@ -114,7 +114,8 @@ fn backdrop_color(uv: vec2f, frag_px: vec2f) -> vec3f {
     return vista_aurora_color(uv, frag_px);
 }
 
-fn to_target(c: vec3f) -> vec3f {
+fn to_target(rgb: vec3f) -> vec3f {
+    let c = select(rgb, vec3f(dot(rgb, vec3f(0.299, 0.587, 0.114))), u.metrics.z > 0.5);
     if u.state.z > 0.5 {
         return pow(max(c, vec3f(0.0)), vec3f(2.2));
     }

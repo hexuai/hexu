@@ -30,14 +30,16 @@ pub(super) fn show_tab_rail(
     state: &mut AppState,
     p: &Palette,
     tabs_on_left: bool,
+    chrome: f32,
 ) -> egui::layers::ShapeIdx {
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
     let id = ui.scope_id();
     let mut left = bar.left() + 8.0;
-    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;
-    if sidebar_hidden {
+    let panel_controls = (chrome < 1.0).then(|| motion::mark(ui));
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || chrome == 0.0;
+    if sidebar_hidden && chrome > 0.0 {
         let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
         let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
         let center = Pos2::new(bar.left() + ICON_COLUMN_X, cy);
@@ -50,7 +52,7 @@ pub(super) fn show_tab_rail(
         }
         left += 36.0;
     }
-    if !state.show_left_sidebar && !state.focus_mode {
+    if !state.show_left_sidebar && !state.focus_mode && chrome > 0.0 {
         let (icon, label) = if tabs_on_left {
             (Icon::Rows2, "Move tabs to top")
         } else {
@@ -79,7 +81,8 @@ pub(super) fn show_tab_rail(
     let explorer = IconButton::new(Icon::PanelRight, explorer_tip)
         .shortcut(&explorer_key)
         .active(explorer_open);
-    if explorer
+    if chrome > 0.0
+        && explorer
         .show_at(ui, p, Pos2::new(right, cy), id.with("explorer"))
         .clicked()
     {
@@ -88,6 +91,9 @@ pub(super) fn show_tab_rail(
         if state.show_right_explorer {
             state.sync_explorer_for_selected();
         }
+    }
+    if let Some(from) = panel_controls {
+        flow::fade_since(ui, from, chrome);
     }
     right -= 30.0;
     let focus = if state.focus_mode {
@@ -124,7 +130,7 @@ pub(super) fn show_tab_rail(
         let zen = if state.config.zen_mode {
             IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
         } else {
-            IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
+            IconButton::new(Icon::Leaf, "Zen mode. Shades of grey and gentle transitions.")
         };
         let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
         if zen
@@ -244,6 +250,9 @@ pub(super) fn show_tab_rail(
     }
 
     let tabs_from = motion::mark(ui);
+    if chrome == 0.0 {
+        return tabs_from;
+    }
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let arenas = arena::rail(ui, state, room);
@@ -257,8 +266,12 @@ pub(super) fn show_tab_rail(
         arena_right
     } else {
         let span = arena_right..=right - NEW_TAB_WIDTH - reserve;
-        let place = Rect::from_x_y_ranges(span.clone(), bar.y_range());
-        pane::show(ui, Pane::Tabs, place, |ui| tabs::show_tabs(ui, state, p, bar, span, cy))
+        if chrome < 1.0 {
+            pane::paint_direct(|| tabs::show_tabs(ui, state, p, bar, span, cy))
+        } else {
+            let place = Rect::from_x_y_ranges(span.clone(), bar.y_range());
+            pane::show(ui, Pane::Tabs, place, |ui| tabs::show_tabs(ui, state, p, bar, span, cy))
+        }
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
     let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
@@ -333,5 +346,8 @@ pub(super) fn show_tab_rail(
                 state.create_terminal_tab();
             }
         });
+    if chrome < 1.0 {
+        flow::fade_since(ui, tabs_from, chrome);
+    }
     tabs_from
 }

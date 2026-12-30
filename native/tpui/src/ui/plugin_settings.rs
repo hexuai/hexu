@@ -499,6 +499,19 @@ pub(super) fn show(
     let count = format!("{} installed, {} enabled", index.installed, index.enabled);
     let count = if index.updates > 0 { format!("{count}, {}", plural(index.updates, "update")) } else { count };
     group_heading(ui, p, Icon::Puzzle, "Plugins", &count);
+    if let Some(installing) = view.manager_install {
+        card(ui, p, |ui| {
+            let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
+            setting_row(ui, p, "Manager", about, |ui| {
+                let label = if installing { "Installing Manager" } else { "Install Manager" };
+                let button = TextButton::new(ButtonKind::Secondary, label);
+                if busy_button(button, installing).enabled(!installing).show(ui, p).clicked() {
+                    action.plugin_action = Some(PluginAction::InstallManager);
+                }
+            });
+        });
+        ui.add_space(12.0);
+    }
     let compiling = view.aot.compiling();
     if compiling > 0 {
         ui.horizontal_wrapped(|ui| {
@@ -1756,7 +1769,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
+        let none = PluginsView { manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -2026,6 +2039,7 @@ mod tests {
             }
             self.gallery.revision = Default::default();
             let view = PluginsView {
+                manager_install: None,
                 gallery: &self.gallery,
                 features: crate::protocol::ServerFeatures {
                     plugin_registry: true,

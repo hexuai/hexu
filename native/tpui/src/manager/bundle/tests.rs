@@ -179,14 +179,14 @@ fn manager_skips_remote_unsupported_mismatched_disabled_and_previously_seeded_da
     server.features.plugin_source_installation = false;
     list(&mut state, vec![]);
     assert!(state.manager.bundle.is_none());
-    assert_eq!(prepare(&home.0, "other", None).unwrap(), Action::Skip);
+    assert_eq!(prepare(&home.0, "other", None, false).unwrap(), Action::Skip);
     for config in [
         json!({"pluginsEnabled":false}),
         json!({"plugins":{"another":{"enabled":true}}}),
         json!({"pluginsEnabled":true,"plugins":{(PLUGIN):{"enabled":false}}}),
     ] {
         home.config(config);
-        assert_eq!(prepare(&home.0, "local", None).unwrap(), Action::Skip);
+        assert_eq!(prepare(&home.0, "local", None, false).unwrap(), Action::Skip);
     }
     home.config(json!({"pluginsEnabled":true}));
     fs::create_dir(home.0.join("plugins")).unwrap();
@@ -195,7 +195,7 @@ fn manager_skips_remote_unsupported_mismatched_disabled_and_previously_seeded_da
         json!({"seeded":[PLUGIN]}).to_string(),
     )
     .unwrap();
-    assert_eq!(prepare(&home.0, "local", None).unwrap(), Action::Skip);
+    assert_eq!(prepare(&home.0, "local", None, false).unwrap(), Action::Skip);
     assert!(!home.target().exists());
 }
 
@@ -206,14 +206,14 @@ fn manager_updates_only_intact_older_bundles_and_reloads_once() {
     let Action::Install {
         path,
         enable_plugins: false,
-    } = prepare(&home.0, "local", None).unwrap()
+    } = prepare(&home.0, "local", None, false).unwrap()
     else {
         panic!()
     };
     home.config(
         json!({"pluginsEnabled":true,"plugins":{(PLUGIN):{"enabled":true,"source":"directory","path":path}}}),
     );
-    let check = || prepare(&home.0, "local", Some(&path)).unwrap();
+    let check = || prepare(&home.0, "local", Some(&path), false).unwrap();
     assert_eq!(check(), Action::Skip);
     let target = home.target();
     let marker = target.join(MARKER);
@@ -286,4 +286,65 @@ fn manager_does_not_install_after_global_enable_fails_and_retries_next_connectio
         sent.try_recv(),
         Ok(UiCommand::Ask(Ask::InstallManager(_)))
     ));
+}
+
+#[test]
+fn manual_install_bypasses_seen_manager_and_enables_plugins() {
+    let home = Home::new();
+    home.config(json!({"pluginsEnabled":false}));
+    let mut config = AppConfig::default();
+    config.manager_seen_on.insert("local".into());
+    let (mut state, mut sent) = home.connect(config);
+    list(&mut state, vec![]);
+    assert!(state.manager.bundle.is_none());
+    assert!(state.manager_install_available());
+
+    state.install_bundled_manager_now(&egui::Context::default());
+    finish(&mut state);
+    assert!(state.manager_install_busy());
+    let UiCommand::Ask(enable @ Ask::EnablePluginsForManager(_)) = sent.try_recv().unwrap() else {
+        panic!()
+    };
+    state.take_answer(enable, Ok(json!({"config":{"pluginsEnabled":true}})));
+    assert!(state.manager_install_busy());
+    let UiCommand::Ask(install @ Ask::InstallManager(_)) = sent.try_recv().unwrap() else {
+        panic!()
+    };
+    let wire: Value = serde_json::from_str(&install.message("manual")).unwrap();
+    assert_eq!(wire["message"]["path"], json!(home.target()));
+    state.install_bundled_manager_now(&egui::Context::default());
+    assert!(state.manager.bundle.is_none());
+    assert!(sent.try_recv().is_err());
+
+    state.take_answer(install, Ok(json!({"plugin":{"id":PLUGIN,"enabled":true}})));
+    assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
+    list(&mut state, vec![plugin(&home.target(), true)]);
+    assert!(!state.manager_install_available());
+    assert!(!state.manager_install_busy());
+}
+
+#[test]
+fn manual_install_preserves_an_unregistered_manager_directory() {
+    let home = Home::new();
+    home.config(json!({"pluginsEnabled":true}));
+    let orphan = home.0.join("plugins").join(PLUGIN);
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("keep.txt"), "user files").unwrap();
+
+    let (mut state, mut sent) = home.connect(Default::default());
+    list(&mut state, vec![]);
+    finish(&mut state);
+    assert!(sent.try_recv().is_err());
+    assert!(!home.target().exists());
+
+    state.install_bundled_manager_now(&egui::Context::default());
+    finish(&mut state);
+    let UiCommand::Ask(install @ Ask::InstallManager(_)) = sent.try_recv().unwrap() else {
+        panic!()
+    };
+    let wire: Value = serde_json::from_str(&install.message("manual")).unwrap();
+    assert_eq!(wire["message"]["path"], json!(home.target()));
+    assert!(home.target().join(MARKER).is_file());
+    assert_eq!(fs::read_to_string(orphan.join("keep.txt")).unwrap(), "user files");
+    assert_eq!(fs::read_dir(&orphan).unwrap().count(), 1);
 }

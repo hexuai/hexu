@@ -19,6 +19,16 @@ pub(crate) enum Action {
     Reload(String),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum InstallState {
+    #[default]
+    Idle,
+    PreparingManually,
+    Enabling { manual: bool },
+    Installing { manual: bool },
+    Refreshing,
+}
+
 impl AppState {
     fn listed_manager(&self) -> Option<&PluginListItem> {
         self.plugins.iter().find(|p| p.id == PLUGIN)
@@ -30,23 +40,58 @@ impl AppState {
             && self.listed_manager().is_none()
     }
 
-    pub(crate) fn check_manager_bundle(&mut self, ctx: &egui::Context) {
+    fn bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {
         let ConnectionState::Connected(info) = &self.connection else {
-            return;
+            return None;
         };
         let url = self.daemon_url.trim();
-        if !(crate::local_diff::is_local_daemon(url)
+        let local = crate::local_diff::is_local_daemon(url)
             || url.starts_with("tp3+unix://")
-            || url.starts_with("tp3+shm://"))
-            || info.server_id.is_empty()
-            || !self.features().plugin_source_installation
-            || semver::Version::parse(info.version.trim_start_matches('v'))
-                .is_ok_and(|v| (v.major, v.minor) < (0, 23))
+            || url.starts_with("tp3+shm://");
+        (local
+            && !info.server_id.is_empty()
+            && self.features().plugin_source_installation)
+            .then_some(info)
+    }
+
+    fn manual_bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {
+        self.bundle_server().filter(|info| {
+            self.plugins_listed
+                && self.listed_manager().is_none()
+                && semver::Version::parse(info.version.trim_start_matches('v'))
+                    .is_ok_and(|v| (v.major, v.minor) >= (0, 23))
+        })
+    }
+
+    pub(crate) fn manager_install_available(&self) -> bool {
+        self.manual_bundle_server().is_some()
+    }
+
+    pub(crate) fn manager_install_busy(&self) -> bool {
+        self.manager.bundle.is_some() || self.manager.bundle_install != InstallState::Idle
+    }
+
+    pub(crate) fn install_bundled_manager_now(&mut self, ctx: &egui::Context) {
+        if !self.manager_install_busy() && let Some(info) = self.manual_bundle_server() {
+            self.start_manager_bundle(ctx, info.server_id.clone(), None, true);
+        }
+    }
+
+    pub(crate) fn check_manager_bundle(&mut self, ctx: &egui::Context) {
+        if self.manager.bundle_install == InstallState::Refreshing {
+            self.manager.bundle_install = InstallState::Idle;
+        }
+        let Some(info) = self.bundle_server() else {
+            return;
+        };
+        if semver::Version::parse(info.version.trim_start_matches('v'))
+            .is_ok_and(|v| (v.major, v.minor) < (0, 23))
         {
             return;
         }
+        let server = info.server_id.clone();
         // Remember a successful listing so removals through other clients also survive a restart.
-        if self.listed_manager().is_some() && self.config.manager_seen_on.insert(info.server_id.clone()) {
+        if self.listed_manager().is_some() && self.config.manager_seen_on.insert(server.clone()) {
             self.config.save();
         }
         if self.plugins_listed {
@@ -67,20 +112,34 @@ impl AppState {
             None if self.manager_missing() => None,
             _ => return,
         };
+        self.start_manager_bundle(ctx, server, installed, false);
+    }
+
+    fn start_manager_bundle(
+        &mut self,
+        ctx: &egui::Context,
+        server: String,
+        installed: Option<String>,
+        manual: bool,
+    ) {
         #[cfg(test)]
         let Some(home) = self.manager.bundle_home.clone() else {
             return;
         };
-        let server = info.server_id.clone();
+        if manual {
+            self.manager.bundle_install = InstallState::PreparingManually;
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
         let ctx = ctx.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.manager.bundle = Some(rx);
         std::thread::spawn(move || {
             #[cfg(not(test))]
-            let Some(home) = crate::places::paseo_home() else {
-                return;
-            };
-            let result = prepare(&home, &server, installed.as_deref());
+            let home = crate::places::paseo_home()
+                .ok_or_else(|| io::Error::other("Paseo home was not found"));
+            #[cfg(test)]
+            let home = Ok(home);
+            let result = home.and_then(|home| prepare(&home, &server, installed.as_deref(), manual));
             if tx.send(result).is_ok() {
                 ctx.request_repaint();
             }
@@ -93,20 +152,27 @@ impl AppState {
         };
         let result = match rx.try_recv() {
             Err(crossbeam_channel::TryRecvError::Empty) => return false,
-            Err(_) => Ok(Action::Skip),
+            Err(_) => Err(io::Error::other("Manager preparation stopped unexpectedly")),
             Ok(result) => result,
         };
         self.manager.bundle = None;
+        self.changes.pane(crate::pane::Pane::Conversation);
+        let manual = self.manager.bundle_install == InstallState::PreparingManually;
+        self.manager.bundle_install = InstallState::Idle;
         match result {
-            Ok(Action::Install { path, enable_plugins }) if self.manager_missing() => {
+            Ok(Action::Install { path, enable_plugins }) if self.can_install_missing_manager(manual) => {
                 if enable_plugins {
-                    if self.plugins.iter().any(|p| p.enabled) {
-                        return false;
+                    if !manual && self.plugins.iter().any(|p| p.enabled) {
+                        return true;
                     }
+                    self.manager.bundle_install = InstallState::Enabling { manual };
                     self.ask(Ask::EnablePluginsForManager(path));
                 } else {
-                    self.install_missing_manager(path);
+                    self.install_missing_manager(path, manual);
                 }
+            }
+            Ok(Action::Skip) if manual => {
+                self.show_toast("Could not prepare Manager. Check the daemon plugin configuration and bundled directory.");
             }
             Ok(Action::Reload(path))
                 if self
@@ -118,16 +184,57 @@ impl AppState {
                 });
             }
             Err(error) => self.show_toast(format!("Could not prepare Manager. {error}")),
-            _ => return false,
+            _ => {}
         }
         true
     }
 
-    pub(crate) fn install_missing_manager(&self, path: String) {
+    fn can_install_missing_manager(&self, manual: bool) -> bool {
+        if manual {
+            self.manager_install_available()
+        } else {
+            self.manager_missing()
+        }
+    }
+
+    fn install_missing_manager(&mut self, path: String, manual: bool) {
         // Directory installation atomically registers the ID as enabled and starts it.
-        if self.manager_missing() {
+        if self.can_install_missing_manager(manual) {
+            self.manager.bundle_install = InstallState::Installing { manual };
             self.ask(Ask::InstallManager(path));
         }
+    }
+
+    pub(crate) fn manager_plugins_enabled(&mut self, path: String, output: Result<Value, String>) {
+        let InstallState::Enabling { manual } = self.manager.bundle_install else {
+            return;
+        };
+        self.manager.bundle_install = InstallState::Idle;
+        self.changes.pane(crate::pane::Pane::Conversation);
+        match output {
+            Ok(_) => self.install_missing_manager(path, manual),
+            Err(error) => self.show_toast(format!("Could not enable plugins for Manager. {error}")),
+        }
+    }
+
+    pub(crate) fn manager_install_finished(&mut self, output: Result<Value, String>) {
+        let InstallState::Installing { manual } = self.manager.bundle_install else {
+            return;
+        };
+        self.changes.pane(crate::pane::Pane::Conversation);
+        match output {
+            Ok(_) => {
+                self.manager.bundle_install = InstallState::Refreshing;
+                if manual {
+                    self.show_toast("Installed Manager");
+                }
+            }
+            Err(error) => {
+                self.manager.bundle_install = InstallState::Idle;
+                self.show_toast(format!("Could not install Manager. {error}"));
+            }
+        }
+        self.send_cmd(UiCommand::PluginList);
     }
 }
 
@@ -139,11 +246,15 @@ fn read_json(path: &Path) -> io::Result<Value> {
     }
 }
 
-fn prepare(home: &Path, server: &str, installed: Option<&str>) -> io::Result<Action> {
+fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> io::Result<Action> {
     // A loopback port can forward to another daemon.
     let home = std::path::absolute(home)?;
     if !fs::read_to_string(home.join("server-id")).is_ok_and(|id| id.trim() == server) {
-        return Ok(Action::Skip);
+        return if manual {
+            Err(io::Error::other("The connected daemon does not match the local Paseo home"))
+        } else {
+            Ok(Action::Skip)
+        };
     }
     let config = read_json(&home.join("config.json"))?;
     let plugins = home.join("plugins");
@@ -154,6 +265,7 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>) -> io::Result<Act
     let configured = &config["plugins"][PLUGIN];
     let enable_plugins = match config.get("pluginsEnabled") {
         Some(Value::Bool(true)) => false,
+        Some(Value::Bool(false)) | None if manual => true,
         None if config["plugins"]
             .as_object()
             .is_none_or(|p| p.values().all(|v| v["enabled"] == false)) =>
@@ -174,10 +286,11 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>) -> io::Result<Act
             return Ok(Action::Skip);
         }
     } else if !configured.is_null()
-        || plugins.join(PLUGIN).try_exists()?
-        || read_json(&plugins.join(".turbopaseo-seeded.json"))?["seeded"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id == PLUGIN))
+        || (!manual
+            && (plugins.join(PLUGIN).try_exists()?
+                || read_json(&plugins.join(".turbopaseo-seeded.json"))?["seeded"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == PLUGIN))))
     {
         return Ok(Action::Skip);
     }
