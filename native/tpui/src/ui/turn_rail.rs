@@ -5,13 +5,14 @@
 //! ticks in a cosine wave and shows a floating turn preview card; clicking springs smoothly
 //! to that turn and dragging scrubs live.
 
+use crate::display::{plural, single_line_summary};
 use crate::markdown::CachedMarkdown;
 use crate::motion;
 use crate::pane::{self, Pane};
-use crate::state::{TimelineRow, TimelineRowKind, plural};
+use crate::state::{TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    FxHasher, cached_no_wrap_galley, paint_cached_text, paint_truncated_text, single_line_summary,
+    FxHasher, cached_no_wrap_galley, paint_cached_text, paint_truncated_text,
 };
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Shape,

@@ -1,10 +1,10 @@
+use crate::display::error_text;
 use crate::icons::Icon;
 use crate::markdown::{
     BlockKind, CachedMarkdown, InlineSpan, ListMarker, MdStyle, TableCell, code_area,
     highlighted_source,
 };
 use crate::session::{forget, recall, remember, remember_flag};
-use crate::state::error_text;
 use crate::theme::{Palette, ThemeKind, ui_font};
 use crate::ui::widgets::{
     IconButton, MenuRow, cached_no_wrap_galley, context_menu, copy_button, copy_icon, hover_fill,

@@ -2639,7 +2639,7 @@ fn send(agent: &str, text: String) -> UiCommand {
 
 /// Whether the agent has the message that went out at `sent`.
 fn has_begun(agent: &AgentSnapshot, sent: i64) -> bool {
-    let at = agent.last_user_message_at.as_deref().and_then(crate::state::parse_iso_secs);
+    let at = agent.last_user_message_at.as_deref().and_then(crate::display::parse_iso_secs);
     agent.is_running() || at.is_some_and(|at| at >= sent - 1)
 }
 

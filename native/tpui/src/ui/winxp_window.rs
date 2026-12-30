@@ -2,9 +2,10 @@
 //! titlebar, glossy blue min/max and coral-red close buttons, Luna blue side/bottom frame borders,
 //! classic XP menu bar, status bar, and full drag/double-click/resize/system-menu interactions.
 
+use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, home_relative};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::command_center::{self, Menu};
 use crate::ui::titlebar::{self, WindowLook};
