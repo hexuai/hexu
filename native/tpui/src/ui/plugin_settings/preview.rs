@@ -359,40 +359,15 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
             }
         }
         "sortie" => {
-            for (i, (name, status)) in [
-                ("build-linux", "Running"),
-                ("test-suite", "Ready"),
-                ("release", "Stopped"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = 62. + i as f32 * 40.;
-                glyph(23., y, Icon::Server, accent);
-                text(40., y, 120., name, fg);
-                for (j, load) in [10., 7., 16., 12., 21., 9., 13., 19., 22., 13., 10., 15.]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let h = load / (i as f32 + 1.).powi(2);
-                    block(
-                        165. + j as f32 * 6.,
-                        y + 10. - h,
-                        4.,
-                        h,
-                        1.,
-                        if i == 0 { accent } else { muted },
-                    );
-                }
-                glyph(
-                    272.,
-                    y,
-                    if i == 2 { Icon::CirclePause } else { Icon::CircleCheck },
-                    muted,
-                );
-                text(285., y, 72., status, fg);
-                if i < 2 {
-                    block(16., y + 20., 337., 1., 0., p.border);
+            for (y, name, cpu, ram) in [(68., "build-linux", 72., 44.), (128., "test-suite", 28., 63.)] {
+                block(14., y - 22., 342., 54., 6., p.surface0);
+                glyph(30., y - 5., Icon::CirclePlay, p.status_success);
+                text(44., y - 5., 180., name, fg);
+                text(276., y - 5., 74., "Running", fg);
+                for (x, label, value) in [(26., "CPU", cpu), (190., "RAM", ram)] {
+                    text(x, y + 15., 40., label, muted);
+                    block(x + 42., y + 13., 100., 4., 2., p.border);
+                    block(x + 42., y + 13., value, 4., 2., accent);
                 }
             }
         }

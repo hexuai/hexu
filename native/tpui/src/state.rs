@@ -564,6 +564,7 @@ pub struct AppState {
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
     /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    sortie_confirmation: Option<(u64, serde_json::Value)>,
     aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
@@ -909,6 +910,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
+            sortie_confirmation: None,
             aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),

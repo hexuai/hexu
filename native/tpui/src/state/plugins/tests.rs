@@ -1038,3 +1038,29 @@ fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
         Some("timed out")
     );
 }
+
+#[test]
+fn sortie_requires_confirmation_and_cancels_when_the_page_closes() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(Default::default());
+    let ctx = egui::Context::default();
+    for action in ["stop", "release", "sync"] {
+        let input = json!({"action": action, "sessionId": "worker"});
+        let request = crate::plugin_aot::PluginEffect::Rpc {
+            method: "terminals.start".into(),
+            input: input.clone(),
+            call: Some(1),
+        };
+        state.apply_aot_effects("sortie", vec![request], &ctx);
+        assert_eq!(state.sortie_confirmation, Some((1, input)));
+        assert!(state.aot_calls.is_empty());
+        state.confirm_sortie(&ctx);
+        assert!(state.sortie_confirmation.is_none());
+        assert!(state.aot_calls.is_empty());
+        assert_eq!(state.aot_answers.remove("sortie").unwrap(), vec![
+            json!({"call": 1, "output": {"title": "", "error": null}})
+        ]);
+    }
+}

@@ -13,6 +13,7 @@ import {
 } from "../shared/contracts";
 import {
   controlHeight,
+  inTurboPaseo,
   type Theme,
   small,
   Button,
@@ -25,7 +26,9 @@ import {
 import { unreachable, FailureNotice } from "./failure-notice";
 
 export const terminalTitles: Record<TerminalAction, string> = {
-  attach: "Open terminal",
+  attach: "Attach",
+  shell: "Open shell",
+  sync: "Sync",
   follow: "Follow logs",
   launch: "Launch session",
   stop: "Stop workload",
@@ -42,50 +45,44 @@ export function SessionActions({
   session: Session;
   onTerminal: (action: TerminalAction) => void;
 }) {
+  const running = session.machine === "running";
+  const resume = !running && ["grok", "runpod"].includes(session.backend);
+  function action(
+    key: TerminalAction,
+    icon: string,
+    kind: "primary" | "secondary" | "danger" = "secondary"
+  ) {
+    return (
+      <Button
+        theme={theme}
+        kind={kind}
+        icon={icon}
+        title={terminalTitles[key]}
+        onPress={() => onTerminal(key)}
+      />
+    );
+  }
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <Button
-        theme={theme}
-        kind="primary"
-        icon="SquareTerminal"
-        title={terminalTitles.attach}
-        onPress={() => onTerminal("attach")}
-      />
-      <Button
-        theme={theme}
-        icon="FileText"
-        title={terminalTitles.follow}
-        onPress={() => onTerminal("follow")}
-      />
-      {session.machine === "running" ? (
-        <Button
-          theme={theme}
-          icon="CircleStop"
-          title={terminalTitles.stop}
-          onPress={() => onTerminal("stop")}
-        />
-      ) : null}
-      {session.machine !== "running" &&
-      ["grok", "runpod"].includes(session.backend) ? (
-        <Button
-          theme={theme}
-          icon="CirclePlay"
-          title={terminalTitles.resume}
-          onPress={() => onTerminal("resume")}
-        />
-      ) : null}
-      <Button
-        theme={theme}
-        kind="danger"
-        icon="Trash2"
-        title={terminalTitles.release}
-        onPress={() => onTerminal("release")}
-      />
+    <View style={{ gap: 10 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {running ? action("shell", "SquareTerminal", "primary") : null}
+        {running ? action("sync", "RefreshCw") : null}
+        {resume ? action("resume", "CirclePlay", "primary") : null}
+        {action("attach", "Server")}
+        {action("follow", "FileText")}
+      </View>
+      <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {running ? action("stop", "CircleStop") : null}
+        {action("release", "Trash2", "danger")}
+      </View>
     </View>
   );
 }
 
 const explanations: Partial<Record<TerminalAction, string>> = {
+  sync: "Upload this workspace to ~/sortie-sync on the machine. Matching files are overwritten. Check for secrets before uploading.",
+  shell: "Start an SSH shell in a new workspace terminal.",
   follow:
     "Close the terminal to stop following the log. The workload keeps running.",
   stop: "This stops the workload and preserves its machine and files.",
@@ -205,12 +202,15 @@ export function TerminalForm({
     if (launching) void getProfiles();
   }, []);
 
+  const requiresName =
+    action === "release" ||
+    (!inTurboPaseo && (action === "stop" || action === "sync"));
   const enabled =
     !!workspace &&
     !starting &&
     !started &&
     (launching ? workspace.git && !!profile && !!backend : !!session) &&
-    (action !== "release" || confirmation === sessionName);
+    (!requiresName || confirmation === sessionName);
 
   async function submit() {
     if (!workspace || !enabled || submitting.current) return;
@@ -258,7 +258,14 @@ export function TerminalForm({
       ) : (
         <View style={{ gap: 18 }}>
           {sessionName || explanations[action] ? (
-            <View style={{ gap: 4 }}>
+            <View
+              style={{
+                gap: 6,
+                padding: 12,
+                borderRadius: 8,
+                backgroundColor: theme.colors.surface1,
+              }}
+            >
               {sessionName ? (
                 <Text style={{ color, fontWeight: "600" }}>{sessionName}</Text>
               ) : null}
@@ -388,11 +395,11 @@ export function TerminalForm({
               ) : null}
             </View>
           ) : null}
-          {action === "release" ? (
+          {requiresName ? (
             <View style={{ gap: 8 }}>
               <Note theme={theme}>{`Type ${sessionName} to confirm.`}</Note>
               <TextInput
-                accessibilityLabel={`Type ${sessionName} to confirm release`}
+                accessibilityLabel={`Type ${sessionName} to confirm ${terminalTitles[action]}`}
                 placeholder={sessionName}
                 placeholderTextColor={muted}
                 value={confirmation}
@@ -413,7 +420,11 @@ export function TerminalForm({
             <View style={{ flexDirection: "row" }}>
               <Button
                 theme={theme}
-                kind={action === "release" ? "danger" : "primary"}
+                kind={
+                  action === "release" || action === "stop"
+                    ? "danger"
+                    : "primary"
+                }
                 title={starting ? "Starting terminal…" : terminalTitles[action]}
                 onPress={submit}
                 disabled={!enabled}
