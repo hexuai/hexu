@@ -1193,7 +1193,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     scene.balloon_lift += (f32::from(u8::from(burns)) - scene.balloon_lift) * (1.0 - (-dt * if burns { 0.9 } else { 0.12 }).exp());
 
     let mut chosen = None;
-    egui::Area::new(Id::unique("stroll_area")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(Id::unique("stroll_area")).fade_in(!still).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         ui.set_opacity(if still { 1.0 } else { (t / 0.35).clamp(0.0, 1.0) });
         // Block focus and clicks behind the scene.
         ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
@@ -1201,7 +1201,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         let painter = ui.painter().clone();
         let Some(art) = scene.art.get() else {
             gradient(&painter, screen, top, low);
-            ui.put(Rect::from_center_size(screen.center(), Vec2::splat(30.0)), egui::Spinner::new());
+            super::widgets::paint_spinner(&painter, screen.center(), 13.0, state.palette.dot_running, now);
             return;
         };
         let (orb_rect, sea_rect) = paint_sky(art, &painter, &stage, (top, low), (hour, moon), t, &scene);
@@ -1436,6 +1436,18 @@ mod tests {
 
     fn person(id: &str, place: Option<Pos2>, follows: Option<(String, f32)>) -> Person {
         Person { id: id.into(), status: AgentStatus::Running, place, size: 1.0, follows }
+    }
+
+    #[test]
+    fn waiting_for_art_settles_when_motion_is_off() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        crate::motion::tick(0.0, false);
+        ctx.data_mut(|d| d.insert_temp(scene_id(), Scene::default()));
+        for _ in 0..5 {
+            ctx.run_ui(Default::default(), |ui| show(ui.ctx(), &mut state)).drop_without_applying_deltas();
+        }
+        assert!(is_open(&ctx));
+        assert!(!ctx.has_requested_repaint());
     }
 
     #[test]

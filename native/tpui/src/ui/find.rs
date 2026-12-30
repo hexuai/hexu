@@ -17,8 +17,6 @@ use std::time::{Duration, Instant};
 
 /// Room above the first message, which the bar would cover otherwise.
 pub const BAR_ROOM: f32 = 44.0;
-const MATCH: Color32 = Color32::from_rgb(255, 204, 64);
-const CURRENT_MATCH: Color32 = Color32::from_rgb(255, 160, 38);
 /// How long typing rests before the daemon looks through what is not loaded.
 const SETTLE: Duration = Duration::from_millis(300);
 /// Re-search interval for a streaming reply.
@@ -434,6 +432,7 @@ struct Marks {
     needle: Vec<char>,
     fill: Color32,
     current_fill: Color32,
+    ink: Color32,
     current: Option<Hit>,
     /// The message being drawn, and how many matches of it were passed.
     row: Option<u64>,
@@ -455,8 +454,10 @@ pub fn begin(find: &Find, p: &Palette) {
     let on = find.open && !find.query.is_empty();
     MARKS.set(on.then(|| Marks {
         needle: fold(&find.query),
-        fill: MATCH.gamma_multiply(if p.dark { 0.28 } else { 0.42 }),
-        current_fill: CURRENT_MATCH.gamma_multiply(if p.dark { 0.6 } else { 0.8 }),
+        // Opaque marks keep the same contrast on message bubbles and inline code.
+        fill: p.status_text(p.surface1.lerp_to_gamma(p.status_warning, 0.32), p.foreground),
+        current_fill: p.status_text(p.accent, p.foreground),
+        ink: p.foreground,
         current: find.hits.get(find.at),
         row: None,
         seen: 0,
@@ -527,9 +528,12 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
             while sections.first().is_some_and(|s| s.byte_range.end.0 <= byte) {
                 sections = &sections[1..];
             }
-            let has_fill = sections.iter()
-                .find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
-                .is_some_and(|s| s.format.background != Color32::TRANSPARENT);
+            // A link can use the same accent as the mark. Redraw mixed spans together.
+            let redraw = sections.first().is_some_and(|s| {
+                s.format.background != Color32::TRANSPARENT || s.format.color != m.ink
+                    || (sections.len() > 1 && galley.text()[byte..s.byte_range.end.0]
+                        .chars().take(m.needle.len()).count() < m.needle.len())
+            });
             let hit = m.row.map(|row| Hit { row, nth: m.seen });
             m.seen += 1;
             let is_current = hit.is_some() && hit == m.current;
@@ -542,7 +546,7 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
                     continue;
                 }
                 let fill = if is_current { m.current_fill } else { m.fill };
-                if has_fill {
+                if redraw {
                     covered.push((start, rect, fill));
                 } else {
                     shapes.push(Shape::rect_filled(rect, CornerRadius::same(2), fill));
@@ -551,19 +555,20 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
         });
         if !shapes.is_empty() || !covered.is_empty() {
             ui.painter().set(slot, Shape::Vec(shapes));
-            show_covered(ui, origin, galley, &covered, m.needle.len());
+            show_covered(ui, origin, galley, &covered, m.needle.len(), m.ink);
         }
     });
 }
 
-/// Draws the marks that the fill of inline code covers again, and the text over them.
-fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect, Color32)], length: usize) {
+/// Redraws marked code and colored spans with the same contrast as plain text.
+fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect, Color32)], length: usize, ink: Color32) {
     if covered.is_empty() {
         return;
     }
     let mut job = (*galley.job).clone();
     for section in &mut job.sections {
         section.format.background = Color32::TRANSPARENT;
+        section.format.color = ink;
     }
     let text = ui.painter().layout_job(job);
     let mut original = RowCursor::new(galley);
@@ -865,6 +870,41 @@ mod tests {
             assert!(!card_stays && rect.right() == 480.0, "{rect:?}");
             assert_eq!(bar(1000.0, false).0.right(), 980.0);
         }
+    }
+
+    #[test]
+    fn both_marks_keep_text_readable_in_every_theme() {
+        let find = Find { open: true, query: "x".into(), ..Default::default() };
+        for theme in crate::theme::ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            begin(&find, &p);
+            let (other, current) = with(|m| (m.fill, m.current_fill)).unwrap();
+            end();
+            assert_ne!(other, current, "{theme:?}");
+            for fill in [other, current] {
+                assert!(fill.is_opaque() && crate::theme::contrast(fill, p.foreground) >= 4.5, "{theme:?} {fill:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_match_crossing_into_a_link_uses_readable_ink() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let p = state.palette;
+        let find = Find { open: true, query: "éx".into(), ..Default::default() };
+        let out = ctx.run_ui(Default::default(), |ui| {
+            let mut job = egui::text::LayoutJob::default();
+            job.append("é", 0.0, egui::TextFormat::simple(Default::default(), p.foreground));
+            job.append("x", 0.0, egui::TextFormat::simple(Default::default(), p.accent_text()));
+            let galley = ui.painter().layout_job(job);
+            begin(&find, &p);
+            enter_row(Some(1));
+            mark(ui, slot(ui), ui.min_rect().min, &galley);
+            end();
+        });
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text() == "éx" && t.galley.job.sections.iter().all(|s| s.format.color == p.foreground))));
+        out.drop_without_applying_deltas();
     }
 
     #[test]
