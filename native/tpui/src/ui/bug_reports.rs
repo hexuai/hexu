@@ -8,9 +8,10 @@ use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::state::{AppState, capitalize, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::detail_render::{cached_markdown_doc, code_well_frame};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, checkbox, command_box, confirm_dialog,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, badge_width, card, checkbox, command_box, confirm_dialog,
     confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
     notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
@@ -53,6 +54,11 @@ const fn consent_label(consent: Consent) -> &'static str {
         Consent::Ask => "Asks first",
         Consent::Automatic => "Automatic",
     }
+}
+
+/// The title of a case in one line. The message of a crash has names in backticks.
+fn title_line(case: &Case, most: usize) -> String {
+    single_line_summary(&case.title, most).replace('`', "")
 }
 
 /// How a case stands, in one or two words.
@@ -255,12 +261,14 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
         return;
     }
     section_title(ui, p, title, Some(cases.len()));
+    // The dots of all rows stand in one column.
+    let badge_width = cases.iter().map(|case| badge_width(ui, standing(case).0)).fold(0.0, f32::max);
     list_card(ui, p, |ui| {
         for (at, case) in cases.iter().enumerate() {
             if at > 0 {
                 hairline(ui, p);
             }
-            show_row(ui, p, state, case, todo);
+            show_row(ui, p, state, case, badge_width, todo);
         }
     });
     ui.add_space(20.0);
@@ -306,7 +314,7 @@ fn page_name(view: &str) -> String {
     name
 }
 
-fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width: f32, todo: &mut Vec<Do>) {
     let height = ui_row(56.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
@@ -315,21 +323,21 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
         let icon = if case.is_crash { Icon::TriangleAlert } else { Icon::Bug };
-        paint_icon(ui, icon, icon_at, 16.0, standing(case).1.color(p));
+        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
     }
     let (label, tone) = standing(case);
     let mut right = rect.right() - 14.0;
-    let badge_rect = Rect::from_min_max(Pos2::new(right - 130.0, rect.top()), Pos2::new(right, rect.bottom()));
+    let badge_rect = Rect::from_min_max(Pos2::new(right - badge_width, rect.top()), Pos2::new(right, rect.bottom()));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(badge_rect).layout(Layout::right_to_left(Align::Center)));
     badge(&mut child, p, tone, label);
-    right = child.min_rect().left() - 14.0;
+    right -= badge_width + 14.0;
     if rect.width() > 460.0 {
         right -= 74.0;
         paint_dots(ui, p, case, Pos2::new(right, rect.center().y));
         right -= 14.0;
     }
     let left = rect.left() + 42.0;
-    let title = single_line_summary(&case.title, 160);
+    let title = title_line(case, 160);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.34, right - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
     let facts = case_facts(state, case);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.69, right - left, &facts, ui_font(Weight::Regular, 12.0), p.foreground_muted);
@@ -405,7 +413,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
                     todo.push(Do::Settings);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let (icon, tint) = if is_problem { (Icon::Info, Tone::Warning.color(p)) } else { (Icon::Bot, p.foreground_muted) };
+                    let (icon, tint) = if is_problem { (Icon::TriangleAlert, Tone::Warning.color(p)) } else { (Icon::Bot, p.foreground_muted) };
                     icon_line(ui, p, icon, tint, &text);
                 });
             });
@@ -631,7 +639,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
         todo.push(Do::Open(None));
     }
     ui.add_space(8.0);
-    let title = single_line_summary(&case.title, 200);
+    let title = title_line(case, 200);
     ui.add(egui::Label::new(RichText::new(title).font(ui_font(Weight::SemiBold, 18.0)).color(p.foreground)).wrap().selectable(true));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -1042,6 +1050,7 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
     let mut is_open = ui.data(|data| data.get_temp(key)).unwrap_or(false);
     let (added, removed) = change.files.iter().fold((0, 0), |(added, removed), file| (added + file.added, removed + file.removed));
     ui.horizontal(|ui| {
+        ui.set_min_height(ui_row(CONTROL_HEIGHT));
         paint_label_icon(ui, Icon::FileDiff, p.foreground_muted);
         ui.label(RichText::new(plural(change.files.len(), "file")).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
         ui.label(RichText::new(format!("+{added}")).font(ui_mono(12.0)).color(Tone::Success.color(p)));
@@ -1098,7 +1107,7 @@ fn show_lines(
 ) {
     let font = ui_mono(12.0);
     let row = ui_row(18.0);
-    egui::Frame::new().fill(p.surface2).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(6)).show(ui, |ui| {
+    code_well_frame(p).inner_margin(Margin::ZERO).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let area = egui::ScrollArea::both().id_salt(id).max_height(height.min(row * lines.len() as f32 + 12.0)).auto_shrink([false, true]);
         area.show_rows(ui, row, lines.len(), |ui, range| {
@@ -1352,13 +1361,21 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
             }
         });
         ui.add_space(10.0);
-        ui.add(egui::Label::new(RichText::new(&triage.cause).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
+        show_prose(ui, p, &triage.cause, false);
         if !triage.related.is_empty() {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(muted(p, format!("Related: {}", triage.related))).wrap().selectable(true));
+            show_prose(ui, p, &format!("Related: {}", triage.related), true);
         }
     });
     ui.add_space(16.0);
+}
+
+/// What an agent wrote, as Markdown.
+fn show_prose(ui: &mut Ui, p: &Palette, text: &str, muted: bool) {
+    let style = crate::markdown::MdStyle { font_size: 13.0, code_font_size: 12.0, muted };
+    let doc = cached_markdown_doc(text);
+    let mut doc = doc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ui.push_id(text, |ui| doc.render(ui, &p.on_card(), style, None));
 }
 
 /// `text` without the line breaks inside its paragraphs, which a commit message has. Lists keep theirs.
@@ -1379,7 +1396,7 @@ fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
     let Some(fix) = &case.fix else { return };
     section_title(ui, p, "Fix", None);
     card(ui, p, |ui| {
-        ui.add(egui::Label::new(RichText::new(flowing(&fix.summary)).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
+        show_prose(ui, p, &flowing(&fix.summary), false);
         for check in &fix.checks {
             ui.add_space(6.0);
             let (icon, tone) = if check.passed { (Icon::CircleCheck, Tone::Success) } else { (Icon::CircleX, Tone::Danger) };
@@ -1388,7 +1405,7 @@ fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         }
         if !fix.risks.is_empty() {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(muted(p, format!("To look at: {}", fix.risks))).wrap());
+            show_prose(ui, p, &format!("To look at: {}", fix.risks), true);
         }
         if case.change.is_some() {
             ui.add_space(10.0);
@@ -1538,7 +1555,7 @@ pub fn show_stop_question(ctx: &egui::Context, state: &mut AppState, is_covered:
         return;
     }
     let p = state.palette;
-    let titles: Vec<String> = state.bug_reports.cases().iter().filter(|case| case.is_under_way()).map(|case| single_line_summary(&case.title, 90)).collect();
+    let titles: Vec<String> = state.bug_reports.cases().iter().filter(|case| case.is_under_way()).map(|case| title_line(case, 90)).collect();
     let content = |ui: &mut Ui| {
         ui.label(muted(&p, "Bug reports is off now, but an agent still works on:"));
         for title in &titles {
@@ -1594,7 +1611,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
         ui.label(muted(&p, facts));
         ui.add_space(8.0);
-        egui::Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        code_well_frame(&p.on_card()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let message = single_line_summary(&case.title, 220);
             ui.add(egui::Label::new(RichText::new(message).font(ui_mono(12.0)).color(p.foreground)).wrap());

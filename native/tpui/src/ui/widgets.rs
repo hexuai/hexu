@@ -1399,12 +1399,21 @@ pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
 }
 
+/// Space at both sides of the text of a badge, together.
+const BADGE_PAD: f32 = 12.0;
+
+/// The width of a [`badge`].
+pub fn badge_width(ui: &Ui, text: &str) -> f32 {
+    let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), Color32::PLACEHOLDER);
+    (galley.size().x + BADGE_PAD).ceil()
+}
+
 /// A small tinted label.
 pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let fill = tone.badge_fill(p);
     let color = p.status_text(tone.color(p), p.surface1.blend(fill));
     let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), color);
-    let size = Vec2::new((galley.size().x + 12.0).ceil(), ui_row(18.0));
+    let size = Vec2::new((galley.size().x + BADGE_PAD).ceil(), ui_row(18.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if p.win2k {
         let fill = if tone == Tone::Neutral { win2k::FACE } else { win2k::WINDOW.blend(fill) };

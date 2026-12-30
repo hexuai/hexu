@@ -107,6 +107,40 @@ fn escape() -> Vec<Event> {
 }
 
 #[test]
+fn the_dots_of_all_rows_stand_in_one_column() {
+    let cases = [("a", Stage::Ready), ("b", Stage::Answer), ("c", Stage::Stopped)].map(|(id, stage)| {
+        let mut case = case(Step::Issue, stage);
+        case.id = format!("tpui-{id}");
+        case
+    });
+    let mut screen = Screen::new(cases.to_vec());
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.size)), ..Default::default() };
+    let output = screen.ctx.run_ui(input, |ui| show(ui, &mut screen.state));
+    let mut columns: Vec<i32> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Circle(dot) if dot.radius == 4.0 || dot.radius == 3.5 => Some(dot.center.x.round() as i32),
+        _ => None,
+    }).collect();
+    output.drop_without_applying_deltas();
+    assert_eq!(columns.len(), 12, "four steps of three reports");
+    columns.sort_unstable();
+    columns.dedup();
+    assert_eq!(columns.len(), 4, "{columns:?}");
+}
+
+#[test]
+fn names_in_backticks_are_shown_without_them() {
+    let mut case = case(Step::Issue, Stage::Ready);
+    case.title = "called `Option::unwrap()` on a `None` value".into();
+    case.triage = Some(prompts::Triage { cause: "`row_at` rounds up".into(), ..Default::default() });
+    let mut screen = Screen::new(vec![case]);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("called Option::unwrap() on a None value\n"), "{}", screen.texts);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("row_at") && !screen.texts.contains('`'), "{}", screen.texts);
+}
+
+#[test]
 fn the_question_offers_a_way_out_and_remembers_the_tick() {
     let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
     screen.state.bug_reports.ask_about(ID);

@@ -1072,7 +1072,7 @@ fn show_label(ui: &mut Ui, p: &Palette, label: egui::RichText, format: Option<&s
     });
 }
 
-fn code_well_frame(p: &Palette) -> egui::Frame {
+pub(super) fn code_well_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface2)
         .stroke(Stroke::new(1.0, p.border))
