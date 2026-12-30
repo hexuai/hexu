@@ -392,7 +392,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         explorer_from
     };
-    let explorer_from = if state.zen_panels.flying() {
+    let explorer_from = if chrome_moving {
         pane::paint_direct(|| paint_sides(ui))
     } else {
         paint_sides(ui)
