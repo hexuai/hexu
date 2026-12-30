@@ -33,6 +33,12 @@ const MAX_DOWNLOAD: u64 = 1 << 30;
 const LOCK: &str = "update.lock";
 /// The last release installed for each package.
 const INSTALLED: &str = "updates.json";
+#[cfg(any(target_os = "macos", test))]
+const MAC_APP_NAME: &str = "TurboPaseo.app";
+#[cfg(any(target_os = "macos", test))]
+const LEGACY_MAC_APP_NAME: &str = "TPUI.app";
+#[cfg(target_os = "macos")]
+const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -165,7 +171,7 @@ impl Package {
             #[cfg(target_os = "linux")]
             Self::Flatpak => "flatpak".into(),
             #[cfg(target_os = "macos")]
-            Self::App(bundle) => bundle.to_string_lossy().into_owned(),
+            Self::App(bundle) => mac_app_target(bundle).to_string_lossy().into_owned(),
         }
     }
 
@@ -174,7 +180,7 @@ impl Package {
         match self {
             Self::File { path, asset } => {
                 let new = beside(path)?;
-                let done = download(base, tag, asset, &new).and_then(|()| replace(path, &new));
+                let done = download(base, tag, asset, &new).and_then(|_| replace(path, &new));
                 let _ = std::fs::remove_file(&new);
                 done
             }
@@ -185,7 +191,7 @@ impl Package {
                 }
                 let folder = std::env::var_os("XDG_CACHE_HOME").ok_or("the Flatpak has no cache folder")?;
                 let file = Path::new(&folder).join("tpui-linux-x64.flatpak");
-                let done = download(base, tag, "tpui-linux-x64.flatpak", &file).and_then(|()| {
+                let done = download(base, tag, "tpui-linux-x64.flatpak", &file).and_then(|_| {
                     let mut flatpak = crate::host::command("flatpak", &[]);
                     flatpak.args(["install", "--user", "--noninteractive", "-y", "--or-update"]);
                     run(flatpak.arg(&file))
@@ -195,12 +201,13 @@ impl Package {
             }
             #[cfg(target_os = "macos")]
             Self::App(bundle) => {
-                // On the same disk as the app, for the swap. Made first, as it shows whether this
-                // user may replace the app at all.
-                let stage = beside(bundle)?;
+                let target = mac_app_target(bundle);
+                // On the same disk as the app, for the swap or rename. Made first, as it shows
+                // whether this user may replace the app at all.
+                let stage = beside(&target)?;
                 let _ = std::fs::remove_dir_all(&stage);
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
-                let done = install_app(base, tag, bundle, &stage);
+                let done = install_app(base, tag, bundle, &target, &stage);
                 let _ = std::fs::remove_dir_all(&stage);
                 done
             }
@@ -357,33 +364,133 @@ fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Takes the app out of the disk image of the release `tag` and swaps it with `bundle`.
+/// Target `.app` path for a macOS self-update. Legacy `TPUI.app` installs migrate in place to
+/// `TurboPaseo.app` in the same folder; other bundle names stay unchanged.
+#[cfg(any(target_os = "macos", test))]
+fn mac_app_target(bundle: &Path) -> PathBuf {
+    if bundle.file_name() == Some(std::ffi::OsStr::new(LEGACY_MAC_APP_NAME)) {
+        bundle.with_file_name(MAC_APP_NAME)
+    } else {
+        bundle.to_owned()
+    }
+}
+
+/// Finds `TurboPaseo.app` (or legacy `TPUI.app` from older releases) inside a mounted DMG.
+#[cfg(any(target_os = "macos", test))]
+fn find_dmg_app(disk: &Path) -> Result<PathBuf> {
+    for name in [MAC_APP_NAME, LEGACY_MAC_APP_NAME] {
+        let candidate = disk.join(name);
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "{}: neither {MAC_APP_NAME} nor {LEGACY_MAC_APP_NAME} found in disk image",
+        disk.display()
+    ))
+}
+
+/// Moves or swaps `staged` into `target`, then removes any legacy `TPUI.app` after `target` is
+/// safely in place.
+#[cfg(any(target_os = "macos", test))]
+fn install_staged_mac_bundle(
+    staged: &Path,
+    running_bundle: &Path,
+    target: &Path,
+    swap_existing: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    if target.exists() {
+        swap_existing(staged, target).map_err(failed(target.display()))?;
+    } else {
+        std::fs::rename(staged, target).map_err(failed(target.display()))?;
+    }
+    if running_bundle != target && running_bundle.exists() {
+        if let Err(err) = std::fs::remove_dir_all(running_bundle) {
+            log::warn!("could not remove old {}: {err}", running_bundle.display());
+        }
+    } else if target.file_name() == Some(std::ffi::OsStr::new(MAC_APP_NAME)) {
+        let sibling = target.with_file_name(LEGACY_MAC_APP_NAME);
+        if sibling.is_dir()
+            && let Err(err) = std::fs::remove_dir_all(&sibling)
+        {
+            log::warn!("could not remove old {}: {err}", sibling.display());
+        }
+    }
+    Ok(())
+}
+
+/// Updates `opt/turbopaseo/tpui-macos.json` if it already exists and tracks `running_bundle` or
+/// `target`, keeping `tp update` in sync after a macOS self-update or `TPUI.app` migration.
+#[cfg(any(target_os = "macos", test))]
+fn sync_mac_record(prefix: &Path, running_bundle: &Path, target: &Path, tag: &str, sha256: &str) {
+    let opt = prefix.join("opt").join("turbopaseo");
+    let record_path = opt.join("tpui-macos.json");
+    let Ok(bytes) = std::fs::read(&record_path) else { return };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
+    let Some(obj) = value.as_object_mut() else { return };
+    let tracked = obj.get("path").and_then(serde_json::Value::as_str).map(Path::new);
+    if tracked != Some(running_bundle) && tracked != Some(target) {
+        return;
+    }
+    obj.insert("tag".into(), serde_json::Value::String(tag.to_owned()));
+    obj.insert("sha256".into(), serde_json::Value::String(sha256.to_owned()));
+    obj.insert("path".into(), serde_json::Value::String(target.to_string_lossy().into_owned()));
+    let Ok(mut out) = serde_json::to_vec(&value) else { return };
+    out.push(b'\n');
+    if let Err(err) = write_private(&opt, "tpui-macos.json", &out) {
+        log::warn!("could not update {}: {err}", record_path.display());
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn install_app(base: &str, tag: &str, bundle: &Path, stage: &Path) -> Result<()> {
+fn mac_tp_prefix() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("TP_PREFIX")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local")))
+}
+
+/// Takes the app out of the disk image of the release `tag` and installs it at `target`,
+/// migrating legacy `TPUI.app` bundles to `TurboPaseo.app`.
+#[cfg(target_os = "macos")]
+fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
     let work = std::env::temp_dir().join("tpui-update");
-    let (image, disk, app) = (work.join("tpui.dmg"), work.join("disk"), stage.join("TPUI.app"));
+    let (image, disk, app) = (work.join("tpui.dmg"), work.join("disk"), stage.join(MAC_APP_NAME));
     let eject = || run(Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&disk));
     if disk.exists() {
         let _ = eject(); // left by a tpui that was ended meanwhile
     }
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&disk).map_err(failed(disk.display()))?;
-    let done = download(base, tag, "tpui-macos.dmg", &image).and_then(|()| {
+    let done = download(base, tag, "tpui-macos.dmg", &image).and_then(|sha256| {
         let mut attach = Command::new("hdiutil");
         attach.args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]);
         run(attach.arg(&disk).arg(&image))?;
-        let copied = run(Command::new("ditto").arg(disk.join("TPUI.app")).arg(&app));
-        copied.and(eject())
+        let copied = find_dmg_app(&disk).and_then(|source| run(Command::new("ditto").arg(source).arg(&app)));
+        copied.and(eject()).map(|()| sha256)
     });
     let _ = std::fs::remove_dir_all(&work);
-    done?;
-    crate::update::probe(&app.join("Contents/MacOS/TPUI")).map_err(failed("the download does not start"))?;
-    let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(failed(path.display()));
-    let (from, to) = (path(&app)?, path(bundle)?);
-    // SAFETY: both are paths that end with a zero byte.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
-        return Err(failed(bundle.display())(std::io::Error::last_os_error()));
+    let sha256 = done?;
+    crate::update::probe(&app.join(MAC_APP_EXE_REL)).map_err(failed("the download does not start"))?;
+    let swap_existing = |from: &Path, to: &Path| -> std::io::Result<()> {
+        let cpath = |path: &Path| {
+            std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
+        };
+        let (from, to) = (cpath(from)?, cpath(to)?);
+        // SAFETY: both are paths that end with a zero byte.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    install_staged_mac_bundle(&app, bundle, target, swap_existing)?;
+    if let Some(prefix) = mac_tp_prefix() {
+        sync_mac_record(&prefix, bundle, target, tag, &sha256);
     }
     Ok(())
 }
@@ -444,8 +551,9 @@ pub fn is_newer(tag: &str, than: &str) -> bool {
     numbers(tag) > numbers(than)
 }
 
-/// Writes a file of the release `tag` to the new file `to`, and compares it with its published sum.
-fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<()> {
+/// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
+/// and returns the verified SHA-256 hex digest.
+fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
     let _ = std::fs::remove_file(to);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -477,7 +585,8 @@ fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<()> {
     if sum.split_whitespace().next() != Some(found.as_str()) {
         return Err(format!("{asset} does not match its SHA-256 sum"));
     }
-    out.sync_all().map_err(failed(to.display()))
+    out.sync_all().map_err(failed(to.display()))?;
+    Ok(found)
 }
 
 /// Outcome of checking for a newer release of this tpui package.
@@ -1025,6 +1134,122 @@ mod tests {
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"))
         });
         assert!(old0.exists() && locked_tries >= 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mac_app_target_migrates_legacy_tpui_bundle_and_keeps_other_names() {
+        assert_eq!(
+            mac_app_target(Path::new("/Applications/TPUI.app")),
+            PathBuf::from("/Applications/TurboPaseo.app")
+        );
+        assert_eq!(
+            mac_app_target(Path::new("/Users/me/Applications/TPUI.app")),
+            PathBuf::from("/Users/me/Applications/TurboPaseo.app")
+        );
+        assert_eq!(
+            mac_app_target(Path::new("/Applications/TurboPaseo.app")),
+            PathBuf::from("/Applications/TurboPaseo.app")
+        );
+        assert_eq!(
+            mac_app_target(Path::new("/Applications/Custom.app")),
+            PathBuf::from("/Applications/Custom.app")
+        );
+    }
+
+    #[test]
+    fn find_dmg_app_supports_turbopaseo_and_legacy_tpui_bundles() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-dmg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy_disk = root.join("legacy");
+        let new_disk = root.join("new");
+        let both_disk = root.join("both");
+        let empty_disk = root.join("empty");
+        std::fs::create_dir_all(legacy_disk.join("TPUI.app")).unwrap();
+        std::fs::create_dir_all(new_disk.join("TurboPaseo.app")).unwrap();
+        std::fs::create_dir_all(both_disk.join("TPUI.app")).unwrap();
+        std::fs::create_dir_all(both_disk.join("TurboPaseo.app")).unwrap();
+        std::fs::create_dir_all(&empty_disk).unwrap();
+
+        assert_eq!(find_dmg_app(&legacy_disk), Ok(legacy_disk.join("TPUI.app")));
+        assert_eq!(find_dmg_app(&new_disk), Ok(new_disk.join("TurboPaseo.app")));
+        assert_eq!(find_dmg_app(&both_disk), Ok(both_disk.join("TurboPaseo.app")));
+        assert!(find_dmg_app(&empty_disk).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_staged_mac_bundle_migrates_legacy_app_and_syncs_record() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-mac-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let apps = root.join("Applications");
+        let legacy = apps.join("TPUI.app");
+        let target = apps.join("TurboPaseo.app");
+        let stage = apps.join(".TurboPaseo.app.update");
+        let staged = stage.join("TurboPaseo.app");
+        std::fs::create_dir_all(legacy.join("Contents/MacOS")).unwrap();
+        std::fs::write(legacy.join("Contents/MacOS/TPUI"), "old").unwrap();
+        std::fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
+        std::fs::write(staged.join("Contents/MacOS/TPUI"), "new").unwrap();
+
+        let prefix = root.join("prefix");
+        let opt = prefix.join("opt/turbopaseo");
+        std::fs::create_dir_all(&opt).unwrap();
+        std::fs::write(
+            opt.join("tpui-macos.json"),
+            serde_json::json!({
+                "tag": "v0.23.0-tp-10",
+                "sha256": "oldsum",
+                "path": legacy.to_string_lossy(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        install_staged_mac_bundle(&staged, &legacy, &target, |_, _| {
+            panic!("swap_existing should not run when target does not yet exist")
+        })
+        .expect("migration succeeds");
+        assert!(target.join("Contents/MacOS/TPUI").is_file());
+        assert_eq!(std::fs::read_to_string(target.join("Contents/MacOS/TPUI")).unwrap(), "new");
+        assert!(!legacy.exists(), "legacy TPUI.app should be removed after TurboPaseo.app is in place");
+
+        sync_mac_record(&prefix, &legacy, &target, "v0.23.0-tp-11", "newsum");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(opt.join("tpui-macos.json")).unwrap()).unwrap();
+        assert_eq!(record["tag"], "v0.23.0-tp-11");
+        assert_eq!(record["sha256"], "newsum");
+        assert_eq!(record["path"], target.to_string_lossy().as_ref());
+
+        // Subsequent in-place update swaps with existing TurboPaseo.app and removes any leftover TPUI.app.
+        std::fs::create_dir_all(legacy.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
+        std::fs::write(staged.join("Contents/MacOS/TPUI"), "v3").unwrap();
+        install_staged_mac_bundle(&staged, &target, &target, |from, to| {
+            let tmp = root.join("swap-old");
+            std::fs::rename(to, &tmp)?;
+            std::fs::rename(from, to)?;
+            std::fs::rename(&tmp, from)
+        })
+        .expect("in-place swap succeeds");
+        assert_eq!(std::fs::read_to_string(target.join("Contents/MacOS/TPUI")).unwrap(), "v3");
+        assert!(!legacy.exists(), "leftover TPUI.app should be cleaned up");
+
+        // Record pointing to an unrelated path must be left untouched.
+        let other_prefix = root.join("other-prefix");
+        let other_opt = other_prefix.join("opt/turbopaseo");
+        std::fs::create_dir_all(&other_opt).unwrap();
+        std::fs::write(
+            other_opt.join("tpui-macos.json"),
+            r#"{"tag":"v1","sha256":"s1","path":"/Elsewhere/TPUI.app"}"#,
+        )
+        .unwrap();
+        sync_mac_record(&other_prefix, &legacy, &target, "v2", "s2");
+        let untouched: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(other_opt.join("tpui-macos.json")).unwrap()).unwrap();
+        assert_eq!(untouched["path"], "/Elsewhere/TPUI.app");
+        assert_eq!(untouched["tag"], "v1");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

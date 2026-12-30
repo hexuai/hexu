@@ -163,7 +163,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         let footer_width = ui.max_rect().width();
-        let separate_status = footer_width < 188.0 + ui_row(185.0);
+        let vibe_extra = if state.vibe.shows_dock_orb() { 26.0 } else { 0.0 };
+        let separate_status = footer_width < 188.0 + ui_row(185.0) + vibe_extra;
         let footer_height = ui_row(28.0)
             + FOOTER_CONTROLS_HEIGHT
             + if separate_status { ui_row(22.0) } else { 0.0 };
@@ -177,6 +178,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let list = if p.win2k {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+            well.shrink(2.0)
+        } else if p.winxp {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::winxp::paint_well(ui.painter(), well);
             well.shrink(2.0)
         } else {
             list
@@ -816,7 +821,7 @@ fn attention_row(
         None
     };
     // One colour is readable on both kinds of row, except where the selection is dark.
-    let on_selection = selected || !p.win2k;
+    let on_selection = selected || !(p.win2k || p.winxp);
     let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag_text = quiet_label
@@ -1266,10 +1271,11 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    if p.win2k && selected {
-        // The beveled list background covers the pill drawn beneath the rows.
-        ui.painter().rect_filled(rect, 0.0, p.surface_sidebar_selected);
-        if hovered {
+    if (p.win2k || p.winxp) && selected {
+        // The list well covers the pill drawn beneath the rows.
+        let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
+        ui.painter().rect_filled(rect, radius, p.surface_sidebar_selected);
+        if p.win2k && hovered {
             crate::win2k::paint_focus(ui.painter(), rect.shrink(2.0), p.foreground);
         }
         return;
@@ -3008,8 +3014,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
+    let mut extra_gap = 7.0;
     if state.config.builtin_plugin_uis.use_yolo() {
         x -= button_step + 7.0;
+        extra_gap = 0.0;
         let left = state.yolo_until.map(|until| (until - state.frame_now_secs).max(0) / 60 + 1);
         let yolo_tip = if let Some(minutes) = left.filter(|_| state.yolo_mode) {
             format!("YOLO mode is on for {minutes} more min. Click to turn off.")
@@ -3037,9 +3045,14 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
     let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    if state.vibe.shows_dock_orb() {
+        x = (x - button_step - extra_gap).max(first_icon);
+        extra_gap = 0.0;
+        super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe_dock"));
+    }
     let mut plugin_event = None;
     if state.config.experimental_aot_plugins {
-        let mut gap = if state.config.builtin_plugin_uis.use_yolo() { 0.0 } else { 7.0 };
+        let mut gap = extra_gap;
         let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
         for (plugin_id, item) in plugins.flat_map(|(id, out)| out.footer_icons.iter().map(move |item| (id, item))) {
             let next = x - button_step - gap;

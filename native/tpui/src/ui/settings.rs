@@ -209,6 +209,7 @@ pub struct VoiceParams<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
     pub start_setup: bool,
+    pub start_tour: bool,
     pub theme_changed: Option<ThemeKind>,
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
@@ -370,6 +371,9 @@ pub fn show_settings_screen(
             &format!("Local settings file · {}", home_relative(&AppConfig::config_path())),
             |ui| {
                 action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                    .show(ui, &p).clicked();
+                action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
+                    .icon(Icon::Sparkles)
                     .show(ui, &p).clicked();
             },
         );
@@ -736,8 +740,8 @@ fn show_appearance_section(
         section_gap(ui);
         section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
         card(ui, p, |ui| {
-            let detail = if p.win2k {
-                "Windows 2000 always uses its classic titlebar. This applies to other themes."
+            let detail = if p.win2k || p.winxp {
+                "Windows 2000 and Windows XP always use their classic titlebars. This applies to other themes."
             } else {
                 config.titlebar_style.description()
             };
@@ -944,6 +948,9 @@ fn paint_win2k_preview(painter: &egui::Painter, rect: Rect) {
 fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     if t.win2k {
         return paint_win2k_preview(painter, rect);
+    }
+    if t.winxp {
+        return crate::winxp::paint_preview(painter, rect);
     }
     let top = CornerRadius {
         nw: 8,

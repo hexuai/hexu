@@ -45,6 +45,7 @@ mod icon_data;
 mod icons;
 #[cfg(target_os = "linux")]
 mod io_throttle;
+mod jrpg_avatar;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -105,6 +106,7 @@ mod update;
 mod win_resource;
 mod wayland_dnd;
 mod win2k;
+mod winxp;
 mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
@@ -1248,7 +1250,7 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
-        // Custom titlebars and Windows 2000 draw their own window chrome.
+        // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
         .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);

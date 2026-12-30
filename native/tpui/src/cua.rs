@@ -297,6 +297,19 @@ pub struct CuaStatus {
     pub updated_at: String,
 }
 
+impl CuaStatus {
+    /// Whether CUA has an active target, running driver/desktop, or paused takeover.
+    pub fn is_active(&self) -> bool {
+        self.takeover.paused
+            || matches!(
+                self.resolution.effective,
+                EffectiveTarget::ThisComputer | EffectiveTarget::PrivateDesktop
+            )
+            || self.local.running
+            || self.private_desktop.state == PrivateDesktopState::Running
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct PreviewReply {
@@ -403,6 +416,13 @@ impl CuaState {
     #[cfg(test)]
     pub const fn watch(&self) -> u64 {
         self.watch
+    }
+
+    /// Whether CUA is actively in use (in-flight control/capture or active status).
+    pub fn is_active(&self) -> bool {
+        self.pending_call.is_some()
+            || self.preview.loading
+            || self.status.as_ref().is_some_and(CuaStatus::is_active)
     }
 
     fn scope_payload(&self) -> Value {
@@ -622,6 +642,49 @@ impl AppState {
         matches!(self.connection, ConnectionState::Connected(_)) && self.has_plugin(PLUGIN)
     }
 
+    pub(crate) fn cua_explorer_open(&self) -> bool {
+        self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Cua
+    }
+
+    pub(crate) fn cua_split_pane(&self) -> Option<u64> {
+        self.split_layout
+            .as_ref()
+            .and_then(|layout| layout.pane_for_cua())
+    }
+
+    fn cua_status_matches_selection(&self, status: &CuaStatus) -> bool {
+        if let Some(ws) = status.workspace_id.as_deref()
+            && let Some(sel_ws) = self.explorer_workspace_id()
+            && ws != sel_ws
+        {
+            return false;
+        }
+        if let Some(agent) = status.agent_id.as_deref()
+            && let Some(sel_agent) = self.selected_agent_id.as_deref()
+            && agent != sel_agent
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn cua_in_use(&self) -> bool {
+        self.cua.pending_call.is_some()
+            || self.cua.preview.loading
+            || self
+                .cua
+                .status
+                .as_ref()
+                .is_some_and(|status| self.cua_status_matches_selection(status) && status.is_active())
+    }
+
+    pub(crate) fn show_cua_composer_pill(&self) -> bool {
+        self.cua_available()
+            && (self.cua_explorer_open() || self.cua_split_pane().is_some() || self.cua_in_use())
+    }
+
     pub(crate) fn open_cua_explorer(&mut self) {
         if !self.cua_available() {
             return;
@@ -638,14 +701,26 @@ impl AppState {
         let in_explorer = explorer_visible && self.explorer.active_tab == ExplorerTab::Cua;
         let in_split = self.active_view == crate::state::ActiveView::Conversation
             && self.is_split_showing_cua();
-        let next = if (in_explorer || in_split) && self.cua_available() {
+        let target = || {
             let split_ws = in_split
                 .then(|| self.split_cua_workspace_id().map(str::to_owned))
                 .flatten();
-            Some(CuaWatchTarget {
+            CuaWatchTarget {
                 workspace_id: split_ws.or_else(|| self.explorer_workspace_id().map(str::to_owned)),
                 agent_id: self.selected_agent_id.clone(),
-            })
+            }
+        };
+        let next = if self.cua_available() {
+            if in_explorer || in_split {
+                Some(target())
+            } else if self.active_view == crate::state::ActiveView::Conversation
+                && self.cua.is_active()
+            {
+                let current = target();
+                (self.cua.watched.as_ref() == Some(&current)).then_some(current)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -765,5 +840,63 @@ mod tests {
         assert!(cua.status.is_none());
         cua.receive(cua.watch(), Ok(CuaStatus::default()));
         assert!(cua.status.is_some());
+    }
+
+    #[test]
+    fn sync_cua_retains_watch_while_active_and_unsubscribes_when_idle() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.selected_workspace_id = Some("ws-1".into());
+        state.selected_agent_id = Some("agent-0".into());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: PLUGIN.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+
+        // Idle and closed: does not watch and hides the composer pill.
+        state.show_right_explorer = false;
+        state.explorer.active_tab = ExplorerTab::Files;
+        state.sync_cua(false);
+        assert!(state.cua.watched.is_none());
+        assert!(!state.show_cua_composer_pill());
+
+        // Open CUA tab: starts watching.
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Cua;
+        state.sync_cua(true);
+        assert!(state.cua.watched.is_some());
+
+        // Receive active status, then close Explorer: watch and status stay alive.
+        let mut active = CuaStatus::default();
+        active.workspace_id = Some("ws-1".into());
+        active.agent_id = Some("agent-0".into());
+        active.resolution.effective = EffectiveTarget::ThisComputer;
+        active.local.running = true;
+        state.cua.receive(state.cua.watch(), Ok(active));
+        state.show_right_explorer = false;
+        state.sync_cua(false);
+        assert!(state.cua.watched.is_some());
+        assert!(state.cua.status.is_some());
+        assert!(state.show_cua_composer_pill());
+
+        // Transition back to idle: sync_cua unsubscribes and hides the pill.
+        let mut idle = CuaStatus::default();
+        idle.workspace_id = Some("ws-1".into());
+        idle.agent_id = Some("agent-0".into());
+        idle.resolution.effective = EffectiveTarget::Off;
+        state.cua.receive(state.cua.watch(), Ok(idle));
+        state.sync_cua(false);
+        assert!(state.cua.watched.is_none());
+        assert!(state.cua.status.is_none());
+        assert!(!state.show_cua_composer_pill());
     }
 }

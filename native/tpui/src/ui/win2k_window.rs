@@ -145,6 +145,9 @@ fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowL
 pub fn dialog_caption(ui: &mut Ui, title: &str, pad: f32) -> bool {
     /// Space between the outline that egui lays out and the inside of the window edge.
     const EDGE: f32 = 2.0;
+    if crate::winxp::is_active() {
+        return super::winxp_window::dialog_caption(ui, title, pad);
+    }
     if !win2k::is_active() {
         return false;
     }

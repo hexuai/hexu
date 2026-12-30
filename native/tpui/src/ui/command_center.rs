@@ -100,6 +100,7 @@ enum Command {
     Refresh,
     Settings,
     SetupWizard,
+    FeatureTour,
     LocalDaemonControl,
     LocalDaemonStart,
     LocalDaemonStop,
@@ -368,9 +369,10 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 13] = [
+    const SYSTEM: [Self; 14] = [
         Self::Settings,
         Self::SetupWizard,
+        Self::FeatureTour,
         Self::LocalDaemonControl,
         Self::LocalDaemonStart,
         Self::LocalDaemonStop,
@@ -563,6 +565,7 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
             Self::SetupWizard => "Setup wizard",
+            Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
             Self::LocalDaemonStart => "Local daemon: Start",
             Self::LocalDaemonStop => "Local daemon: Stop",
@@ -657,7 +660,8 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
-            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
+            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
+            Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
             Self::LocalDaemonStart => "tp start launch local daemon",
             Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
@@ -746,7 +750,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard => Icon::Sparkles,
+            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -808,7 +812,7 @@ impl Command {
             Self::ToggleDictation => {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
             }
-            Self::ToggleVibeMode => state.vibe.active,
+            Self::ToggleVibeMode => state.vibe.is_running(),
             Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
@@ -848,6 +852,7 @@ impl Command {
                 Some(("Transcribing".into(), false))
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
+            Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
@@ -2090,6 +2095,8 @@ fn matching_sections_with_hint(
                 "dark theme windows vista aero glass aurora"
             } else if kind == ThemeKind::LiquidGlass {
                 "light theme macos liquid glass tahoe frosted"
+            } else if kind == ThemeKind::WinXp {
+                "light theme windows xp luna bliss classic"
             } else if kind.is_dark() {
                 "dark theme"
             } else {
@@ -3883,6 +3890,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::SetupWizard => super::setup::open(state),
+        Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
             crate::ui::settings::open_local_daemon_section();
             state.active_view = ActiveView::Settings;

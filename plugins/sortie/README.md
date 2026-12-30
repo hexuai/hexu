@@ -14,7 +14,7 @@ Open **Sortie** in the sidebar. TurboPaseo’s native client uses its existing P
 
 ## Session data
 
-Refresh updates the list and its UTC timestamp. If a refresh fails, the previous snapshot stays visible and is marked stale.
+Running sessions come first. The line under the title shows the age of the list. If a refresh fails, the previous list stays visible and is marked stale.
 
 Saved log previews are loaded on demand and show up to 200 lines and 16,000 characters. The **Load saved log** button reads the local saved log for the selected session. It never attaches to the machine. Plugin RPCs require daemon-owner access because they read data from the daemon host.
 

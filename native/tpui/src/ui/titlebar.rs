@@ -3,6 +3,7 @@
 //! Coordinates client-side decorations (`ViewportCommand::Decorations`) and OS dark/light
 //! titlebar hints (`ViewportCommand::SetTheme`) across every TPUI theme:
 //! - Windows 2000 delegates rendering to [`super::win2k_window`].
+//! - Windows XP Luna delegates rendering to [`super::winxp_window`].
 //! - Windows Vista Aero renders a translucent Aero glass titlebar with glossy glowing caption buttons.
 //! - macOS Liquid Glass renders a translucent crystal titlebar with left-aligned traffic-light orbs
 //!   and a centered title.
@@ -77,7 +78,7 @@ pub const fn uses_native_decorations(theme: ThemeKind, titlebar_style: TitlebarS
     if cfg!(target_os = "ios") {
         return true;
     }
-    if matches!(theme, ThemeKind::Windows2000) {
+    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp) {
         return false;
     }
     matches!(titlebar_style, TitlebarStyle::System)
@@ -140,7 +141,9 @@ pub fn sync(ctx: &Context, state: &AppState) -> bool {
     } else if is_preview {
         mem.bare
     } else {
-        state.palette.win2k || state.config.titlebar_style == TitlebarStyle::Custom
+        state.palette.win2k
+            || state.palette.winxp
+            || state.config.titlebar_style == TitlebarStyle::Custom
     };
 
     let desired_theme = system_theme_for_palette(
@@ -194,9 +197,9 @@ pub fn look() -> WindowLook {
     LOOK.get()
 }
 
-/// Whether the modern/glass custom titlebar should wrap this frame (Win2k uses `win2k_window`).
+/// Whether the modern/glass custom titlebar should wrap this frame (Win2k and WinXP draw their own).
 pub fn is_active(state: &AppState) -> bool {
-    !cfg!(target_os = "ios") && !state.palette.win2k && LOOK.get().bare
+    !cfg!(target_os = "ios") && !state.palette.win2k && !state.palette.winxp && LOOK.get().bare
 }
 
 /// Vertical offset consumed by the custom titlebar at the top of the window, in logical points.
@@ -1107,9 +1110,11 @@ mod tests {
         assert!(uses_native_decorations(ThemeKind::LiquidGlass, TitlebarStyle::System));
         assert!(uses_native_decorations(ThemeKind::Light, TitlebarStyle::System));
 
-        // Windows 2000 always draws its own classic titlebar.
+        // Windows 2000 and Windows XP Luna always draw their own classic titlebars.
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::Custom));
+        assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::System));
+        assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::Custom));
     }
 
     #[test]
@@ -1136,6 +1141,7 @@ mod tests {
             ThemeKind::AntigravityLight,
             ThemeKind::LiquidGlass,
             ThemeKind::Windows2000,
+            ThemeKind::WinXp,
         ] {
             let p = Palette::for_theme(kind);
             assert_eq!(
@@ -1294,6 +1300,28 @@ mod tests {
         let cmds = commands_from(&out);
         assert!(cmds.contains(&ViewportCommand::Decorations(true)));
         assert!(cmds.contains(&ViewportCommand::SetTheme(SystemTheme::Light)));
+        assert!(!is_active(&state));
+
+        // Frame 5: Windows XP Luna enables bare chrome even in System titlebar mode, while
+        // deferring rendering to `winxp_window` (`titlebar::is_active == false`).
+        state.set_theme(&ctx, ThemeKind::WinXp);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(sync(ui.ctx(), &state));
+        });
+        out.textures_delta.clear();
+        assert!(commands_from(&out).contains(&ViewportCommand::Decorations(false)));
+        assert!(look().bare);
+        assert!(!is_active(&state));
+
+        // Frame 6: Switching from WinXp to Windows 2000 keeps bare chrome without flickering.
+        state.set_theme(&ctx, ThemeKind::Windows2000);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!sync(ui.ctx(), &state));
+        });
+        out.textures_delta.clear();
+        assert!(!commands_from(&out).contains(&ViewportCommand::Decorations(true)));
+        assert!(!commands_from(&out).contains(&ViewportCommand::Decorations(false)));
+        assert!(look().bare);
         assert!(!is_active(&state));
     }
 }

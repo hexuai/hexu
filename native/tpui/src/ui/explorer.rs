@@ -100,7 +100,10 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     match show_tabs(ui, state, p) {
-        TabAction::Switch => state.sync_explorer_for_selected(),
+        TabAction::Switch => {
+            state.sync_explorer_for_selected();
+            state.changes.pane(Pane::Composer);
+        }
         TabAction::Refresh if state.explorer.active_tab == ExplorerTab::Disk => {
             state.worktrees.refresh();
             state.scratch.refresh();
@@ -223,6 +226,11 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let subagent_count = state.selected_subagent_count();
         let show_subagents = subagent_count > 0 || state.explorer.active_tab == ExplorerTab::Subagents;
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
+        let board_unread = if state.explorer.active_tab == ExplorerTab::Board {
+            0
+        } else {
+            state.board.unread_count()
+        };
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
         let extra = usize::from(show_subagents)
@@ -260,17 +268,28 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 continue;
             }
             let active = state.explorer.active_tab == tab;
+            let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
+            let tip_owned: String;
             let tip = match tab {
                 ExplorerTab::Subagents => "Subagents & swarm workers",
+                ExplorerTab::Board if unread > 0 => {
+                    let noun = if unread == 1 { "message" } else { "messages" };
+                    tip_owned = format!("Messaging board ({unread} new {noun})");
+                    tip_owned.as_str()
+                }
                 ExplorerTab::Board => "Messaging board",
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
             let response = if icons {
-                IconButton::new(icon, tip).active(active).show(ui, p)
+                let button = IconButton::new(icon, tip).active(active).show(ui, p);
+                if unread > 0 {
+                    paint_unread_corner_badge(ui, p, button.rect, unread);
+                }
+                button
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
-                let button = tab_button(ui, p, &pill, label, count, active, compact);
+                let button = tab_button(ui, p, &pill, label, count, unread, active, compact);
                 if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
                     tooltip(button, p, tip, None)
                 } else {
@@ -350,6 +369,9 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
             if response.clicked() && !active && !tab_drag::is_active(ui.ctx()) {
                 state.explorer.active_tab = tab;
+                if tab == ExplorerTab::Board && state.board.follow {
+                    state.board.mark_read();
+                }
                 action = TabAction::Switch;
             }
         }
@@ -393,12 +415,37 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     hairline(ui, p);
 }
 
+fn format_unread_badge(count: usize) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
+fn paint_unread_corner_badge(ui: &Ui, p: &Palette, icon_rect: Rect, unread: usize) {
+    let text = format_unread_badge(unread);
+    let fill = p.accent;
+    let ink = p.on_accent(fill);
+    let galley = ui.painter().layout_no_wrap(text, ui_font(Weight::SemiBold, 9.5), ink);
+    let h = 13.0_f32;
+    let w = (galley.size().x + 6.0).max(h);
+    let center = Pos2::new(icon_rect.right() - 3.0, icon_rect.top() + 5.0);
+    let badge_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    ui.painter()
+        .rect_filled(badge_rect, CornerRadius::same((h * 0.5).ceil() as u8), fill);
+    ui.painter()
+        .galley(badge_rect.center() - galley.size() * 0.5, galley, ink);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tab_button(
     ui: &mut Ui,
     p: &Palette,
     pill: &Pill,
     label: &str,
     count: usize,
+    unread: usize,
     active: bool,
     compact: bool,
 ) -> Response {
@@ -406,7 +453,16 @@ fn tab_button(
     let label_galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let count_galley = (count > 0).then(|| {
+    let unread_fill = p.accent;
+    let unread_ink = p.on_accent(unread_fill);
+    let unread_galley = (unread > 0).then(|| {
+        ui.painter().layout_no_wrap(
+            format_unread_badge(unread),
+            ui_font(Weight::SemiBold, 10.5),
+            unread_ink,
+        )
+    });
+    let count_galley = (unread == 0 && count > 0).then(|| {
         ui.painter().layout_no_wrap(
             count.to_string(),
             ui_font(Weight::Regular, 12.0),
@@ -416,8 +472,12 @@ fn tab_button(
     let pad = if compact { 6.0 } else { 10.0 };
     let gap = if compact { 4.0 } else { 6.0 };
     let label_w = label_galley.size().x;
+    let badge_h = 16.0_f32;
+    let unread_w = unread_galley
+        .as_ref()
+        .map_or(0.0, |g| (g.size().x + 8.0).max(badge_h) + gap);
     let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
-    let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
+    let size = Vec2::new((label_w + unread_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
@@ -439,12 +499,28 @@ fn tab_button(
     let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &label_galley));
     ui.painter()
         .galley_with_override_text_color(at, label_galley, color);
-    if let Some(galley) = count_galley {
+    if let Some(galley) = unread_galley {
+        let bw = (galley.size().x + 8.0).max(badge_h);
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(left + label_w + gap, (cy - badge_h * 0.5).round()),
+            Vec2::new(bw, badge_h),
+        );
+        ui.painter()
+            .rect_filled(badge_rect, CornerRadius::same((badge_h * 0.5).ceil() as u8), unread_fill);
+        ui.painter()
+            .galley(badge_rect.center() - galley.size() * 0.5, galley, unread_ink);
+    } else if let Some(galley) = count_galley {
         let at = Pos2::new(left + label_w + gap, row_galley_top(ui.painter(), cy, &galley));
         ui.painter().galley(at, galley, p.foreground_extra_muted);
     }
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, label)
+        let spoken = if unread > 0 {
+            let noun = if unread == 1 { "message" } else { "messages" };
+            format!("{label}, {unread} new {noun}")
+        } else {
+            label.to_owned()
+        };
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, spoken)
     });
     resp
 }
@@ -1789,7 +1865,12 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
     let files = &state.explorer.diff_files;
     let file = &files[file_idx];
     let path = file.path.clone();
-    let local_load = file.is_loading().then(|| (file.old_path.clone(), file.is_new));
+    let needs_local_load = file.is_loading()
+        || (file.status.is_none()
+            && !file.is_binary
+            && file.hunks.is_empty()
+            && (file.additions > 0 || file.deletions > 0));
+    let local_load = needs_local_load.then(|| (file.old_path.clone(), file.is_new));
 
     with_explorer_state(view_id(), |view| {
         ctx.input_mut(|i| {
@@ -3510,7 +3591,14 @@ mod tests {
         let answer = |state: &mut AppState, error: Option<&str>| {
             let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
             let compare = crate::protocol::DiffCompare::uncommitted();
-            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, compare, files: Vec::new(), error, complete: true };
+            let answer = crate::client::DaemonEvent::DiffLoaded {
+                cwd,
+                compare,
+                epoch: 0,
+                files: Vec::new(),
+                error,
+                complete: true,
+            };
             events.send(answer).unwrap();
             state.drain_daemon_events(&ctx);
         };
@@ -3826,6 +3914,266 @@ mod tests {
             shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2 reviewed")),
             "tree view should show reviewed progress strip"
         );
+    }
+
+    #[test]
+    fn diff_modal_for_69_add_1_del_file_shows_hunks_across_lazy_load_and_summary_updates() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+        use crate::protocol::{CheckoutStatus, DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, WorkspaceDescriptor};
+
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(serde_json::json!({ "id": "ws", "workspaceDirectory": "/repo" }))
+                .unwrap();
+        state.workspaces.insert("ws".into(), ws);
+        state.selected_workspace_id = Some("ws".into());
+        state.checkout_statuses.insert(
+            "/repo".into(),
+            CheckoutStatus {
+                cwd: "/repo".into(),
+                is_git: true,
+                current_branch: Some("feature".into()),
+                is_dirty: Some(true),
+                base_ref: Some("main".into()),
+                comparison_base_ref: Some("origin/main".into()),
+                ahead: Some(2),
+                behind: Some(0),
+            },
+        );
+        state.show_right_explorer = true;
+        state.right_explorer_width = 520.0;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::All;
+
+        state.sync_explorer_for_selected();
+        let cmp = DiffCompare::all("origin/main".into());
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected All FetchDiff, got {other:?}"),
+        };
+
+        let target_path = "src/Develop/Units/d3/d3_scan.c";
+        let make_files = |target_status: Option<&str>| -> Vec<ParsedDiffFile> {
+            let mut list = Vec::with_capacity(21);
+            for idx in 1..=21 {
+                if idx == 18 {
+                    list.push(ParsedDiffFile {
+                        path: target_path.into(),
+                        status: target_status.map(str::to_owned),
+                        additions: 69,
+                        deletions: 1,
+                        ..Default::default()
+                    });
+                } else {
+                    list.push(ParsedDiffFile {
+                        path: format!("src/Develop/Units/d3/file_{idx:02}.c"),
+                        status: Some(ParsedDiffFile::LOADING.into()),
+                        additions: 1,
+                        deletions: 0,
+                        ..Default::default()
+                    });
+                }
+            }
+            list
+        };
+        let mut lines = vec![
+            DiffLine {
+                kind: std::borrow::Cow::Borrowed("remove"),
+                content: "    return old_scan();".into(),
+                old_line_number: None,
+                new_line_number: None,
+            },
+        ];
+        for i in 0..69 {
+            lines.push(DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: format!("    d3_scan_line({i});"),
+                old_line_number: None,
+                new_line_number: None,
+            });
+        }
+        let target_hunk = DiffHunk {
+            header: Some("@@ -10,1 +10,69 @@ int d3_scan(void)".into()),
+            old_start: Some(10),
+            new_start: Some(10),
+            lines,
+        };
+
+        // 1. BEGIN arrives with 21 loading files (target is 18/21 with +69 -1).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        with_explorer_state(view_id(), |view| {
+            view.changes_layout = ChangesLayout::Tree;
+            view.selected_diff_file = Some(target_path.to_owned());
+            view.reviewed_files.clear();
+            view.changes_filter.clear();
+            view.changes_filter_open = false;
+            view.changes_status_filter = DiffStatusFilter::All;
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 640.0));
+        let run = |state: &mut AppState| -> Vec<String> {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_right_explorer(ui, state);
+                show_diff_popup(ui.ctx(), state);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let _ = run(&mut state);
+        let texts = run(&mut state);
+        assert!(texts.iter().any(|t| t == "18/21"), "expected 18/21 counter: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "loading file should show Loading changes, not No line changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 2. Bodies arrive for d3_scan.c and revision completes -> modal shows actual hunks.
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                updates: vec![(target_path.into(), vec![target_hunk.clone()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show actual diff lines: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 3. Summary incremental update arrives while modal is open (d3_scan.c unchanged, body=false).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal must keep showing hunks after incremental summary update: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 4. Desynced incremental summary (missing committed cache) shows Loading changes and resyncs,
+        // never "No line changes".
+        state.explorer.committed_diff_files.clear();
+        state.explorer.diff_files[17].hunks.clear();
+        state.explorer.diff_files[17].status = Some(ParsedDiffFile::LOADING.into());
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "desynced incremental file should fall back to Loading changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+        let resync_epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { force: true, epoch: next, .. }) => next,
+            other => panic!("expected forced resync FetchDiff, got {other:?}"),
+        };
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                updates: vec![(target_path.into(), vec![target_hunk])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp,
+                epoch: resync_epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show hunks once forced resync completes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
     }
 
     fn test_process(

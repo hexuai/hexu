@@ -1055,6 +1055,41 @@ pub struct AppConfig {
     pub daemon_url: String,
     #[serde(default)]
     pub hosts: Vec<SavedHost>,
+    /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
+    #[serde(default)]
+    pub owner_avatar: OwnerAvatarConfig,
+}
+
+/// Persisted Owner avatar configuration for the Workspace Board.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OwnerAvatarConfig {
+    #[default]
+    Default,
+    /// Deterministic JRPG portrait derived from a user-chosen or rerolled seed.
+    Seed { seed: String },
+    /// Square downscaled PNG encoded as base64.
+    Image { png_base64: String },
+    #[serde(other)]
+    Unknown,
+}
+
+impl OwnerAvatarConfig {
+    /// Stable deterministic key used when generating a JRPG portrait for the Owner.
+    pub fn jrpg_seed(&self) -> &str {
+        match self {
+            Self::Seed { seed } if !seed.trim().is_empty() => seed.trim(),
+            _ => "owner",
+        }
+    }
+
+    /// Custom PNG base64 bytes if the Owner configured a custom image.
+    pub fn custom_png_base64(&self) -> Option<&str> {
+        match self {
+            Self::Image { png_base64 } if !png_base64.is_empty() => Some(png_base64.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
@@ -1158,6 +1193,7 @@ impl Default for AppConfig {
                 is_relay: false,
                 status: "local".into(),
             }],
+            owner_avatar: OwnerAvatarConfig::Default,
         }
     }
 }
@@ -2256,11 +2292,22 @@ mod tests {
             ("glass", ThemeKind::LiquidGlass),
             ("macos-liquid-glass", ThemeKind::LiquidGlass),
             ("liquidGlass", ThemeKind::LiquidGlass),
+            ("winxp", ThemeKind::WinXp),
+            ("winXp", ThemeKind::WinXp),
+            ("xp", ThemeKind::WinXp),
+            ("windows-xp", ThemeKind::WinXp),
+            ("windowsXp", ThemeKind::WinXp),
+            ("luna", ThemeKind::WinXp),
         ] {
             let cfg: AppConfig =
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeKind::WinXp;
+        let json = serde_json::to_string(&cfg).expect("serialize winxp config");
+        let reparsed: AppConfig = serde_json::from_str(&json).expect("reparse winxp config");
+        assert_eq!(reparsed.theme, ThemeKind::WinXp);
     }
 
     #[test]
