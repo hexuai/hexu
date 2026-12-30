@@ -165,6 +165,7 @@ impl AppState {
                 }
                 // No panel shows the graph or a terminal.
                 DaemonEvent::TimelineStreamItem { .. }
+                | DaemonEvent::TurnEnded { .. }
                 | DaemonEvent::PrefetchedFilesRoot { .. }
                 | DaemonEvent::BoardPrefetched { .. }
                 | DaemonEvent::Rtt(_)
@@ -346,7 +347,9 @@ impl AppState {
                     self.take_background_work(agent_id, items);
                 }
                 DaemonEvent::AttentionRequired { agent_id, reason, body } => {
-                    self.alert(agent_id, reason, body);
+                    if self.pinned_manager_agent() != Some(agent_id.as_str()) {
+                        self.alert(agent_id, reason, body);
+                    }
                 }
                 DaemonEvent::FilesPicked(Ok(paths)) => self.handle_dropped_paths(&paths),
                 DaemonEvent::FilesPicked(Err(reason)) => {
@@ -1441,6 +1444,7 @@ impl AppState {
                     if needs_restore && self.shows_conversation(&agent_id) {
                         self.fetch_timeline(&agent_id);
                     }
+                    self.resolve_manager_notice_jump();
                     self.load_next_timeline();
                 }
                 DaemonEvent::TimelineFailed { agent_id, reason } => {
@@ -1449,7 +1453,9 @@ impl AppState {
                     }
                     self.load_next_timeline();
                 }
+                DaemonEvent::TurnEnded { agent_id, outcome } => self.manager_turn_ended(ctx, &agent_id, outcome),
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    self.observe_manager_timeline(&agent_id, &live);
                     if self.sees_processes()
                         && self.record_skill_read(&agent_id, &live.item, &live.timestamp, "")
                     {
@@ -1716,6 +1722,7 @@ impl AppState {
                             });
                         }
                     } else if self.agents.contains_key(&agent_id) {
+                        self.manager_needs_input(ctx, &agent_id, &request);
                         let before_agent = self.agent_status(&agent_id);
                         let ws_id = self.agents[&agent_id].snapshot.workspace_id.clone();
                         let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
@@ -2606,6 +2613,9 @@ impl AppState {
                     self.show_toast(Toast::failed("The daemon could not do this").detail(err));
                 }
                 DaemonEvent::MessageAnswered { client_message_id, queued, error } => {
+                    if error.is_some() {
+                        self.forget_manager_prompt(&client_message_id);
+                    }
                     self.finish_manager_message(ctx, &client_message_id, error.as_deref());
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
@@ -2633,6 +2643,9 @@ impl AppState {
                     committed,
                     error,
                 } => {
+                    if error.is_some() {
+                        self.forget_manager_prompt(&client_message_id);
+                    }
                     let sent = self.unanswered.remove(&client_message_id);
                     if let Some(entry) = sent {
                         self.in_flight_switches.remove(&entry.agent_id);
@@ -2656,6 +2669,9 @@ impl AppState {
                 }
             }
             if let Some((before, id)) = updated {
+                if let Some(entry) = &before {
+                    self.observe_manager_status(ctx, &id, &entry.snapshot);
+                }
                 self.note_agent_update(&id, before);
             }
             if batch_iter.len() == 0

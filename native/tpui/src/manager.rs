@@ -7,6 +7,8 @@ mod resources;
 mod settings;
 mod surface;
 mod microvm;
+mod notices;
+pub(crate) use notices::ManagerNoticeTarget;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
@@ -526,6 +528,8 @@ pub struct ManagerState {
     pub rename_draft: String,
     pub rename_focus: bool,
     pub memory: ManagerMemoryState,
+    notices: notices::Notices,
+    pub(crate) window_hidden: bool,
 }
 
 impl ManagerState {
@@ -540,6 +544,7 @@ impl ManagerState {
     }
 
     pub fn disconnect(&mut self) {
+        self.notices = Default::default();
         self.reset_bundle();
         self.watched = false;
         self.last_ui_digest = None;
@@ -1508,6 +1513,8 @@ impl AppState {
     fn set_manager_agent_id(&mut self, agent_id: Option<String>) {
         if self.manager.agent_id != agent_id {
             self.manager.agent_id = agent_id;
+            self.manager.notices = Default::default();
+            self.subscribe_timelines();
             if self.config.manager_pinned {
                 self.refresh_manager_placement();
             }
@@ -1530,6 +1537,7 @@ impl AppState {
             return;
         }
         self.config.manager_pinned = pinned;
+        self.manager.notices = Default::default();
         self.config.save();
         self.refresh_manager_placement();
         if self.manager_available() {
@@ -1541,6 +1549,7 @@ impl AppState {
                 call,
             });
         }
+        self.subscribe_timelines();
     }
 
     /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
@@ -1658,6 +1667,7 @@ impl AppState {
         let message = self.manager.dictation.context.attach(text);
         let (id, command) = self.manager_message_command(agent_id, message);
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            self.forget_manager_prompt(&id);
             self.manager.dictation.focus_input = true;
             self.show_toast("Could not send to Manager: connection is closed");
             return false;
@@ -1726,6 +1736,7 @@ impl AppState {
             "tpui-mgr-{}-{seq}",
             jiff::Timestamp::now().as_millisecond().unsigned_abs()
         );
+        self.track_manager_prompt(&agent_id, &client_message_id);
         let command = UiCommand::SendMessage {
             agent_id,
             text,
@@ -1762,7 +1773,11 @@ impl AppState {
 
     fn report_manager_message_sent(&mut self, ctx: &egui::Context) {
         let display_name = self.manager_display_name().to_owned();
-        self.show_toast(Toast::done(format!("Sent to {display_name}")));
+        if self.toast.as_ref().is_none_or(|toast| {
+            toast.open_manager.is_none() || (!toast.held && toast.until <= Instant::now())
+        }) {
+            self.show_toast(Toast::done(format!("Sent to {display_name}")));
+        }
         crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
         self.changes.pane(Pane::Sidebar);
     }
@@ -3586,7 +3601,7 @@ impl AppState {
                     return false;
                 };
                 if !message.trim().is_empty() {
-                    self.show_toast(message.trim());
+                    self.manager_manual_toast(message.trim());
                     return true;
                 }
                 false
@@ -4500,11 +4515,33 @@ mod tests {
         let transcript = state.dictation.on_final(&id, "Place this workspace first".into()).unwrap();
         state.apply_dictation_actions(&ctx, vec![transcript]);
         assert!(!state.manager.dictation.open);
-        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|command| matches!(
-            command,
-            UiCommand::SendMessage { agent_id, text, .. }
-                if agent_id == "manager" && text == "Place this workspace first"
-        )));
+        let id = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|command| match command {
+            UiCommand::SendMessage { agent_id, text, client_message_id, .. }
+                if agent_id == "manager" && text == "Place this workspace first" => Some(client_message_id),
+            _ => None,
+        }).expect("dictation should send");
+        let input = egui::RawInput { focused: true, ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            use crate::client::{LiveItem, TurnOutcome};
+            use crate::protocol::TimelineItem;
+            for item in [
+                TimelineItem::UserMessage {
+                    text: "Place this workspace first".into(),
+                    message_id: None,
+                    client_message_id: Some(id.clone()),
+                    images: Vec::new(),
+                },
+                TimelineItem::AssistantMessage {
+                    text: "I moved it to the front.".into(),
+                    message_id: None,
+                },
+            ] {
+                state.observe_manager_timeline("manager", &LiveItem::new(item, String::new(), None));
+            }
+            state.manager_turn_ended(ui.ctx(), "manager", TurnOutcome::Completed);
+            state.finish_manager_message(ui.ctx(), &id, None);
+        }).drop_without_applying_deltas();
+        assert_eq!(state.toast_text().as_deref(), Some("Manager replied: I moved it to the front"));
     }
 
     #[test]

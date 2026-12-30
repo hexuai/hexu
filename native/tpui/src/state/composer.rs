@@ -342,6 +342,7 @@ impl AppState {
     ) {
         let client_message_id = format!("ui-msg-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
+        self.track_manager_prompt(&agent_id, &client_message_id);
         let staged_switch = self.staged_switches.remove(&agent_id).filter(|sw| {
             self.agents
                 .get(&agent_id)
