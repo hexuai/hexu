@@ -70,28 +70,25 @@ pub fn view_id() -> Id {
 pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let id = "paseo_right_explorer";
+    let width = state.right_explorer_width;
+    let visibility = state.zen_panels.visibility();
+    let frame = egui::Frame::new()
+        .fill(if p.glass.is_some() { egui::Color32::TRANSPARENT } else { p.surface_sidebar })
+        .inner_margin(egui::Margin {
+            left: 1,
+            bottom: if state.frame_stats.show_hud {
+                (frame_stats::STRIP + CARD_MARGIN) as i8
+            } else {
+                0
+            },
+            ..egui::Margin::ZERO
+        });
     let panel = egui::Panel::right(id)
         .show_separator_line(false)
-        .default_size(state.right_explorer_width)
-        .frame(
-            egui::Frame::new()
-                .fill(if p.glass.is_some() {
-                    Color32::TRANSPARENT
-                } else {
-                    p.surface_sidebar
-                })
-                .inner_margin(egui::Margin {
-                    left: 1,
-                    bottom: if state.frame_stats.show_hud {
-                        (frame_stats::STRIP + CARD_MARGIN) as i8
-                    } else {
-                        0
-                    },
-                    ..egui::Margin::ZERO
-                }),
-        );
+        .default_size(width)
+        .frame(frame);
     FitPanel { id, panel, widths: Rangef::new(MIN_WIDTH, 1200.0) }
-        .show(ui, |ui| {
+        .show_dock(ui, fit::DockEdge::Right, width, frame, visibility, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
             pane::show(ui, Pane::Explorer, rect, |ui| {

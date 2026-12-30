@@ -699,6 +699,11 @@ function generateSpeechAndStorageChart(): void {
   fs.writeFileSync(path.join(IMAGES, "perf-speech-and-storage.svg"), svgWrap(W, H, "Speech and Storage Benchmarks", out));
 }
 
+const README_THEMES = {
+  light: { text: "#1f2328", muted: "#59636e", bar: "#8c959f", native: "#bd5200", axis: "#d1d9e0" },
+  dark: { text: "#f0f6fc", muted: "#9198a1", bar: "#6e7681", native: "#e87a0c", axis: "#3d444d" },
+};
+
 // The README chart: transparent, large type for phones, one file for each GitHub theme.
 function generateReadmeCharts() {
   const names = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
@@ -708,14 +713,10 @@ function generateReadmeCharts() {
     { title: "Cold start including daemon", unit: "ms", vals: [3717.6, 2244.3, 765.1] },
     { title: "Combined memory (PSS)", unit: "MB", vals: [721.2, 468.3, 299.5] },
   ];
-  const themes = {
-    light: { text: "#1f2328", muted: "#59636e", bar: "#8c959f", native: "#bd5200", axis: "#d1d9e0" },
-    dark: { text: "#f0f6fc", muted: "#9198a1", bar: "#6e7681", native: "#e87a0c", axis: "#3d444d" },
-  };
   const fmt = (v: number, unit: string) => `${v.toLocaleString("en-US", { minimumFractionDigits: 1 })} ${unit}`;
   const label = panels.map((p) => `${p.title}: ${p.vals.map((v, i) => `${names[i]} ${fmt(v, p.unit)}`).join(", ")}`).join(". ");
   const W = 560, H = 352, x = 136, barW = 330;
-  for (const [theme, c] of Object.entries(themes)) {
+  for (const [theme, c] of Object.entries(README_THEMES)) {
     let out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: ${c.muted}; }
@@ -737,6 +738,82 @@ function generateReadmeCharts() {
   }
 }
 
+function generateWireCharts(): void {
+  // Measurements from docs/performance/performance-network.md.
+  const groups = [
+    {
+      heading: "Session traffic",
+      panels: [
+        { title: "Full session payload", unit: "B", gain: "48.1× smaller (-97.9%)", values: [
+          ["Legacy JSON", 377452], ["TP3", 7842],
+        ] },
+        { title: "Full session packets", unit: "pkts", gain: "25.6× fewer packets", values: [
+          ["Legacy JSON", 769], ["TP3", 30],
+        ] },
+      ],
+    },
+    {
+      heading: "Compression by workload",
+      panels: [
+        { title: "Cold 180-entry timeline", unit: "B", gain: "25.9× smaller timeline", values: [
+          ["Legacy JSON", 57676], ["TP3 LZ4", 4593], ["TP3 DictDeflate", 2519], ["TP3 Zstd", 2228],
+        ] },
+        { title: "3,638 B WAN frame", unit: "B", gain: "15.8× smaller WAN frame", values: [
+          ["Legacy JSON", 3638], ["TP3 LZ4", 391], ["TP3 Zstd", 311], ["TP3 Dict-Zstd", 230],
+        ] },
+      ],
+    },
+    {
+      heading: "Compression cost",
+      panels: [
+        { title: "Dict-Zstd encode (4,125 B)", unit: "µs", gain: "38.4× faster encode", values: [
+          ["node:zlib", 42.97], ["tp3_native.node", 1.12],
+        ] },
+      ],
+    },
+  ] satisfies { heading: string; panels: { title: string; unit: string; gain: string; values: [string, number][] }[] }[];
+  const fmt = (value: number, unit: string) => `${value.toLocaleString("en-US")} ${unit}`;
+  const label = groups.flatMap(({ panels }) => panels.map(({ title, unit, values, gain }) =>
+    `${title}: ${values.map(([name, value]) => `${name} ${fmt(value, unit)}`).join(", ")}, ${gain}`)).join(". ");
+
+  const W = 560, pad = 8, x = 139, barW = 318, rowH = 23, headingH = 28, panelGap = 34;
+  const H = pad * 2 + groups.reduce((height, { panels }) =>
+    height + headingH + panels.reduce((sum, { values }) => sum + panelGap + values.length * rowH, 0), 0)
+    - panelGap + 23;
+
+  for (const [theme, c] of Object.entries(README_THEMES)) {
+    let out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: ${c.muted}; }
+    .heading { font-size: 17px; font-weight: 700; fill: ${c.text}; }
+    .title { font-size: 16px; font-weight: 600; fill: ${c.text}; }
+    .native { font-weight: 700; fill: ${c.text}; }
+  </style>\n`;
+    let top = pad;
+    for (const { heading, panels } of groups) {
+      out += `  <text x="${pad}" y="${top + 17}" class="heading">${esc(heading)}</text>\n`;
+      out += `  <path d="M${pad} ${top + 23.5}H${W - pad}" stroke="${c.axis}"/>\n`;
+      top += headingH;
+      for (const { title, unit, values, gain } of panels) {
+        out += `  <text x="${pad}" y="${top + 17}" class="title">${esc(title)}</text>\n`;
+        out += `  <text x="${W - pad}" y="${top + 17}" text-anchor="end" class="native">${esc(gain)}</text>\n`;
+        values.forEach(([name, value], i) => {
+          const y = top + 26 + i * rowH;
+          const width = (value / values[0][1]) * barW;
+          const isBest = i === values.length - 1;
+          const cls = isBest ? ' class="native"' : "";
+          out += `  <text x="${pad}" y="${y + 12}"${cls}>${esc(name)}</text>\n`;
+          out += `  <path d="M${x} ${y}h${(width - 4).toFixed(1)}a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H${x}z" fill="${isBest ? c.native : c.bar}"/>\n`;
+          out += `  <text x="${(x + width + 8).toFixed(1)}" y="${y + 12}"${cls}>${fmt(value, unit)}</text>\n`;
+        });
+        out += `  <path d="M${x - 0.5} ${top + 23}v${values.length * rowH}" stroke="${c.axis}"/>\n`;
+        top += panelGap + values.length * rowH;
+      }
+    }
+    fs.writeFileSync(path.join(IMAGES, `perf-wire-tp3-${theme}.svg`), `${out}</svg>\n`);
+  }
+}
+
 generateFrametimeChart();
 generateScalingChart();
 generateTpuiSpeedupsChart();
@@ -744,4 +821,5 @@ generateRuntimeComparisonChart();
 generateFlamegraphs();
 generateSpeechAndStorageChart();
 generateReadmeCharts();
-console.log("Generated 8 SVG performance charts and flamegraphs in docs/images/charts/");
+generateWireCharts();
+console.log("Generated 10 SVG performance charts and flamegraphs in docs/images/charts/");

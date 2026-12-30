@@ -296,8 +296,6 @@ export const ensureAgent = defineRpc({
     .object({
       provider: z.string().optional(),
       model: z.string().optional(),
-      cwd: z.string().optional(),
-      workspaceId: z.string().optional(),
       forceNew: z.boolean().optional(),
     })
     .prefault({}),

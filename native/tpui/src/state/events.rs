@@ -2624,6 +2624,7 @@ impl AppState {
             // Sync selected_workspace_id from selected_agent_id if needed.
             if self.selected_workspace_id.is_none()
                 && let Some(ref aid) = self.selected_agent_id
+                && self.pinned_manager_agent() != Some(aid.as_str())
                 && let Some(ws_id) = self
                     .agents
                     .get(aid)

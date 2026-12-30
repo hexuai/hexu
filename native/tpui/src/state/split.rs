@@ -822,10 +822,11 @@ impl AppState {
         self.selected_agent_id = Some(agent_id.clone());
         self.tab_groups.expand_for_tab(&agent_id);
         self.ensure_provider_subagents_listed(&agent_id);
-        if let Some(ws_id) = self
-            .agents
-            .get(&agent_id)
-            .and_then(|a| a.snapshot.workspace_id.clone())
+        if self.pinned_manager_agent() != Some(agent_id.as_str())
+            && let Some(ws_id) = self
+                .agents
+                .get(&agent_id)
+                .and_then(|a| a.snapshot.workspace_id.clone())
         {
             self.selected_workspace_id = Some(ws_id.clone());
             self.active_agent_by_workspace

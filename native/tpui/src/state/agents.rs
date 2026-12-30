@@ -1058,10 +1058,11 @@ impl AppState {
         self.ensure_agent_controls_loaded(&agent_id);
         self.follow_queue();
         self.dismiss_alert(&agent_id);
-        if let Some(ws_id) = self
-            .agents
-            .get(&agent_id)
-            .and_then(|a| a.snapshot.workspace_id.clone())
+        if self.pinned_manager_agent() != Some(agent_id.as_str())
+            && let Some(ws_id) = self
+                .agents
+                .get(&agent_id)
+                .and_then(|a| a.snapshot.workspace_id.clone())
         {
             self.selected_workspace_id = Some(ws_id.clone());
             self.active_agent_by_workspace

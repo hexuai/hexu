@@ -395,8 +395,9 @@ GitHub Linux x64 (`-O0` build), med 5 ([artifacts](https://github.com/maci0/turb
 
 2026-12-29, Linux (`perf_event_paranoid=1`) + macOS 27.3.1 arm64 (M4 Pro).
 
-- **Wire (Legacy JSON → TP3):** full session `769→30` pkts (`377,452→7,842 B`); live `764→29` pkts; 3,638 B WAN frame `230 B` (Dict-Zstd) / `311` (Zstd) / `391` (LZ4); cold 180-entry timeline (57,676 B) `2,228` (Zstd) / `2,519` (DictDeflate) / `4,593 B` (LZ4); Dict-Zstd encode (4,125 B × 1K) `42.97 µs` (`node:zlib`) → `1.12 µs` (persistent `ZSTD_CCtx`/`ZSTD_CDict`); batched SQLite WAL flush (200 entries) `1,466.9 µs` / 1 txn (`7.33 µs`/entry).
-- **Live cross-process test (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s):** `tp3.sock` → `server_info` → `flushThenSendFds(SCM_RIGHTS)` → `memfd` + Tokio `AsyncFd` + multishot `io_uring` (`IORING_POLL_ADD_MULTI`) + zero-alloc `next_into()` + dict-Zstd (`libzstd` → `ruzstd::FrameDecoder`) + `DIFF_CHUNK (0x27)` / `QUEUE_UPDATE (0x28)` / `FS_FILE_UPDATE (0x29)` + `PING`/`PONG`.
+See the [network and wire protocol benchmarks](performance-network.md) for the JSON and TP3 comparison and the local transport test.
+
+- **Batched SQLite WAL flush:** 200 entries in 1,466.9 µs in one transaction (7.33 µs per entry).
 - **Linux x86-64 PGO (`scripts/build-tpui-pgo.ts`, `bench-fast`, `perf stat tpui --bench`; ins / cyc / eframe / 120-agent / slide µs/f):** `BASE-1` `61,786,629,488 / 39,590,683,256 / 68.77 / 167.08 / 283.38`; `PGO-1` `55,974,070,929 / 26,484,830,987 / 81.29 / 118.43 / 128.75`; `BASE-2` `61,811,920,216 / 31,481,081,200 / 70.57 / 118.37 / 382.53`; `PGO-2` `56,071,961,335 / 27,811,744,682 / 61.38 / 94.83 / 152.94`.
 - **macOS M4 Pro PGO (7-run med, 925/925 `--bench-digest` sha256 `ad2c9e1a...`, Base → PGO µs/f):** default retained/eframe/HUD `68.15/65.95/23.34 → 59.71/58.08/19.19`; 120-agent/Kanban `98.36/136.78 → 87.00/117.44`; cache-bypassed timeline `114.62→102.57`; slide still/moving `132.94/142.41 → 114.73/124.44`; pooled theme `187.24→163.60`.
 - **`tp3_native.node` PGO+ThinLTO (`scripts/build-tp3-native.mjs`):** M4 Pro (`-mcpu=native`, 5 pairs, identical digests) `8,353.9→8,024.6 ms`; Linux Clang `-march=native` vs GCC `-O3` cyc `905.6/733.7→760.7/722.3M`, p50 `4.34/3.32→3.16/3.33 µs`. GCC PGO rejected (+1.8% ins, higher variance).

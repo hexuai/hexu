@@ -32,7 +32,90 @@ pub struct FitPanel<'a> {
     pub widths: Rangef,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DockEdge {
+    Left,
+    Right,
+}
+
+impl DockEdge {
+    fn slide(self, available: egui::Rect, width: f32, visibility: f32) -> (egui::Rect, egui::Rect) {
+        let visible = (width * visibility).round();
+        let mut clip = available;
+        let mut shifted = available;
+        match self {
+            Self::Left => {
+                clip.max.x = available.left() + visible;
+                shifted.min.x = clip.right() - width;
+                shifted.max.x = clip.right();
+            }
+            Self::Right => {
+                clip.min.x = available.right() - visible;
+                shifted.min.x = clip.left();
+                shifted.max.x = clip.left() + width;
+            }
+        }
+        (shifted, clip)
+    }
+}
+
 impl FitPanel<'_> {
+    pub(super) fn show_dock<R>(
+        mut self,
+        ui: &mut Ui,
+        edge: DockEdge,
+        default_width: f32,
+        frame: egui::Frame,
+        visibility: f32,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) {
+        if visibility == 1.0 {
+            self.widths.min = self.widths.min.min(ui.available_width());
+            self.show(ui, content);
+            return;
+        }
+
+        let available = ui.available_rect_before_wrap();
+        let scope = ui.scope_id();
+        // A narrow window can leave less than the minimum width at rest. Keep that width
+        // as the other dock slides away and frees room.
+        let width = egui::containers::panel::PanelState::load(ui.ctx(), scope.with(self.id))
+            .map_or(default_width.clamp(self.widths.min, self.widths.max), |panel| panel.size().x)
+            .min(self.widths.max)
+            .min(available.width())
+            .round();
+        let (shifted, clip) = edge.slide(available, width, visibility);
+        let kind = match edge {
+            DockEdge::Left => egui::UiKind::LeftPanel,
+            DockEdge::Right => egui::UiKind::RightPanel,
+        };
+        let mut dock = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(scope.with(self.id))
+                .ui_stack_info(egui::UiStackInfo::new(kind))
+                .max_rect(shifted)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        dock.expand_to_include_rect(shifted);
+        dock.shrink_clip_rect(clip);
+        frame.show(&mut dock, |ui| {
+            ui.set_min_size(ui.max_rect().size());
+            content(ui);
+        });
+
+        // Advance the parent by the visible strip. The dock itself still lays out at full width.
+        let space = match edge {
+            DockEdge::Left => Panel::left("zen_left_space"),
+            DockEdge::Right => Panel::right("zen_right_space"),
+        };
+        space
+            .resizable(false)
+            .exact_size(clip.width())
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |_| {});
+    }
+
     pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let Self { id, panel, widths } = self;
         let id = ui.scope_id().with(id);
@@ -183,6 +266,63 @@ mod tests {
                 0.0
             }
         }
+    }
+
+    #[test]
+    fn zen_docks_slide_at_full_content_width_and_release_space_to_the_page() {
+        use super::{DockEdge, FitPanel};
+        use crate::motion::ZenPanels;
+        use egui::{Frame, Panel, Rangef};
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 800.0));
+        let mut panels = ZenPanels::default();
+        let mut left_before = 241.0;
+        let mut right_before = screen.right() - 281.0;
+        for frame in 0..=60 {
+            panels.update(f64::from(frame) / 60.0, frame > 0, true);
+            let visibility = panels.visibility();
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                let mut show = |edge, panel: Panel, id, width| {
+                    if visibility > 0.0 {
+                        let panel = panel.default_size(width).frame(Frame::NONE).show_separator_line(false);
+                        let min = match edge {
+                            DockEdge::Left => 80.0,
+                            DockEdge::Right => 300.0,
+                        };
+                        FitPanel { id, panel, widths: Rangef::new(min, 500.0) }
+                            .show_dock(ui, edge, 200.0, Frame::NONE, visibility, |dock| {
+                                dock.set_min_width(width);
+                                if visibility == 1.0 {
+                                    return;
+                                }
+                                let rect = dock.max_rect();
+                                assert_eq!(rect.width(), width);
+                                let visible = (width * visibility).round();
+                                match edge {
+                                    DockEdge::Left => assert_eq!(rect.left(), visible - width),
+                                    DockEdge::Right => assert_eq!(rect.right(), screen.right() + width - visible),
+                                }
+                                assert_eq!(dock.clip_rect().intersect(rect).width(), visible);
+                            });
+                    }
+                };
+                show(DockEdge::Left, Panel::left("test_left"), "test_left", 240.0);
+                show(DockEdge::Right, Panel::right("test_right"), "test_right", 280.0);
+                let page = ui.available_rect_before_wrap();
+                assert_eq!(page.left(), (240.0 * visibility).round());
+                assert_eq!(page.right(), screen.right() - (280.0 * visibility).round());
+                assert!(page.left() <= left_before && page.right() >= right_before);
+                if frame == 30 {
+                    assert_eq!(page.x_range(), Rangef::new(120.0, 380.0));
+                }
+                left_before = page.left();
+                right_before = page.right();
+            }).drop_without_applying_deltas();
+        }
+        assert_eq!(left_before, screen.left());
+        assert_eq!(right_before, screen.right());
     }
 
     const LONG: &str = "Rewrite the importer so that it keeps the order of rows";

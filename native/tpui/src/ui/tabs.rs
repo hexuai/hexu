@@ -302,6 +302,7 @@ fn show_left_header(ui: &mut Ui, state: &AppState, p: &Palette, count: usize) {
 }
 
 pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
+    let visibility = state.zen_panels.visibility();
     let p = state.palette;
     let mut action = None;
     let mut hovered_tab: Option<(String, Rect)> = None;
@@ -310,12 +311,13 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let mut hovered_collapsed_group: Option<String> = None;
 
     let id = "paseo_left_tabs";
+    let frame = egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }).inner_margin(margin);
     let panel = egui::Panel::left(id)
         .default_size(240.0)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }).inner_margin(margin));
+        .frame(frame);
     FitPanel { id, panel, widths: Rangef::new(160.0, 440.0) }
-        .show(ui, |ui| {
+        .show_dock(ui, fit::DockEdge::Left, 240.0, frame, visibility, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
             let raw_tabs = state.displayed_workspace_tabs();

@@ -51,7 +51,7 @@ pub(super) fn restore_preview_wheel(ctx: &egui::Context, held: HeldWheel) {
 }
 
 pub(crate) enum SpaceHold {
-    Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
+    Waiting { deadline: f64, field: egui::Id, agent: Option<String>, started_focused: bool },
     Held { stream: Option<String> },
     ManagerHeld { started_at: f64 },
 }
@@ -67,7 +67,15 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         if !still_held {
             state.space_hold = None;
             let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
-            state.release_manager_dictation_hold(ctx, held_to_talk);
+            let tapped = !held_to_talk && ctx.input(|i| {
+                i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape)
+            });
+            if tapped && state.manager.dictation.open {
+                state.cancel_manager_dictation(ctx);
+                state.open_manager_chat();
+            } else {
+                state.release_manager_dictation_hold(ctx, held_to_talk);
+            }
             return;
         }
         ctx.input_mut(|i| {
@@ -112,13 +120,32 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         return;
     }
 
-    // 2. Existing empty-composer bare Space hold-to-dictate behavior (unchanged).
+    // 2. Empty-composer bare Space hold-to-dictate behavior.
     if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
-        if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
-            && state.dictation.stream_id() == Some(&id)
-        {
-            state.finish_dictation(ctx);
-            state.changes.everything();
+        match state.space_hold.take() {
+            Some(SpaceHold::Held { stream: Some(id) })
+                if state.dictation.stream_id() == Some(&id) =>
+            {
+                state.finish_dictation(ctx);
+                state.changes.everything();
+            }
+            Some(SpaceHold::Waiting { field, agent, started_focused: true, .. })
+                if ctx.input(|i| i.focused && i.key_released(Key::Space))
+                    && agent == state.selected_agent_id
+                    && chat_input_field(ctx, state) == Some(field)
+                    && ctx.memory(|m| m.has_focus(field)) =>
+            {
+                let draft = if field == composer::composer_id() {
+                    &mut state.composer_text
+                } else {
+                    &mut state.new_workspace.prompt
+                };
+                if draft.is_empty() {
+                    draft.push(' ');
+                    state.changes.everything();
+                }
+            }
+            _ => {}
         }
         return;
     }
@@ -126,7 +153,15 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
     if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
         let pending = state.space_hold.take();
         let Some(field) = chat_input_field(ctx, state) else { return };
-        if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
+        let focused = ctx.memory(|m| m.has_focus(field));
+        if (!focused
+            && (state.active_view == ActiveView::BugReports
+                || ctx.text_edit_focused()
+                || state.terminal_has_focus(ctx)
+                || (state.active_view == ActiveView::Conversation && state.find.open)
+                || state.manager.dictation.open
+                || ctx.memory(|m| m.top_modal_layer().is_some())))
+            || state.vibe.active || state.setup.is_some()
             || state.dictation.is_active()
             || ctx.input(|i| i.events.iter().any(|event| match event {
                 Event::Text(text) => text != " ",
@@ -142,28 +177,47 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         } else {
             &mut state.new_workspace.prompt
         };
-        let Some(SpaceHold::Waiting { deadline, field: original, ref agent }) = pending else {
-            if draft.is_empty() && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+        let Some(SpaceHold::Waiting { deadline, field: original, ref agent, started_focused }) = pending else {
+            if (!focused || draft.is_empty()) && ctx.input(|i| i.events.iter().any(|event| matches!(event,
                 Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
                 if modifiers.is_none()
             ))) {
                 let delay = state.config.space_hold_dictation_delay();
                 state.space_hold = Some(SpaceHold::Waiting {
-                    deadline: now + delay.as_secs_f64(), field, agent: state.selected_agent_id.clone(),
+                    deadline: now + delay.as_secs_f64(),
+                    field,
+                    agent: state.selected_agent_id.clone(),
+                    started_focused: focused,
                 });
                 ctx.request_repaint_after(delay);
+                ctx.input_mut(|i| i.events.retain(|event| match event {
+                    Event::Key { key: Key::Space, .. } => false,
+                    Event::Text(text) => text != " ",
+                    _ => true,
+                }));
             }
             return;
         };
-        if original != field || agent != &state.selected_agent_id || !draft.bytes().all(|b| b == b' ') {
+        if original != field || agent != &state.selected_agent_id
+            || (started_focused && (!focused || !draft.bytes().all(|b| b == b' ')))
+        {
             return;
         }
         if now < deadline {
             state.space_hold = pending;
             ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            ctx.input_mut(|i| i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            }));
             return;
         }
-        draft.clear();
+        if started_focused {
+            draft.clear();
+        } else {
+            state.focus_composer = true;
+        }
         state.toggle_dictation(ctx);
         state.space_hold = Some(SpaceHold::Held {
             stream: state.dictation.stream_id().map(str::to_owned),

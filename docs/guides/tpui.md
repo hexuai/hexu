@@ -177,7 +177,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Hold `Ctrl+Space` anywhere to dictate.
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to open the Manager chat. Hold it to dictate.
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -438,7 +438,7 @@ Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/stream
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, panels fade in and out and incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, side panels slide in and out over about one second as the chat resizes. The Focus, Vibe, Zen, and Command Palette icons move between their usual positions and the top-right control bar. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 
