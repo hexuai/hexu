@@ -20,10 +20,14 @@ For TPUI alone, choose your platform under [Downloads](https://maci0.github.io/t
 
 | Platform | Install and open |
 | --- | --- |
-| Linux x64 | Use `tpui-linux-x64` or `tpui-linux-x64.AppImage`. Make the file executable with `chmod +x` and run it. You need glibc 2.28+, Vulkan or OpenGL, and Wayland or X11. |
+| Linux x64 | Use `tpui-linux-x64` or `tpui-linux-x64.AppImage`. Allow execution in the file’s properties or use `chmod +x`, then open it. You need glibc 2.28+, Vulkan or OpenGL, and Wayland or X11. |
 | Linux Flatpak | Run `flatpak install --user ./tpui-linux-x64.flatpak`, then `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../../native/tpui/linux/README.md#flatpak). |
-| macOS 13+ | Open the universal `tpui-macos.dmg` and copy `TurboPaseo.app` to Applications. If macOS blocks the unnotarized app, review it in **System Settings → Privacy & Security**. |
+| macOS 13+ | Open the universal `tpui-macos.dmg` and open `TurboPaseo.app` or drag it to Applications. If macOS blocks the unnotarized app, review it in **System Settings → Privacy & Security**. |
 | Windows 10+ x64 | Run `tpui-windows-x64.exe` from a writable folder for in-place updates. The standalone file is unsigned. After verification, use **More info → Run anyway** if prompted. State lives in `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`. |
+
+When you open a download, choose **Install TurboPaseo** in the [setup wizard](#setup-wizard) or **Settings → Updates**. Check the destination shown on the card. TPUI adds a Start Menu shortcut on Windows or an application menu entry on Linux. On macOS it copies the app to `/Applications` when writable or `~/Applications` for a personal install. You can also use the [shell installer](../../install.sh) on Linux and macOS.
+
+The installer keeps an existing `tp` in `~/.local/bin` (or `$TP_PREFIX/bin`) and verifies new downloads with SHA-256. If the download fails, the desktop app stays installed. Select **Retry tp CLI** when you’re online. You can continue setup without changing your shell’s `PATH`. **Not now** hides the offer for this session. **Don't ask again** saves your choice.
 
 Standalone builds check GitHub 10 seconds after launch and every six hours. They verify SHA-256 and restart during a pause. Source builds never self-update. In **Settings → Updates**, select **Check for updates** or adjust automatic updates. You can update a [`tp` installation](daemon.md#updates-and-rollback) here too. **Reload daemon** asks for confirmation if the daemon is running.
 

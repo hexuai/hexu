@@ -481,6 +481,9 @@ impl Wizard {
                 self.show_hero(ui, p);
             }
             section_heading(ui, p, title, &hint);
+            if !self.tour_only && (step == Step::Start || step == Step::Daemon && !self.daemon.busy()) {
+                super::settings::updates::show_install(ui, &mut state.config, p, &mut state.tp_updates);
+            }
             top = ui.cursor().top();
             if let Some(scene) = scene.filter(|_| place.is_none() && (self.tour_only || ui.available_width() >= 500.0 && body.height() > 820.0)) {
                 let size = Vec2::new(ui.available_width(), ui_row(preview::HEIGHT_ABOVE));

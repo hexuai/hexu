@@ -33,6 +33,7 @@ enum UpdateEvent {
 /// Kept on `AppState` so progress and pending daemon-restart prompts survive switching views.
 #[derive(Default)]
 pub struct TpUpdatesState {
+    pub(crate) installer: crate::self_install::Installer,
     pub(crate) snapshot: Option<Result<TpUpdateSnapshot, Trouble>>,
     check_rx: Option<Receiver<Result<TpUpdateSnapshot, Trouble>>>,
     update_rx: Option<Receiver<UpdateEvent>>,
@@ -119,6 +120,12 @@ impl TpUpdatesState {
             }
             ctx.request_repaint();
         }
+    }
+
+    pub(crate) fn cli_installed(&mut self) {
+        // Ignore an older probe that could still report a missing launcher.
+        self.check_rx = None;
+        self.snapshot = None;
     }
 
     /// Triggers an initial check when Settings → Updates is opened for the first time.
@@ -300,6 +307,7 @@ pub(in crate::ui::settings) fn show(
 
     let subtitle = "Manage this app and the local daemon separately.";
     super::group_heading(ui, p, super::Icon::CircleArrowUp, "Updates", subtitle);
+    show_install(ui, config, p, tp_updates);
     show_tpui_card(ui, config, p, build, tp_updates, action);
 
     section_gap(ui);
@@ -330,6 +338,68 @@ pub(in crate::ui::settings) fn show(
             },
         );
     });
+}
+
+pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, updates: &mut TpUpdatesState) {
+    if config.dismiss_self_install {
+        return;
+    }
+    let installer = &mut updates.installer;
+    installer.check(ui.ctx());
+    let Some(plan) = &installer.plan else { return };
+    let destination = plan.destination.display().to_string();
+    let bin = plan.bin.display().to_string();
+    let missing_path = plan.missing_path;
+    card(ui, p, |ui| {
+        if let Some(progress) = installer.progress {
+            ui.strong(progress);
+            ui.label(muted(p, if installer.installed { &bin } else { &destination }));
+            return;
+        }
+        if installer.installed {
+            ui.strong("TurboPaseo is installed");
+            ui.label(muted(p, &destination));
+            if let Some(error) = &installer.cli_error {
+                ui.colored_label(p.status_warning, format!("Couldn’t install the tp CLI. {error}"));
+            } else {
+                ui.label(muted(p, format!("The tp CLI is ready in {bin}.")));
+            }
+            if missing_path {
+                ui.label(muted(p, format!("For terminal commands, add {bin} to PATH.")));
+            }
+        } else {
+            ui.strong("Keep TurboPaseo on this computer");
+            ui.label(muted(p, format!("Install the app at {destination} and the tp CLI in {bin}.")));
+        }
+        if let Some(error) = &installer.error {
+            ui.colored_label(p.status_danger, format!("Installation error. {error}"));
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if installer.installed {
+                if installer.cli_error.is_some()
+                    && TextButton::new(ButtonKind::Secondary, "Retry tp CLI").show(ui, p).clicked()
+                {
+                    installer.install(ui.ctx());
+                }
+                if TextButton::new(ButtonKind::Primary, "Relaunch TurboPaseo").show(ui, p).clicked() {
+                    installer.relaunch = true;
+                }
+            } else if TextButton::new(ButtonKind::Primary, "Install TurboPaseo").show(ui, p).clicked() {
+                installer.install(ui.ctx());
+            }
+            let later = if installer.installed { "Done" } else { "Not now" };
+            if TextButton::new(ButtonKind::Ghost, later).show(ui, p).clicked() {
+                installer.plan = None;
+            }
+            if !installer.installed && TextButton::new(ButtonKind::Ghost, "Don't ask again").show(ui, p).clicked() {
+                installer.plan = None;
+                config.dismiss_self_install = true;
+                config.save();
+            }
+        });
+    });
+    ui.add_space(12.0);
 }
 
 fn show_tpui_card(
@@ -514,6 +584,10 @@ fn show_daemon_card(
         };
 
         let snapshot = match snapshot_res.clone() {
+            Err(Trouble::Missing) if tp_updates.installer.progress.is_some() => {
+                ui.label(muted(p, "Waiting for the tp CLI…"));
+                return;
+            }
             Err(Trouble::Missing) => {
                 setting_row(
                     ui,
@@ -526,6 +600,9 @@ fn show_daemon_card(
                         }
                     },
                 );
+                if tp_updates.installer.plan.is_some() {
+                    return;
+                }
                 let install_cmd = if cfg!(windows) { INSTALL_WINDOWS } else { INSTALL_UNIX };
                 ui.add_space(12.0);
                 command_box(ui, p, install_cmd);
@@ -639,7 +716,7 @@ fn show_daemon_card(
                     .show(ui, p)
                     .clicked()
                 {
-                    tp_updates.start_update(ui.ctx(), None);
+                    tp_updates.start_update(ui.ctx(), Some("paseo-tp"));
                 }
             } else if update_available || matches!(tp_updates.last_outcome, Some(Err(_))) {
                 let label = if matches!(tp_updates.last_outcome, Some(Err(_))) {

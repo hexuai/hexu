@@ -1087,6 +1087,7 @@ impl TitlebarStyle {
 pub struct AppConfig {
     pub settings_level: SettingsLevel,
     pub setup_pending: bool,
+    pub dismiss_self_install: bool,
     pub theme: ThemeKind,
     /// Window titlebar and frame decoration style.
     #[serde(default)]
@@ -1319,6 +1320,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             setup_pending: false,
+            dismiss_self_install: false,
             theme: ThemeKind::PaseoDark,
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,

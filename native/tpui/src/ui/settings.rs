@@ -1018,6 +1018,7 @@ fn show_section_body(
             );
         }
         SettingsSection::LocalDaemon => {
+            updates::show_install(ui, config, p, tp_updates);
             daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),

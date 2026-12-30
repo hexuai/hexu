@@ -272,6 +272,10 @@ impl DaemonControlState {
         self.probe_paths = Some(paths);
     }
 
+    pub(crate) fn cli_installed(&mut self) {
+        self.initialized = false;
+    }
+
     /// Triggers a refresh of status, runtimes, config, and releases on background threads.
     pub fn refresh_all(&mut self, ctx: &egui::Context) {
         self.initialized = true;
