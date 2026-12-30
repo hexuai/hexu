@@ -2065,6 +2065,9 @@ fn microphone_check(ui: &mut Ui, p: &Palette) {
     });
 }
 
+/// The title of the part of the Voice page that needs no daemon. The search looks for it.
+const VOICE_INPUT: &str = "Microphone and keys";
+
 fn show_voice_shortcuts_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -2082,8 +2085,8 @@ fn show_voice_shortcuts_section(
         ui,
         p,
         Icon::MicVocal,
-        "Dictation",
-        "Your microphone and the keys that start it.",
+        VOICE_INPUT,
+        "The microphone you speak into and the keys that start dictation.",
     );
     card(ui, p, |ui| {
         microphone_check(ui, p);

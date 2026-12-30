@@ -91,7 +91,7 @@ const GROUPS: &[Destination] = &[
     group(BetterPaseo, "Tasks", "board kanban sidebar card fold empty lanes"),
     group(
         Voice,
-        "Shortcuts",
+        super::VOICE_INPUT,
         "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
     ),
     group(
@@ -479,7 +479,7 @@ mod tests {
         for (query, heading, level) in [
             ("bubble WIDTH", "Reading width", Standard),
             ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
-            ("mic delay", "Shortcuts", Standard),
+            ("mic delay", super::super::VOICE_INPUT, Standard),
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
             ("pairing qr", "Pair another device", SettingsLevel::Simple),
