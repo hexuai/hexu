@@ -1182,6 +1182,9 @@ mod tests {
         page.click("More actions for Review");
         page.click("Move down");
         assert_eq!(page.patches, vec![json!({"agentProfiles":[profiles[1], profiles[0], profiles[2]]})]);
+        page.click("More actions for Check");
+        page.click("Move up");
+        assert_eq!(page.patches[1], json!({"agentProfiles":[profiles[0], profiles[2], profiles[1]]}));
         assert_eq!(json!(page.config.unwrap().agent_profiles), profiles);
     }
 
