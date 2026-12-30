@@ -51,7 +51,8 @@ pub(crate) use schedules::ScheduleLogsState;
 pub(crate) use schedules::{ScheduleDerivedState, ScheduleDraft, SchedulesState};
 pub(crate) use terminal::{
     MAX_PENDING_TERMINAL_INPUT_AGE, MAX_PENDING_TERMINAL_INPUT_BYTES, PendingTerminalInput,
-    TerminalDock, TerminalStreamCursor, TerminalTabs,
+    TerminalDock, TerminalFindState, TerminalImePreedit, TerminalLinkHover, TerminalStreamCursor,
+    TerminalTabs,
 };
 pub(crate) use timeline::{
     AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, is_shell_tool_call,

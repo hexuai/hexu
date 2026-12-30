@@ -332,6 +332,10 @@ pub struct ExplorerState {
     pub preview_path: Option<String>,
     pub preview_content: String,
     pub preview_error: Option<String>,
+    /// One-shot 1-based line jump requested when opening a file preview from a terminal link.
+    pub preview_scroll_line: Option<(String, u32)>,
+    /// Highlighted 1-based line number in the active file preview.
+    pub preview_highlight_line: Option<(String, u32)>,
     pub diff_files: Vec<ParsedDiffFile>,
     /// O(1) lookup from file path to index in `diff_files`.
     pub diff_index: HashMap<String, usize>,

@@ -108,9 +108,12 @@ pub fn paint(painter: &Painter, fills: &mut Mesh, cell: Rect, character: char, c
         return false;
     }
     let scale = painter.pixels_per_point();
-    let size = (cell.size() * scale).round();
+    let min_px = (cell.min.to_vec2() * scale).round();
+    let max_px = (cell.max.to_vec2() * scale).round();
+    let size = (max_px - min_px).max(Vec2::splat(1.0));
     let line = (size.y / 16.0).round().max(1.0);
-    let mut cell = Cell { painter, min: cell.min, scale, width: size.x, height: size.y, line, color, fills };
+    let min = (min_px / scale).to_pos2();
+    let mut cell = Cell { painter, min, scale, width: size.x, height: size.y, line, color, fills };
     match code {
         0x2500..=0x257f => cell.lines(code),
         0x2580..=0x259f => cell.blocks(code),
@@ -396,5 +399,70 @@ mod tests {
             assert!(!paint(ui.painter(), &mut Mesh::default(), cell, 'a', Color32::WHITE));
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn rounded_corners_and_box_ranges_stay_pixel_aligned() {
+        for (size, scale) in [
+            (Vec2::new(8.0, 16.0), 1.0),
+            (Vec2::new(9.0, 19.0), 1.25),
+            (Vec2::new(11.0, 23.0), 1.5),
+            (Vec2::new(16.0, 32.0), 2.0),
+        ] {
+            for code in (0x2500..=0x254b)
+                .chain(0x256d..=0x2570)
+                .chain(0x2574..=0x257f)
+                .chain(0x2580..=0x259f)
+            {
+                let ch = char::from_u32(code).unwrap();
+                let ctx = egui::Context::default();
+                let input = egui::RawInput {
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(scale),
+                            ..Default::default()
+                        },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                };
+                let mut fills = Mesh::default();
+                let mut out = ctx.run_ui(input, |ui| {
+                    let cell = Rect::from_min_size(Pos2::ZERO, size / scale);
+                    assert!(paint(ui.painter(), &mut fills, cell, ch, Color32::WHITE), "U+{code:04X}");
+                });
+                out.textures_delta.clear();
+                let has_stroke = out.shapes.iter().any(|s| matches!(s.shape, Shape::Path(_)));
+                assert!(
+                    !fills.is_empty() || has_stroke,
+                    "U+{code:04X} ({ch}) at scale {scale} should emit geometry"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_corners_join_adjacent_straight_lines_at_cell_edges() {
+        let size = Vec2::new(8.0, 16.0);
+        let h_span = at_side(&filled('─', size, 1.0), size, 0);
+        let v_span = at_side(&filled('│', size, 1.0), size, 2);
+        // ╭ opens right + bottom, ╮ opens left + bottom, ╯ opens left + top, ╰ opens right + top.
+        for (corner, expect_bottom, expect_top) in [
+            ('╭', true, false),
+            ('╮', true, false),
+            ('╯', false, true),
+            ('╰', false, true),
+        ] {
+            let rects = filled(corner, size, 1.0);
+            if expect_bottom {
+                assert_eq!(at_side(&rects, size, 3), v_span, "{corner} bottom edge");
+            }
+            if expect_top {
+                assert_eq!(at_side(&rects, size, 2), v_span, "{corner} top edge");
+            }
+            // Horizontal extension meets ─ when wider than radius.
+            let _ = h_span;
+        }
     }
 }

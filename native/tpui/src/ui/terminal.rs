@@ -14,26 +14,42 @@ use egui::Ui;
 use crate::{
     client::{TerminalSlot, UiCommand},
     clipboard::write_clipboard_text,
-    mono_font,
-    state::ConnectionState,
+    mono_font, motion,
+    state::{ConnectionState, TerminalImePreedit, TerminalLinkHover},
     terminal::{
-        ImageLayer, KeyAction, KeyCode, KeyInput, MouseAction, Pointer, key_mods, mouse_button,
+        ImageLayer, KeyAction, KeyCode, KeyInput, MouseAction, Pointer, SearchSpan, SearchStatus,
+        key_mods, mouse_button,
     },
-    theme::{TerminalPalette, contrast, packed_rgb, ui_font},
-    ui::{cell_lines, widgets::{FxBuildHasher, MenuRow, context_menu, menu_row}},
+    terminal_osc::{
+        DetectedLink, TerminalLinkKind, detect_immediate_links, detect_terminal_links,
+        extract_local_file_candidates,
+    },
+    theme::{TerminalPalette, contrast, packed_rgb, ui_font, ui_row},
+    ui::{
+        cell_lines,
+        composer::take_enter,
+        widgets::{
+            FxBuildHasher, IconButton, MenuRow, cached_no_wrap_galley, context_menu, menu_row,
+            menu_separator, paint_icon, paint_spinner, put_line_edit, row_galley_top,
+            tooltip_text,
+        },
+    },
 };
 #[cfg(tpui_ghostty)]
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, FontId, Galley, Key, Mesh, Painter, Pos2, Rect, Sense, Stroke,
-    TextFormat, TextureHandle, TextureOptions, Vec2,
+    Align2, Color32, ColorImage, CornerRadius, FontId, Galley, Id, Key, Mesh, Painter, Pos2, Rect,
+    Sense, Stroke, StrokeKind, TextFormat, TextureHandle, TextureOptions, Vec2,
     emath::GuiRounding,
     epaint::{Vertex, text::RowVisuals},
+    output::IMEOutput,
     text::LayoutJob,
 };
 #[cfg(tpui_ghostty)]
 use fastframe_fonts::Weight;
 #[cfg(tpui_ghostty)]
 use std::collections::{HashMap, HashSet};
+#[cfg(tpui_ghostty)]
+use std::path::{Path, PathBuf};
 #[cfg(tpui_ghostty)]
 use std::sync::Arc;
 #[cfg(tpui_ghostty)]
@@ -42,6 +58,55 @@ use std::time::{Duration, Instant};
 /// Seconds without a key after which the next one takes the terminal back from another device.
 #[cfg(tpui_ghostty)]
 const CLAIM_AFTER: f64 = 5.0;
+
+const FIND_BAR_WIDTH: f32 = 316.0;
+const FIND_BAR_MIN_WIDTH: f32 = 210.0;
+const FIND_BAR_MARGIN: f32 = 8.0;
+#[cfg(tpui_ghostty)]
+const LINK_PROBE_CACHE_MAX: usize = 256;
+#[cfg(tpui_ghostty)]
+const LINK_PROBE_TTL: Duration = Duration::from_secs(5);
+#[cfg(tpui_ghostty)]
+const SEARCH_TICKS_PER_FRAME: u32 = 16;
+
+/// Computes the terminal find bar rect at top-right or bottom-right of `pane`.
+pub(crate) fn find_bar_rect(pane: egui::Rect, width: f32, height: f32, bottom: bool) -> egui::Rect {
+    let w = width.min((pane.width() - 2.0 * FIND_BAR_MARGIN).max(FIND_BAR_MIN_WIDTH.min(pane.width())));
+    let x = (pane.right() - FIND_BAR_MARGIN - w).max(pane.left() + FIND_BAR_MARGIN).round();
+    let y = if bottom {
+        (pane.bottom() - FIND_BAR_MARGIN - height).max(pane.top() + FIND_BAR_MARGIN).round()
+    } else {
+        (pane.top() + FIND_BAR_MARGIN).round()
+    };
+    egui::Rect::from_min_size(egui::Pos2::new(x, y), egui::Vec2::new(w, height))
+}
+
+/// Returns true when placing the find bar at top-right would cover the active search match.
+pub(crate) fn should_place_find_bar_bottom(
+    pane: egui::Rect,
+    bar_size: egui::Vec2,
+    active_match: Option<egui::Rect>,
+) -> bool {
+    let Some(match_rect) = active_match else {
+        return false;
+    };
+    let top_rect = find_bar_rect(pane, bar_size.x, bar_size.y, false);
+    match_rect.intersects(top_rect.expand(4.0))
+}
+
+/// Formats the terminal find match counter (`"3/17"`, `"17"`, or `"No matches"`).
+pub(crate) fn format_find_status(query: &str, total: usize, current: Option<usize>) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    if total == 0 {
+        return "No matches".to_owned();
+    }
+    match current {
+        Some(idx) if idx < total => format!("{}/{total}", idx + 1),
+        _ => format!("{total}"),
+    }
+}
 
 #[cfg(tpui_ghostty)]
 pub(super) struct CodeMetrics {
@@ -307,7 +372,21 @@ pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look
     };
     let area = cell_area(ui.ctx(), pane);
     let scale = ui.ctx().pixels_per_point();
-    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look, &chrome);
+    paint_terminal(
+        ui,
+        pane,
+        area,
+        &metrics,
+        scale,
+        grid.render(),
+        &dock.kitty_textures,
+        &[],
+        &[],
+        None,
+        true,
+        &look,
+        &chrome,
+    );
 }
 
 #[cfg(tpui_ghostty)]
@@ -345,6 +424,34 @@ fn show_session_in_slot(
         state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
     }
     let shares_colors = state.features().terminal_palette_ownership;
+    let workspace_cwd: Option<PathBuf> = state
+        .terminal_tabs
+        .cwd
+        .clone()
+        .or_else(|| state.selected_directory().map(str::to_owned))
+        .map(PathBuf::from);
+    let explorer_files_known: HashSet<PathBuf> = workspace_cwd
+        .as_ref()
+        .map(|cwd| {
+            let mut known = HashSet::new();
+            for (dir, listing) in &state.explorer.file_tree.dirs {
+                for entry in &listing.entries {
+                    if entry.kind == "file" {
+                        let rel = if !entry.path.is_empty() {
+                            entry.path.clone()
+                        } else if dir.is_empty() {
+                            entry.name.clone()
+                        } else {
+                            format!("{dir}/{}", entry.name)
+                        };
+                        known.insert(cwd.join(rel));
+                    }
+                }
+            }
+            known
+        })
+        .unwrap_or_default();
+    let anim_time = state.anim_time();
     let next_paste_id = state.next_pasted_image_id;
     let dock = state.dock_for_slot_mut(slot);
     let reconnecting = !connected || dock.reconnecting;
@@ -364,11 +471,23 @@ fn show_session_in_slot(
         ui.scope_id().with(("terminal", slot, &id)),
         Sense::click_and_drag(),
     );
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let pointer_in_find_bar = dock
+        .find
+        .bar_rect
+        .filter(|_| dock.find.open)
+        .is_some_and(|rect| hover_pos.is_some_and(|pos| rect.contains(pos)));
+    let find_input_focused = dock.find.open
+        && dock
+            .find
+            .input_id
+            .is_some_and(|fid| ui.memory(|m| m.has_focus(fid)));
     let dragging_tab = crate::ui::tab_drag::is_active(ui.ctx());
     let first_frame = dock.focus != Some(response.id);
     dock.focus = Some(response.id);
-    let pressed = !dragging_tab && (response.clicked() || response.drag_started());
+    let pressed = !dragging_tab && !pointer_in_find_bar && (response.clicked() || response.drag_started());
     let pressed_down = !dragging_tab
+        && !pointer_in_find_bar
         && response.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed());
     if matches!(slot, TerminalSlot::SplitPane(_)) {
@@ -382,12 +501,17 @@ fn show_session_in_slot(
             dock.was_active = true;
             if (first_frame || became_active || pressed || pressed_down)
                 && !dragging_tab
+                && !find_input_focused
+                && !dock.find.focus_input
                 && !egui::Popup::is_any_open(ui.ctx())
             {
                 response.request_focus();
             }
         }
-    } else if (first_frame && auto_focus) || pressed || pressed_down {
+    } else if ((first_frame && auto_focus) || pressed || pressed_down)
+        && !find_input_focused
+        && !dock.find.focus_input
+    {
         response.request_focus();
     }
     // The shell takes the size and colours of the device that someone uses last. A window that only
@@ -404,6 +528,19 @@ fn show_session_in_slot(
         if typed {
             dock.claim |= now - dock.typed_at > CLAIM_AFTER;
             dock.typed_at = now;
+        }
+    }
+    // Clear stale IME preedit on blur, window unfocus, popup open, or screen clear.
+    if !response.has_focus()
+        || !window_focused
+        || egui::Popup::is_any_open(ui.ctx())
+        || dock
+            .ime_preedit
+            .as_ref()
+            .is_some_and(|p| p.erase_epoch != dock.screen_erase_epoch)
+    {
+        if dock.ime_preedit.take().is_some() {
+            dock.interrupt_ime_once = true;
         }
     }
     let gained_focus_now = pressed || response.gained_focus();
@@ -425,6 +562,7 @@ fn show_session_in_slot(
     if resize {
         grid.resize(rows, cols, cell_width, cell_height);
         dock.size = Some((rows, cols));
+        dock.content_revision = dock.content_revision.wrapping_add(1);
     } else {
         grid.set_cell_size(cell_width, cell_height);
     }
@@ -444,7 +582,7 @@ fn show_session_in_slot(
             ((offset.y / metrics.row_height) as u16).min(last_row),
         )
     };
-    if response.hovered() && !dragging_tab {
+    if response.hovered() && !dragging_tab && !pointer_in_find_bar {
         use egui::MouseWheelUnit::{Line, Page, Point};
         dock.wheel_remainder += ui.input(|input| {
             input
@@ -468,7 +606,7 @@ fn show_session_in_slot(
             let steps = lines.unsigned_abs() as usize;
             if to_program {
                 let button = if lines > 0 { mouse_button::WHEEL_UP } else { mouse_button::WHEEL_DOWN };
-                let cell = ui.input(|input| input.pointer.hover_pos()).map(cell_at).unwrap_or_default();
+                let cell = hover_pos.map(cell_at).unwrap_or_default();
                 output.push(grid.mouse(MouseAction::Press, button, mods, cell).repeat(steps));
             } else if pointer == Pointer::Arrows && dock.ready {
                 let arrow = if lines > 0 { KeyCode::ArrowUp } else { KeyCode::ArrowDown };
@@ -481,70 +619,221 @@ fn show_session_in_slot(
                 );
             } else {
                 grid.scroll(-lines);
+                dock.content_revision = dock.content_revision.wrapping_add(1);
             }
             dock.wheel_remainder -= lines as f32;
         }
     }
-    if !dragging_tab {
+
+    // Drain any background file-existence probe completions before hover evaluation.
+    drain_link_probes(&mut dock.link_hover, dock.content_revision, grid.rows);
+
+    let mut pending_link_action: Option<LinkAction> = None;
+    let can_hover_links = !dragging_tab
+        && !to_program
+        && !pointer_in_find_bar
+        && dock.mouse_button.is_none()
+        && !response.dragged()
+        && !egui::Popup::is_any_open(ui.ctx());
+    if can_hover_links
+        && response.hovered()
+        && let Some(pos) = hover_pos
+        && area.contains(pos)
+    {
+        let cell = cell_at(pos);
+        update_link_hover(
+            ui.ctx(),
+            &mut dock.link_hover,
+            grid,
+            cell,
+            dock.content_revision,
+            workspace_cwd.as_deref(),
+            &explorer_files_known,
+        );
+    } else if !super::widgets::has_open_menu(ui, &response) {
+        dock.link_hover.active_index = None;
+        dock.link_hover.active_cells.clear();
+    }
+
+    let hovered_link = dock.link_hover.active_link().cloned();
+    if !dragging_tab && !pointer_in_find_bar {
         if to_program || dock.mouse_button.is_some() {
             send_mouse(ui, dock, &response, cell_at, mods, &mut output);
+        } else if hovered_link.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         } else if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
     }
+    if let Some(link) = &hovered_link
+        && !egui::Popup::is_any_open(ui.ctx())
+    {
+        let tip = link_tooltip_text(&link.kind);
+        egui::Tooltip::for_enabled(&response)
+            .at_pointer()
+            .show(|ui| tooltip_text(ui, &chrome, &tip, None));
+    }
+
     let mut deferred_pastes: Vec<crate::clipboard::ClipboardTerminalPaste> = Vec::new();
     let Some(grid) = &mut dock.grid else { return };
-    if dragging_tab || to_program {
+    if dragging_tab || to_program || pointer_in_find_bar {
         dock.anchor = None;
     } else if response.drag_started() {
         dock.anchor = ui.input(|input| input.pointer.press_origin()).map(cell_at);
     }
     let tip = response.interact_pointer_pos().map(cell_at);
     if !dragging_tab
+        && !pointer_in_find_bar
         && (response.dragged() || response.drag_stopped())
         && let (Some(anchor), Some(tip)) = (dock.anchor, tip)
     {
         grid.select(anchor, tip);
-    } else if !dragging_tab && response.clicked() {
+    } else if !dragging_tab && !pointer_in_find_bar && response.clicked() {
+        let had_selection = grid.copy().is_some_and(|text| !text.is_empty());
         grid.clear_selection();
+        if !had_selection && let Some(link) = hovered_link.clone() {
+            let (side, external) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            pending_link_action = Some(match link.kind {
+                TerminalLinkKind::Url(url) => LinkAction::OpenUrl { url, external },
+                TerminalLinkKind::LocalFile { path, line, .. } => {
+                    if side {
+                        LinkAction::OpenFileSide { path, line }
+                    } else {
+                        LinkAction::OpenFileMain { path, line }
+                    }
+                }
+            });
+        }
     }
 
-    if !to_program || super::widgets::has_open_menu(ui, &response) {
-        context_menu(&response, |ui: &mut Ui| {
-            let copy = MenuRow {
-                icon: Some(Icon::Copy),
-                label: "Copy",
-                shortcut: "Ctrl+Shift+C",
-                ..Default::default()
-            };
-            let selected = grid.copy().filter(|text| !text.is_empty());
-            let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &chrome, copy)).inner;
-            if let Some(text) = selected.filter(|_| row.clicked()) {
-                write_clipboard_text(ui.ctx(), &text);
-            }
-            let paste = MenuRow {
-                icon: Some(Icon::ClipboardPaste),
-                label: "Paste",
-                shortcut: "Ctrl+Shift+V",
-                ..Default::default()
-            };
-            let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
-            if row.clicked()
-                && let Some(pasted) = crate::clipboard::read_clipboard_for_terminal(next_paste_id)
-            {
-                match pasted {
-                    crate::clipboard::ClipboardTerminalPaste::Text(text) => {
-                        if let Some(bytes) = grid.paste(&text) {
-                            output.push(bytes);
-                        }
+    // Snapshot hovered link when opening the right-click context menu.
+    if response.secondary_clicked()
+        || (response.hovered() && ui.input(|i| i.pointer.secondary_pressed()))
+    {
+        dock.link_hover.menu_link = hovered_link.clone();
+    }
+    let menu_open = super::widgets::has_open_menu(ui, &response);
+    if !menu_open && !response.secondary_clicked() {
+        dock.link_hover.menu_link = None;
+    }
+    let menu_link = dock.link_hover.menu_link.clone();
+    let copy_shortcut = if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+Shift+C" };
+    let paste_shortcut = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+Shift+V" };
+    let menu = |ui: &mut Ui| {
+        if let Some(link) = &menu_link {
+            match &link.kind {
+                TerminalLinkKind::Url(url) => {
+                    let open = MenuRow {
+                        icon: Some(Icon::Globe),
+                        label: "Open Link",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, open).clicked() {
+                        pending_link_action = Some(LinkAction::OpenUrl {
+                            url: url.clone(),
+                            external: false,
+                        });
                     }
-                    other => deferred_pastes.push(other),
+                    let external = MenuRow {
+                        icon: Some(Icon::ExternalLink),
+                        label: "Open Externally",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, external).clicked() {
+                        pending_link_action = Some(LinkAction::OpenUrl {
+                            url: url.clone(),
+                            external: true,
+                        });
+                    }
+                    let copy_link = MenuRow {
+                        icon: Some(Icon::Link),
+                        label: "Copy Link",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, copy_link).clicked() {
+                        write_clipboard_text(ui.ctx(), url);
+                    }
+                }
+                TerminalLinkKind::LocalFile { path, line, .. } => {
+                    let open_file = MenuRow {
+                        icon: Some(Icon::FileText),
+                        label: "Open File",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, open_file).clicked() {
+                        pending_link_action = Some(LinkAction::OpenFileMain {
+                            path: path.clone(),
+                            line: *line,
+                        });
+                    }
+                    let open_side = MenuRow {
+                        icon: Some(Icon::Columns2),
+                        label: "Open in Side Explorer",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, open_side).clicked() {
+                        pending_link_action = Some(LinkAction::OpenFileSide {
+                            path: path.clone(),
+                            line: *line,
+                        });
+                    }
+                    let copy_path = MenuRow {
+                        icon: Some(Icon::Copy),
+                        label: "Copy Path",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, &chrome, copy_path).clicked() {
+                        let text = path.to_string_lossy();
+                        write_clipboard_text(ui.ctx(), &text);
+                    }
                 }
             }
-        });
+            menu_separator(ui, &chrome);
+        }
+        let copy = MenuRow {
+            icon: Some(Icon::Copy),
+            label: "Copy",
+            shortcut: copy_shortcut,
+            ..Default::default()
+        };
+        let selected = grid.copy().filter(|text| !text.is_empty());
+        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &chrome, copy)).inner;
+        if let Some(text) = selected.filter(|_| row.clicked()) {
+            write_clipboard_text(ui.ctx(), &text);
+        }
+        let paste = MenuRow {
+            icon: Some(Icon::ClipboardPaste),
+            label: "Paste",
+            shortcut: paste_shortcut,
+            ..Default::default()
+        };
+        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
+        if row.clicked()
+            && let Some(pasted) = crate::clipboard::read_clipboard_for_terminal(next_paste_id)
+        {
+            match pasted {
+                crate::clipboard::ClipboardTerminalPaste::Text(text) => {
+                    if let Some(bytes) = grid.paste(&text) {
+                        output.push(bytes);
+                    }
+                }
+                other => deferred_pastes.push(other),
+            }
+        }
+        let select_all = MenuRow {
+            icon: Some(Icon::ListChecks),
+            label: "Select All",
+            ..Default::default()
+        };
+        if menu_row(ui, &chrome, select_all).clicked() {
+            grid.select_all();
+        }
+    };
+    if !to_program || menu_open {
+        context_menu(&response, menu);
     }
     let can_encode_input = dock.ready || reconnecting;
-    if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
+    if response.has_focus() && !find_input_focused && !egui::Popup::is_any_open(ui.ctx()) {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 response.id,
@@ -563,9 +852,12 @@ fn show_session_in_slot(
             with_typed_ahead(&mut dock.typed_ahead, dock.ready, events)
         };
         let ctx = ui.ctx().clone();
-        encode_events(
+        encode_events_with_ime(
             grid,
             &mut dock.held_keys,
+            &mut dock.ime_preedit,
+            dock.screen_erase_epoch,
+            &mut dock.interrupt_ime_once,
             can_encode_input,
             &events,
             &mut output,
@@ -581,6 +873,53 @@ fn show_session_in_slot(
         );
     } else {
         dock.held_keys.clear();
+    }
+
+    // Drive incremental terminal search while the inline find bar is open.
+    let mut search_spans: Vec<SearchSpan> = Vec::new();
+    let bar_height = ui_row(36.0);
+    let bar_width = FIND_BAR_WIDTH.min((pane.width() - 2.0 * FIND_BAR_MARGIN).max(FIND_BAR_MIN_WIDTH.min(pane.width())));
+    if dock.find.open {
+        if dock.find.query != dock.find.applied_query {
+            grid.search_set(&dock.find.query);
+            dock.find.applied_query = dock.find.query.clone();
+            dock.find.needs_initial_select = !dock.find.query.is_empty();
+            dock.find.total = 0;
+            dock.find.current = None;
+        }
+        if !dock.find.query.is_empty() {
+            let status = grid.search_advance(SEARCH_TICKS_PER_FRAME);
+            dock.find.searching = status != SearchStatus::Complete;
+            if dock.find.searching {
+                ui.ctx().request_repaint();
+            }
+            if let Some(forward) = dock.find.pending_step.take() {
+                if forward {
+                    grid.search_select_newer();
+                } else {
+                    grid.search_select_older();
+                }
+                dock.content_revision = dock.content_revision.wrapping_add(1);
+            }
+            let mut results = grid.search_results();
+            if dock.find.needs_initial_select && results.total > 0 {
+                dock.find.needs_initial_select = false;
+                grid.search_select_older();
+                dock.content_revision = dock.content_revision.wrapping_add(1);
+                results = grid.search_results();
+            }
+            dock.find.total = results.total;
+            dock.find.current = results.current;
+            search_spans = results.spans;
+        } else {
+            dock.find.searching = false;
+            dock.find.total = 0;
+            dock.find.current = None;
+            dock.find.pending_step = None;
+        }
+    } else if !dock.find.applied_query.is_empty() {
+        grid.search_set("");
+        dock.find.applied_query.clear();
     }
 
     let now_ms = (now * 1000.0).max(0.0) as u64;
@@ -615,7 +954,17 @@ fn show_session_in_slot(
                 .insert(key, (texture, [pixels.width, pixels.height]));
         }
     }
-    paint_terminal(
+
+    let active_match_rect = active_search_match_rect(area, &metrics, scale, &search_spans);
+    if dock.find.open {
+        dock.find.placement_bottom = should_place_find_bar_bottom(
+            pane,
+            Vec2::new(bar_width, bar_height),
+            active_match_rect,
+        );
+    }
+
+    let ime_cursor_rect = paint_terminal(
         ui,
         pane,
         area,
@@ -623,10 +972,60 @@ fn show_session_in_slot(
         scale,
         frame,
         &dock.kitty_textures,
+        &search_spans,
+        &dock.link_hover.active_cells,
+        dock.ime_preedit.as_ref(),
         response.has_focus(),
         &look,
         &chrome,
     );
+    if response.has_focus() && !find_input_focused && !egui::Popup::is_any_open(ui.ctx()) {
+        let should_interrupt = std::mem::take(&mut dock.interrupt_ime_once);
+        ui.ctx().output_mut(|o| {
+            o.ime = Some(IMEOutput {
+                purpose: egui::IMEPurpose::Terminal,
+                rect: area,
+                cursor_rect: ime_cursor_rect,
+                should_interrupt_composition: should_interrupt,
+            });
+        });
+    }
+
+    if dock.find.open {
+        let find_id = ui.scope_id().with(("terminal_find", slot, &id));
+        let bar_rect = find_bar_rect(pane, bar_width, bar_height, dock.find.placement_bottom);
+        dock.find.bar_rect = Some(bar_rect);
+        let order = if slot == TerminalSlot::Quick {
+            egui::Order::Foreground
+        } else {
+            egui::Order::Middle
+        };
+        let (closed, step) = show_terminal_find_bar(
+            ui.ctx(),
+            find_id,
+            bar_rect,
+            order,
+            &chrome,
+            &mut dock.find,
+            anim_time,
+        );
+        if let Some(forward) = step {
+            dock.find.pending_step = Some(forward);
+            ui.ctx().request_repaint();
+        }
+        if closed {
+            dock.find.close();
+            if let Some(grid) = &mut dock.grid {
+                grid.search_set("");
+            }
+            dock.find.applied_query.clear();
+            response.request_focus();
+            ui.ctx().request_repaint();
+        }
+    } else {
+        dock.find.bar_rect = None;
+    }
+
     let buffered_bytes = if reconnecting {
         let now_inst = Instant::now();
         for data in output.drain(..).filter(|data| !data.is_empty()) {
@@ -646,7 +1045,7 @@ fn show_session_in_slot(
         let text = Align2::LEFT_BOTTOM
             .align_size_within_rect(galley.size(), area.shrink2(Vec2::new(10.0, 6.0)));
         let back = text.expand2(Vec2::new(10.0, 6.0));
-        painter.rect(back, 6.0, chrome.surface1, Stroke::new(1.0, chrome.border), egui::StrokeKind::Inside);
+        painter.rect(back, 6.0, chrome.surface1, Stroke::new(1.0, chrome.border), StrokeKind::Inside);
         painter.galley(text.min, galley, chrome.status_danger);
     }
     if resize {
@@ -671,6 +1070,9 @@ fn show_session_in_slot(
                 data,
             });
         }
+    }
+    if let Some(action) = pending_link_action {
+        execute_link_action(ui.ctx(), state, workspace_cwd.as_deref(), action);
     }
     if gained_focus_now {
         state.focus_terminal_tab(&id);
@@ -841,10 +1243,40 @@ fn key_event_mods(modifiers: egui::Modifiers, held_keys: &[Key]) -> u16 {
     mods
 }
 
-#[cfg(tpui_ghostty)]
+#[cfg(all(test, tpui_ghostty))]
 fn encode_events(
     grid: &mut crate::terminal::Terminal,
     held_keys: &mut Vec<Key>,
+    ready: bool,
+    events: &[egui::Event],
+    output: &mut Vec<String>,
+    on_copy: impl FnMut(&str),
+    on_paste: impl FnMut() -> Option<String>,
+) {
+    let mut preedit = None;
+    let mut interrupt = false;
+    encode_events_with_ime(
+        grid,
+        held_keys,
+        &mut preedit,
+        0,
+        &mut interrupt,
+        ready,
+        events,
+        output,
+        on_copy,
+        on_paste,
+    );
+}
+
+#[cfg(tpui_ghostty)]
+#[allow(clippy::too_many_arguments)]
+fn encode_events_with_ime(
+    grid: &mut crate::terminal::Terminal,
+    held_keys: &mut Vec<Key>,
+    ime_preedit: &mut Option<TerminalImePreedit>,
+    screen_erase_epoch: u64,
+    interrupt_ime: &mut bool,
     ready: bool,
     events: &[egui::Event],
     output: &mut Vec<String>,
@@ -886,11 +1318,38 @@ fn encode_events(
                     ..Default::default()
                 }));
             }
-            Event::Paste(text) if ready => output.extend(grid.paste(text)),
+            Event::Paste(text) if ready => {
+                if ime_preedit.take().is_some() {
+                    *interrupt_ime = true;
+                }
+                output.extend(grid.paste(text));
+            }
             Event::Text(text) if ready && !text.is_empty() && !text.chars().any(char::is_control) => {
                 output.push(text.clone());
             }
-            Event::Ime(egui::ImeEvent::Commit(text)) if ready => output.push(text.clone()),
+            Event::Ime(egui::ImeEvent::Preedit {
+                text,
+                active_range_chars,
+            }) => {
+                if text.is_empty() {
+                    *ime_preedit = None;
+                } else {
+                    if ime_preedit.is_none() {
+                        grid.scroll_to_bottom();
+                    }
+                    *ime_preedit = Some(TerminalImePreedit {
+                        text: text.clone(),
+                        active_range_chars: active_range_chars.clone(),
+                        erase_epoch: screen_erase_epoch,
+                    });
+                }
+            }
+            Event::Ime(egui::ImeEvent::Commit(text)) => {
+                *ime_preedit = None;
+                if ready && !text.is_empty() {
+                    output.push(text.clone());
+                }
+            }
             Event::Key {
                 key,
                 physical_key,
@@ -898,6 +1357,11 @@ fn encode_events(
                 repeat,
                 modifiers,
             } if ready => {
+                if *pressed && *key == Key::Escape && ime_preedit.take().is_some() {
+                    *interrupt_ime = true;
+                    i += 1;
+                    continue;
+                }
                 let paired_text = if *pressed {
                     match events.get(i + 1) {
                         Some(Event::Text(text))
@@ -1361,7 +1825,456 @@ fn legible(text: Color32, behind: Color32, term: &TerminalPalette) -> Color32 {
     steps.find(|step| behind == term.background && of(*step) >= LEAST).unwrap_or(clearest)
 }
 
+#[cfg(tpui_ghostty)]
+enum LinkAction {
+    OpenUrl {
+        url: String,
+        external: bool,
+    },
+    OpenFileMain {
+        path: PathBuf,
+        line: Option<u32>,
+    },
+    OpenFileSide {
+        path: PathBuf,
+        line: Option<u32>,
+    },
+}
+
+#[cfg(tpui_ghostty)]
+fn link_tooltip_text(kind: &TerminalLinkKind) -> String {
+    let side_mod = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    match kind {
+        TerminalLinkKind::Url(url) => format!("{url} (Click to open)"),
+        TerminalLinkKind::LocalFile {
+            display, line, col, ..
+        } => {
+            let loc = match (line, col) {
+                (Some(l), Some(c)) => format!("{display}:{l}:{c}"),
+                (Some(l), None) => format!("{display}:{l}"),
+                _ => display.clone(),
+            };
+            format!("{loc} (Click to open, {side_mod}+Click for side explorer)")
+        }
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn execute_link_action(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    cwd: Option<&Path>,
+    action: LinkAction,
+) {
+    let cwd_str = cwd.and_then(|p| p.to_str());
+    match action {
+        LinkAction::OpenUrl { url, external } => {
+            let res = if url
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+            {
+                crate::browser::open_external_url(&url)
+            } else {
+                crate::browser::open_link(ctx, &url, cwd_str, external)
+            };
+            if let Err(err) = res {
+                log::warn!("failed to open terminal link {url}: {err}");
+                state.show_toast(format!("Could not open link: {err}"));
+            }
+        }
+        LinkAction::OpenFileSide { path, line } => {
+            if !state.open_workspace_file_in_explorer(&path, line) {
+                crate::markdown::request_file_preview(ctx, path);
+            }
+        }
+        LinkAction::OpenFileMain { path, line } => {
+            if line.is_some() && state.open_workspace_file_in_explorer(&path, line) {
+                return;
+            }
+            if !state.open_workspace_file_in_explorer(&path, line) {
+                crate::markdown::request_file_preview(ctx, path);
+            }
+        }
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn drain_link_probes(hover: &mut TerminalLinkHover, content_revision: u64, rows: u16) {
+    let mut updated = false;
+    if let Some(rx) = &hover.probe_rx {
+        while let Ok((path, exists)) = rx.try_recv() {
+            hover.probe_in_flight.remove(&path);
+            if hover.probe_cache.len() >= LINK_PROBE_CACHE_MAX {
+                hover.probe_cache.clear();
+            }
+            hover.probe_cache.insert(path, (exists, Instant::now()));
+            updated = true;
+        }
+    }
+    if updated && hover.line_revision == content_revision {
+        let mut added = false;
+        let pending = std::mem::take(&mut hover.pending_candidates);
+        let mut still_pending = Vec::new();
+        for cand in pending {
+            match hover.probe_cache.get(&cand.resolved) {
+                Some(&(true, _)) => {
+                    if !hover
+                        .links
+                        .iter()
+                        .any(|l| l.range.start < cand.range.end && cand.range.start < l.range.end)
+                    {
+                        hover.links.push(DetectedLink {
+                            range: cand.range,
+                            kind: TerminalLinkKind::LocalFile {
+                                path: cand.resolved,
+                                display: cand.display,
+                                line: cand.line,
+                                col: cand.col,
+                            },
+                        });
+                        added = true;
+                    }
+                }
+                Some(&(false, _)) => {}
+                None => still_pending.push(cand),
+            }
+        }
+        hover.pending_candidates = still_pending;
+        if added {
+            hover.links.sort_by_key(|l| l.range.start);
+            refresh_active_link(hover, rows);
+        }
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn update_link_hover(
+    ctx: &egui::Context,
+    hover: &mut TerminalLinkHover,
+    grid: &crate::terminal::Terminal,
+    cell: (u16, u16),
+    content_revision: u64,
+    cwd: Option<&Path>,
+    explorer_files_known: &HashSet<PathBuf>,
+) {
+    let need_line = hover.hovered_cell != Some(cell) || hover.line_revision != content_revision;
+    if need_line {
+        hover.hovered_cell = Some(cell);
+        hover.line_revision = content_revision;
+        let next_line = grid.logical_line(cell.0, cell.1);
+        let unchanged = match (&hover.logical_line, &next_line) {
+            (Some(prev), Some(curr)) => prev.text == curr.text && prev.hyperlinks == curr.hyperlinks,
+            (None, None) => true,
+            _ => false,
+        };
+        hover.logical_line = next_line;
+        if !unchanged {
+            hover.links.clear();
+            hover.pending_candidates.clear();
+            if let Some(line) = &hover.logical_line {
+                let now = Instant::now();
+                let mut to_probe: Vec<PathBuf> = Vec::new();
+                let is_known_file = |path: &Path| -> Option<bool> {
+                    if explorer_files_known.contains(path) {
+                        return Some(true);
+                    }
+                    if let Some(&(exists, at)) = hover.probe_cache.get(path)
+                        && now.saturating_duration_since(at) < LINK_PROBE_TTL
+                    {
+                        return Some(exists);
+                    }
+                    None
+                };
+
+                // Immediate OSC 8 (http/https/mailto) + plaintext http(s):// URLs.
+                let immediate = detect_immediate_links(&line.text, &line.hyperlinks);
+                // Also resolve any OSC 8 file:// links against cached knowledge.
+                let mut links = detect_terminal_links(&line.text, &line.hyperlinks, cwd, |path| {
+                    is_known_file(path) == Some(true)
+                });
+                // Preserve immediate URLs in case OSC 8 file:// wasn't resolved yet.
+                for imm in immediate {
+                    if !links
+                        .iter()
+                        .any(|l| l.range.start < imm.range.end && imm.range.start < l.range.end)
+                    {
+                        links.push(imm);
+                    }
+                }
+                let occupied: Vec<_> = links.iter().map(|l| l.range.clone()).collect();
+                let candidates = extract_local_file_candidates(&line.text, &occupied, cwd);
+                let mut pending = Vec::new();
+                for cand in candidates {
+                    match is_known_file(&cand.resolved) {
+                        Some(true) => {
+                            if !links.iter().any(|l| {
+                                l.range.start < cand.range.end && cand.range.start < l.range.end
+                            }) {
+                                links.push(DetectedLink {
+                                    range: cand.range,
+                                    kind: TerminalLinkKind::LocalFile {
+                                        path: cand.resolved,
+                                        display: cand.display,
+                                        line: cand.line,
+                                        col: cand.col,
+                                    },
+                                });
+                            }
+                        }
+                        Some(false) => {}
+                        None => {
+                            if hover.probe_in_flight.insert(cand.resolved.clone()) {
+                                to_probe.push(cand.resolved.clone());
+                            }
+                            pending.push(cand);
+                        }
+                    }
+                }
+                links.sort_by_key(|l| l.range.start);
+                hover.links = links;
+                hover.pending_candidates = pending;
+
+                if !to_probe.is_empty() {
+                    let tx = hover.probe_tx.get_or_insert_with(|| {
+                        let (tx, rx) = crossbeam_channel::unbounded();
+                        hover.probe_rx = Some(rx);
+                        tx
+                    });
+                    let tx = tx.clone();
+                    let ctx = ctx.clone();
+                    std::thread::Builder::new()
+                        .name("tpui-link-probe".into())
+                        .spawn(move || {
+                            for path in to_probe {
+                                let exists = path.is_file();
+                                let _ = tx.send((path, exists));
+                            }
+                            ctx.request_repaint();
+                        })
+                        .ok();
+                }
+            }
+        }
+    }
+    refresh_active_link(hover, grid.rows);
+}
+
+#[cfg(tpui_ghostty)]
+fn refresh_active_link(hover: &mut TerminalLinkHover, rows: u16) {
+    let (Some((col, row)), Some(line)) = (hover.hovered_cell, &hover.logical_line) else {
+        hover.active_index = None;
+        hover.active_cells.clear();
+        return;
+    };
+    let Some(offset) = line.byte_offset_at(col, row) else {
+        hover.active_index = None;
+        hover.active_cells.clear();
+        return;
+    };
+    if let Some((idx, link)) = hover
+        .links
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.range.contains(&offset))
+    {
+        hover.active_index = Some(idx);
+        hover.active_cells = line.viewport_cells_in(link.range.clone(), rows);
+    } else {
+        hover.active_index = None;
+        hover.active_cells.clear();
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn snapped_cell_rect(area: Rect, metrics: &CodeMetrics, scale: f32, x: u16, y: u16) -> Rect {
+    let cell_px_w = (metrics.column_width * scale).round().max(1.0);
+    let cell_px_h = (metrics.row_height * scale).round().max(1.0);
+    let origin_px_x = (area.min.x * scale).round();
+    let origin_px_y = (area.min.y * scale).round();
+    let x0 = (origin_px_x + f32::from(x) * cell_px_w) / scale;
+    let y0 = (origin_px_y + f32::from(y) * cell_px_h) / scale;
+    let x1 = (origin_px_x + f32::from(x + 1) * cell_px_w) / scale;
+    let y1 = (origin_px_y + f32::from(y + 1) * cell_px_h) / scale;
+    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
+}
+
+#[cfg(tpui_ghostty)]
+fn active_search_match_rect(
+    area: Rect,
+    metrics: &CodeMetrics,
+    scale: f32,
+    spans: &[SearchSpan],
+) -> Option<Rect> {
+    let mut union: Option<Rect> = None;
+    for span in spans.iter().filter(|s| s.selected) {
+        let start = snapped_cell_rect(area, metrics, scale, span.start_col, span.row);
+        let end = snapped_cell_rect(area, metrics, scale, span.end_col, span.row);
+        let rect = start.union(end);
+        union = Some(match union {
+            Some(prev) => prev.union(rect),
+            None => rect,
+        });
+    }
+    union
+}
+
+#[cfg(tpui_ghostty)]
+fn show_terminal_find_bar(
+    ctx: &egui::Context,
+    id: Id,
+    bar: Rect,
+    order: egui::Order,
+    p: &Palette,
+    find: &mut crate::state::TerminalFindState,
+    anim_time: f64,
+) -> (bool, Option<bool>) {
+    const PAD: f32 = 8.0;
+    let (mut close, mut step) = (false, None);
+    let radius = if p.win2k { 0 } else { 8 };
+    egui::Area::new(id.with("area"))
+        .order(order)
+        .fixed_pos(bar.min)
+        .constrain(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(bar.size(), Sense::click());
+            if !p.win2k {
+                ui.painter().add(
+                    ui.visuals()
+                        .popup_shadow
+                        .as_shape(rect, CornerRadius::same(radius)),
+                );
+            }
+            if p.win2k {
+                crate::win2k::paint_bevel(ui.painter(), rect, p.surface1, crate::win2k::Edge::Raised);
+            } else {
+                let stroke = Stroke::new(1.0, p.surface1.blend(p.border_accent));
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(radius),
+                    p.surface1,
+                    stroke,
+                    StrokeKind::Inside,
+                );
+            }
+            let cy = rect.center().y;
+            paint_icon(
+                ui,
+                Icon::Search,
+                Pos2::new(rect.left() + 16.0, cy),
+                14.0,
+                p.foreground_muted,
+            );
+
+            let mut button = |icon, tip, keys, right_offset: f32, salt: &str, enabled: bool| {
+                let at = Pos2::new(rect.right() - PAD - 12.0 - right_offset, cy);
+                ui.add_enabled_ui(enabled, |ui| {
+                    IconButton::new(icon, tip)
+                        .shortcut(keys)
+                        .small()
+                        .show_at(ui, p, at, id.with(salt))
+                })
+                .inner
+                .clicked()
+            };
+            let has_matches = find.total > 0;
+            close |= button(Icon::X, "Close", "Esc", 0.0, "close", true);
+            if button(Icon::ChevronDown, "Next match", "Enter", 26.0, "next", has_matches) {
+                step = Some(true);
+            }
+            if button(
+                Icon::ChevronUp,
+                "Previous match",
+                "Shift+Enter",
+                52.0,
+                "prev",
+                has_matches,
+            ) {
+                step = Some(false);
+            }
+
+            let mut right = rect.right() - PAD - 24.0 * 3.0 - 10.0;
+            let mut left = rect.left() + 30.0;
+            if p.win2k {
+                let well = Rect::from_x_y_ranges(left - 2.0..=right + 4.0, cy - 11.0..=cy + 11.0);
+                crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+                left += 4.0;
+                right -= 2.0;
+            }
+            if find.searching && motion::is_on() {
+                paint_spinner(
+                    ui.painter(),
+                    Pos2::new(right - 6.0, cy),
+                    5.0,
+                    p.foreground_muted,
+                    anim_time,
+                );
+                ui.ctx().request_repaint();
+                right -= 18.0;
+            } else {
+                let status = format_find_status(&find.query, find.total, find.current);
+                if !status.is_empty() {
+                    let color = if find.total == 0 {
+                        p.status_warning
+                    } else {
+                        p.foreground_muted
+                    };
+                    let galley = cached_no_wrap_galley(
+                        ui.painter(),
+                        &status,
+                        ui_font(Weight::Regular, 12.0),
+                        color,
+                    );
+                    right -= galley.size().x;
+                    let at = Pos2::new(right, row_galley_top(ui.painter(), cy, &galley));
+                    ui.painter().galley(at, galley, color);
+                    right -= 8.0;
+                }
+            }
+
+            let field = id.with("field");
+            find.input_id = Some(field);
+            let focused = ui.memory(|m| m.has_focus(field));
+            if focused {
+                ui.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                        close = true;
+                    } else if take_enter(&mut i.events, |m| m.shift) {
+                        step = Some(false);
+                    } else if take_enter(&mut i.events, |m| m.is_none()) {
+                        step = Some(true);
+                    }
+                });
+            }
+            let text_rect = Rect::from_x_y_ranges(left..=right.max(left + 40.0), rect.y_range());
+            let font = ui_font(Weight::Regular, 13.0);
+            let resp = put_line_edit(
+                ui,
+                p,
+                text_rect,
+                field,
+                &mut find.query,
+                "Find in terminal",
+                font,
+                false,
+            );
+            if std::mem::take(&mut find.focus_input) {
+                resp.request_focus();
+                let mut edit = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
+                let (from, to) = (
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(find.query.chars().count()),
+                );
+                edit.cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(from, to)));
+                edit.store(ui.ctx(), field);
+            }
+        });
+    (close, step)
+}
+
 /// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
+/// Returns the cursor rectangle (accounting for active IME preedit) for OS IME candidate placement.
 #[cfg(tpui_ghostty)]
 #[allow(clippy::too_many_arguments)]
 fn paint_terminal(
@@ -1372,10 +2285,13 @@ fn paint_terminal(
     scale: f32,
     frame: crate::terminal::Frame,
     textures: &HashMap<(u32, u64), (TextureHandle, [u32; 2])>,
+    search_spans: &[SearchSpan],
+    link_cells: &[(u16, u16, u16)],
+    ime_preedit: Option<&TerminalImePreedit>,
     focused: bool,
     look: &Look,
     chrome: &Palette,
-) {
+) -> Rect {
     let term = &look.terminal;
     let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
@@ -1418,14 +2334,8 @@ fn paint_terminal(
     paint_images(ImageLayer::BelowBackground);
 
     let selection = term.selection;
-    let block = frame.cursor.filter(|&(_, _, style)| focused && style == 1);
-    let size = Vec2::new(metrics.column_width, metrics.row_height);
-    let rect_at = |x: u16, y: u16| {
-        Rect::from_min_size(
-            area.min + Vec2::new(x as f32 * size.x, y as f32 * size.y),
-            size,
-        )
-    };
+    let block = frame.cursor.filter(|&(_, _, style)| focused && style == 1 && ime_preedit.is_none());
+    let rect_at = |x: u16, y: u16| snapped_cell_rect(area, metrics, scale, x, y);
     // One mesh for all cells, since a shape for each would take longer than the rest of the frame.
     let mut fills = Mesh::default();
     let mut run: Option<(Rect, Color32)> = None;
@@ -1449,6 +2359,40 @@ fn paint_terminal(
         fills.add_colored_rect(rect, fill);
     }
     painter.add(std::mem::take(&mut fills));
+
+    // Paint search match fills behind text using Palette tokens only.
+    if !search_spans.is_empty() {
+        let other_fill = chrome
+            .status_warning
+            .gamma_multiply(if term.dark { 0.24 } else { 0.32 });
+        let other_stroke = chrome.status_warning.gamma_multiply(0.75);
+        let active_fill = chrome
+            .accent
+            .gamma_multiply(if term.dark { 0.44 } else { 0.36 });
+        let active_stroke = chrome.accent_bright;
+        for span in search_spans {
+            let start = rect_at(span.start_col, span.row);
+            let end = rect_at(span.end_col, span.row);
+            let rect = start.union(end);
+            if span.selected {
+                painter.rect(
+                    rect,
+                    CornerRadius::same(2),
+                    active_fill,
+                    Stroke::new(1.5, active_stroke),
+                    StrokeKind::Inside,
+                );
+            } else {
+                painter.rect(
+                    rect,
+                    CornerRadius::same(2),
+                    other_fill,
+                    Stroke::new(1.0, other_stroke),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+    }
 
     paint_images(ImageLayer::BelowText);
 
@@ -1494,9 +2438,33 @@ fn paint_terminal(
             }
         }
     }
+
+    // Paint hovered hyperlink underlines over the text runs.
+    if !link_cells.is_empty() {
+        let link_color = legible(chrome.accent_bright, color(frame.background), term);
+        for &(row, start_col, end_col_excl) in link_cells {
+            if end_col_excl <= start_col {
+                continue;
+            }
+            let first = rect_at(start_col, row);
+            let last_cell = rect_at(end_col_excl - 1, row);
+            let top = first.top() + metrics.underline;
+            fills.add_colored_rect(
+                Rect::from_x_y_ranges(first.left()..=last_cell.right(), top..=top + metrics.thickness),
+                link_color,
+            );
+        }
+    }
+
     painter.add(fills);
     letters.show();
-    if let Some((x, y, style)) = frame.cursor.filter(|_| block.is_none()) {
+
+    let mut ime_cursor_rect = frame
+        .cursor
+        .map(|(x, y, _)| rect_at(x, y))
+        .unwrap_or_else(|| rect_at(0, 0));
+
+    if let Some((x, y, style)) = frame.cursor.filter(|_| block.is_none() && ime_preedit.is_none()) {
         let rect = rect_at(x, y);
         let stroke = Stroke::new(1.0, if focused { term.cursor } else { term.cursor_unfocused });
         match (style, focused) {
@@ -1507,9 +2475,62 @@ fn paint_terminal(
                 painter.hline(rect.x_range(), rect.bottom() - 1.0, stroke);
             }
             _ => {
-                painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
             }
         }
+    }
+
+    // Paint inline IME composition text over the cursor cells with underline and active clause accent.
+    if focused && let Some(preedit) = ime_preedit && !preedit.text.is_empty() {
+        let clean: String = preedit
+            .text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let bg = color(frame.background);
+        let fg = legible(term.foreground, bg, term);
+        let galley = painter.layout_no_wrap(clean.clone(), metrics.font.clone(), fg);
+        let width = galley.size().x.max(metrics.column_width);
+        let (cx, cy) = frame.cursor.map(|(x, y, _)| (x, y)).unwrap_or((0, 0));
+        let cursor_cell = rect_at(cx, cy);
+        let x0 = cursor_cell
+            .left()
+            .min((area.right() - width).max(area.left()));
+        let span_rect = Rect::from_min_size(Pos2::new(x0, cursor_cell.top()), Vec2::new(width, cursor_cell.height()))
+            .intersect(area);
+        let preedit_painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+        preedit_painter.rect_filled(span_rect, 0.0, bg);
+        let text_top = cursor_cell.top() + metrics.baseline - baseline_of(&galley);
+        preedit_painter.galley(Pos2::new(x0, text_top), galley.clone(), fg);
+
+        // Full composition underline.
+        let underline_y = (cursor_cell.top() + metrics.underline).min(cursor_cell.bottom() - metrics.thickness);
+        let underline_rect = Rect::from_x_y_ranges(span_rect.x_range(), underline_y..=underline_y + metrics.thickness);
+        preedit_painter.rect_filled(underline_rect, 0.0, fg);
+
+        // Highlight active composition clause if provided by the OS IME.
+        let mut caret_x = span_rect.right();
+        if let Some(active) = &preedit.active_range_chars {
+            let char_count = clean.chars().count();
+            let start = active.start.min(char_count);
+            let end = active.end.min(char_count);
+            let start_x = x0 + galley.pos_from_cursor(egui::text::CCursor::new(start)).min.x;
+            let end_x = x0 + galley.pos_from_cursor(egui::text::CCursor::new(end)).min.x;
+            caret_x = end_x.clamp(area.left(), area.right());
+            if end_x > start_x {
+                let thick = (metrics.thickness * 2.0).min(3.0);
+                let active_y = (cursor_cell.bottom() - thick).max(cursor_cell.top());
+                let active_rect = Rect::from_x_y_ranges(
+                    start_x.max(area.left())..=end_x.min(area.right()),
+                    active_y..=active_y + thick,
+                );
+                preedit_painter.rect_filled(active_rect, 0.0, chrome.accent_bright);
+            }
+        }
+        ime_cursor_rect = Rect::from_min_size(
+            Pos2::new(caret_x.clamp(area.left(), area.right()), cursor_cell.top()),
+            Vec2::new(metrics.thickness.max(1.0), cursor_cell.height()),
+        );
     }
 
     paint_images(ImageLayer::AboveText);
@@ -1523,10 +2544,11 @@ fn paint_terminal(
                 pane,
                 CornerRadius::same(1),
                 Stroke::new(1.0, crate::winxp::BORDER),
-                egui::StrokeKind::Inside,
+                StrokeKind::Inside,
             );
         }
     }
+    ime_cursor_rect
 }
 
 
@@ -1944,6 +2966,199 @@ mod tests {
         );
     }
 
+    #[test]
+    fn find_bar_repositions_to_bottom_when_top_right_covers_active_match() {
+        let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 500.0));
+        let bar_size = egui::vec2(316.0, 36.0);
+
+        // No active match -> stays at top-right.
+        assert!(!super::should_place_find_bar_bottom(pane, bar_size, None));
+
+        // Match in top-left -> does not intersect top-right find bar -> stays at top-right.
+        let top_left = egui::Rect::from_min_size(egui::pos2(20.0, 14.0), egui::vec2(60.0, 16.0));
+        assert!(!super::should_place_find_bar_bottom(pane, bar_size, Some(top_left)));
+
+        // Match in top-right -> covered by top-right find bar -> flips to bottom-right.
+        let top_right = egui::Rect::from_min_size(egui::pos2(600.0, 14.0), egui::vec2(80.0, 16.0));
+        assert!(super::should_place_find_bar_bottom(pane, bar_size, Some(top_right)));
+
+        let top_rect = super::find_bar_rect(pane, bar_size.x, bar_size.y, false);
+        let bot_rect = super::find_bar_rect(pane, bar_size.x, bar_size.y, true);
+        assert!(bot_rect.top() > top_rect.bottom());
+        assert!(!top_right.intersects(bot_rect));
+
+        // Status formatting.
+        assert_eq!(super::format_find_status("", 0, None), "");
+        assert_eq!(super::format_find_status("foo", 0, None), "No matches");
+        assert_eq!(super::format_find_status("foo", 17, Some(2)), "3/17");
+        assert_eq!(super::format_find_status("foo", 17, None), "17");
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn ime_preedit_updates_commits_and_clears_on_escape_and_empty_preedit() {
+        use super::encode_events_with_ime;
+        use crate::terminal::Terminal;
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        let mut grid = Terminal::new(4, 20).unwrap();
+        let mut held = Vec::new();
+        let mut preedit = None;
+        let mut interrupt = false;
+        let mut out = Vec::new();
+
+        encode_events_with_ime(
+            &mut grid,
+            &mut held,
+            &mut preedit,
+            7,
+            &mut interrupt,
+            true,
+            &[Event::Ime(ImeEvent::Preedit {
+                text: "nihon".into(),
+                active_range_chars: Some(0..5),
+            })],
+            &mut out,
+            |_| {},
+            || None,
+        );
+        assert!(out.is_empty(), "preedit must not transmit bytes to PTY");
+        let active = preedit.as_ref().expect("preedit should be active");
+        assert_eq!(active.text, "nihon");
+        assert_eq!(active.active_range_chars, Some(0..5));
+        assert_eq!(active.erase_epoch, 7);
+
+        // Escape cancels active composition without leaking Escape to the PTY.
+        encode_events_with_ime(
+            &mut grid,
+            &mut held,
+            &mut preedit,
+            7,
+            &mut interrupt,
+            true,
+            &[Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut out,
+            |_| {},
+            || None,
+        );
+        assert!(preedit.is_none());
+        assert!(interrupt);
+        assert!(out.is_empty());
+
+        // New preedit followed by Commit clears preedit and transmits committed text.
+        interrupt = false;
+        encode_events_with_ime(
+            &mut grid,
+            &mut held,
+            &mut preedit,
+            8,
+            &mut interrupt,
+            true,
+            &[
+                Event::Ime(ImeEvent::Preedit {
+                    text: "日本".into(),
+                    active_range_chars: Some(0..2),
+                }),
+                Event::Ime(ImeEvent::Commit("日本".into())),
+            ],
+            &mut out,
+            |_| {},
+            || None,
+        );
+        assert!(preedit.is_none());
+        assert_eq!(out.concat(), "日本");
+
+        // Empty preedit dismisses composition.
+        encode_events_with_ime(
+            &mut grid,
+            &mut held,
+            &mut preedit,
+            8,
+            &mut interrupt,
+            true,
+            &[
+                Event::Ime(ImeEvent::Preedit {
+                    text: "a".into(),
+                    active_range_chars: None,
+                }),
+                Event::Ime(ImeEvent::Preedit {
+                    text: String::new(),
+                    active_range_chars: None,
+                }),
+            ],
+            &mut out,
+            |_| {},
+            || None,
+        );
+        assert!(preedit.is_none());
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn paint_terminal_reports_ime_cursor_rect_and_renders_preedit_and_search_highlights() {
+        let (ctx, state) = super::super::tests::test_ctx_and_state();
+        let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 320.0));
+        let mut grid = crate::terminal::Terminal::new(10, 40).unwrap();
+        grid.write(b"hello world\r\nfind target here");
+        grid.search_set("target");
+        grid.search_advance(16);
+        grid.search_select_older();
+        let search = grid.search_results();
+        assert_eq!(search.total, 1);
+
+        let preedit = crate::state::TerminalImePreedit {
+            text: "テスト".into(),
+            active_range_chars: Some(0..3),
+            erase_epoch: 0,
+        };
+        let mut cursor_rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(pane),
+                ..Default::default()
+            },
+            |ui| {
+                let chrome = state.palette;
+                let look = super::Look {
+                    terminal: state.terminal_palette(),
+                    opacity: 1.0,
+                    corners: egui::CornerRadius::ZERO,
+                };
+                let metrics = super::CodeMetrics::new(ui.ctx(), 13.0);
+                let area = super::cell_area(ui.ctx(), pane);
+                cursor_rect = super::paint_terminal(
+                    ui,
+                    pane,
+                    area,
+                    &metrics,
+                    ui.ctx().pixels_per_point(),
+                    grid.render(),
+                    &std::collections::HashMap::new(),
+                    &search.spans,
+                    &[(0, 0, 5)],
+                    Some(&preedit),
+                    true,
+                    &look,
+                    &chrome,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert!(pane.contains_rect(cursor_rect), "IME cursor rect inside pane: {cursor_rect:?}");
+        assert!(!out.shapes.is_empty());
+        // Select All covers all written lines.
+        assert!(grid.select_all());
+        let copied = grid.copy().unwrap();
+        assert!(copied.contains("hello world") && copied.contains("find target here"));
+    }
+
+    #[cfg(tpui_ghostty)]
     #[test]
     fn terminal_pane_shows_reconnecting_banner_buffers_input_and_clears_on_resume() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
