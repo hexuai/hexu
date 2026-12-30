@@ -741,10 +741,12 @@ pub fn show_tabs(
     crate::pane::wheel(bar, true);
     let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), app, bar);
     if right - left < 40.0 {
+        app.prefetch_hovered_tab(ui.ctx(), None);
         return left;
     }
     let (mut source, entries, pins, raw_count) = StripSource::prepare(app, bar_drag.is_some());
     if raw_count == 0 {
+        app.prefetch_hovered_tab(ui.ctx(), None);
         return left;
     }
     let state = source.state();
@@ -1844,7 +1846,7 @@ fn status_badge_text(status: AgentStatus) -> Option<&'static str> {
 
 fn update_and_paint_tab_preview(
     ctx: &egui::Context,
-    state: &AppState,
+    state: &mut AppState,
     p: &Palette,
     hovered: Option<(String, Rect)>,
     vertical: bool,
@@ -1852,16 +1854,14 @@ fn update_and_paint_tab_preview(
     const HOVER_DELAY: f64 = 0.28;
     const HOVER_GRACE: f64 = 0.25;
 
+    let hovering = !tab_drag::is_active(ctx) && !egui::Popup::is_any_open(ctx);
+    let hovered = hovered.filter(|_| hovering);
+    state.prefetch_hovered_tab(ctx, hovered.as_ref().map(|(id, _)| id.as_str()));
+
     let mem_id = Id::unique("tpui_tab_hover_preview");
     let mut hover = ctx
         .data(|d| d.get_temp::<TabHoverPreviewState>(mem_id))
         .unwrap_or_default();
-
-    if tab_drag::is_active(ctx) || egui::Popup::is_any_open(ctx) {
-        hover.tab_id = None;
-        ctx.data_mut(|d| d.insert_temp(mem_id, hover));
-        return;
-    }
 
     let Some((tab_id, anchor)) = hovered else {
         hover.tab_id = None;
@@ -3484,6 +3484,73 @@ mod tests {
         state.rebuild_sorted_workspaces();
         state.select_agent("ws-main-0".into());
         (ctx, state)
+    }
+
+    #[test]
+    fn prefetch_runs_from_both_tab_bars_without_selecting_the_tab() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, TimelinePage, UiCommand};
+        use crate::state::ConnectionState;
+
+        for vertical in [false, true] {
+            let (ctx, mut state) = state_with_workspaces(2);
+            state.show_left_sidebar = false;
+            state.show_right_explorer = false;
+            state.config.tabs_on_left = vertical;
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (event_tx, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+            state.connection = ConnectionState::Connected(Default::default());
+            let mut frame = |time, events| {
+                let mut out = ctx.run_ui(egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+                    events,
+                    ..Default::default()
+                }, |ui| crate::ui::render_app(ui, &mut state));
+                out.textures_delta.clear();
+                out
+            };
+            let _ = frame(1.0, vec![]);
+            let tabs = frame(1.1, vec![]);
+            let target = tabs.shapes.iter().find_map(|clip| match &clip.shape {
+                egui::Shape::Text(text) if text.galley.text() == "main task 1" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            }).expect("inactive agent tab title");
+            let hover_requests = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>| {
+                std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|cmd| match cmd {
+                    UiCommand::FetchTimeline { agent_id, hover: true, .. } => Some(agent_id),
+                    _ => None,
+                }).collect::<Vec<_>>()
+            };
+            let _ = frame(1.20, vec![egui::Event::PointerMoved(target)]);
+            assert!(hover_requests(&mut sent).is_empty());
+            let _ = frame(1.24, vec![]);
+            assert!(hover_requests(&mut sent).is_empty());
+            let _ = frame(1.26, vec![]);
+            assert_eq!(hover_requests(&mut sent), ["ws-main-1"], "vertical={vertical}");
+            let page = TimelinePage {
+                entries: serde_json::from_value(serde_json::json!([{
+                    "item": { "type": "assistant_message", "text": "![image](/prefetch/retained.png)" },
+                    "seqStart": 1,
+                    "seqEnd": 1
+                }])).unwrap(),
+                ..Default::default()
+            };
+            let agent_id = "ws-main-1".to_owned();
+            let prepared = Some(Box::new(AgentTimeline::build_prepared(&agent_id, page.clone())));
+            event_tx.send(DaemonEvent::TimelineLoaded { agent_id, page, prepared }).unwrap();
+            let _ = frame(1.27, vec![]);
+            crate::media::wait_for_tab_image_worker();
+            let _ = frame(1.28, vec![]);
+            let images = std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|cmd| match cmd {
+                UiCommand::FetchUploadedImage { path } => Some(path),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(images, ["/prefetch/retained.png"], "vertical={vertical}");
+            assert_eq!(state.selected_agent_id.as_deref(), Some("ws-main-0"));
+        }
     }
 
     /// The shapes of the tabs on the left once they are at rest, with the pointer at `pointer`.

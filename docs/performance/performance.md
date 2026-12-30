@@ -864,6 +864,10 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 
 `perf::keep_in_memory` calls `mlockall` post-1st-frame (4 ms @ 64 MB; requires unlimited `ulimit -l`; unlocks >1/16 RAM until restart). Mouse-down opens tabs (touch/Ctrl+Click/sidebar stay on release; drag-out restores prior chat). Remaining: 2 passes over history (~500 ins/row); GPU switch unmeasured.
 
+### Hover prefetch work counts
+
+In the Linux [hover tests](../../native/tpui/src/state/tab_prefetch/tests.rs), 40 pointer targets at 10 ms intervals send zero history and image requests. A 50 ms stay on an unloaded tab sends one request for up to 100 history entries. The image pass examines at most 24 recent rows and selects at most eight images per batch. The 82-row fixture requests three recent images and skips the old image. The 100-attachment fixture requests eight images, then makes zero duplicate requests after the pointer leaves and returns. A fixture with one inline raster and one attachment measures the same row heights on the first and subsequent frames after a completed prefetch.
+
 ## Spoken words in Vibe Mode
 
 2026-12-29, Xvfb 1440×900 software Vulkan, 6 mock agents, mock mic, `bench-fast`, 2 overlapping runs @ load ~65 (per-0.5 s p50 ins / layout): music `3.80-3.83M / 0.50-0.67 ms`, Space held `3.84-4.05M / 0.56-0.82`, fly+pulse `4.06-4.37M / 0.61-0.86`, >=2 s after `4.07-4.25M / 0.48-0.68` (rises with record notes). UI CPU 1.5-2.8 ms/f (>1 ms); baseline & GPU unmeasured.
@@ -1024,6 +1028,10 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 ## TPUI Find and streamed Markdown
 
 9950X, `9a4d83f` (ins/op, allocs/op): Find 10K `226.1→10.6M` / `35,222→5,472`; idle Find 10K `4.15→4.15M` / `790→790`; streamed prose 100 KB `12.6→2.04M` / `12,433→692`; streamed table 10 KB `6.86→5.14M` / `5,210→2,798`. Find: 1-pass O(rows+matches), zero-alloc ASCII (non-ASCII folds). Markdown caches completed top-level blocks, reparses suffix (link defs reparse all; open tables reuse cells). Synthetic 100K history exceeded forecast (prod pages history). [Find flamegraphs](benchmarks/tpui-find-flamegraph.html): `2,599→121` samples (no eBPF). 530 tests (3 ignored), 100K Markdown parity, release build, Clippy passed. Cmds: `python3 scripts/tpui-scale-report.py --run Before=<old> After=<new> --cases find stream.prose,stream.table=10000`, `scripts/tpui-profile.sh <bin> find.type=10000 find.data`, `python3 scripts/porffor-flamegraph.py --from-json docs/performance/benchmarks/tpui-find-flamegraph.json --out-html docs/performance/benchmarks/tpui-find-flamegraph.html`.
+
+## Composer Markdown delimiter scan
+
+On Linux (Ryzen 9 9950X, Rust 1.101.0, `rustc -O`), three alternating pairs measured the [delimiter scan](../../native/tpui/src/ui/composer/markdown.rs) with 100 warmups and 1,000 samples per input. Median p50/p95/p99 across runs was 67/85/111 µs for 65,520 bytes of prose and 172/208/257 µs for 65,518 bytes containing 12,784 matched delimiters. The per-line allocation variant measured 60/73/140 µs and 183/241/469 µs, respectively. The composer reuses one emphasis stack per scan to avoid allocating it on each line. The probe covers delimiter scanning only. Frame preparation and GPU time remain unmeasured.
 
 ## Native terminal readiness
 

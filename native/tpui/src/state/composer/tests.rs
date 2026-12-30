@@ -454,7 +454,7 @@ fn the_first_message_of_a_new_agent_is_shown_once() {
             };
             let snapshot = || AgentSnapshot { id: "new".into(), cwd: "/work/demo".into(), ..Default::default() };
             let created = DaemonEvent::AgentCreated { agent: snapshot(), error: None };
-            let loaded = DaemonEvent::TimelineLoaded { agent_id: "new".into(), page: history };
+            let loaded = DaemonEvent::TimelineLoaded { prepared: None, agent_id: "new".into(), page: history };
             let order = if history_first { [loaded, created] } else { [created, loaded] };
             events.send(DaemonEvent::AgentUpsert(snapshot(), None)).unwrap();
             if history_first {

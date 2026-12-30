@@ -378,6 +378,7 @@ pub(super) fn show_tab_rail(
     right += aside;
     let tabs_from = motion::mark(ui);
     if chrome == 0.0 {
+        state.prefetch_hovered_tab(ui.ctx(), None);
         return tabs_from;
     }
     const NEW_TAB_WIDTH: f32 = 32.0;

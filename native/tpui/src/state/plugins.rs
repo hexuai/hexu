@@ -1220,7 +1220,7 @@ impl AppState {
     }
 }
 
-fn sortie_manager_link(url: &str) -> bool {
+pub(crate) fn sortie_manager_link(url: &str) -> bool {
     let Some((port, token)) = url.strip_prefix("http://127.0.0.1:")
         .and_then(|rest| rest.split_once("/login#")) else { return false };
     port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())

@@ -293,6 +293,55 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>, by_program: bool) -> Vec<Ev
         .collect()
 }
 
+pub(crate) fn prompt_turn(
+    rows: &[TimelineRow],
+    prompt: Option<u64>,
+) -> Result<(&TimelineRow, &[TimelineRow], bool), &'static str> {
+    let start = rows.iter().rposition(|row| {
+        matches!(row.kind, TimelineRowKind::User { .. }) && prompt.is_none_or(|id| row.id == id)
+    }).ok_or("Prompt unavailable in loaded history.")?;
+    let prompt = &rows[start];
+    let tail = &rows[start + 1..];
+    let next = tail.iter().position(|row| matches!(row.kind, TimelineRowKind::User { .. }));
+    Ok((prompt, &tail[..next.unwrap_or(tail.len())], next.is_none()))
+}
+
+pub(crate) fn manager_turn(
+    history: &[TimelineRow],
+    prompt: Option<u64>,
+    span: Option<u64>,
+    offset: usize,
+    running: bool,
+) -> Result<serde_json::Value, &'static str> {
+    use serde_json::json;
+    let (prompt, rows, latest) = prompt_turn(history, prompt)?;
+    let active = running && latest;
+    let summary = summarize_turn(prompt, rows, active);
+    let events = events(rows, active.then(|| jiff::Timestamp::now().as_millisecond()), false);
+    if span.is_some_and(|id| !events.iter().any(|event| event.row_id == id)) {
+        return Err("Span is outside the selected prompt.");
+    }
+    let spans: Vec<_> = events.iter().skip(offset).take(20).map(|event| json!({
+        "rowId": event.row_id.to_string(),
+        "kind": format!("{:?}", event.kind),
+        "label": crate::display::single_line_summary(event.label, 80),
+        "durationMs": event.duration_ms(),
+        "state": event.state,
+        "failed": event.failed
+    })).collect();
+    Ok(json!({
+        "promptRowId": prompt.id.to_string(),
+        "durationMs": summary.span_ms,
+        "spanCount": events.len(),
+        "recentPrompts": history.iter().rev().filter_map(|row| {
+            let TimelineRowKind::User { text, .. } = &row.kind else { return None };
+            Some(json!({"rowId":row.id.to_string(),"preview":crate::display::single_line_summary(text, 75)}))
+        }).take(6).collect::<Vec<_>>(),
+        "offset": offset,
+        "spans": spans
+    }))
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     p: &Palette,
@@ -300,10 +349,15 @@ pub(super) fn show(
     rows: &[TimelineRow],
     active: bool,
     by_program: bool,
+    open_requested: bool,
 ) -> Action {
     let summary = summarize_turn(prompt, rows, active);
     let id = ui.make_persistent_id(("execution_timeline", prompt.id));
     let mut prefs = ui.data(|data| data.get_temp::<ViewPrefs>(id).unwrap_or_default());
+    if open_requested && !prefs.open {
+        prefs.open = true;
+        ui.data_mut(|data| data.insert_temp(id, prefs));
+    }
     // One step is its own timeline.
     if summary.total == 0 || (summary.tools < 2 && !prefs.open) {
         return Action::None;
@@ -1620,6 +1674,24 @@ mod tests {
     }
 
     #[test]
+    fn manager_timeline_reads_spans_and_rejects_a_jump_to_another_prompt() {
+        let mut timeline = AgentTimeline::new("manager");
+        let prompt = || serde_json::from_value(json!({"type":"user_message","text":"test the change"})).unwrap();
+        timeline.push_item(prompt(), "2026-01-01T00:00:00Z", None);
+        push_tool(&mut timeline, "first", "running", "2026-01-01T00:00:01Z");
+        push_tool(&mut timeline, "first", "completed", "2026-01-01T00:00:03Z");
+        timeline.push_item(prompt(), "2026-01-01T00:00:04Z", None);
+        push_tool(&mut timeline, "next", "running", "2026-01-01T00:00:05Z");
+        let rows = &timeline.rows;
+        let prompt_id = rows[0].id;
+        let reply = manager_turn(rows, Some(prompt_id), Some(rows[1].id), 0, true).unwrap();
+        assert_eq!(reply["promptRowId"], prompt_id.to_string());
+        assert_eq!(reply["spans"][0]["durationMs"], 2000);
+        assert_eq!(reply["spanCount"], 1);
+        assert!(manager_turn(rows, Some(prompt_id), Some(rows[3].id), 0, true).is_err());
+    }
+
+    #[test]
     fn summary_counts_categories_and_span_without_allocating_events() {
         let mut timeline = AgentTimeline::new("summary");
         timeline.push_item(
@@ -1684,7 +1756,7 @@ mod tests {
             // Collapsed pass.
             let mut out = ctx.run_ui(raw.clone(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let action = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
+                    let action = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true, false);
                     assert!(matches!(action, Action::None));
                 });
             });
@@ -1709,7 +1781,7 @@ mod tests {
                             },
                         );
                     });
-                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
+                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true, false);
                     ui.data_mut(|d| {
                         d.insert_temp(
                             pid,
@@ -1720,7 +1792,7 @@ mod tests {
                             },
                         );
                     });
-                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
+                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true, false);
                 });
             });
             out.textures_delta.clear();

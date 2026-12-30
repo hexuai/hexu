@@ -3786,24 +3786,36 @@ fn footer_host_label(state: &AppState) -> &str {
         .map_or("Select host", |host| host.label.as_str())
 }
 
-/// Whether the window is at `host`, with the color and the words of its state.
-fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::Color32, String) {
+pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'static str) {
     let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
     let current = host.is_at(&state.daemon_url) || at_relay;
-    let (status, dot) = if current {
+    let status = if current {
         match &state.connection {
-            ConnectionState::Connected(_) => ("Online", p.status_success),
-            ConnectionState::Connecting(_) => ("Connecting", p.status_warning),
-            ConnectionState::Disconnected(_) if state.reconnecting => ("Reconnecting", p.status_warning),
-            ConnectionState::Disconnected(_) => ("Offline", p.status_danger),
+            ConnectionState::Connected(_) => "Online",
+            ConnectionState::Connecting(_) => "Connecting",
+            ConnectionState::Disconnected(_) if state.reconnecting => "Reconnecting",
+            ConnectionState::Disconnected(_) => "Offline",
         }
     } else {
         match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
-            Some(HostStatus::Online) => ("Online", p.status_success),
-            Some(HostStatus::Offline) => ("Offline", p.status_danger),
-            Some(HostStatus::Connecting) => ("Connecting", p.status_warning),
-            Some(HostStatus::Unknown) | None => ("Unknown", p.dot_idle),
+            Some(HostStatus::Online) => "Online",
+            Some(HostStatus::Offline) => "Offline",
+            Some(HostStatus::Connecting) => "Connecting",
+            Some(HostStatus::Unknown) | None => "Unknown",
         }
+    };
+    (current, status)
+}
+
+/// Whether the window is at the host, with its status color and display text.
+fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::Color32, String) {
+    let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
+    let (current, status) = saved_host_status(state, host);
+    let dot = match status {
+        "Online" => p.status_success,
+        "Connecting" | "Reconnecting" => p.status_warning,
+        "Offline" => p.status_danger,
+        _ => p.dot_idle,
     };
     let detail = if host.is_relay || at_relay {
         format!("relay · {status}")

@@ -481,7 +481,7 @@ impl AppState {
                             self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
                         }
                     } else if self.manager_surface_call(&plugin_id, call) {
-                        self.answer_manager_surface(&method, call, output);
+                        self.answer_manager_surface(ctx, &method, call, output);
                     } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -1366,7 +1366,9 @@ impl AppState {
                         self.new_workspace.branches.answer(&query, found);
                     }
                 }
-                DaemonEvent::TimelineLoaded { agent_id, page } => {
+                DaemonEvent::TimelineLoaded { agent_id, page, prepared } => {
+                    let needs_restore = prepared.is_some() && page.has_older
+                        && Self::hover_timeline_needs_restore(&agent_id);
                     if self.sees_processes() {
                         let mut changed = false;
                         for row in &page.entries {
@@ -1401,9 +1403,13 @@ impl AppState {
                         if unchanged {
                             tl.mark_loaded_unchanged();
                         } else {
-                            tl.load(&agent_id, page);
+                            tl.load_page(&agent_id, page, prepared);
                         }
                         tl.current = is_open;
+                        tl.hover_restore_limited = needs_restore;
+                    }
+                    if needs_restore && self.shows_conversation(&agent_id) {
+                        self.fetch_timeline(&agent_id);
                     }
                     self.load_next_timeline();
                 }
@@ -1468,6 +1474,7 @@ impl AppState {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
                         tl.push_live(live);
+                        self.note_hover_history(&agent_id);
                     }
                 }
                 DaemonEvent::TimelineReplacement { agent_id } => {
@@ -1779,6 +1786,10 @@ impl AppState {
                         (None, None) => RemoteImageState::Failed("Could not load image".into()),
                     };
                     self.remote_images.insert(path, state);
+                    if self.tab_prefetch.awaiting_images() {
+                        self.changes.pane(crate::pane::Pane::Tabs);
+                        self.changes.pane(crate::pane::Pane::Chrome);
+                    }
                     crate::media::wake_preview_panes(ctx);
                 }
                 DaemonEvent::FileUploadProgress {
@@ -2773,6 +2784,7 @@ impl AppState {
     pub(super) fn note_history(&mut self, agent: &str) {
         use crate::pane::Pane;
         self.changes.rows(agent, 0);
+        self.note_hover_history(agent);
         if self.shows_conversation(agent) {
             [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
         } else if self.explorer_workspace_id().is_some_and(|ws| {

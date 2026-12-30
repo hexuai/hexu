@@ -1,3 +1,4 @@
+use super::composer::{MarkdownColors, style_editor_markdown};
 use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
 use crate::flow;
@@ -4406,6 +4407,11 @@ pub fn message_box_height(ui: &Ui, font_size: f32) -> f32 {
     (space / line).floor() * line
 }
 
+#[cfg(test)]
+thread_local! {
+    static COMPOSER_MARKDOWN_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A text area for messages, at least `rows` lines tall, on the same line height as message text.
 pub fn message_editor(
     ui: &mut Ui,
@@ -4416,7 +4422,7 @@ pub fn message_editor(
     hint: &str,
     rows: usize,
 ) -> Response {
-    message_editor_inner(ui, p, text, id, font, hint, rows, None).0
+    message_editor_inner(ui, p, text, id, font, hint, rows, None, None).0
 }
 
 /// Message textarea that also attaches clipboard images on context-menu Paste.
@@ -4431,7 +4437,8 @@ pub fn message_editor_for_chat(
     rows: usize,
     next_image_id: u64,
 ) -> (Response, Vec<crate::clipboard::PastedImage>) {
-    message_editor_inner(ui, p, text, id, font, hint, rows, Some(next_image_id))
+    let markdown = MarkdownColors::for_palette(p);
+    message_editor_inner(ui, p, text, id, font, hint, rows, Some(next_image_id), Some(markdown))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4444,6 +4451,7 @@ fn message_editor_inner(
     hint: &str,
     rows: usize,
     next_image_id: Option<u64>,
+    markdown: Option<MarkdownColors>,
 ) -> (Response, Vec<crate::clipboard::PastedImage>) {
     let hint_color = p.foreground_extra_muted;
     let hint = wrapped_galley(ui, hint, font.clone(), hint_color, ui.available_width());
@@ -4454,57 +4462,50 @@ fn message_editor_inner(
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
     let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
-    // `TextEdit::multiline` calls the layouter twice per edited frame, first with the unchanged
-    // text of the last frame. Keeping the last galley, by widget id, saves that clone and shaping.
-    type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<egui::Galley>);
+    // On edited frames TextEdit lays out the previous draft before processing input.
+    // Reuse its galley, whose layout job also holds the exact text for the cache comparison.
+    #[derive(PartialEq)]
+    struct GalleyKey {
+        id: Id,
+        font: FontId,
+        color: Color32,
+        markdown: Option<MarkdownColors>,
+        width: u32,
+        ppp: u32,
+        atlas: u32,
+    }
     thread_local! {
-        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<EditorGalleyEntry>> =
+        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<(GalleyKey, Arc<egui::Galley>)>> =
             const { std::cell::RefCell::new(None) };
     }
-    let font_bits = font.size.to_bits();
     let edit_font = font.clone();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let s = text.as_str();
-        let w_bits = width.to_bits();
+        let key = GalleyKey {
+            id,
+            font: font.clone(),
+            color,
+            markdown,
+            width: width.to_bits(),
+            ppp: ppp_bits,
+            atlas: atlas_resets,
+        };
         if let Some(hit) = LAST_EDITOR_GALLEY.with(|cell| {
             let guard = cell.borrow();
-            let (cid, ctext, cfont, ccol, cw, cppp, catlas, galley) = guard.as_ref()?;
-            (*cid == id
-                && *cfont == font_bits
-                && *ccol == color
-                && *cw == w_bits
-                && *cppp == ppp_bits
-                && *catlas == atlas_resets
-                && ctext.as_str() == s)
-                .then(|| Arc::clone(galley))
+            let (cached_key, galley) = guard.as_ref()?;
+            (*cached_key == key && galley.job.text == s).then(|| Arc::clone(galley))
         }) {
             return hit;
         }
-        let galley = ui.painter().layout_job(wrapped_job(s, font.clone(), color, width));
+        let mut job = wrapped_job(s, font.clone(), color, width);
+        if let Some(markdown) = markdown {
+            #[cfg(test)]
+            COMPOSER_MARKDOWN_LAYOUTS.with(|count| count.set(count.get() + 1));
+            style_editor_markdown(&mut job, markdown);
+        }
+        let galley = ui.painter().layout_job(job);
         LAST_EDITOR_GALLEY.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            if let Some((cid, ctext, cfont, ccol, cw, cppp, catlas, cgalley)) = guard.as_mut() {
-                *cid = id;
-                ctext.clear();
-                ctext.push_str(s);
-                *cfont = font_bits;
-                *ccol = color;
-                *cw = w_bits;
-                *cppp = ppp_bits;
-                *catlas = atlas_resets;
-                *cgalley = Arc::clone(&galley);
-            } else {
-                *guard = Some((
-                    id,
-                    s.to_owned(),
-                    font_bits,
-                    color,
-                    w_bits,
-                    ppp_bits,
-                    atlas_resets,
-                    Arc::clone(&galley),
-                ));
-            }
+            *cell.borrow_mut() = Some((key, Arc::clone(&galley)));
         });
         galley
     };
@@ -6202,6 +6203,54 @@ mod tests {
         });
         assert!(find_menu_label(&out, "Paste").is_none(), "Escape should close context menu");
         assert!(ctx.memory(|m| m.has_focus(id)), "Escape closing menu should keep textbox focus");
+    }
+
+    #[test]
+    fn composer_styles_on_the_closing_keystroke_and_reuses_matching_galley() {
+        fn text_galley(shape: &egui::Shape, text: &str) -> Option<Arc<egui::Galley>> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => Some(Arc::clone(&shape.galley)),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_galley(shape, text)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut p = Palette::for_theme(ThemeKind::Light);
+        let id = Id::unique("composer_markdown_test");
+        let font = FontId::proportional(14.0);
+        let mut text = "`👩‍🔬".to_owned();
+        let mut time = 0.0;
+        let mut draw = |text: &mut String, p: &Palette, events| {
+            let output = run_step(&ctx, &mut time, events, |ui| {
+                message_editor_for_chat(ui, p, text, id, font.clone(), "Message", 2, 1);
+            });
+            output.shapes.iter().find_map(|shape| text_galley(&shape.shape, text)).unwrap()
+        };
+        assert_eq!(draw(&mut text, &p, vec![]).job.sections.len(), 1);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        super::super::composer::set_cursor_to_end(&ctx, id, &text);
+
+        let styled = draw(&mut text, &p, vec![egui::Event::Text("`".into())]);
+        assert_eq!(text, "`👩‍🔬`");
+        assert_eq!(styled.job.sections[1].format.font_id, FontId::monospace(14.0));
+        assert_eq!(styled.job.sections[1].format.background, p.surface2);
+        assert_eq!(super::super::composer::cursor_char_index(&ctx, id), Some(text.chars().count()));
+        let layouts = COMPOSER_MARKDOWN_LAYOUTS.with(std::cell::Cell::get);
+        draw(&mut text, &p, vec![]);
+        assert_eq!(COMPOSER_MARKDOWN_LAYOUTS.with(std::cell::Cell::get), layouts);
+
+        p.surface2 = p.surface3;
+        let recolored = draw(&mut text, &p, vec![]);
+        assert_eq!(recolored.job.sections[1].format.background, p.surface2);
+        p.foreground_muted = p.foreground_extra_muted;
+        let recolored = draw(&mut text, &p, vec![]);
+        assert_eq!(recolored.job.sections[0].format.color, p.foreground_muted);
+
+        let plain = draw(&mut text, &p, press(egui::Key::Backspace));
+        assert_eq!(text, "`👩‍🔬");
+        assert_eq!(plain.job.sections.len(), 1);
+        assert_eq!(super::super::composer::cursor_char_index(&ctx, id), Some(text.chars().count()));
     }
 
     #[test]

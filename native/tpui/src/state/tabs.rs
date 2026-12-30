@@ -326,21 +326,7 @@ impl AppState {
     /// Saves a new tab order for the active workspace (or `open_tabs` when no workspace is active).
     pub fn set_workspace_tab_order(&mut self, order: Vec<String>) {
         if let Some(ws_id) = self.selected_workspace_id.clone() {
-            let mut deduped = Vec::with_capacity(order.len());
-            let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
-            for id in order {
-                if seen.insert(id.clone()) {
-                    deduped.push(id);
-                }
-            }
-            if let Some(prev) = self.tab_order.get(&ws_id) {
-                for id in prev {
-                    if self.agents.contains_key(id) && seen.insert(id.clone()) {
-                        deduped.push(id.clone());
-                    }
-                }
-            }
-            self.tab_order.insert(ws_id, deduped);
+            self.set_tab_order_for_workspace(&ws_id, order);
         } else {
             let mut remaining: HashSet<&str> = self.open_tabs.iter().map(String::as_str).collect();
             let mut next = Vec::with_capacity(remaining.len());
@@ -356,6 +342,24 @@ impl AppState {
             }
             self.open_tabs = next;
         }
+    }
+
+    pub(crate) fn set_tab_order_for_workspace(&mut self, workspace_id: &str, order: Vec<String>) {
+        let mut deduped = Vec::with_capacity(order.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
+        for id in order {
+            if seen.insert(id.clone()) {
+                deduped.push(id);
+            }
+        }
+        if let Some(prev) = self.tab_order.get(workspace_id) {
+            for id in prev {
+                if self.agents.contains_key(id) && seen.insert(id.clone()) {
+                    deduped.push(id.clone());
+                }
+            }
+        }
+        self.tab_order.insert(workspace_id.to_owned(), deduped);
     }
 
     /// Reorders a pinned tab among pins or updates an unpinned tab’s order and group.

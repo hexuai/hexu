@@ -804,6 +804,52 @@ fn choose_style(state: &mut AppState, style: SoundStyle, now: f64) {
     keep_taste(state);
 }
 
+pub(crate) fn manager_options(
+    state: &mut AppState,
+    ctx: &egui::Context,
+    options: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    if !state.vibe.active && !state.vibe.minimized {
+        return Err("Open Vibe Mode first.");
+    }
+    let style = options["musicStyle"].as_str().map(|name| {
+        SoundStyle::ALL.into_iter().find(|style| style.label() == name).ok_or("Unknown music style.")
+    }).transpose()?;
+    let sync = options["syncResources"].as_bool();
+    let potato = options["potato"].as_bool();
+    if potato == Some(false) && motion::is_calm() {
+        return Err("Zen Mode keeps Potato view on.");
+    }
+    if sync == Some(true) && style.unwrap_or_else(|| state.vibe.band.style()) == SoundStyle::Classic {
+        return Err("Classic style uses the original mix.");
+    }
+    if let Some(style) = style {
+        choose_style(state, style, ctx.input(|input| input.time));
+    }
+    if let Some(sync) = sync {
+        state.vibe.sync_resources = sync;
+        state.vibe.next_sample = 0.0;
+        keep_taste(state);
+    }
+    if potato.is_some_and(|potato| potato != state.vibe.potato) && !motion::is_calm() {
+        toggle_potato(state);
+    }
+    Ok(serde_json::json!({
+        "musicStyle":state.vibe.band.style().label(),
+        "syncResources":state.vibe.sync_resources,
+        "potato":state.vibe.is_potato()
+    }))
+}
+
+pub(crate) fn manager_next_question(state: &mut AppState) -> Result<serde_json::Value, &'static str> {
+    if !state.vibe.active {
+        return Err("Open Vibe Mode first.");
+    }
+    let (id, _) = asking(state).ok_or("No other agent waiting for input.")?;
+    state.select_agent(id.clone());
+    Ok(serde_json::json!({"agentId":id}))
+}
+
 fn set_sound(state: &mut AppState, on: bool) {
     if on != state.vibe.is_sound_on() {
         state.vibe.play(on);

@@ -636,8 +636,8 @@ pub(super) async fn run_client_loop(
                                         pending_ops.push(TpC2sOp::RawJson(stop));
                                     }
                                 }
-                                UiCommand::FetchTimeline { agent_id, before, limit } => {
-                                    let req_id = next_req_id("tl");
+                                UiCommand::FetchTimeline { agent_id, before, limit, hover } => {
+                                    let req_id = next_req_id(if hover { "tlhover" } else { "tl" });
                                     requests.timelines.insert(req_id.clone(), agent_id.clone());
                                     let direction = if before.is_some() { 1 } else { 0 };
                                     pending_ops.push(TpC2sOp::FetchTimeline {
