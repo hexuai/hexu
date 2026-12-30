@@ -42,18 +42,20 @@
 /* One bar for each chapter. Together they are the progress bar of the tour. */
 .chapters {
   grid-area: rail;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  gap: .4rem;
+  gap: .3rem;
   margin-block: 1.1rem 1rem;
 }
 #tour .chapters button {
   position: relative;
   padding: 1.05rem .1rem .55rem;
   color: var(--quiet);
-  font-size: .98rem;
-  font-stretch: 84%;
+  font-size: .95rem;
+  font-stretch: 82%;
   font-weight: 560;
   text-align: left;
   white-space: nowrap;
@@ -179,6 +181,8 @@
 .view > code { position: absolute; bottom: 4%; color: #ffc670 }
 [data-look="liquid-glass"] { background: radial-gradient(ellipse at top, #cfdff9, #849bc9 90%) }
 [data-look="liquid-glass"] > code { color: #101932 }
+[data-look="macos9"] { background: #8196c0 }
+[data-look="macos9"] > code { color: #090f1e }
 [data-look="vista-aero"] { background: radial-gradient(ellipse at top, #0d807c, #041729 85%) }
 [data-look="winxp"] { background: linear-gradient(#2f6fdd, #a7d4fb) }
 [data-look="winxp"] > code { color: #071c4c }
@@ -267,8 +271,6 @@ html:has(#tour.theater) { overflow: hidden }
     grid-auto-columns: max-content;
     margin-inline: -4vw;
     padding: 0 4vw;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
   #tour .chapters button { min-width: 6.4rem; min-height: 2.75rem; font-stretch: 92%; padding-right: .5rem }

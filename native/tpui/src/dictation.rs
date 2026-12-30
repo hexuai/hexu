@@ -12,7 +12,7 @@ use std::process::Child;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// PCM capture sample rate required by Paseo dictation.
 pub const SAMPLE_RATE: f32 = 16_000.0;
@@ -29,11 +29,19 @@ const PRE_ROLL_FRAMES: usize = 10;
 /// Minimum consecutive speech frames (~160 ms) to treat an utterance as real speech.
 const MIN_SPEECH_FRAMES: usize = 4;
 /// Silence duration after speech before hands-free dictation auto-commits.
-const HANDS_FREE_SILENCE_SECS: f32 = 1.45;
+const HANDS_FREE_SILENCE_SECS: f32 = 10.0;
 /// Maximum single utterance duration before automatic finalization.
-const MAX_UTTERANCE_SECS: f32 = 45.0;
+const MAX_UTTERANCE_SECS: usize = 30 * 60;
+const FRAMES_PER_SECOND: usize = SAMPLE_RATE as usize / FRAME_SAMPLES;
+const MAX_UTTERANCE_FRAMES: usize = MAX_UTTERANCE_SECS * FRAMES_PER_SECOND;
+// Allow about ten seconds of audio for the daemon to acknowledge start.
+const MAX_UNACKED_CHUNKS: usize = 64;
+const LIMIT_WARNING_SECS: usize = 60;
+const FINALIZE_GRACE: Duration = Duration::from_secs(3);
+// The daemon can extend its idle watchdog as segments complete.
+const DAEMON_FINALIZE_CEILING: Duration = Duration::from_secs(30 * 60);
 /// Fallback timeout if the daemon does not finalize a finished stream.
-const FINALIZE_TIMEOUT_SECS: f32 = 15.0;
+const FINALIZE_TIMEOUT: Duration = Duration::from_secs(15);
 
 static NEXT_DICTATION_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_MUTE_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -827,22 +835,24 @@ pub enum DictationPhase {
 pub enum DictationAction {
     SendCommand(UiCommand),
     FinalTranscript(String),
+    DraftTranscript(String),
+    RecordingLimitReached,
 }
 
 struct ActiveStream {
     id: String,
     acked: bool,
     next_seq: u32,
-    sent_any: bool,
     finish_when_acked: bool,
     pending_pcm: Vec<u8>,
     queued_chunks: VecDeque<(u32, String)>,
     speech_frames: usize,
     silence_secs: f32,
-    elapsed_secs: f32,
+    recorded_frames: usize,
+    reached_limit: bool,
     manual: bool,
     finalizing_since: Option<Instant>,
-    finalize_timeout_secs: f32,
+    finalize_timeout: Duration,
 }
 
 /// Manages microphone capture, voice activity detection, live visualizer levels, and the
@@ -958,6 +968,16 @@ impl DictationController {
 
     pub fn is_transcribing(&self) -> bool {
         self.phase == DictationPhase::Transcribing
+    }
+
+    pub fn recording_limit_warning(&self) -> Option<usize> {
+        let stream = self.stream.as_ref().filter(|_| self.is_recording())?;
+        let remaining = (MAX_UTTERANCE_FRAMES - stream.recorded_frames).div_ceil(FRAMES_PER_SECOND);
+        (remaining <= LIMIT_WARNING_SECS).then_some(remaining)
+    }
+
+    pub fn reached_recording_limit(&self) -> bool {
+        self.stream.as_ref().is_some_and(|stream| stream.reached_limit)
     }
 
     /// Starts continuous microphone capture (used by Vibe Mode).
@@ -1111,7 +1131,6 @@ impl DictationController {
             let seq = stream.next_seq;
             stream.next_seq += 1;
             if stream.acked {
-                stream.sent_any = true;
                 actions.push(DictationAction::SendCommand(
                     UiCommand::DictationStreamChunk {
                         dictation_id: stream.id.clone(),
@@ -1137,8 +1156,15 @@ impl DictationController {
             return actions;
         }
 
+        if !self.keep_mic_warm && let Some(cap) = &self.capture {
+            cap.stop.store(true, Ordering::Release);
+        }
         self.phase = DictationPhase::Transcribing;
         stream.finalizing_since = Some(Instant::now());
+        // Older daemons and cold starts can delay the finish acknowledgement.
+        let recorded_secs = stream.recorded_frames.div_ceil(FRAMES_PER_SECOND) as u64;
+        stream.finalize_timeout = (FINALIZE_TIMEOUT + Duration::from_secs(recorded_secs))
+            .min(DAEMON_FINALIZE_CEILING);
         if stream.acked {
             let final_seq = stream.next_seq - 1;
             actions.push(DictationAction::SendCommand(
@@ -1167,20 +1193,21 @@ impl DictationController {
         self.messages += 1;
         self.phase = DictationPhase::Recording;
         self.acquire_output_mute_if_enabled();
+        let recorded_frames = pending_pcm.len() / FRAME_BYTES;
         self.stream = Some(ActiveStream {
             id: id.clone(),
             acked: false,
             next_seq: 0,
-            sent_any: false,
             finish_when_acked: false,
             pending_pcm,
             queued_chunks: VecDeque::new(),
             speech_frames: usize::from(!manual),
             silence_secs: 0.0,
-            elapsed_secs: 0.0,
+            recorded_frames,
+            reached_limit: false,
             manual,
             finalizing_since: None,
-            finalize_timeout_secs: FINALIZE_TIMEOUT_SECS,
+            finalize_timeout: FINALIZE_TIMEOUT,
         });
         vec![DictationAction::SendCommand(
             UiCommand::DictationStreamStart {
@@ -1206,6 +1233,10 @@ impl DictationController {
 
     /// Polls mic frames, advances smoothing/VAD, and emits daemon commands.
     pub fn poll(&mut self, dt: f32, connected: bool) -> Vec<DictationAction> {
+        self.poll_at(dt, connected, Instant::now())
+    }
+
+    fn poll_at(&mut self, dt: f32, connected: bool, now: Instant) -> Vec<DictationAction> {
         let mut actions = Vec::new();
         let mut events = Vec::new();
         if let Some(ref cap) = self.capture {
@@ -1247,7 +1278,7 @@ impl DictationController {
         if self.phase == DictationPhase::Transcribing
             && let Some(ref stream) = self.stream
             && let Some(since) = stream.finalizing_since
-            && since.elapsed().as_secs_f32() > stream.finalize_timeout_secs
+            && now.saturating_duration_since(since) > stream.finalize_timeout
         {
             let fallback = self.partial_text.trim().to_owned();
             let id = stream.id.clone();
@@ -1257,8 +1288,9 @@ impl DictationController {
             actions.push(DictationAction::SendCommand(
                 UiCommand::DictationStreamCancel { dictation_id: id },
             ));
+            self.phase = DictationPhase::Error("Timed out waiting for transcription".into());
             if !fallback.is_empty() {
-                actions.push(DictationAction::FinalTranscript(fallback));
+                actions.push(DictationAction::DraftTranscript(fallback));
             }
         }
 
@@ -1305,8 +1337,9 @@ impl DictationController {
             DictationPhase::Recording => {
                 let mut should_finish = false;
                 let mut should_cancel = false;
+                let mut start_timed_out = false;
                 if let Some(stream) = self.stream.as_mut() {
-                    stream.elapsed_secs += frame_dt;
+                    stream.recorded_frames += 1;
                     stream.pending_pcm.extend_from_slice(&frame.pcm);
 
                     let is_speech = frame.rms >= speech_keep_thresh;
@@ -1325,7 +1358,6 @@ impl DictationController {
                         let seq = stream.next_seq;
                         stream.next_seq += 1;
                         if stream.acked {
-                            stream.sent_any = true;
                             actions.push(DictationAction::SendCommand(
                                 UiCommand::DictationStreamChunk {
                                     dictation_id: stream.id.clone(),
@@ -1339,23 +1371,21 @@ impl DictationController {
                         }
                     }
 
-                    if !stream.manual {
-                        if stream.silence_secs >= HANDS_FREE_SILENCE_SECS {
-                            if stream.speech_frames >= MIN_SPEECH_FRAMES
-                                || !self.partial_text.trim().is_empty()
-                            {
-                                should_finish = true;
-                            } else {
-                                should_cancel = true;
-                            }
-                        } else if stream.elapsed_secs >= MAX_UTTERANCE_SECS {
-                            should_finish = true;
-                        }
-                    } else if stream.elapsed_secs >= MAX_UTTERANCE_SECS {
+                    start_timed_out = stream.queued_chunks.len() >= MAX_UNACKED_CHUNKS;
+                    if stream.recorded_frames >= MAX_UTTERANCE_FRAMES {
+                        stream.reached_limit = true;
                         should_finish = true;
+                        actions.push(DictationAction::RecordingLimitReached);
+                    } else if !stream.manual && stream.silence_secs >= HANDS_FREE_SILENCE_SECS {
+                        should_finish = stream.speech_frames >= MIN_SPEECH_FRAMES
+                            || !self.partial_text.trim().is_empty();
+                        should_cancel = !should_finish;
                     }
                 }
-                if should_cancel {
+                if start_timed_out {
+                    actions.extend(self.cancel_current());
+                    self.phase = DictationPhase::Error("Dictation start was not acknowledged".into());
+                } else if should_cancel {
                     actions.extend(self.cancel_current());
                 } else if should_finish {
                     actions.extend(self.finish_recording());
@@ -1378,7 +1408,6 @@ impl DictationController {
         if !stream.acked {
             stream.acked = true;
             while let Some((seq, encoded)) = stream.queued_chunks.pop_front() {
-                stream.sent_any = true;
                 actions.push(DictationAction::SendCommand(
                     UiCommand::DictationStreamChunk {
                         dictation_id: stream.id.clone(),
@@ -1390,6 +1419,7 @@ impl DictationController {
             }
             if stream.finish_when_acked && stream.next_seq > 0 {
                 stream.finish_when_acked = false;
+                stream.finalizing_since = Some(Instant::now());
                 let final_seq = stream.next_seq - 1;
                 actions.push(DictationAction::SendCommand(
                     UiCommand::DictationStreamFinish {
@@ -1405,8 +1435,12 @@ impl DictationController {
     pub fn on_finish_accepted(&mut self, dictation_id: &str, timeout_ms: u64) {
         if let Some(stream) = self.stream.as_mut()
             && stream.id == dictation_id
+            && stream.finalizing_since.is_some()
         {
-            stream.finalize_timeout_secs = ((timeout_ms as f32) / 1000.0 + 3.0).clamp(5.0, 300.0);
+            stream.finalizing_since = Some(Instant::now());
+            stream.finalize_timeout = DAEMON_FINALIZE_CEILING
+                .max(Duration::from_millis(timeout_ms))
+                .saturating_add(FINALIZE_GRACE);
         }
     }
 
@@ -1417,24 +1451,32 @@ impl DictationController {
     }
 
     pub fn on_final(&mut self, dictation_id: &str, text: String) -> Option<DictationAction> {
+        let stream = self.stream.as_ref().filter(|stream| stream.id == dictation_id)?;
+        let draft = stream.reached_limit;
+        let trimmed = if draft && text.trim().is_empty() {
+            self.partial_text.trim().to_owned()
+        } else {
+            text.trim().to_owned()
+        };
+        self.stream = None;
+        self.partial_text.clear();
+        self.finish_session_state();
+        (!trimmed.is_empty()).then(|| {
+            if draft {
+                DictationAction::DraftTranscript(trimmed)
+            } else {
+                DictationAction::FinalTranscript(trimmed)
+            }
+        })
+    }
+
+    pub fn on_error(&mut self, dictation_id: &str, error: String, retryable: bool) -> Option<DictationAction> {
         let matches = self.stream.as_ref().is_some_and(|s| s.id == dictation_id);
         if !matches {
             return None;
         }
         self.stream = None;
-        self.partial_text.clear();
-        self.finish_session_state();
-        let trimmed = text.trim().to_owned();
-        (!trimmed.is_empty()).then_some(DictationAction::FinalTranscript(trimmed))
-    }
-
-    pub fn on_error(&mut self, dictation_id: &str, error: String, retryable: bool) {
-        let matches = self.stream.as_ref().is_some_and(|s| s.id == dictation_id);
-        if !matches {
-            return;
-        }
-        self.stream = None;
-        self.partial_text.clear();
+        let partial = std::mem::take(&mut self.partial_text).trim().to_owned();
         self.release_output_mute();
         if retryable && self.keep_mic_warm && self.capture.is_some() && self.listen_mode == ListenMode::HandsFree {
             // Brief retryable glitch (e.g., empty audio segment): return to listening quietly.
@@ -1445,6 +1487,7 @@ impl DictationController {
             self.finish_session_state();
             self.phase = DictationPhase::Error(error);
         }
+        (!partial.is_empty()).then_some(DictationAction::DraftTranscript(partial))
     }
 }
 
@@ -1523,10 +1566,11 @@ mod tests {
         ctrl.on_partial(&dict_id, "refactor the renderer".to_owned());
         assert_eq!(ctrl.partial_text, "refactor the renderer");
 
-        // Feed silence past HANDS_FREE_SILENCE_SECS (~40 frames = 1.6s).
+        // Feed enough silence to finalize the hands-free utterance.
+        let silence = synthetic_frame(0.001, 200.0);
         let mut saw_finish = false;
-        for _ in 0..42 {
-            let acts = ctrl.ingest_frame(synthetic_frame(0.001, 200.0), true);
+        for _ in 0..=(HANDS_FREE_SILENCE_SECS as usize * FRAMES_PER_SECOND) {
+            let acts = ctrl.ingest_frame(silence.clone(), true);
             if acts.iter().any(|a| {
                 matches!(
                     a,
@@ -1573,7 +1617,9 @@ mod tests {
                 let _ = ctrl.ingest_frame(synthetic_frame(0.6, 440.0), true);
             }
             assert!(ctrl.is_recording());
-            for _ in 0..42 {
+            let id = ctrl.stream_id().unwrap().to_owned();
+            let _ = ctrl.on_ack(&id, -1);
+            for _ in 0..=(HANDS_FREE_SILENCE_SECS as usize * FRAMES_PER_SECOND) {
                 let _ = ctrl.ingest_frame(heard.clone(), true);
             }
             ctrl.is_recording()
@@ -1597,7 +1643,7 @@ mod tests {
             (ctrl.capture, ctrl.keep_mic_warm) = (Some(mic), true);
             let _ = ctrl.begin_recording(false);
             let id = ctrl.stream.as_ref().unwrap().id.clone();
-            ctrl.on_error(&id, "no".to_owned(), retryable);
+            let _ = ctrl.on_error(&id, "no".to_owned(), retryable);
             assert_eq!(stopped.load(Ordering::Acquire), closes);
             assert_eq!(ctrl.capture.is_none(), closes);
         }
@@ -1641,6 +1687,169 @@ mod tests {
             assert_eq!(sent.iter().filter(canceled).count(), 1);
             assert!(!sent.iter().any(|c| matches!(c, UiCommand::SendMessage { .. })));
         }
+    }
+
+    #[test]
+    fn long_dictation_delivers_one_complete_message_to_chat_and_manager() {
+        use crate::client::{DaemonClientHandle, DaemonEvent};
+        use crate::protocol::AgentSnapshot;
+        use crate::state::{AgentEntry, AppState, ConnectionState};
+
+        for (manager, at_limit) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ctx = egui::Context::default();
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (events, event_rx) = crossbeam_channel::unbounded();
+            let mut state = AppState::new(
+                "ws://127.0.0.1:1/ws".into(),
+                None,
+                crate::theme::ThemeKind::PaseoDark,
+                fastframe_text::detect(),
+                Some(DaemonClientHandle { cmd_tx, event_rx }),
+                crate::config::AppConfig::default(),
+            );
+            state.connection = ConnectionState::Connected(Default::default());
+            let snapshot = AgentSnapshot { id: "target".into(), ..Default::default() };
+            state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+            state.select_agent("target".into());
+            state.plugins.push(crate::plugins::PluginListItem {
+                id: crate::manager::PLUGIN.into(),
+                enabled: true,
+                status: "running".into(),
+                ..Default::default()
+            });
+            state.manager.agent_id = Some("target".into());
+            if manager {
+                state.open_manager_dictation(&ctx);
+                state.manager.dictation.text = "Draft".into();
+            } else {
+                state.toggle_dictation(&ctx);
+                state.composer_text = "Draft".into();
+            }
+
+            let id = state.dictation.stream_id().unwrap().to_owned();
+            let _ = state.dictation.on_ack(&id, -1);
+            let speech = synthetic_frame(0.35, 440.0);
+            let silence = synthetic_frame(0.0, 440.0);
+            let frames = if at_limit { MAX_UTTERANCE_FRAMES } else { 190 * FRAMES_PER_SECOND };
+            let mut next_seq = 0;
+            let mut transcript = String::new();
+            for index in 0..frames {
+                let second = index / FRAMES_PER_SECOND;
+                let frame = if second % 20 < 15 { &speech } else { &silence };
+                let actions = state.dictation.ingest_frame(frame.clone(), true);
+                for action in &actions {
+                    if let DictationAction::SendCommand(UiCommand::DictationStreamChunk { seq, .. }) = action {
+                        assert_eq!(*seq, next_seq);
+                        next_seq += 1;
+                    }
+                }
+                state.apply_dictation_actions(&ctx, actions);
+                while let Ok(command) = sent.try_recv() {
+                    assert!(!matches!(command, UiCommand::SendMessage { .. }));
+                    if let UiCommand::DictationStreamFinish { final_seq, .. } = command {
+                        assert_eq!(index + 1, frames);
+                        assert!(at_limit);
+                        assert_eq!(final_seq + 1, next_seq);
+                    }
+                }
+                if index + 1 < frames {
+                    assert!(state.dictation.is_recording(), "recording stopped at frame {index}");
+                    let stream = state.dictation.stream.as_ref().unwrap();
+                    assert!(stream.queued_chunks.is_empty());
+                    assert!(stream.pending_pcm.len() < FRAME_BYTES * FRAMES_PER_CHUNK);
+                }
+                if (index + 1) % (15 * FRAMES_PER_SECOND) == 0 {
+                    if !transcript.is_empty() {
+                        transcript.push(' ');
+                    }
+                    transcript.push_str(&format!("Segment {}", (index + 1) / (15 * FRAMES_PER_SECOND)));
+                    state.dictation.on_partial(&id, transcript.clone());
+                    assert_eq!(state.dictation.partial_text, transcript);
+                }
+                if at_limit && index + 1 == MAX_UTTERANCE_FRAMES - LIMIT_WARNING_SECS * FRAMES_PER_SECOND {
+                    assert_eq!(state.dictation.recording_limit_warning(), Some(60));
+                }
+                if at_limit && index == MAX_UTTERANCE_FRAMES - LIMIT_WARNING_SECS * FRAMES_PER_SECOND - 2 {
+                    assert_eq!(state.dictation.recording_limit_warning(), None);
+                }
+            }
+
+            if at_limit {
+                assert!(state.dictation.is_transcribing());
+                assert!(state.dictation.reached_recording_limit());
+                if manager {
+                    state.release_manager_dictation_hold(&ctx, true);
+                    assert!(!state.submit_manager_dictation(&ctx));
+                }
+            } else if manager {
+                state.finish_and_send_manager_dictation(&ctx);
+                assert!(state.manager.dictation.auto_send_on_final);
+            } else {
+                state.finish_dictation(&ctx);
+            }
+            assert!(state.dictation.is_transcribing());
+            let since = state.dictation.stream.as_ref().unwrap().finalizing_since.unwrap();
+            assert!(state.dictation.poll_at(0.0, true, since + Duration::from_secs(30)).is_empty());
+            events.send(DaemonEvent::DictationFinishAccepted {
+                dictation_id: id.clone(),
+                timeout_ms: 600_000,
+            }).unwrap();
+            state.drain_daemon_events(&ctx);
+            let since = state.dictation.stream.as_ref().unwrap().finalizing_since.unwrap();
+            assert!(state.dictation.poll_at(0.0, true, since + Duration::from_secs(601)).is_empty());
+            assert!(state.dictation.is_transcribing());
+
+            transcript.push_str(" Final words.");
+            let expected = format!("Draft {transcript}");
+            events.send(DaemonEvent::DictationFinal { dictation_id: id.clone(), text: transcript.clone() }).unwrap();
+            events.send(DaemonEvent::DictationFinal { dictation_id: id, text: transcript }).unwrap();
+            state.drain_daemon_events(&ctx);
+
+            if manager && at_limit {
+                state.release_manager_dictation_hold(&ctx, true);
+                assert_eq!(state.manager.dictation.text, expected);
+                assert!(state.manager.dictation.open);
+                assert!(std::iter::from_fn(|| sent.try_recv().ok()).all(|c| !matches!(c, UiCommand::SendMessage { .. })));
+                assert!(state.submit_manager_dictation(&ctx));
+            } else if !manager {
+                assert_eq!(state.composer_text, expected);
+                assert!(std::iter::from_fn(|| sent.try_recv().ok()).all(|c| !matches!(c, UiCommand::SendMessage { .. })));
+                state.send_composer_message();
+            }
+            let messages: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|cmd| match cmd {
+                UiCommand::SendMessage { agent_id, text, .. } => Some((agent_id, text)),
+                _ => None,
+            }).collect();
+            let [(agent_id, message)] = messages.as_slice() else {
+                panic!("expected one complete message, got {messages:?}");
+            };
+            assert_eq!(agent_id, "target");
+            if manager {
+                let attachment = message.strip_prefix(&expected).expect("complete transcript prefix");
+                assert!(attachment.starts_with("\n\n<tpui-context>\n"));
+                assert!(attachment.ends_with("\n</tpui-context>"));
+                assert_eq!(attachment.matches("<tpui-context>").count(), 1);
+            } else {
+                assert_eq!(message, &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn dictation_bounds_audio_while_waiting_for_start_ack() {
+        let mut ctrl = DictationController::with_mute_output(false);
+        let _ = ctrl.begin_recording(true);
+        let frame = synthetic_frame(0.35, 440.0);
+        for _ in 0..MAX_UNACKED_CHUNKS * FRAMES_PER_CHUNK - 1 {
+            assert!(ctrl.ingest_frame(frame.clone(), true).is_empty());
+            assert!(ctrl.is_recording());
+        }
+        assert!(matches!(
+            ctrl.ingest_frame(frame, true).as_slice(),
+            [DictationAction::SendCommand(UiCommand::DictationStreamCancel { .. })]
+        ));
+        assert!(matches!(ctrl.phase, DictationPhase::Error(_)));
+        assert!(ctrl.stream.is_none());
     }
 
     #[test]
@@ -1789,7 +1998,7 @@ mod tests {
                 other => panic!("expected start, got {other:?}"),
             };
             assert!(mock.lock().unwrap().muted);
-            ctrl.on_error(&err_id, "failed".into(), retryable);
+            let _ = ctrl.on_error(&err_id, "failed".into(), retryable);
             assert!(!mock.lock().unwrap().muted);
         }
 

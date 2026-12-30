@@ -81,7 +81,7 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
             let starters = draft.prompt.is_empty() && state.new_workspace_images.is_empty() && !state.creating;
             let animate = state.config.animate_home;
             let corner = ui.available_rect_before_wrap().shrink(12.0);
-            if let Some(prompt) = show_home(ui, &p, &title, &detail, starters, animate) {
+            if let Some(prompt) = show_home(ui, &p, &title, &detail, starters, animate, state.zen_panels.page_is_zen()) {
                 prompt.clone_into(&mut state.new_workspace.prompt);
                 state.focus_composer = true;
                 state.cursor_to_end = true;
@@ -270,7 +270,11 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         }
     });
     space_below_composer(ui, state);
-    create
+    if create && state.dictation.is_recording() {
+        state.finish_dictation(ui.ctx());
+        return false;
+    }
+    create && !state.dictation.is_transcribing()
 }
 
 fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {

@@ -488,8 +488,11 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
     let max = a.ceiling(w);
     let used = w.used_percent;
     let remaining = (max - used).max(0.0);
-    let tone = usage_tone(used).unwrap_or(Tone::Accent);
-    let fill = if a.paused() { p.foreground_extra_muted } else { tone.fill(p) };
+    let fill = if a.paused() {
+        p.foreground_extra_muted
+    } else {
+        usage_tone(used).map_or(p.meter(), |tone| tone.fill(p))
+    };
     let cy = area.top() + ui_row(11.0);
     let reserved = if max < 100.0 { ui_row(112.0) } else { ui_row(48.0) };
     let label = format!("{}{}", w.label, reset.map_or_else(String::new, |s| format!(" · resets in {s}")));

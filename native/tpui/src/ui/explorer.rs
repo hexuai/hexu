@@ -70,28 +70,25 @@ pub fn view_id() -> Id {
 pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let id = "paseo_right_explorer";
+    let width = state.right_explorer_width;
+    let visibility = state.zen_panels.visibility();
+    let frame = egui::Frame::new()
+        .fill(if p.glass.is_some() { egui::Color32::TRANSPARENT } else { p.surface_sidebar })
+        .inner_margin(egui::Margin {
+            left: 1,
+            bottom: if state.frame_stats.show_hud {
+                (frame_stats::STRIP + CARD_MARGIN) as i8
+            } else {
+                0
+            },
+            ..egui::Margin::ZERO
+        });
     let panel = egui::Panel::right(id)
         .show_separator_line(false)
-        .default_size(state.right_explorer_width)
-        .frame(
-            egui::Frame::new()
-                .fill(if p.glass.is_some() {
-                    Color32::TRANSPARENT
-                } else {
-                    p.surface_sidebar
-                })
-                .inner_margin(egui::Margin {
-                    left: 1,
-                    bottom: if state.frame_stats.show_hud {
-                        (frame_stats::STRIP + CARD_MARGIN) as i8
-                    } else {
-                        0
-                    },
-                    ..egui::Margin::ZERO
-                }),
-        );
+        .default_size(width)
+        .frame(frame);
     FitPanel { id, panel, widths: Rangef::new(MIN_WIDTH, 1200.0) }
-        .show(ui, |ui| {
+        .show_dock(ui, fit::DockEdge::Right, width, frame, visibility, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
             pane::show(ui, Pane::Explorer, rect, |ui| {
@@ -140,8 +137,12 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.sync_board(true);
     state.sync_cua(true);
     let mut well;
-    let ui = if p.win2k || p.winxp {
-        let inside = if p.win2k {
+    let ui = if p.classic_controls() {
+        let inside = if p.macos9 {
+            let frame = sheet.shrink(4.0);
+            crate::macos9::field(ui.painter(), frame, false, false);
+            frame.shrink(2.0)
+        } else if p.win2k {
             let frame = sheet.shrink(4.0);
             crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
             frame.shrink(2.0)
@@ -437,7 +438,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
         });
     });
-    if !(p.win2k || p.winxp) {
+    if !p.classic_controls() {
         // The rule continues the top edge of the page beside it.
         hairline(ui, p);
     }
@@ -582,9 +583,9 @@ fn tab_button(
     let size = Vec2::new(text.width(style), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
-    if p.win2k || p.winxp {
+    if p.classic_controls() {
         super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
-        if p.winxp {
+        if p.winxp || p.macos9 {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
@@ -707,7 +708,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
         show_error(ui, &p, error);
     } else if is_image {
         media_scroll(ui, &path, |ui, width| {
-            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width);
+            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width, None);
         });
     } else if has_extension(&path, &["svg"]) {
         media_scroll(ui, &path, |ui, _| {
@@ -1259,6 +1260,7 @@ fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool 
     let rows = &history.rows;
     let Some(at) = rows.iter().rposition(|r| r.id == id) else { return false };
     let style = DetailStyle {
+        images: None,
         p: &p,
         cwd: state.selected_directory(),
         font_size: state.config.content_font_size,
@@ -1708,6 +1710,68 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+pub(crate) fn manager_turn_edits(
+    rows: &[crate::state::TimelineRow],
+    prompt: Option<u64>,
+    offset: usize,
+    cwd: &str,
+) -> Result<serde_json::Value, &'static str> {
+    use crate::state::TimelineRowKind;
+    use serde_json::json;
+    let (prompt, rows, _) = super::execution_timeline::prompt_turn(rows, prompt)?;
+    let mut edits = rows.iter().filter_map(|row| {
+        let TimelineRowKind::ToolCall { detail: Some(detail), status, error: None, .. } = &row.kind else {
+            return None;
+        };
+        if status == "failed" || !(detail.unified_diff.as_ref().is_some_and(|d| !d.is_empty())
+            || detail.old_string.is_some() || detail.new_string.is_some()) {
+            return None;
+        }
+        let path = detail.file_path.as_deref().or(detail.path.as_deref()).unwrap_or("Patch");
+        Some((row.id, path, detail))
+    }).skip(offset);
+    let changes: Vec<_> = edits.by_ref().take(20).map(|(row, path, detail)| {
+        let (added, removed) = detail.diff_stats();
+        json!({"rowId":row.to_string(),"path":super::timeline::relative_path(path, Some(cwd)),
+            "added":added,"removed":removed})
+    }).collect();
+    Ok(json!({"promptRowId":prompt.id.to_string(),"edits":changes,"more":edits.next().is_some()}))
+}
+
+pub(crate) fn manager_stage_review(
+    state: &mut AppState,
+    path: &str,
+    line: u32,
+    side: &str,
+    comment: &str,
+) -> Result<serde_json::Value, &'static str> {
+    fn safe_line(s: &str) -> bool {
+        !s.chars().any(char::is_control)
+    }
+    if !matches!(side, "old" | "new") || !safe_line(path) || path.len() > 4096 || comment.len() > 4096 {
+        return Err("Invalid review line or comment.");
+    }
+    let content = state.explorer.diff_index.get(path)
+        .and_then(|&index| state.explorer.diff_files.get(index))
+        .filter(|file| file.path == path && !file.is_loading())
+        .and_then(|file| file.hunks.iter().flat_map(|h| &h.lines).find(|row| {
+            if side == "old" { row.old_line_number == Some(line) } else { row.new_line_number == Some(line) }
+        }))
+        .ok_or("Line unavailable in the loaded workspace diff.")?;
+    if content.content.len() > 2048 || content.content.contains(['\r', '\n']) {
+        return Err("The selected line does not fit in a review draft.");
+    }
+    let quote = &content.content;
+    let reference = format!("Review {path}:{line} ({side})\n> {quote}\n\n{comment}");
+    if state.composer_text.len() + reference.len() + 2 > 2048 {
+        return Err("Review draft would exceed 2048 bytes.");
+    }
+    if !add_to_draft(state, &reference) {
+        return Err("Open a single conversation to stage comments.");
+    }
+    Ok(serde_json::json!({"staged":true,"draft":state.composer_text.trim()}))
+}
+
 /// Adds a diff line to the message draft. Returns whether there is a conversation to take it.
 fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
     if state.selected_agent_id.is_none()
@@ -1840,22 +1904,35 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         let can_scroll = ui.data(|d| d.get_temp(can_scroll_id)).unwrap_or(true);
                         scroll_with_key(ui, ui.available_height() - sub_bar_height(), can_scroll);
-                        show_single_file_diff(
-                            ui,
-                            &p,
-                            files,
-                            file_idx,
-                            diff_version,
-                            view,
-                            code_font_size,
-                            &mut close,
-                            &mut open_file,
-                            &mut navigate_idx,
-                            &mut review,
-                        );
+                        let diff_key = {
+                            use std::hash::{Hash as _, Hasher as _};
+                            let mut h = crate::ui::widgets::FxHasher::default();
+                            file_idx.hash(&mut h);
+                            diff_version.hash(&mut h);
+                            (view.diff_mode as u8).hash(&mut h);
+                            view.reviewed_version.hash(&mut h);
+                            code_font_size.to_bits().hash(&mut h);
+                            h.finish()
+                        };
+                        let shown = pane::show_with_key(ui, Pane::Overlay, diff_key, ui.max_rect(), |ui| {
+                            show_single_file_diff(
+                                ui,
+                                &p,
+                                files,
+                                file_idx,
+                                diff_version,
+                                view,
+                                code_font_size,
+                                &mut close,
+                                &mut open_file,
+                                &mut navigate_idx,
+                                &mut review,
+                            );
+                            let shown = ui.data(|d| d.get_temp::<bool>(Id::unique(CAN_SCROLL)).unwrap_or(true));
+                            f32::from(u8::from(shown))
+                        }) > 0.5;
                         // The tree behind the popup writes the same value in each frame.
                         ui.data_mut(|d| {
-                            let shown = d.get_temp::<bool>(Id::unique(CAN_SCROLL)).unwrap_or(true);
                             d.insert_temp(can_scroll_id, shown);
                         });
                     });

@@ -126,6 +126,19 @@ impl Mesh {
         bounds
     }
 
+    /// True if `self.calc_bounds().intersects(rect)`, returning early on the first vertex inside `rect`.
+    pub fn intersects_bounds(&self, rect: Rect) -> bool {
+        let mut bounds = Rect::NOTHING;
+        for v in &self.vertices {
+            let p = v.pos;
+            if p.x >= rect.min.x && p.x <= rect.max.x && p.y >= rect.min.y && p.y <= rect.max.y {
+                return true;
+            }
+            bounds.extend_with(p);
+        }
+        bounds.intersects(rect)
+    }
+
     /// Append all the indices and vertices of `other` to `self`.
     ///
     /// Panics when `other` mesh has a different texture.
@@ -157,9 +170,13 @@ impl Mesh {
         }
 
         let index_offset = self.vertices.len() as u32;
-        self.indices
-            .extend(other.indices.iter().map(|index| index + index_offset));
-        self.vertices.extend(other.vertices.iter());
+        if index_offset == 0 {
+            self.indices.extend_from_slice(&other.indices);
+        } else {
+            self.indices
+                .extend(other.indices.iter().map(|index| index + index_offset));
+        }
+        self.vertices.extend_from_slice(&other.vertices);
     }
 
     /// Add a colored vertex.

@@ -76,7 +76,8 @@ pub fn show(ui: &mut Ui, p: &Palette, stale: &Stale) -> Option<StaleAction> {
         (StaleKind::Project, &stale.projects),
     ];
     for (kind, items) in lists.into_iter().filter(|(_, items)| !items.is_empty()) {
-        ui.add_space(12.0);
+        // The heading is as high as its button, which adds to the gap above its text.
+        ui.add_space(14.0);
         action = show_list(ui, p, kind, items).or(action);
     }
     action

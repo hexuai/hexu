@@ -74,10 +74,6 @@ impl UserImage {
         "image"
     }
 
-    pub fn is_local_file(&self) -> bool {
-        !self.path.is_empty() && std::path::Path::new(&self.path).is_file()
-    }
-
     fn extension_hint(&self) -> &str {
         if let Some(ext) = std::path::Path::new(self.display_name())
             .extension()
@@ -110,14 +106,6 @@ impl UserImage {
                 format!("bytes://paseo-user-img-{:016x}.{}", h.finish(), self.extension_hint())
             };
             return Some((uri, Some(Arc::clone(bytes))));
-        }
-        if self.is_local_file() {
-            let uri = if self.uri.starts_with("file://") {
-                self.uri.clone()
-            } else {
-                crate::media::resolve_image_uri(&self.path, None)
-            };
-            return Some((uri, None));
         }
         if let Some(bytes) = remote {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -185,7 +173,7 @@ pub(super) fn merge_user_images(incoming: &mut Vec<UserImage>, existing: &[UserI
 #[derive(Clone, Debug)]
 pub enum RemoteImageState {
     Pending,
-    Loaded(Arc<[u8]>),
+    Loaded(Arc<[u8]>, u64),
     Failed(String),
 }
 
@@ -193,6 +181,23 @@ impl AppState {
     pub fn request_remote_image(&mut self, path: &str) {
         if path.is_empty() || self.remote_images.contains_key(path) {
             return;
+        }
+        // Each image request can return up to 16 MiB. Completion wakes waiting rows.
+        if self.remote_images.values().filter(|s| matches!(s, RemoteImageState::Pending)).count() >= 8 {
+            return;
+        }
+        if self.remote_images.len() >= 128 {
+            let Some(key) = self.remote_images.iter()
+                .filter(|(_, state)| !matches!(state, RemoteImageState::Pending))
+                .min_by_key(|(_, state)| match state {
+                    RemoteImageState::Loaded(_, revision) => *revision,
+                    _ => 0,
+                })
+                .map(|(key, _)| key.clone())
+            else {
+                return;
+            };
+            self.remote_images.remove(&key);
         }
         self.remote_images
             .insert(path.to_owned(), RemoteImageState::Pending);
@@ -574,7 +579,12 @@ impl AppState {
     }
 
     /// Drains native Wayland drag-and-drop events (zero cost when idle).
-    pub fn drain_wayland_dnd_events(&mut self, terminal_target: Option<String>) {
+    pub fn drain_wayland_dnd_events(
+        &mut self,
+        terminal_target: Option<String>,
+        ctx: &egui::Context,
+        board_target: Option<crate::board::ComposerTarget>,
+    ) {
         let events: Vec<_> = match &self.wayland_dnd_rx {
             Some(rx) => std::iter::from_fn(|| rx.try_recv().ok()).collect(),
             None => return,
@@ -587,15 +597,32 @@ impl AppState {
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedPaths(paths) => {
                     self.wayland_dnd_hovering = false;
-                    self.handle_dropped_paths_for_target(&paths, terminal_target.clone());
+                    if let Some(target) = board_target.clone() {
+                        self.stage_board_attachments(ctx, target, move || paths.into_iter()
+                            .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
+                    } else {
+                        self.handle_dropped_paths_for_target(&paths, terminal_target.clone());
+                    }
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
                     self.wayland_dnd_hovering = false;
-                    self.handle_dropped_image_bytes_for_target(
-                        bytes,
-                        mime == "image/png",
-                        terminal_target.clone(),
-                    );
+                    if let Some(target) = board_target.clone() {
+                        let ext = match mime.as_str() {
+                            "image/jpeg" => "jpg",
+                            "image/webp" => "webp",
+                            "image/gif" => "gif",
+                            _ => "png",
+                        };
+                        self.stage_board_attachments(ctx, target, move || vec![
+                            Ok(crate::board::AttachmentSource::Bytes(format!("Dropped.{ext}"), bytes.into()))
+                        ]);
+                    } else {
+                        self.handle_dropped_image_bytes_for_target(
+                            bytes,
+                            mime == "image/png",
+                            terminal_target.clone(),
+                        );
+                    }
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
                     self.wayland_dnd_hovering = false;

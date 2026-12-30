@@ -26,17 +26,21 @@ type Numbers = [f32; 204];
 /// What stays on the GPU from frame to frame.
 struct Press {
     pipeline: wgpu::RenderPipeline,
+    fast_pipeline: Option<wgpu::RenderPipeline>,
     entries: wgpu::Buffer,
     triangles: wgpu::Buffer,
     numbers: wgpu::Buffer,
     binding: wgpu::BindGroup,
     lists: Lists,
+    /// Original star indices (sorted) whose weight > 0.94 and therefore emit flare quads 2 & 3.
+    bright_star_indices: Vec<u32>,
 }
 
 /// Which triangles and entries each part takes.
 #[derive(Default)]
 struct Lists {
     stars: [Range<u32>; 2],
+    bright_stars: [Range<u32>; 2],
     chamber: [Range<u32>; 2],
     currents: [Range<u32>; 2],
     debris: [Range<u32>; 2],
@@ -73,6 +77,7 @@ struct Paint {
     _texture: TextureHandle,
     numbers: Numbers,
     stars: u32,
+    warp: f32,
     is_large: bool,
 }
 
@@ -89,7 +94,7 @@ pub(super) fn paint(painter: &Painter, scene: &Scene, texture: &TextureHandle, b
     };
     let is_large = scene.record.large;
     let numbers = numbers(scene, painter.clip_rect(), painter.opacity());
-    let paint = Paint { press, binding, _texture: texture.clone(), numbers, stars, is_large };
+    let paint = Paint { press, binding, _texture: texture.clone(), numbers, stars, warp: scene.warp, is_large };
     painter.add(egui_wgpu::Callback::new_paint_callback(painter.clip_rect(), paint));
     true
 }
@@ -129,7 +134,7 @@ fn numbers(scene: &Scene, screen: egui::Rect, opacity: f32) -> Numbers {
 }
 
 /// The entries that never change.
-fn entries(lists: &mut Lists) -> Vec<Entry> {
+fn entries(lists: &mut Lists, bright_star_indices: &mut Vec<u32>) -> Vec<Entry> {
     let mut all: Vec<Entry> = Vec::new();
     let mut add = |list: &mut [Range<u32>; 2], part: &mut dyn Iterator<Item = Entry>| {
         let start = all.len() as u32;
@@ -137,10 +142,18 @@ fn entries(lists: &mut Lists) -> Vec<Entry> {
         list[1] = start..all.len() as u32;
     };
     let kind = |kind: u32| kind as f32;
+    let mut bright = Vec::new();
     add(&mut lists.stars, &mut (0..super::MOST_STARS).map(|i| {
         let [turn, phase, speed, weight] = std::array::from_fn(|k| chance(i * 4 + k as u32));
-        [turn * TAU, phase, speed, weight.powi(5), 0.0, 0.0, 0.0, kind(STAR)]
+        let w5 = weight.powi(5);
+        let entry = [turn * TAU, phase, speed, w5, 0.0, 0.0, 0.0, kind(STAR)];
+        if w5 > 0.94 {
+            bright_star_indices.push(i);
+            bright.push(entry);
+        }
+        entry
     }));
+    add(&mut lists.bright_stars, &mut bright.into_iter());
     add(&mut lists.chamber, &mut (0..fold::LAYERS).flat_map(|layer| {
         fold::rails().map(move |(from, to, bit)| {
             let seed = (from * 16 + bit) as u32;
@@ -172,6 +185,7 @@ fn triangles(lists: &mut Lists) -> Vec<u16> {
     let quad = |first: u16| [0, 1, 2, 2, 1, 3].map(|i| first + i);
     all.extend((0..4).flat_map(|i| quad(i * 4)));
     lists.stars[0] = 0..24;
+    lists.bright_stars[0] = 12..24;
     lists.chamber[0] = 0..24;
     lists.debris[0] = 0..18;
     all.extend(quad(0).into_iter().chain((0..super::STEPS as u16).flat_map(|step| quad(4 + step * 2))));
@@ -201,19 +215,25 @@ fn shader() -> String {
 impl Press {
     fn new(render: &RenderState) -> Option<Self> {
         let shader = Shader::new(render, "Vibe sky", &shader(), size_of::<Numbers>())?;
-        let pipeline = shader.pipeline("vs_sky", &[Some(wgpu::VertexBufferLayout {
+        let buffers = &[Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Entry>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
-        })]);
+        })];
+        let pipeline = shader.pipeline("vs_sky", buffers);
+        let fast_pipeline = shader.fast_pipeline("vs_sky", buffers);
         let (numbers, binding) = shader.numbers();
         let mut lists = Lists::default();
-        let entries = shader.filled(bytemuck::cast_slice(&entries(&mut lists)), wgpu::BufferUsages::VERTEX);
+        let mut bright_star_indices = Vec::new();
+        let entries = shader.filled(
+            bytemuck::cast_slice(&entries(&mut lists, &mut bright_star_indices)),
+            wgpu::BufferUsages::VERTEX,
+        );
         let mut triangles = triangles(&mut lists);
         // The GPU takes them four bytes at a time.
         triangles.resize(triangles.len().next_multiple_of(2), 0);
         let triangles = shader.filled(bytemuck::cast_slice(&triangles), wgpu::BufferUsages::INDEX);
-        Some(Self { pipeline, entries, triangles, numbers, binding, lists })
+        Some(Self { pipeline, fast_pipeline, entries, triangles, numbers, binding, lists, bright_star_indices })
     }
 }
 
@@ -235,16 +255,31 @@ impl egui_wgpu::CallbackTrait for Paint {
         let [width, height] = info.screen_size_px;
         // The renderer has bound its own numbers, such as the size of the window, as the first group.
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        pass.set_pipeline(&press.pipeline);
+        let active_pipeline = if !egui_wgpu::is_greyscale()
+            && let Some(fast) = &press.fast_pipeline
+        {
+            fast
+        } else {
+            &press.pipeline
+        };
+        pass.set_pipeline(active_pipeline);
         pass.set_bind_group(1, &self.binding, &[]);
         pass.set_bind_group(2, &press.binding, &[]);
         pass.set_vertex_buffer(0, press.entries.slice(..));
         pass.set_index_buffer(press.triangles.slice(..), wgpu::IndexFormat::Uint16);
-        let Lists { stars, chamber, currents, debris, vinyl } = &press.lists;
+        let Lists { stars, bright_stars, chamber, currents, debris, vinyl } = &press.lists;
         let mut draw = |[triangles, entries]: &[Range<u32>; 2]| pass.draw_indexed(triangles.clone(), 0, entries.clone());
         if self.is_large {
-            let [triangles, all] = stars;
-            draw(&[triangles.clone(), all.start..all.start + self.stars]);
+            let [_, all] = stars;
+            // Draw only core star quad (and warp tail when warping); bright star cross/halo quads
+            // (~1.2% of stars) are drawn separately to avoid 75% degenerate vertex invocations.
+            let star_tris = if self.warp > 0.0 { 0..12 } else { 6..12 };
+            draw(&[star_tris, all.start..all.start + self.stars]);
+            let bright_n = press.bright_star_indices.partition_point(|&orig| orig < self.stars) as u32;
+            if bright_n > 0 {
+                let [bt, ba] = bright_stars;
+                draw(&[bt.clone(), ba.start..ba.start + bright_n]);
+            }
             draw(chamber);
             draw(currents);
             draw(debris);

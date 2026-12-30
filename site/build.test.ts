@@ -73,6 +73,9 @@ test("the showcase and tour share HD video and poster pairs", async () => {
   const cards = [...html.matchAll(/\{\{demo ([\w-]+)\}\}/g)].map(match => match[1]);
   const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
   const names = Object.keys(demos).sort();
+  expect(names).toContain("hosts");
+  expect(names).toContain("dictation");
+  expect(names).toContain("zen");
   expect(names).toContain("microvm");
   expect(names).toContain("spydr");
   expect(names).toContain("triage");
@@ -101,12 +104,22 @@ test("the showcase and tour share HD video and poster pairs", async () => {
   }
 });
 
-test("the tour has 56 stops on one stage and no recording loads by itself", () => {
+test("every featured recording opens its chapter on a video", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const links = [...html.matchAll(/href="#tour\/([\w-]+)"/g)].map(match => match[1]);
+  expect(links).toEqual(["themes", "spydr", "sortie", "resources", "native-speed"]);
+  const recordings = links.map(slug => tour.find(chapter => chapter.slug === slug)?.steps[0]);
+  expect(recordings.map(step => step && "demo" in step && step.demo)).toEqual([
+    "themes", "spydr-timeline", "sortie", "resources", "frame-timing",
+  ]);
+});
+
+test("the tour has 61 stops on one stage and no recording loads by itself", () => {
   const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
   const steps = tour.flatMap(chapter => chapter.steps);
-  expect(steps.length).toBe(56);
-  expect(html).toContain("Stop <b>1</b> of 56");
-  expect(html.match(/data-seconds="/g)?.length).toBe(56);
+  expect(steps.length).toBe(61);
+  expect(html).toContain(`Stop <b>1</b> of ${steps.length}`);
+  expect(html.match(/data-seconds="/g)?.length).toBe(steps.length);
   expect(html.match(/class="stage"/g)?.length).toBe(1);
   // Vibe Mode shares one scene. Every other stop has a view with its number.
   const views = [...html.matchAll(/data-view="(\d+)" hidden>/g)].map(match => Number(match[1]));
@@ -116,16 +129,25 @@ test("the tour has 56 stops on one stage and no recording loads by itself", () =
   expect(html).toContain('poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm"');
 });
 
+test("the advertised theme count follows the desktop picker, excluding Auto", () => {
+  const source = readFileSync(join(import.meta.dir, "../native/tpui/src/theme.rs"), "utf8");
+  const count = Number(source.match(/pub const ALL: \[Self; (\d+)\]/)?.[1]) - 1;
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  expect(html).toContain(`<strong>${count} themes</strong>`);
+  expect(html).toContain(`of the ${count} built-in themes`);
+});
+
 test("each theme has a real screenshot, its documented launch option and a place on the page", () => {
   const html = renderLooks();
   const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
   const guide = readFileSync(join(import.meta.dir, "../docs/guides/tpui.md"), "utf8");
   expect(looks.map(look => look.name)).toEqual([
-    "Windows Vista Aero", "macOS Liquid Glass", "Windows XP Luna", "Windows 2000", "Light", "Dark",
+    "Mac OS 9 Platinum", "Windows Vista Aero", "macOS Liquid Glass", "Windows XP Luna", "Windows 2000", "Light", "Dark",
   ]);
   expect(html.match(/ checked>/g)?.length).toBe(1);
   for (const { id, shot } of looks) {
     expect(guide).toContain(`tpui --theme ${id}`);
+    expect(tour.find(chapter => chapter.slug === "themes")?.steps).toContainEqual(expect.objectContaining({ theme: id, shot }));
     expect(html).toContain(`{{shot ${shot} | `);
     expect(html).toContain(`value="${id}"`);
     expect(css).toContain(`.desks:has([value="${id}"]:checked) .${id}`);
@@ -193,6 +215,8 @@ test("platform hints detect desktop systems and leave the default alone when unk
   expect(detectSystem({ platform: "MacIntel" })).toBe("macos");
   expect(detectSystem({ userAgentData: { platform: "macOS" } })).toBe("macos");
   expect(detectSystem({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("linux");
+  expect(detectSystem({ platform: "Linux armv8l", userAgentData: { platform: "Android" } })).toBeUndefined();
+  expect(detectSystem({ platform: "Linux", userAgent: "Mozilla/5.0 (Linux; Android 14)" })).toBeUndefined();
   expect(detectSystem({ platform: "Unknown" })).toBeUndefined();
   expect(detectSystem({})).toBeUndefined();
   expect(macChip("arm", "MacIntel")).toBe("arm64");
@@ -293,6 +317,8 @@ test("an address outside the repository is refused", () => {
 test("the themes are marked as unreleased only for releases without them", () => {
   expect(themeNote({ tag_name: "v0.23.0-tp-6", assets: [] })).toContain('href="#source"');
   expect(themeNote(release())).toBe("");
+  expect(themeNote(releaseWithTag("tpui-v1.1.9", []))).toContain("Mac OS 9 Platinum");
+  expect(themeNote(releaseWithTag("tpui-v1.1.10", []))).toBe("");
 });
 
 test("headings get the anchors of GitHub", () => {

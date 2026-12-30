@@ -115,6 +115,7 @@ mod update;
 #[path = "../windows/resource.rs"]
 mod win_resource;
 mod wayland_dnd;
+mod macos9;
 mod win2k;
 mod winxp;
 mod worktrees;
@@ -218,6 +219,7 @@ struct PaseoApp {
     first_ui_started: bool,
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
+    redraw_started: f64,
     first_ui_finished: bool,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
@@ -318,7 +320,9 @@ impl PaseoApp {
             session.restore(&cc.egui_ctx, &mut state, &dir);
             state.spydr.dir = Some(dir.clone());
             state.bug_reports.dir = Some(dir.clone());
-            SessionKeeper::new(dir, window)
+            let mut keeper = SessionKeeper::new(dir, window);
+            keeper.seed_drafts(&state);
+            keeper
         });
         startup_perf::mark("after_session_restore");
         if update::takeover() == Some(true) {
@@ -386,6 +390,7 @@ impl PaseoApp {
             uses_wgpu,
             first_ui_started: false,
             shown_at: None,
+            redraw_started: 0.0,
             first_ui_finished: false,
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
@@ -505,10 +510,18 @@ fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
 }
 
 impl eframe::App for PaseoApp {
+    fn redraw_delay(&mut self) -> std::time::Duration {
+        let started = Instant::now();
+        let delay = self.state.frame_pacer.try_begin_frame(started);
+        if delay.is_zero() {
+            self.redraw_started = started.duration_since(self.state.start_instant).as_secs_f64();
+        }
+        delay
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.state.frame_pacer.begin_frame();
         ui::titlebar::reconcile_os_drag_input(ctx, input);
-        if self.state.palette.win2k || self.state.palette.winxp {
+        if self.state.palette.classic_controls() {
             win2k::steer_scroll_bars(ctx, input);
         }
         #[cfg(target_os = "macos")]
@@ -554,7 +567,7 @@ impl eframe::App for PaseoApp {
         #[cfg(not(target_os = "ios"))]
         self.poll_deferred_startup();
         if self.ctx.current_pass_index() == 0 {
-            let now = self.state.start_instant.elapsed().as_secs_f64();
+            let now = self.redraw_started;
             let previous = frame.info().cpu_usage;
             let stats = &mut self.state.frame_stats;
             stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());
@@ -1259,7 +1272,18 @@ fn main() -> eframe::Result {
         }
         Some("desktop-files") => {
             let folder = std::env::args_os().nth(2).unwrap_or_else(|| ".".into());
-            if let Err(error) = host::write_desktop_files(std::path::Path::new(&folder)) {
+            let mut args = std::env::args_os().skip(3);
+            let result = host::write_desktop_files(std::path::Path::new(&folder)).and_then(|()| {
+                if let (Some(executable), Some(share)) = (args.next(), args.next()) {
+                    self_install::register_linux_desktop(
+                        std::path::Path::new(&executable),
+                        std::path::Path::new(&share),
+                        true,
+                    )?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
                 eprintln!("tpui: {}: {error}", folder.display());
                 std::process::exit(1);
             }
@@ -1286,6 +1310,8 @@ fn main() -> eframe::Result {
     let mut config = AppConfig::load_fast();
     let args = parse_args();
     startup_perf::mark("after_config_and_args");
+    #[cfg(target_os = "linux")]
+    io_throttle::recover_at_start();
     if args.no_builtin_plugins {
         config.builtin_plugin_uis.enabled = false;
     }
@@ -1387,6 +1413,10 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         viewport,
+        #[cfg(windows)]
+        window_builder: (args.size.is_none() && window.size.is_none() && window.position.is_none()
+            && !window.maximized && !window.fullscreen)
+            .then(|| Box::new(host::fit_initial_window) as eframe::WindowBuilderHook),
         clipboard_shortcuts: false,
         ..Default::default()
     };
@@ -1451,17 +1481,17 @@ mod vsync_tests {
 
     #[test]
     fn cli_parses_positional_and_flag_deep_links() {
-        let positional = super::parse_args_from(["paseo://agent/ag-1".to_owned()]);
-        assert_eq!(positional.deep_link.as_deref(), Some("paseo://agent/ag-1"));
+        for scheme in ["TurboPaseo", "paseo", "TP"] {
+            let link = format!("{scheme}://agent/ag-1");
+            let positional = super::parse_args_from([link.clone()]);
+            assert_eq!(positional.deep_link.as_deref(), Some(link.as_str()));
 
-        let flagged = super::parse_args_from([
-            "--open-url".to_owned(),
-            "paseo://workspace/ws-2".to_owned(),
-        ]);
-        assert_eq!(flagged.deep_link.as_deref(), Some("paseo://workspace/ws-2"));
+            let flagged = super::parse_args_from(["--open-url".to_owned(), link.clone()]);
+            assert_eq!(flagged.deep_link.as_deref(), Some(link.as_str()));
+        }
 
-        let non_paseo = super::parse_args_from(["https://example.com".to_owned()]);
-        assert_eq!(non_paseo.deep_link, None);
+        let unrelated = super::parse_args_from(["https://example.com".to_owned()]);
+        assert_eq!(unrelated.deep_link, None);
     }
 
     #[test]

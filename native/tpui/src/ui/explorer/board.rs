@@ -1,5 +1,10 @@
+mod content;
+
 use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll};
-use crate::board::{Board, Draft, Feed, KEPT_POSTS, Member, Post, SwarmBoardInfo};
+use crate::board::{
+    self, Board, ComposerTarget, Draft, Feed, KEPT_POSTS, LONGEST_POST, Member, Post, Reference,
+    SwarmBoardInfo,
+};
 use crate::client::UiCommand;
 use crate::config::OwnerAvatarConfig;
 use crate::display::plural;
@@ -14,6 +19,7 @@ use crate::ui::widgets::{
     elided_galley, empty_state, growing_field_with_id, hairline, menu_row, menu_separator, muted,
     notice, paint_hover, paint_icon, paint_truncated_text, search_field, segmented_control,
 };
+use content::{ReferencePicker, attachment_chip, render_extras};
 use egui::{
     Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, Ui, Vec2, text::LayoutJob,
@@ -63,6 +69,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .get(&workspace)
         .and_then(|ws| ws.workspace_directory.as_deref().or(ws.project_root_path.as_deref()))
         .map(str::to_owned);
+    let attachment_root = state.board_attachment_root(&workspace).map(str::to_owned);
     let supports_server_pins = state.features().workspace_board_pins;
     let supports_server_threads = state.features().workspace_board_threads;
     let now = jiff::Timestamp::from_second(state.frame_now_secs).unwrap_or_default();
@@ -115,6 +122,18 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if board.feed.is_none() {
         super::show_waiting(ui, p, &state.connection, "Loading board");
         return;
+    }
+
+    let reference_post = board.reference_post.take();
+    let mut scroll_to_reference = false;
+    if let Some(id) = reference_post {
+        if let Some(post) = board.feed.as_ref().and_then(|feed| find_post(feed, id)) {
+            board.detail = Some(post.parent_id.unwrap_or(id));
+            board.highlighted_post = Some(id);
+            scroll_to_reference = true;
+        } else {
+            crate::browser::request_toast(ui.ctx(), "That board message is no longer available.");
+        }
     }
 
     let (member_count, found_count, all_root_count) = {
@@ -217,10 +236,18 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
     let mut submit_main = false;
     let mut submit_thread: Option<u64> = None;
-    egui::Panel::bottom("board_composer")
+    let mut composer_field = None;
+    let composer_panel = egui::Panel::bottom("board_composer")
         .frame(egui::Frame::new().inner_margin(MARGIN as i8))
         .show_separator_line(true)
         .show(ui, |ui| {
+            let picker = ReferencePicker {
+                workspace: &workspace,
+                workspaces: &state.workspaces,
+                agents: &state.agents,
+                timelines: &state.timelines,
+                posts: &board.feed.as_ref().unwrap().posts,
+            };
             if let Some(parent_id) = active_thread_id {
                 let display_num = board
                     .feed
@@ -232,16 +259,29 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     .entry((workspace.clone(), parent_id))
                     .or_default();
                 let hint = format!("Reply in thread #{display_num}");
-                if composer(ui, p, &format!("{workspace}/thread/{parent_id}"), &hint, "Reply", draft) {
+                let key = format!("{workspace}/thread/{parent_id}");
+                let (submit, field) = composer(ui, p, &key, &hint, "Reply", draft, attachment_root.as_deref(), &picker);
+                composer_field = Some(field);
+                if submit {
                     submit_thread = Some(parent_id);
                 }
             } else {
                 let draft = board.drafts.entry(workspace.clone()).or_default();
-                if composer(ui, p, &workspace, "Post or @mention an agent", "Post", draft) {
+                let (submit, field) = composer(ui, p, &workspace, "Post or @mention an agent", "Post", draft, attachment_root.as_deref(), &picker);
+                composer_field = Some(field);
+                if submit {
                     submit_main = true;
                 }
             }
         });
+    if let Some(field) = composer_field {
+        ui.ctx().data_mut(|data| data.insert_temp(board::composer_target_key(), ComposerTarget {
+            workspace: workspace.clone(),
+            thread: active_thread_id,
+            field,
+            rect: composer_panel.response.rect.intersect(ui.clip_rect()),
+        }));
+    }
     if submit_main {
         board.detail = None;
         board.members_open = false;
@@ -390,6 +430,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             ui.label(muted(p, format!("Thread #{}", root_post.display_number())));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 copy_button(ui, p, "Copy post", &root_post.text);
+                copy_post_link(ui, p, &workspace, &root_post);
                 let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
                 let pin_label = if is_pinned { "Unpin topic" } else { "Pin topic" };
                 if IconButton::new(pin_icon, pin_label).show(ui, p).clicked() {
@@ -417,7 +458,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             scroll(),
             |ui, area| {
                 area.show(ui, |ui| {
-                    egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                    let thread = egui::Frame::new().inner_margin(12).show(ui, |ui| {
                         // Root post header with JRPG avatar
                         ui.horizontal(|ui| {
                             let (av_rect, av_resp) = ui.allocate_exact_size(
@@ -453,6 +494,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                             .font(ui_font(Weight::SemiBold, 14.0))
                                             .color(p.foreground),
                                     );
+                                    if board.highlighted_post == Some(root_id) {
+                                        ui.label(RichText::new("Linked message").color(p.accent_bright));
+                                    }
                                     if is_pinned {
                                         pin_badge(ui, p);
                                     }
@@ -481,6 +525,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                             &mut board.md_cache,
                             &root_post,
                             workspace_cwd.as_deref(),
+                            attachment_root.as_deref(),
                         );
 
                         ui.add_space(14.0);
@@ -499,7 +544,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         ui.add_space(8.0);
 
                         for reply in &replies {
-                            ui.horizontal_top(|ui| {
+                            let row = ui.horizontal_top(|ui| {
                                 let (av_rect, av_resp) = ui.allocate_exact_size(
                                     Vec2::splat(22.0),
                                     if reply.agent_id.is_none() { Sense::click() } else { Sense::hover() },
@@ -535,6 +580,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                         );
                                         let day = reply.at.map(|(_, d)| day_label(d, today)).unwrap_or_default();
                                         ui.label(muted(p, format!("{day} {}  ·  #{}", reply.clock, reply.display_number())));
+                                        copy_post_link(ui, p, &workspace, reply);
+                                        if board.highlighted_post == Some(reply.id) {
+                                            ui.label(RichText::new("Linked message").color(p.accent_bright));
+                                        }
                                     });
                                     render_post_markdown(
                                         ui,
@@ -542,12 +591,19 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                         &mut board.md_cache,
                                         reply,
                                         workspace_cwd.as_deref(),
+                                        attachment_root.as_deref(),
                                     );
                                 });
                             });
+                            if scroll_to_reference && board.highlighted_post == Some(reply.id) {
+                                row.response.scroll_to_me(Some(Align::Center));
+                            }
                             ui.add_space(10.0);
                         }
                     });
+                    if scroll_to_reference && board.highlighted_post == Some(root_id) {
+                        ui.scroll_to_rect(Rect::from_min_size(thread.response.rect.min, Vec2::ZERO), Some(Align::Min));
+                    }
                 })
             },
         );
@@ -682,11 +738,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 today,
                 agents,
                 workspace_cwd.as_deref(),
+                attachment_root.as_deref(),
                 &owner_avatar,
                 owner_rev,
             );
             match action {
                 Some(PostAction::OpenThread(id)) => {
+                    board.highlighted_post = None;
                     board.detail = Some(id);
                 }
                 Some(PostAction::TogglePin(id)) => {
@@ -733,6 +791,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         && let Some(command) = state.board.submit_reply(parent_id, supports_server_threads)
     {
         state.send_cmd(command);
+    }
+    let reference = board::take_pending_reference(ui.ctx());
+    if let Some(reference) = reference {
+        if let Err(error) = state.open_board_reference(reference) {
+            state.show_toast(error);
+        }
+        ui.ctx().request_repaint();
     }
     match open {
         Some(OpenTarget::Agent(id)) => state.select_agent(id),
@@ -1197,6 +1262,7 @@ fn render_post_markdown(
     md_cache: &mut crate::board::BoardMdCache,
     post: &Post,
     cwd: Option<&str>,
+    attachment_root: Option<&str>,
 ) {
     let (address, body) = post.split_address_and_body();
     if !address.is_empty() {
@@ -1206,6 +1272,7 @@ fn render_post_markdown(
                 .color(p.accent_bright),
         );
     }
+    let body = post.rich_body.as_deref().map_or(body, |(text, _)| text.trim());
     if !body.is_empty() {
         let doc = md_cache.get_or_insert(post.id, body);
         let style = MdStyle {
@@ -1214,6 +1281,20 @@ fn render_post_markdown(
             muted: false,
         };
         ui.scope(|ui| doc.render(ui, p, style, cwd));
+    }
+    if let Some((_, extras)) = post.rich_body.as_deref() {
+        render_extras(ui, p, extras, attachment_root);
+    }
+}
+
+fn post_link(workspace: &str, post: &Post) -> String {
+    Reference::Board { workspace: workspace.to_owned(), post: Some(post.id) }
+        .markdown(&format!("Post #{}", post.display_number()))
+}
+
+fn copy_post_link(ui: &mut Ui, p: &Palette, workspace: &str, post: &Post) {
+    if IconButton::new(Icon::Link, "Copy post link").small().show(ui, p).clicked() {
+        crate::clipboard::write_clipboard_text(ui.ctx(), &post_link(workspace, post));
     }
 }
 
@@ -1232,9 +1313,7 @@ fn estimate_post_body_height(post: &Post, width: f32, expanded: bool) -> f32 {
     }
 }
 
-/// The longest post that the plugin takes, in UTF-16 units.
-const LONGEST_POST: usize = 4000;
-
+#[allow(clippy::too_many_arguments)]
 fn composer(
     ui: &mut Ui,
     p: &Palette,
@@ -1242,14 +1321,62 @@ fn composer(
     placeholder: &str,
     button_label: &str,
     draft: &mut Draft,
-) -> bool {
+    attachment_root: Option<&str>,
+    picker: &ReferencePicker<'_>,
+) -> (bool, egui::Id) {
+    draft.receive_attachments();
     let mut post = false;
     let pending = draft.pending.is_some();
     ui.spacing_mut().item_spacing = Vec2::splat(6.0);
     if let Some(reason) = &draft.error {
         notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
     }
-    let length = draft.text.trim().encode_utf16().count();
+    ui.add_enabled_ui(!pending, |ui| {
+        if !draft.attachments.is_empty() {
+            egui::ScrollArea::vertical().id_salt("board draft attachments")
+                .max_height(ui_row(100.0)).auto_shrink([false, true]).show(ui, |ui| {
+                    let mut remove = None;
+                    for (index, file) in draft.attachments.iter().enumerate() {
+                        ui.push_id(index, |ui| {
+                            ui.horizontal(|ui| {
+                                let label = format!("Remove {}", file.name);
+                                if IconButton::new(Icon::X, &label).show(ui, p).clicked() {
+                                    remove = Some(index);
+                                }
+                                attachment_chip(ui, p, file, attachment_root);
+                            });
+                        });
+                    }
+                    if let Some(index) = remove {
+                        draft.attachments.remove(index);
+                    }
+                });
+        }
+        ui.horizontal(|ui| {
+            let attach = TextButton::new(ButtonKind::Secondary, "Attach")
+                .icon(Icon::Plus)
+                .enabled(attachment_root.is_some() && crate::file_dialog::SUPPORTED && draft.staging.is_none())
+                .show(ui, p);
+            let hint = if attachment_root.is_some() {
+                "Drop files or paste an image into the message field"
+            } else {
+                "Attachments require a local workspace folder"
+            };
+            if attach.on_disabled_hover_text(hint).on_hover_text(hint).clicked()
+                && let Some(cwd) = attachment_root
+            {
+                draft.stage(ui.ctx(), cwd.to_owned(), || match crate::file_dialog::pick_board_files() {
+                    Ok(paths) => paths.into_iter().map(|path| Ok(board::AttachmentSource::Path(path))).collect(),
+                    Err(error) => vec![Err(error)],
+                });
+            }
+            picker.show(ui, p, &mut draft.text);
+            if draft.staging.is_some() {
+                ui.label(muted(p, "Preparing attachments"));
+            }
+        });
+    });
+    let length = draft.length();
     if length > LONGEST_POST - 500 {
         let over = length > LONGEST_POST;
         let color = if over {
@@ -1262,9 +1389,9 @@ fn composer(
             RichText::new(format!("{what}: {length} of {LONGEST_POST} characters")).color(color),
         );
     }
-    let ready = !pending && length > 0 && length <= LONGEST_POST;
+    let can_post = !pending && draft.staging.is_none();
+    let id = ui.scope_id().with(("board-message", id_key));
     ui.add_enabled_ui(!pending, |ui| {
-        let id = ui.scope_id().with(("board-message", id_key));
         // Enter posts, Shift+Enter starts a new line.
         let enter = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| take_enter(&mut i.events, |m| !m.shift));
@@ -1276,13 +1403,14 @@ fn composer(
                 growing_field_with_id(ui, p, id, &mut draft.text, placeholder, width)
             });
             name_field(&field.inner, placeholder);
+            let ready = can_post && (1..=LONGEST_POST).contains(&draft.length());
             post = ui
                 .add_enabled_ui(ready, |ui| button.show(ui, p).clicked())
                 .inner;
         });
-        post |= enter && ready;
+        post |= enter && can_post && (1..=LONGEST_POST).contains(&draft.length());
     });
-    post
+    (post, id)
 }
 
 fn member_name_from<'a>(members: &'a [Member], id: &'a str) -> &'a str {
@@ -1368,6 +1496,7 @@ fn post_list(
     today: jiff::civil::Date,
     agents: &std::collections::HashMap<String, state::AgentEntry>,
     workspace_cwd: Option<&str>,
+    attachment_root: Option<&str>,
     owner_avatar: &OwnerAvatarConfig,
     owner_rev: u64,
 ) -> Option<PostAction> {
@@ -1509,6 +1638,8 @@ fn post_list(
                             &participants,
                             agents,
                             workspace_cwd,
+                            attachment_root,
+                            workspace,
                             owner_avatar,
                             owner_rev,
                             &mut board.md_cache,
@@ -1613,6 +1744,8 @@ fn post_row(
     participants: &[(Option<String>, String)],
     agents: &std::collections::HashMap<String, state::AgentEntry>,
     workspace_cwd: Option<&str>,
+    attachment_root: Option<&str>,
+    workspace: &str,
     owner_avatar: &OwnerAvatarConfig,
     owner_rev: u64,
     md_cache: &mut crate::board::BoardMdCache,
@@ -1769,7 +1902,7 @@ fn post_row(
         body_ui.set_clip_rect(clip);
     }
     let before_y = body_ui.cursor().top();
-    render_post_markdown(&mut body_ui, p, md_cache, post, workspace_cwd);
+    render_post_markdown(&mut body_ui, p, md_cache, post, workspace_cwd, attachment_root);
     let over_md_link = ui
         .ctx()
         .output(|o| o.cursor_icon == egui::CursorIcon::PointingHand);
@@ -1922,6 +2055,14 @@ fn post_row(
         .clicked()
         {
             crate::clipboard::write_clipboard_text(ui.ctx(), &post.text);
+            ui.close();
+        }
+        if menu_row(ui, p, MenuRow {
+            icon: Some(Icon::Link),
+            label: "Copy post link",
+            ..Default::default()
+        }).clicked() {
+            crate::clipboard::write_clipboard_text(ui.ctx(), &post_link(workspace, post));
             ui.close();
         }
         if let Some(target) = open_target_for_post(agents, members, post)
@@ -2349,6 +2490,53 @@ mod tests {
         page.click("Open thread for post 1");
         assert_eq!(page.state.board.detail, Some(1000001));
         assert!(page.has("Reply"));
+    }
+
+    #[test]
+    fn board_reference_chip_switches_to_sibling_and_resolves_reply_after_feed() {
+        let target = Reference::Board { workspace: "sibling".into(), post: Some(3) };
+        let mut page = Page::new(json!([post(1, 3, &target.markdown("Sibling post #3"))]));
+        page.state.workspaces.insert("sibling".into(), crate::protocol::WorkspaceDescriptor {
+            id: "sibling".into(),
+            name: "Sibling".into(),
+            ..Default::default()
+        });
+        page.click("Sibling post #3");
+        assert_eq!(page.state.selected_workspace_id.as_deref(), Some("sibling"));
+        assert_eq!(page.state.explorer.active_tab, ExplorerTab::Board);
+        assert_eq!(page.state.board.reference_post, Some(3));
+        let mut reply = post(3, 1, "Linked reply content.");
+        reply["parentId"] = json!(2);
+        page.receive(json!([post(2, 2, "Root"), reply]), json!([]));
+        page.settle();
+        assert_eq!(page.state.board.detail, Some(2));
+        assert_eq!(page.state.board.highlighted_post, Some(3));
+    }
+
+    #[test]
+    fn board_conversation_references_select_agent_and_queue_message_jump() {
+        let mut page = Page::new(json!([]));
+        let snapshot = crate::protocol::AgentSnapshot { id: "target".into(), ..Default::default() };
+        page.state.agents.insert("target".into(), state::AgentEntry::from_snapshot(snapshot, None));
+        for row in [None, Some(73)] {
+            let reference = Reference::Conversation { agent: "target".into(), row };
+            page.state.open_board_reference(reference).unwrap();
+            assert_eq!(page.state.selected_agent_id.as_deref(), Some("target"));
+            assert_eq!(page.state.pending_timeline_jump, row.map(|row| ("target".into(), row)));
+        }
+    }
+
+    #[test]
+    fn board_attachment_chip_is_removable_and_attachment_only_post_is_allowed() {
+        let mut page = Page::new(json!([]));
+        let file = crate::board::Attachment::stage("/unused", "sample.pdf", b"document").unwrap();
+        let draft = page.state.board.drafts.entry("w".into()).or_default();
+        draft.attachments.push(file.clone());
+        page.click("Remove sample.pdf");
+        assert!(page.state.board.drafts["w"].attachments.is_empty());
+        page.state.board.drafts.get_mut("w").unwrap().attachments.push(file);
+        page.click("Post");
+        assert!(page.state.board.drafts["w"].pending.is_some());
     }
 
     #[test]

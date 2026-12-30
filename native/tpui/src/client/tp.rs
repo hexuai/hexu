@@ -386,7 +386,7 @@ pub(super) fn handle_inbound_tp_message(
             // Mixed responses depend on records already in the UI.
             if deltas.is_empty() && fast_deltas.is_empty() {
                 requests.had_agents_snapshot = true;
-                requests.cached_agents = list.iter().map(|(a, _)| CachedAgentRow::from_snapshot(a)).collect();
+                requests.cached_directory.agents = Arc::new(list.iter().map(|(a, _)| CachedAgentRow::from_snapshot(a)).collect());
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             } else {
                 for (agent, project) in list {
@@ -419,7 +419,7 @@ pub(super) fn handle_inbound_tp_message(
             }
             if deltas.is_empty() && fast_deltas.is_empty() {
                 requests.had_workspaces_snapshot = true;
-                requests.cached_workspaces = full.iter().map(CachedWorkspaceRow::from_descriptor).collect();
+                requests.cached_directory.workspaces = Arc::new(full.iter().map(CachedWorkspaceRow::from_descriptor).collect());
                 emit(
                     tx,
                     ctx,

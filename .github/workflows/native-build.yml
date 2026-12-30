@@ -792,10 +792,12 @@ jobs:
             prefix="${RUNNER_TEMP//\\//}/installed"
             paseo_home="$prefix/paseo-home"
             if [[ "$HOST_NAME" == windows-* ]]; then
-              PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
+              windows_root=$(cygpath -u "$SYSTEMROOT")
+              clean_path="$windows_root/System32:$windows_root"
+              PATH="$clean_path" PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
               candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
-              test "$("$candidate" --version)" = "$version"
-              test "$("${candidate%-tp.exe}.exe" --version)" = "$version"
+              test "$(PATH="$clean_path" "$candidate" --version)" = "$version"
+              test "$(PATH="$clean_path" "${candidate%-tp.exe}.exe" --version)" = "$version"
             else
               if [ "$HOST_NAME" = linux-x64 ]; then
                 # Stands in for the program of the tpui job, which checks its side of this.

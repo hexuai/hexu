@@ -1,5 +1,7 @@
 export const demos = {
   manager: "Ask Manager by voice, follow the radar ping to Terminal font size and edit a saved preference in Memory",
+  dictation: "Open Voice settings, lower the hold-Space delay from 50 ms to zero and reset it to the default",
+  hosts: "Watch a saved host go from Offline through Connecting to Online in the sidebar host picker",
   "past-chat": "Ask Manager to find the checkout chat and open it in a pane alongside Manager",
   "tab-groups": "Name and color a group in the vertical tab rail, then collapse and expand it below pinned Manager",
   vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
@@ -19,16 +21,27 @@ export const demos = {
   graph: "Message pulses travel between agents in an orbiting galaxy",
   arena: "Two agents duel over checkout performance as a third judges their answers",
   spydr: "Launch a checkout review in Spydr, follow four parallel tasks and approve the combined result",
+  "spydr-timeline": "Open Spydr, switch from Activity to Execution Timeline and right-click the shipping review to see its task menu",
+  sortie: "Follow fleet load, open a Libvirt machine to inspect its hardware and network, then locate Open Sortie Manager",
   triage: "Investigate a crash, review the issue, request a fix and inspect the changes before opening a pull request",
-  resources: "Follow CPU and memory use by project and inspect database storage",
+  resources: "Inspect the starred Paseo row, filter Auto-optimize decisions and restore a workspace process",
   reload: "Run tp reload in a terminal and continue testing in the same shell",
-  themes: "The same workspace switches between Windows Vista Aero, macOS Liquid Glass and Windows XP Luna",
+  "frame-timing": "Hover over the frame counter for timing details, then open quick settings, select 360 FPS and toggle Motion",
+  themes: "Switch a shipping conversation from Aero to Liquid Glass, Windows 2000, XP Luna, Mac OS 9 Platinum, Light and Dark",
+  zen: "Enter Zen Mode as the panels slide away and the glass fades to gray, then restore the full workspace",
 };
 
 export type Demo = keyof typeof demos;
 
 /** The themes that visitors can try on, first the one shown at the start. The id is the `tpui --theme` value. */
 export const looks = [
+  {
+    id: "macos9",
+    name: "Mac OS 9 Platinum",
+    shot: "tpui-macos9",
+    alt: "A shipping review in Mac OS 9 Platinum with a striped title bar and beveled panels",
+    text: "A striped title bar, raised buttons and fine black borders give the whole workspace the Platinum look.",
+  },
   {
     id: "vista-aero",
     name: "Windows Vista Aero",

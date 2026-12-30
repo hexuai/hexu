@@ -15,6 +15,7 @@ impl AppState {
         if !self.vibe.active
             && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
         {
+            self.manager.dictation.auto_send_on_final = false;
             self.dictation.phase = crate::dictation::DictationPhase::Muted;
             self.show_toast(err);
         }
@@ -29,6 +30,21 @@ impl AppState {
         for action in actions {
             match action {
                 crate::dictation::DictationAction::SendCommand(cmd) => self.send_cmd(cmd),
+                crate::dictation::DictationAction::RecordingLimitReached => {
+                    self.manager.dictation.auto_send_on_final = false;
+                    self.show_toast("30-minute recording limit reached. Review the transcript before sending.");
+                }
+                crate::dictation::DictationAction::DraftTranscript(text) => {
+                    if self.manager.dictation.open {
+                        self.manager.dictation.auto_send_on_final = false;
+                        self.handle_manager_dictation_final(ctx, text);
+                    } else {
+                        if self.vibe.active {
+                            self.minimize_vibe_mode(ctx);
+                        }
+                        self.insert_dictated_text(&text);
+                    }
+                }
                 crate::dictation::DictationAction::FinalTranscript(text) => {
                     if self.vibe.active {
                         let now = ctx.input(|i| i.time);
@@ -106,6 +122,7 @@ impl AppState {
 
     /// Cancels an active dictation stream and stops microphone capture in regular mode.
     pub fn cancel_dictation(&mut self, ctx: &egui::Context) {
+        self.manager.dictation.auto_send_on_final = false;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);
     }

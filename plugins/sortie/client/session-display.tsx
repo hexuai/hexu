@@ -6,6 +6,7 @@ import {
   type TerminalAction,
   readSavedLog,
   type Failure,
+  type Load,
   type MachineLoad,
   type SavedLog,
   type Session,
@@ -25,6 +26,18 @@ import {
 import { unreachable, FailureNotice } from "./failure-notice";
 import { SessionActions } from "./terminal-form";
 
+import { Sparkline, bytes } from "./machine-load";
+
+export function backendLabel(name: string) {
+  switch (name.toLowerCase()) {
+    case "libvirt": return "Libvirt";
+    case "kvm": return "KVM";
+    case "ssh": return "SSH";
+    case "runpod": return "RunPod";
+    default: return machineLabel(name) || "Unknown";
+  }
+}
+
 const machineIcons: Record<string, string> = {
   running: "CirclePlay",
   stopped: "CircleStop",
@@ -43,13 +56,6 @@ export function utc(time: string) {
     : time;
 }
 
-export function age(time: string) {
-  const minutes = Math.floor((Date.now() - Date.parse(time)) / 60_000);
-  if (!(minutes >= 1)) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ago`;
-  return `${Math.floor(minutes / 1440)} days ago`;
-}
 
 function stateColor(state: string, theme: Theme) {
   if (state === "running") return theme.colors.statusSuccess;
@@ -58,18 +64,59 @@ function stateColor(state: string, theme: Theme) {
   return theme.colors.foregroundMuted;
 }
 
+function Meter({
+  theme,
+  label,
+  points,
+  value,
+}: {
+  theme: Theme;
+  points?: (number | null)[];
+  label: string;
+  value: number;
+}) {
+  const { colors } = theme;
+  const percent = Math.max(0, Math.min(100, Math.round(value)));
+  return (
+    <View style={{ flex: 1, gap: 5 }}>
+      <Text
+        style={{
+          color: colors.foreground,
+          fontSize: small(theme),
+          fontWeight: "600",
+        }}
+      >
+        {label + " " + percent + "%"}
+      </Text>
+      {points ? <Sparkline theme={theme} points={points} memory={label === "RAM"} /> : null}
+      <View
+        style={{ height: 5, backgroundColor: colors.border, borderRadius: 3 }}
+      >
+        <View
+          style={{
+            height: 5,
+            width: `${percent}%`,
+            backgroundColor: label === "RAM" ? colors.statusSuccess : colors.accent,
+            borderRadius: 3,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
 export function SessionRow({
   theme,
   session,
   load,
-  showRepo,
+  history,
   rowRef,
   onPress,
 }: {
   theme: Theme;
   session: Session;
   load?: MachineLoad;
-  showRepo: boolean;
+  history?: NonNullable<Load["history"]>[number];
   rowRef: (row: View | null) => void;
   onPress: () => void;
 }) {
@@ -85,52 +132,90 @@ export function SessionRow({
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
-        gap: 10,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        backgroundColor: pressed ? colors.surface2 : "transparent",
+        gap: 8,
+        padding: 12,
+        borderWidth: 1,
+        borderRadius: 9,
+        borderColor: pressed ? colors.accent : colors.border,
+        backgroundColor: pressed ? colors.surface2 : colors.surface1,
       })}
     >
-      <Icon
-        name={machineIcons[session.machine] ?? "MessageCircleQuestionMark"}
-        size={16}
-        color={stateColor(session.machine, theme)}
-      />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text
-          numberOfLines={1}
-          style={{
-            color: colors.foreground,
-            fontSize: theme.fontSize?.base ?? 14,
-            fontWeight: "500",
-          }}
-        >
-          {session.name || session.id}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
-        >
-          {[
-            machineLabel(session.machine),
-            session.backend,
-            session.profile,
-            showRepo ? session.repo : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
-      </View>
-      <View style={{ alignItems: "flex-end", gap: 2 }}>
-        <Note theme={theme}>{age(session.created)}</Note>
+      <View style={{ flex: 1, gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              color: colors.foreground,
+              fontSize: theme.fontSize?.base ?? 14,
+              fontWeight: "600",
+            }}
+          >
+            {session.name || session.id}
+          </Text>
+          <Icon
+            name={machineIcons[session.machine] ?? "MessageCircleQuestionMark"}
+            size={15}
+            color={stateColor(session.machine, theme)}
+          />
+          <Text
+            style={{
+              color: colors.foreground,
+              fontSize: small(theme),
+              fontWeight: "600",
+            }}
+          >
+            {machineLabel(session.machine)}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ backgroundColor: colors.surface2, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 3 }}>
+            <Text style={{ color: colors.accent, fontWeight: "600", fontSize: small(theme) }}>
+              {backendLabel(session.backend)}
+            </Text>
+          </View>
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              color: colors.foregroundMuted,
+              fontSize: small(theme),
+            }}
+          >
+            {session.profile || "No profile"}
+          </Text>
+          <Note theme={theme}>{utc(session.created).slice(5)}</Note>
+        </View>
+        {session.specs ? <Note theme={theme}>{session.specs}</Note> : null}
+        {session.repo ? (
+          <Text
+            numberOfLines={1}
+            style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
+          >
+            {[session.repo, session.branch].filter(Boolean).join(" · ")}
+          </Text>
+        ) : null}
+        {load ? (
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            <Meter theme={theme} points={history?.cpu} label="CPU" value={load.cpu} />
+            {load.memoryTotal > 0 ? (
+              <Meter
+                theme={theme}
+                label="RAM"
+                points={history?.memory}
+                value={(100 * load.memoryUsed) / load.memoryTotal}
+              />
+            ) : null}
+          </View>
+        ) : null}
         {load ? (
           <Note theme={theme}>
-            {`CPU ${Math.round(load.cpu)}% · RAM ${Math.round(
-              (load.memoryUsed / load.memoryTotal) * 100
-            )}%`}
+            {bytes(load.memoryUsed) + " / " + bytes(load.memoryTotal) + " RAM · " +
+              bytes(load.diskUsed) + " / " + bytes(load.diskTotal) + " disk"}
           </Note>
         ) : null}
       </View>
+      <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
     </Pressable>
   );
 }
@@ -277,7 +362,8 @@ export function SessionDetails({
   }
 
   const facts = [
-    ["Backend", session.backend || "Unknown"],
+    ["Backend", backendLabel(session.backend)],
+    ["Machine", session.specs || ""],
     ["Profile", session.profile || "Unknown"],
     ["Repository", session.repo],
     ["Branch", session.branch],
@@ -286,7 +372,16 @@ export function SessionDetails({
 
   return (
     <View style={{ gap: 18 }}>
-      <View style={{ gap: 8 }}>
+      <View
+        style={{
+          gap: 12,
+          padding: 12,
+          backgroundColor: theme.colors.surface1,
+          borderRadius: 9,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+        }}
+      >
         {removed ? (
           <Note theme={theme}>
             This session is no longer in the list. These are its last known
@@ -323,6 +418,7 @@ export function SessionDetails({
       </View>
       {overview}
       <View style={{ gap: 6 }}>
+        <SectionTitle theme={theme}>Machine details</SectionTitle>
         <RowGroup
           theme={theme}
           rows={[

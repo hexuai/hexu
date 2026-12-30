@@ -1,6 +1,6 @@
 import { scheduleActionHandler } from "./schedules";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PaseoApi } from "./context";
@@ -110,6 +110,7 @@ function createFakePaseo(overrides: {
       model: String(cfg.provider ?? "").includes("/") ? String(cfg.provider).split("/")[1] : null,
       status: "idle",
       title: opts.title ?? null,
+      labels: opts.labels ?? {},
       cwd: opts.cwd ?? "/tmp",
     };
     agentMap.set(id, snap);
@@ -407,7 +408,98 @@ describe("ManagerStore persistence and memory", () => {
   });
 });
 
+describe("Manager store recovery", () => {
+  test("quarantines truncated state and memory before replacing them", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const truncated = '{"version":1,';
+    for (const name of ["memory.json", "state.json"]) {
+      writeFileSync(path.join(dir, name), truncated);
+    }
+    await store.remember({ key: "keep", value: "new memory" });
+    await store.updateState((draft) => { draft.name = "New name"; });
+    for (const name of ["memory.json", "state.json"]) {
+      const copies = readdirSync(dir).filter((file) => file.startsWith(name + ".broken."));
+      expect(copies).toHaveLength(1);
+      expect(readFileSync(path.join(dir, copies[0]!), "utf8")).toBe(truncated);
+    }
+  });
+
+  test("rejects newer store versions without replacing or moving the files", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.loadState();
+    await store.loadMemories();
+    const newer = '{"version":2}';
+    for (const name of ["memory.json", "state.json"]) {
+      writeFileSync(path.join(dir, name), newer);
+    }
+    await expect(store.remember({ key: "keep", value: "new memory" })).rejects.toThrow("Unsupported store version");
+    await expect(store.updateState(() => {})).rejects.toThrow("Unsupported store version");
+    expect(readdirSync(dir).sort()).toEqual(["memory.json", "state.json"]);
+    for (const name of ["memory.json", "state.json"]) {
+      expect(readFileSync(path.join(dir, name), "utf8")).toBe(newer);
+    }
+  });
+
+  test("preserves valid entries and quarantines the raw bytes of a mixed memory file", async () => {
+    const dir = makeTempDir();
+    const filename = path.join(dir, "memory.json");
+    const store = new ManagerStore(dir);
+    const left = await store.remember({ key: "left", value: "left memory" });
+    const right = await store.remember({ key: "right", value: "right memory" });
+    const raw = JSON.stringify({ version: 1, entries: [left.entry, { bad: true }, right.entry] });
+    writeFileSync(filename, raw);
+    await new ManagerStore(dir).remember({ key: "added", value: "new memory" });
+    const saved = JSON.parse(readFileSync(filename, "utf8"));
+    expect(saved.entries.map((entry: { key: string }) => entry.key).sort()).toEqual(["added", "left", "right"]);
+    const copy = readdirSync(dir).find((file) => file.startsWith("memory.json.broken."));
+    expect(copy).toBeDefined();
+    expect(readFileSync(path.join(dir, copy!), "utf8")).toBe(raw);
+  });
+});
+
 describe("Manager agent persistence and UI bridge", () => {
+  test("concurrent creation, orphan adoption, and refresh errors preserve one Manager agent", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const bridge = new UiBridge();
+    const fake = createFakePaseo();
+    const [first, second] = await Promise.all([
+      ensureManagerAgent(fake.paseo, store, bridge),
+      ensureManagerAgent(fake.paseo, store, bridge),
+    ]);
+    expect(first.agentId).toBe(second.agentId);
+    expect(fake.createdAgents).toHaveLength(1);
+
+    const pathToState = path.join(dir, "state.json");
+    rmSync(pathToState);
+    const recovered = new ManagerStore(dir);
+    expect(await ensureManagerAgent(fake.paseo, recovered, bridge)).toMatchObject({
+      agentId: first.agentId,
+      created: false,
+    });
+    const offline = {
+      ...fake.paseo,
+      agents: {
+        ...fake.paseo.agents,
+        ref: () => ({ refresh: async () => { throw new Error("transport failed"); } }),
+      },
+    } as unknown as PaseoApi;
+    await expect(ensureManagerAgent(offline, recovered, bridge)).rejects.toThrow("transport failed");
+    expect(fake.createdAgents).toHaveLength(1);
+
+    const [reused, forced, queued] = await Promise.all([
+      ensureManagerAgent(fake.paseo, recovered, bridge),
+      ensureManagerAgent(fake.paseo, recovered, bridge, { forceNew: true }),
+      ensureManagerAgent(fake.paseo, recovered, bridge),
+    ]);
+    expect(reused.agentId).toBe(first.agentId);
+    expect(forced.agentId).not.toBe(first.agentId);
+    expect(queued.agentId).toBe(forced.agentId);
+    expect(fake.createdAgents).toHaveLength(2);
+  });
+
   test("creates and reuses a single persistent Manager agent across ensure_agent calls", async () => {
     const dir = makeTempDir();
     const store = new ManagerStore(dir);
@@ -579,6 +671,141 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(summary.sortieSessionCount).toBe(1);
     expect((snap.uiState as Record<string, unknown>).explorerTab).toBe("sortie");
     expect((snap.memories as Array<Record<string, unknown>>).length).toBe(1);
+  });
+
+  test("summarizes current UI and plugins without exposing credentials", async () => {
+    const bridge = new UiBridge();
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        expect(event.action.payload).toEqual({ domain: "settings", action: "context", includeSpydr: true });
+        bridge.requests.reply(event.action.id, {
+          ok: true, message: "Current", data: {
+            activeView: "spydr", spydr: { timelineOpen: true },
+            zenMode: true, vibeMode: true, theme: "custom", tabsOnLeft: true,
+            explorerTab: "cua", resources: { view: "AutoOptimize", qosAvailable: true, autoOptimize: true },
+            daemonUrl: "wss://user:hidden@host/?token=hidden",
+            daemon: { serverId: "srv", hostname: "dev", version: "1", local: true,
+              turboPaseo: true, tpManaged: true, password: "hidden" },
+            installedPlugins: [{ id: "test", name: "Test", status: "running", enabled: true, token: "hidden" }],
+          },
+        });
+      },
+    });
+    const snapshot = await buildContextSnapshot({
+      bridge, store: new ManagerStore(makeTempDir()), host: { id: "srv", label: "dev" },
+      paseo: createFakePaseo({}).paseo,
+    }, { includeSortie: false });
+    unsubscribe();
+    expect(snapshot.uiState).toMatchObject({
+      activeView: "spydr", zenMode: true, vibeMode: true,
+      theme: "custom", tabsOnLeft: true, explorerTab: "cua", resources: { view: "AutoOptimize" },
+      daemon: { version: "1", tpManaged: true },
+    });
+    expect(snapshot.summary).toMatchObject({ pluginCount: 1, enabledPluginCount: 1 });
+    expect(snapshot.uiState).not.toHaveProperty("spydr");
+    expect(JSON.stringify(snapshot)).not.toContain("hidden");
+  });
+
+  test("keeps the minimal snapshot small with hundreds of agents and workspaces", async () => {
+    const workspaces = Array.from({ length: 300 }, (_, i) => ({
+      id: "workspace-" + i, name: "Feature checkout " + i, projectId: "project",
+      workspaceDirectory: "/home/dev/project/feature-" + i,
+    }));
+    const fake = createFakePaseo({
+      workspaces,
+      projects: [{ id: "project", name: "Project" }],
+      agents: workspaces.map((ws, i) => ({
+        id: "agent-" + i, title: "Implement feature " + i, workspaceId: ws.id,
+        cwd: ws.workspaceDirectory, provider: "test", status: "running",
+      })),
+    });
+    const store = new ManagerStore(makeTempDir());
+    const bridge = new UiBridge();
+    const reads: string[] = [];
+    store.listMemories = async () => { reads.push("memories"); return { entries: [], totalCount: 0 }; };
+    const tools = buildManagerAgentTools({
+      host: { id: "host", label: "Local" }, store, bridge,
+      sortieRunner: async () => { reads.push("sortie"); return { stdout: "", stderr: "" }; },
+    });
+    const tool = tools.find((tool) => tool.name === "manager_context_snapshot")!;
+    const result = await tool.execute({
+      includeSortie: false, includeSchedules: false, includeTerminals: false,
+      includeProcesses: false, includeSpydr: false, memoryLimit: 0,
+    }, { paseo: fake.paseo } as never);
+    const snapshot = JSON.parse(result.text!);
+    expect(result.text!.length).toBeLessThan(8_000);
+    expect(snapshot.summary).toMatchObject({ workspaceCount: 300, agentCount: 300, workingCount: 300 });
+    expect(snapshot.host).not.toHaveProperty("pluginProcess");
+    expect(snapshot.host).not.toHaveProperty("loadavg");
+    for (const key of ["workspaces", "agents", "subagents", "projects", "spydr", "sortie", "terminals", "schedules", "memories"]) {
+      expect(snapshot).not.toHaveProperty(key);
+    }
+    expect(reads).toEqual([]);
+  });
+
+  test("reads live focus for the active UI tool and agent search", async () => {
+    const bridge = new UiBridge();
+    const active = {
+      activeView: "conversation", activeTab: { id: "second", kind: "agent", title: "Second" },
+      selectedAgent: { id: "second" }, selectedWorkspace: { id: "ws" },
+      openTabs: [{ id: "second", active: true }], focusedPane: 2, visibleSplits: [{ id: 2 }],
+      modes: { zen: false },
+    };
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        const { action, agentIds, domain } = event.action.payload;
+        expect(domain).toBe("ui");
+        if (action !== "active") {
+          expect(action).toBe("agent_selection");
+          expect(agentIds).toEqual(["first", "second", "third"]);
+        }
+        bridge.requests.reply(event.action.id, {
+          ok: true, message: "Current", data: action === "active" ? active
+            : { selectedAgentId: "second", openTabs: ["first", "second"] },
+        });
+      },
+    });
+    const { paseo } = createFakePaseo({ agents: ["first", "second", "third"].map((id) => ({ id })) });
+    const tools = buildManagerAgentTools({
+      host: { id: "h", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
+    });
+    const inspect = tools.find((tool) => tool.name === "manager_active_ui")!;
+    const snapshot = await inspect.execute({}, {} as never);
+    expect(snapshot.structuredContent).toEqual(active);
+    expect(snapshot.text).toBe(JSON.stringify(active));
+
+    const result = await searchAgentsAction(paseo, bridge);
+    expect(result.uiSelection).toBe("live");
+    expect(result.matches.map(({ agentId, selected, openInTab }) => ({ agentId, selected, openInTab })))
+      .toEqual([
+        { agentId: "first", selected: false, openInTab: true },
+        { agentId: "second", selected: true, openInTab: true },
+        { agentId: "third", selected: false, openInTab: false },
+      ]);
+    unsubscribe();
+    expect((await inspect.execute({}, {} as never)).isError).toBe(true);
+  });
+
+  test("keeps the operating prompt compact and puts detail in the guide", () => {
+    const prompt = buildManagerSystemPrompt([]);
+    expect(prompt.length).toBeLessThan(2800);
+    for (const term of ["Ctrl+Space", "tp service", "tp doctor", "tp config", "paseo-tp", "Porffor",
+      "Execution Timeline", "Arena", "Auto-optimize", "CUA", "manager_context_snapshot",
+      "manager_list_settings", "dryRun: true", "manager_views_action", "Experimental"]) {
+      expect(prompt).toContain(term);
+    }
+    expect(prompt).not.toContain("spaceHoldDictationDelayMs");
+    for (const [query, id] of [["Execution Timeline", "spydr"], ["Auto-optimize", "resource-qos"],
+      ["workspace-cpu", "tp-config"], ["cache-mount", "tp-config"], ["Arena", "views"],
+      ["CUA", "explorer-panels"], ["split_pane_gap", "views"]]) {
+      expect(searchSettingsGuide({ query }).entries[0]?.id).toBe(id);
+    }
   });
 
   test("searches settings guide accurately", () => {
@@ -754,7 +981,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
         sessionId: "",
         profile: "shell",
         backend: "grok",
-        confirm: false,
+        confirm: true,
         confirmation: "",
       },
       {
@@ -835,7 +1062,13 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     });
     const names = tools.map((t) => t.name);
     expect(names).toContain("manager_context_snapshot");
+    expect(names).toContain("manager_active_ui");
+    expect(prompt).toContain("manager_active_ui");
     expect(names).toContain("manager_settings_guide");
+    expect(names).toContain("manager_list_settings");
+    expect(names).toContain("manager_set_setting");
+    expect(prompt).toContain("manager_list_settings");
+    expect(prompt).toContain("manager_set_setting");
     expect(names).toContain("manager_memory_remember");
     expect(names).toContain("manager_memory_recall");
     expect(names).toContain("manager_plugins_set_enabled");
@@ -846,6 +1079,45 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       expect(prompt).toContain(tool);
     }
     expect(names).toContain("manager_sortie_action");
+  });
+
+  test("settings tools return live correlated replies and validate writes", async () => {
+    const bridge = new UiBridge();
+    const tools = buildManagerAgentTools({
+      host: { id: "local", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
+    });
+    const list = tools.find((tool) => tool.name === "manager_list_settings")!;
+    const set = tools.find((tool) => tool.name === "manager_set_setting")!;
+    expect(set.input.safeParse({ key: "ugit" }).success).toBe(false);
+    expect(set.input.safeParse({ key: "ugit", value: false, unset: true }).success).toBe(false);
+    const requests: unknown[] = [];
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        requests.push(event.action.payload);
+        bridge.requests.reply(event.action.id, {
+          ok: true,
+          message: "Saved",
+          data: { value: event.action.payload.value ?? "auto" },
+        });
+      },
+    });
+    const query = { query: "ugit", scope: "daemon" };
+    const result = await list.execute(list.input.parse(query), {} as never);
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { value: "auto" } });
+    for (const value of [false, true, "auto"]) {
+      const result = await set.execute(set.input.parse({ key: "ugit", value }), {} as never);
+      expect(result.structuredContent).toMatchObject({ ok: true, data: { value } });
+    }
+    expect(requests).toEqual([
+      { domain: "settings", action: "list", ...query },
+      ...[false, true, "auto"].map((value) => ({ domain: "settings", action: "set", key: "ugit", value })),
+    ]);
+    unsubscribe();
+    const offline = await list.execute({}, {} as never);
+    expect(offline.isError).toBe(true);
   });
 
   test("registers all RPCs, subscription, and agent.open.before hook via index.server.ts", async () => {
@@ -1307,7 +1579,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
       { includeSortie: false },
     );
     expect((snap.summary as Record<string, number>).subagentCount).toBe(1);
-    expect((snap.subagents as Array<Record<string, unknown>>)[0]?.parentAgentId).toBe("lead");
+    expect(snap).not.toHaveProperty("subagents");
 
     // Prompt mentions bulk detach/archive/cancel tools.
     const prompt = buildManagerSystemPrompt([]);
@@ -1433,9 +1705,7 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
     expect(snapSummary.waitingCount).toBe(1);
     expect(snapSummary.pendingPermissionCount).toBe(1);
     expect(snapSummary.pendingQuestionCount).toBe(1);
-    const snapInbox = snap.inbox as { items: Array<{ agentId: string; reason: string }> };
-    // Priority order: question/permission (0) -> errored (1) -> finished (2); Manager excluded.
-    expect(snapInbox.items.map((i) => i.agentId)).toEqual(["a-q", "a-perm", "a-err", "a-fin"]);
+    expect(snap.inbox).not.toHaveProperty("items");
 
     const needsInput = await listInboxAction(fake.paseo, store, { reason: "needs_input" });
     expect(needsInput.ok).toBe(true);

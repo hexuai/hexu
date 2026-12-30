@@ -1,19 +1,19 @@
-//! Bottom-right frame counter and hover telemetry popup.
+//! Bottom-right frame counter, hover telemetry and quick settings.
 
 use crate::diff_cache::format_file_size;
 use crate::frame_stats::{FRAMES, Frame, FrameStats, SECONDS, percentiles};
-use crate::perf;
+use crate::{motion, perf};
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_px};
 use crate::ui::widgets::{
-    hairline, paint_cached_text, row_galley_top, truncated_galley,
+    hairline, paint_cached_text, row_galley_top, segmented_control, toggle_switch, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::time::Duration;
 
-/// Idle refresh interval for open popup.
+/// Idle refresh interval for the telemetry tooltip.
 const REFRESH: Duration = Duration::from_millis(500);
 /// 60 Hz frame deadline.
 const SLOW_US: f32 = 1e6 / 60.0;
@@ -487,7 +487,7 @@ pub(super) fn counter_rect(screen: Rect, ppp: f32) -> Rect {
     Rect::from_min_max(max - size, max).round_to_pixels(ppp)
 }
 
-pub fn show_frame_counter(ctx: &egui::Context, state: &AppState) {
+pub fn show_frame_counter(ctx: &egui::Context, state: &mut AppState) {
     if !state.frame_stats.show_hud {
         return;
     }
@@ -506,20 +506,99 @@ pub fn show_frame_counter(ctx: &egui::Context, state: &AppState) {
     ctx.graphics_mut(|g| {
         g.entry(layer).add(screen, shape);
     });
-    if ctx.pointer_hover_pos().is_none_or(|pos| !rect.contains(pos)) {
-        return;
-    }
-
+    let popup_id = layer.id.with("quick settings");
     let counter = egui::Area::new(layer.id)
         .order(layer.order)
         .fixed_pos(rect.min)
-        .show(ctx, |ui| ui.allocate_exact_size(rect.size(), Sense::hover()))
-        .response;
-    // An overlay opened from the keyboard can cover the counter the pointer still rests on.
-    if counter.contains_pointer() {
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Frame timing settings")
+            });
+            let outline = if response.has_focus() {
+                Some(p.border_focus)
+            } else if response.hovered() {
+                Some(p.border_accent)
+            } else {
+                None
+            };
+            if let Some(color) = outline {
+                ui.painter().rect_stroke(rect, 5.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+            }
+            response
+        })
+        .inner;
+    let clicked = counter.clicked();
+    let was_open = egui::Popup::is_id_open(ctx, popup_id);
+    if was_open || clicked {
+        let palette = state.palette;
+        let width = ui_px(280.0).min((ctx.content_rect().width() - 24.0).max(0.0));
+        egui::Popup::from_toggle_button_response(&counter)
+            .id(popup_id)
+            .align(egui::RectAlign::TOP_END)
+            .gap(4.0)
+            .width(width)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .accessible_name("Frame timing settings")
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.surface1)
+                    .stroke(Stroke::new(1.0, palette.border))
+                    .corner_radius(8.0)
+                    .inner_margin(10),
+            )
+            .show(|ui| {
+                ui.set_width(width);
+                show_quick_settings(ui, state);
+            });
+    } else if counter.contains_pointer() {
+        // An overlay opened from the keyboard can cover the counter the pointer still rests on.
         let mut details = egui::Tooltip::for_enabled(&counter);
         details.popup = details.popup.align(egui::RectAlign::TOP_END);
         details.show(|ui| show_details(ui, state));
+    }
+    let open = (was_open || clicked) && egui::Popup::is_id_open(ctx, popup_id);
+    ctx.accesskit_node_builder(counter.id, |node| node.set_expanded(open));
+}
+
+fn show_quick_settings(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let was_capped = state.config.effective_max_fps();
+    let mut vsync_changed = false;
+    let mut motion_changed = false;
+    for (label, value, changed) in [
+        ("VSync", &mut state.config.vsync, &mut vsync_changed),
+        ("Motion", &mut state.config.animate_interface, &mut motion_changed),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).color(p.foreground).font(ui_font(Weight::Medium, 12.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                *changed = toggle_switch(ui, &p, value, label);
+            });
+        });
+    }
+    ui.label(egui::RichText::new("Max FPS").color(p.foreground).font(ui_font(Weight::Medium, 12.0)));
+    let mut cap = segmented_control(ui, &p, super::settings::FPS_PRESETS, was_capped).unwrap_or(was_capped);
+    if let Some(fps) = cap {
+        cap = Some(super::settings::custom_fps_row(ui, &p, fps, ""));
+    }
+
+    if vsync_changed {
+        state.on_vsync_changed(ui.ctx());
+    }
+    if cap != was_capped {
+        state.config.max_fps = cap;
+        state.sync_max_fps(ui.ctx());
+    }
+    if motion_changed {
+        motion::set_zen_motion(state.config.animate_interface);
+        motion::tick(ui.input(|i| i.time), state.config.animates_interface() && !p.win2k);
+        state.changes.everything();
+        ui.ctx().request_repaint();
+    }
+    if vsync_changed || motion_changed || cap != was_capped {
+        state.config.save();
     }
 }
 
@@ -1153,6 +1232,120 @@ fn duration_text(seconds: u64) -> String {
 mod tests {
     use super::*;
     use crate::theme::{ThemeKind, contrast};
+
+    const HUD_SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+
+    fn hud_fixture() -> (egui::Context, AppState) {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        crate::theme::apply_theme(&ctx, state.theme, &state.text_rendering);
+        state.frame_stats.show_hud = true;
+        (ctx, state)
+    }
+
+    fn hud_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(HUD_SCREEN), events, ..Default::default() },
+            |_| show_frame_counter(ctx, state),
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn hud_click(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        hud_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            hud_pass(ctx, state, vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+
+    fn hud_popup_id() -> egui::Id {
+        crate::render_cache::hud_layer_id().id.with("quick settings")
+    }
+
+    fn hud_control(out: &egui::FullOutput, label: &str) -> Pos2 {
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let (_, node) = update.nodes.iter().find(|(_, node)| {
+            node.label() == Some(label) && node.supports_action(egui::accesskit::Action::Click)
+        }).unwrap_or_else(|| panic!("Missing {label}"));
+        let bounds = node.bounds().unwrap();
+        Pos2::new(bounds.x0.midpoint(bounds.x1) as f32, bounds.y0.midpoint(bounds.y1) as f32)
+    }
+
+    #[test]
+    fn frame_hud_popup_opens_and_dismisses() {
+        let (ctx, mut state) = hud_fixture();
+        hud_pass(&ctx, &mut state, vec![]);
+        let pill = counter_rect(HUD_SCREEN, ctx.pixels_per_point());
+        let open = || egui::Popup::is_id_open(&ctx, hud_popup_id());
+
+        hud_click(&ctx, &mut state, pill.center());
+        assert!(open());
+        hud_pass(&ctx, &mut state, vec![]);
+        assert!(ctx.read_response(hud_popup_id()).unwrap().rect.bottom() <= pill.top());
+
+        hud_click(&ctx, &mut state, Pos2::new(50.0, 50.0));
+        assert!(!open());
+        hud_click(&ctx, &mut state, pill.center());
+        assert!(open());
+        hud_pass(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Escape));
+        assert!(!open());
+
+        hud_click(&ctx, &mut state, pill.center());
+        assert!(open());
+        hud_click(&ctx, &mut state, pill.center());
+        assert!(!open());
+    }
+
+    #[test]
+    fn frame_hud_popup_applies_live_preferences() {
+        let (ctx, mut state) = hud_fixture();
+        state.config.vsync = true;
+        state.config.animate_interface = false;
+        state.config.max_fps = Some(60);
+        state.sync_max_fps(&ctx);
+        motion::set_calm(false);
+        motion::tick(0.0, false);
+        hud_pass(&ctx, &mut state, vec![]);
+        hud_click(&ctx, &mut state, counter_rect(HUD_SCREEN, ctx.pixels_per_point()).center());
+
+        let out = hud_pass(&ctx, &mut state, vec![]);
+        hud_click(&ctx, &mut state, hud_control(&out, "VSync"));
+        assert!(!state.config.vsync);
+        hud_click(&ctx, &mut state, hud_control(&out, "Motion"));
+        assert!(state.config.animate_interface);
+        assert!(motion::is_on());
+
+        hud_click(&ctx, &mut state, hud_control(&out, "360"));
+        assert_eq!(state.config.max_fps, Some(360));
+        assert_eq!(state.frame_pacer.max_fps(), Some(360));
+
+        let dir = std::env::temp_dir().join(format!("tpui-frame-hud-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let save = |config: &crate::config::AppConfig, base| {
+            crate::config::save_config_merged(&path, &serde_json::to_string(config).unwrap(), base).unwrap()
+        };
+        let base = save(&state.config, None);
+        let load = || serde_json::from_slice::<crate::config::AppConfig>(&std::fs::read(&path).unwrap()).unwrap();
+        let saved = load();
+        assert!(!saved.vsync);
+        assert!(saved.animate_interface);
+        assert_eq!(saved.max_fps, Some(360));
+
+        let out = hud_pass(&ctx, &mut state, vec![]);
+        hud_click(&ctx, &mut state, hud_control(&out, "Uncapped"));
+        assert_eq!(state.config.max_fps, None);
+        assert_eq!(state.frame_pacer.max_fps(), None);
+        save(&state.config, Some(&base));
+        assert_eq!(load().max_fps, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_graph_ends_with_the_newest_value_and_fits_its_plot() {

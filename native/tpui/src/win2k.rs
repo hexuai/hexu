@@ -6,7 +6,7 @@
 //! a bevel still has the right colour.
 
 use crate::icons::{BrandIcon, FileIcon, Icon};
-use crate::winxp;
+use crate::{macos9, winxp};
 use egui::emath::GuiRounding as _;
 use egui::epaint::{ClippedShape, RectShape};
 use egui::layers::ShapeIdx;
@@ -57,7 +57,7 @@ thread_local! {
 
 /// The room that a scroll bar takes beside the content in the themes that never hide it.
 pub fn scroll_bar_room() -> f32 {
-    if is_active() || winxp::is_active() { SCROLL_BAR } else { 0.0 }
+    if is_active() || winxp::is_active() || macos9::is_active() { SCROLL_BAR } else { 0.0 }
 }
 
 /// Whether this frame is drawn in the Windows 2000 theme, for code that has no palette at hand.
@@ -599,6 +599,23 @@ pub fn steer_scroll_bars(ctx: &Context, input: &mut egui::RawInput) {
     });
 }
 
+/// The least side of a card that is a group box in the Mac OS 9 theme. Key caps are smaller.
+const SMALLEST_GROUP: f32 = 30.0;
+
+/// Whether `rect` has round corners and is neither a pill nor a disc.
+fn is_rounded_box(rect: &RectShape) -> bool {
+    rect.corner_radius != CornerRadius::ZERO && rect.rect.size().min_elem() > 2.0 * rect.corner_radius.average()
+}
+
+/// Where the border of `rect` ends.
+fn bordered(rect: &RectShape) -> Rect {
+    match rect.stroke_kind {
+        StrokeKind::Inside => rect.rect,
+        StrokeKind::Middle => rect.rect.expand(rect.stroke.width * 0.5),
+        StrokeKind::Outside => rect.rect.expand(rect.stroke.width),
+    }
+}
+
 struct Dresser {
     ppp: f32,
     checker: TextureId,
@@ -610,20 +627,23 @@ struct Dresser {
     track: Option<Rect>,
     /// Whether this is the Windows XP theme, of which only the scroll bars are dressed.
     winxp: bool,
+    macos9: bool,
 }
 
 impl Dresser {
     fn new(ctx: &Context) -> Self {
         let winxp = winxp::is_active();
+        let macos9 = macos9::is_active();
         Self {
             ppp: ctx.pixels_per_point(),
-            checker: if winxp { TextureId::default() } else { checker(ctx) },
+            checker: if winxp || macos9 { TextureId::default() } else { checker(ctx) },
             layer: LayerId::background(),
             clip: Rect::NOTHING,
             held: ctx.data(|d| d.get_temp(held_id())),
             bars: Vec::new(),
             track: None,
             winxp,
+            macos9,
         }
     }
 
@@ -639,6 +659,27 @@ impl Dresser {
                     self.shape(shape);
                 }
             }
+            Shape::Rect(rect) if self.macos9 => {
+                if rect.blur_width > 0.0 {
+                    *shape = Shape::Noop;
+                } else if rect.fill == macos9::TRACK_PEN {
+                    self.track = Some(rect.rect);
+                    *shape = Shape::Noop;
+                } else if [macos9::THUMB_PEN, macos9::HOT_PEN, macos9::DOWN_PEN].contains(&rect.fill)
+                    && let Some(track) = self.track.take()
+                {
+                    *shape = self.scroll_bar(track, rect.rect, rect.fill);
+                } else if is_rounded_box(rect) {
+                    let is_group = rect.stroke.width > 0.0
+                        && rect.stroke.color == macos9::SHADOW
+                        && rect.rect.size().min_elem() >= SMALLEST_GROUP;
+                    if is_group {
+                        *shape = Shape::mesh(macos9::group(bordered(rect), rect.fill, 1.0 / self.ppp));
+                    } else {
+                        rect.corner_radius = rect.corner_radius.at_most(macos9::RADIUS);
+                    }
+                }
+            }
             Shape::Rect(rect) if self.winxp => {
                 if rect.fill == winxp::SCROLL_TRACK {
                     self.track = Some(rect.rect);
@@ -650,7 +691,7 @@ impl Dresser {
                     *shape = self.scroll_bar(track, rect.rect, fill);
                 }
             }
-            _ if self.winxp => {}
+            _ if self.winxp || self.macos9 => {}
             Shape::Rect(rect) => {
                 if let Some(dressed) = self.rect(rect) {
                     *shape = dressed;
@@ -717,11 +758,7 @@ impl Dresser {
         if rect.stroke.width <= 0.0 {
             return None;
         }
-        let outline = match rect.stroke_kind {
-            StrokeKind::Inside => rect.rect,
-            StrokeKind::Middle => rect.rect.expand(rect.stroke.width * 0.5),
-            StrokeKind::Outside => rect.rect.expand(rect.stroke.width),
-        };
+        let outline = bordered(rect);
         let fill = rect.fill;
         let edge = match rect.stroke.color {
             PEN_WINDOW if self.layer.order == Order::Tooltip => {
@@ -758,6 +795,19 @@ impl Dresser {
             return Shape::Vec(shapes);
         }
         let mut mesh = Mesh::default();
+        if self.macos9 {
+            macos9::bevel(&mut mesh, bar.track, macos9::TRACK, true, 1.0 / self.ppp);
+            let (back, on) = if bar.vertical { (Glyph::Up, Glyph::Down) } else { (Glyph::Left, Glyph::Right) };
+            for (rect, glyph, on) in [(bar.back, back, false), (bar.on, on, true)] {
+                let down = held == Some(BarPart::Arrow { on });
+                let face = if down { macos9::THUMB } else { macos9::FACE };
+                macos9::bevel(&mut mesh, rect, face, down, 1.0 / self.ppp);
+                add_glyph(&mut mesh, glyph, rect.center(), macos9::INK, self.ppp);
+            }
+            macos9::thumb(&mut mesh, bar.thumb, bar.vertical, fill, self.ppp);
+            self.bars.push(bar);
+            return Shape::mesh(mesh);
+        }
         mesh.add_colored_rect(bar.track, FACE);
         let mut shapes = vec![
             Shape::mesh(mesh),
@@ -780,7 +830,7 @@ impl Dresser {
 }
 
 /// Squares off everything drawn in this frame, drops its soft shadows, and turns pens into bevels.
-/// In the Windows XP theme it only gives the scroll bars their arrows.
+/// Windows XP and Mac OS 9 share the scrollbar pass. Mac OS 9 also suppresses blurred shadows.
 pub fn dress(ctx: &Context) {
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
     if !layers.contains(&LayerId::background()) {
@@ -811,7 +861,7 @@ thread_local! {
 /// Does the work of [`dress`] for a part of the window that is kept ([`crate::pane`]), as it is stored as
 /// triangles. In the Windows 2000 theme no part is.
 pub fn dress_part(ctx: &Context, layer: LayerId, shapes: &mut [ClippedShape]) {
-    if !winxp::is_active() {
+    if !winxp::is_active() && !macos9::is_active() {
         return;
     }
     let mut dresser = Dresser { layer, ..Dresser::new(ctx) };
@@ -1397,6 +1447,7 @@ mod tests {
             layer: LayerId::new(order, Id::unique("test")),
             clip: Rect::EVERYTHING,
             winxp: false,
+            macos9: false,
             held: None,
             bars: Vec::new(),
             track: None,
@@ -1541,6 +1592,61 @@ mod tests {
         assert_eq!(part(120.0), BarPart::Thumb);
         assert_eq!(part(170.0), BarPart::Page { on: true });
         assert!(bar.step(part(196.0)).y < 0.0 && bar.step(part(30.0)).y > 0.0);
+    }
+
+    #[test]
+    fn cards_are_group_boxes_in_mac_os_9_and_pills_stay_round() {
+        let mut d = dresser(Order::Background);
+        d.macos9 = true;
+        let mut drawn = |size: Vec2, radius: u8, outline: Color32| {
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), size);
+            let stroke = Stroke::new(1.0, outline);
+            let mut shape = Shape::Rect(RectShape::new(rect, radius, macos9::FACE, stroke, StrokeKind::Inside));
+            d.shape(&mut shape);
+            shape
+        };
+        let card = drawn(Vec2::new(200.0, 80.0), 8, macos9::SHADOW);
+        for (at, color) in [(10.0, macos9::SHADOW), (11.0, macos9::PAPER), (12.0, macos9::FACE)] {
+            assert_eq!(pixel(&card, Pos2::new(at, at)), Some(color), "at {at}");
+        }
+        for (size, radius, outline, left) in [
+            (Vec2::new(200.0, 80.0), 18, macos9::INK, macos9::RADIUS),
+            (Vec2::new(120.0, 26.0), 8, macos9::SHADOW, macos9::RADIUS),
+            (Vec2::new(18.0, 18.0), 3, macos9::SHADOW, 3),
+            (Vec2::new(90.0, 24.0), 12, macos9::INK, 12),
+            (Vec2::splat(32.0), 16, macos9::SHADOW, 16),
+        ] {
+            let Shape::Rect(shape) = drawn(size, radius, outline) else { panic!("{size:?} is no longer a rectangle") };
+            assert_eq!(shape.corner_radius, CornerRadius::same(left), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn macos9_scrollbars_register_both_axes_and_clear_held_arrows() {
+        let ctx = Context::default();
+        let mut d = dresser(Order::Background);
+        d.macos9 = true;
+        for vertical in [true, false] {
+            let size = if vertical { Vec2::new(16.0, 200.0) } else { Vec2::new(200.0, 16.0) };
+            let track = Rect::from_min_size(Pos2::ZERO, size);
+            let thumb = if vertical { track.with_max_y(60.0) } else { track.with_max_x(60.0) };
+            for (rect, pen) in [(track, macos9::TRACK_PEN), (thumb, macos9::THUMB_PEN)] {
+                let mut shape = Shape::rect_filled(rect, 0, pen);
+                d.shape(&mut shape);
+            }
+            let bar = d.bars.last().unwrap();
+            assert_eq!(bar.vertical, vertical);
+            assert_eq!(bar.part_at(bar.thumb.center()), BarPart::Thumb);
+            assert_eq!(bar.part_at(bar.on.center()), BarPart::Arrow { on: true });
+        }
+        let held = Held { at: d.bars[0].on.center(), part: BarPart::Arrow { on: true }, next: 1.0 };
+        ctx.data_mut(|data| {
+            data.insert_temp(held_id(), held);
+            data.insert_temp(bars_id(), Arc::new(d.bars));
+        });
+        undress(&ctx);
+        assert!(ctx.data(|data| data.get_temp::<Held>(held_id())).is_none());
+        assert!(ctx.data(|data| data.get_temp::<Arc<Vec<Bar>>>(bars_id())).is_none());
     }
 
     #[test]

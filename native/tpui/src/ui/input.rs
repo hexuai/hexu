@@ -51,7 +51,7 @@ pub(super) fn restore_preview_wheel(ctx: &egui::Context, held: HeldWheel) {
 }
 
 pub(crate) enum SpaceHold {
-    Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
+    Waiting { deadline: f64, field: egui::Id, agent: Option<String>, started_focused: bool },
     Held { stream: Option<String> },
     ManagerHeld { started_at: f64 },
 }
@@ -66,16 +66,9 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
             || ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space));
         if !still_held {
             state.space_hold = None;
-            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
-            let tapped = !held_to_talk && ctx.input(|i| {
-                i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape)
-            });
-            if tapped && state.manager.dictation.open {
-                state.cancel_manager_dictation(ctx);
-                state.open_manager_chat();
-            } else {
-                state.release_manager_dictation_hold(ctx, held_to_talk);
-            }
+            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS
+                && ctx.input(|i| i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape));
+            state.release_manager_dictation_hold(ctx, held_to_talk);
             return;
         }
         ctx.input_mut(|i| {
@@ -91,7 +84,7 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
     let manager_shortcut_pressed = !state.vibe.active
         && state.setup.is_none()
         && state.manager_available()
-        && !state.manager.dictation.open
+        && (state.manager.dictation.open || !state.dictation.is_active())
         && ctx.input(|i| {
             i.focused
                 && i.events.iter().any(|event| {
@@ -108,8 +101,12 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                 })
         });
     if manager_shortcut_pressed {
-        state.open_manager_dictation(ctx);
-        state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        if state.manager.dictation.open {
+            state.toggle_dictation(ctx);
+        } else {
+            state.open_manager_dictation(ctx);
+            state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        }
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {
                 Event::Key { key: Key::Space, .. } => false,
@@ -129,9 +126,11 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                 state.finish_dictation(ctx);
                 state.changes.everything();
             }
-            Some(SpaceHold::Waiting { field, agent, .. })
+            Some(SpaceHold::Waiting { field, agent, started_focused: true, .. })
                 if ctx.input(|i| i.focused && i.key_released(Key::Space))
-                    && agent == state.selected_agent_id =>
+                    && agent == state.selected_agent_id
+                    && chat_input_field(ctx, state) == Some(field)
+                    && ctx.memory(|m| m.has_focus(field)) =>
             {
                 let draft = if field == composer::composer_id() {
                     &mut state.composer_text
@@ -151,7 +150,15 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
     if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
         let pending = state.space_hold.take();
         let Some(field) = chat_input_field(ctx, state) else { return };
-        if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
+        let focused = ctx.memory(|m| m.has_focus(field));
+        if (!focused
+            && (state.active_view == ActiveView::BugReports
+                || ctx.text_edit_focused()
+                || state.terminal_has_focus(ctx)
+                || (state.active_view == ActiveView::Conversation && state.find.open)
+                || state.manager.dictation.open
+                || ctx.memory(|m| m.top_modal_layer().is_some())))
+            || state.vibe.active || state.setup.is_some()
             || state.dictation.is_active()
             || ctx.input(|i| i.events.iter().any(|event| match event {
                 Event::Text(text) => text != " ",
@@ -167,25 +174,43 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         } else {
             &mut state.new_workspace.prompt
         };
-        let Some(SpaceHold::Waiting { deadline, field: original, ref agent }) = pending else {
-            if draft.is_empty() && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+        let Some(SpaceHold::Waiting { deadline, field: original, ref agent, started_focused }) = pending else {
+            if (!focused || draft.is_empty()) && ctx.input(|i| i.events.iter().any(|event| matches!(event,
                 Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
                 if modifiers.is_none()
             ))) {
                 let delay = state.config.space_hold_dictation_delay();
-                state.space_hold = Some(SpaceHold::Waiting {
-                    deadline: now + delay.as_secs_f64(), field, agent: state.selected_agent_id.clone(),
-                });
-                ctx.request_repaint_after(delay);
                 ctx.input_mut(|i| i.events.retain(|event| match event {
                     Event::Key { key: Key::Space, .. } => false,
                     Event::Text(text) => text != " ",
                     _ => true,
                 }));
+                if delay.is_zero() {
+                    if focused {
+                        draft.clear();
+                    } else {
+                        state.focus_composer = true;
+                    }
+                    state.toggle_dictation(ctx);
+                    state.space_hold = Some(SpaceHold::Held {
+                        stream: state.dictation.stream_id().map(str::to_owned),
+                    });
+                    state.changes.everything();
+                } else {
+                    state.space_hold = Some(SpaceHold::Waiting {
+                        deadline: now + delay.as_secs_f64(),
+                        field,
+                        agent: state.selected_agent_id.clone(),
+                        started_focused: focused,
+                    });
+                    ctx.request_repaint_after(delay);
+                }
             }
             return;
         };
-        if original != field || agent != &state.selected_agent_id || !draft.bytes().all(|b| b == b' ') {
+        if original != field || agent != &state.selected_agent_id
+            || (started_focused && (!focused || !draft.bytes().all(|b| b == b' ')))
+        {
             return;
         }
         if now < deadline {
@@ -198,7 +223,11 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
             }));
             return;
         }
-        draft.clear();
+        if started_focused {
+            draft.clear();
+        } else {
+            state.focus_composer = true;
+        }
         state.toggle_dictation(ctx);
         state.space_hold = Some(SpaceHold::Held {
             stream: state.dictation.stream_id().map(str::to_owned),
@@ -331,7 +360,8 @@ fn handle_clipboard_events_full(
     let active_terminal = terminal_focused
         .then(|| state.active_terminal_id(Some(ctx)))
         .flatten();
-    let chat_image_target = !terminal_focused && can_paste_image_to_chat(ctx, state);
+    let board_target = state.board_attachment_target(ctx, true);
+    let chat_image_target = board_target.is_none() && !terminal_focused && can_paste_image_to_chat(ctx, state);
     let mut paste_count = 0usize;
     let mut pasted_color_images = Vec::new();
 
@@ -340,7 +370,7 @@ fn handle_clipboard_events_full(
         i.events.reserve(old.len());
         for ev in old {
             match ev {
-                egui::Event::PasteImage(img) if chat_image_target || active_terminal.is_some() => {
+                egui::Event::PasteImage(img) if board_target.is_some() || chat_image_target || active_terminal.is_some() => {
                     pasted_color_images.push(img);
                 }
                 egui::Event::Key {
@@ -372,6 +402,14 @@ fn handle_clipboard_events_full(
         }
     });
 
+    if let Some(target) = board_target.clone() && !pasted_color_images.is_empty() {
+        let images = std::mem::take(&mut pasted_color_images);
+        state.stage_board_attachments(ctx, target, move || images.into_iter().map(|image| {
+            let image = crate::clipboard::pasted_image_from_color_image(0, &image)
+                .ok_or_else(|| "Could not encode clipboard image.".to_owned())?;
+            Ok(crate::board::AttachmentSource::Bytes("Clipboard.png".into(), image.png_bytes))
+        }).collect());
+    }
     for color_img in pasted_color_images {
         let next_id = state.next_pasted_image_id;
         if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
@@ -389,7 +427,17 @@ fn handle_clipboard_events_full(
 
     let mut pasted_texts = Vec::new();
     for _ in 0..paste_count {
-        if chat_image_target {
+        if let Some(target) = board_target.clone() {
+            if let Some(text) = read_text().filter(|text| !text.is_empty()) {
+                pasted_texts.push(text);
+            } else {
+                state.stage_board_attachments(ctx, target, || {
+                    crate::clipboard::read_clipboard_image(0).into_iter().map(|image| {
+                        Ok(crate::board::AttachmentSource::Bytes("Clipboard.png".into(), image.png_bytes))
+                    }).collect()
+                });
+            }
+        } else if chat_image_target {
             match read_chat(state.next_pasted_image_id) {
                 Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
                     state.paste_images(imgs);
@@ -434,32 +482,37 @@ fn handle_clipboard_events_full(
 
 pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
     let terminal_target = state.active_terminal_id(Some(ctx));
-    state.drain_wayland_dnd_events(terminal_target.clone());
+    let board_target = state.board_attachment_target(ctx, false);
+    state.drain_wayland_dnd_events(terminal_target.clone(), ctx, board_target.clone());
     let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
     if hovering {
         let p = state.palette;
         let is_remote = state.is_remote_host();
-        let (icon, title, subtitle) = match (terminal_target.is_some(), is_remote) {
-            (true, true) => (
-                Icon::SquareTerminal,
-                "Drop to upload to terminal",
-                "Files upload to the remote host and insert their path",
-            ),
-            (true, false) => (
-                Icon::SquareTerminal,
-                "Drop to insert path",
-                "Shell-escaped paths go into the active terminal",
-            ),
-            (false, true) => (
-                Icon::Image,
-                "Drop to upload and attach",
-                "Files upload to the remote host for this conversation",
-            ),
-            (false, false) => (
-                Icon::Image,
-                "Drop to attach",
-                "Images and files go to the message box",
-            ),
+        let (icon, title, subtitle) = if board_target.is_some() {
+            (Icon::File, "Drop to attach to board", "Files go to the board composer")
+        } else {
+            match (terminal_target.is_some(), is_remote) {
+                (true, true) => (
+                    Icon::SquareTerminal,
+                    "Drop to upload to terminal",
+                    "Files upload to the remote host and insert their path",
+                ),
+                (true, false) => (
+                    Icon::SquareTerminal,
+                    "Drop to insert path",
+                    "Shell-escaped paths go into the active terminal",
+                ),
+                (false, true) => (
+                    Icon::Image,
+                    "Drop to upload and attach",
+                    "Files upload to the remote host for this conversation",
+                ),
+                (false, false) => (
+                    Icon::Image,
+                    "Drop to attach",
+                    "Images and files go to the message box",
+                ),
+            }
         };
         let screen = ctx.viewport_rect();
         egui::Area::new(egui::Id::unique("paseo_drop_overlay"))
@@ -501,5 +554,10 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_owned()).collect()
     });
-    state.handle_dropped_paths_for_target(&dropped, terminal_target);
+    if let Some(target) = board_target && !dropped.is_empty() {
+        state.stage_board_attachments(ctx, target, move || dropped.into_iter()
+            .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
+    } else {
+        state.handle_dropped_paths_for_target(&dropped, terminal_target);
+    }
 }

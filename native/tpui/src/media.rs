@@ -413,6 +413,11 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
+    Base64 {
+        data: String,
+        result: InlineData,
+        ctx: egui::Context,
+    },
     Probe {
         uri: String,
         bytes: Option<Arc<[u8]>>,
@@ -611,13 +616,21 @@ fn decode_and_scale_raster(
     }
 }
 
-fn wake_preview_panes(ctx: &egui::Context) {
+pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
     INLINE_PREVIEW_GEN.fetch_add(1, Relaxed);
     crate::pane::wake_panes(ctx, &[crate::pane::Pane::Conversation, crate::pane::Pane::Explorer]);
 }
 
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
+        InlineRasterJob::Base64 { data, result, ctx } => {
+            use base64::Engine as _;
+            let decoded = base64::engine::general_purpose::STANDARD.decode(data)
+                .map(Arc::from)
+                .map_err(|_| "Invalid base64 image");
+            let _ = result.set(decoded);
+            wake_preview_panes(&ctx);
+        }
         InlineRasterJob::Probe { uri, bytes, ctx } => {
             let res = probe_raster_dimensions(&uri, bytes.as_deref());
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -950,7 +963,7 @@ pub fn preview_user_images(
     let total = images.len();
     for (i, img) in images.iter().enumerate() {
         let cached = remote.get(&img.path).and_then(|s| match s {
-            crate::state::RemoteImageState::Loaded(bytes) => Some(bytes),
+            crate::state::RemoteImageState::Loaded(bytes, _) => Some(bytes),
             _ => None,
         });
         let Some((uri, bytes)) = img.load_source(cached) else {
@@ -1027,7 +1040,7 @@ pub fn user_images_width(
         }
         let cached = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
         let remote_bytes = match cached {
-            Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+            Some(crate::state::RemoteImageState::Loaded(bytes, _)) => Some(bytes),
             _ => None,
         };
         let tile_w = if let Some((uri, _)) = img.load_source(remote_bytes) {
@@ -1068,6 +1081,7 @@ pub fn show_user_images(
         return need_remote;
     }
     let bounds = user_image_tile_bounds(images.len(), max_width);
+    let preview_bounds = user_image_tile_bounds(images.len(), f32::INFINITY);
     let radius = CornerRadius::same(8);
     let mut open_idx: Option<usize> = None;
 
@@ -1076,7 +1090,7 @@ pub fn show_user_images(
         for (idx, img) in images.iter().enumerate() {
             let remote_state = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
             let remote_bytes = match remote_state {
-                Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+                Some(crate::state::RemoteImageState::Loaded(bytes, _)) => Some(bytes),
                 _ => None,
             };
             let source = img.load_source(remote_bytes);
@@ -1146,11 +1160,11 @@ pub fn show_user_images(
                 .then(|| vec2(img.width as f32, img.height as f32));
             let size_id = Id::unique(("user_img_size", &uri));
             let image = image_source(uri.clone(), bytes.as_ref())
-                .fit_to_exact_size(bounds)
+                .fit_to_exact_size(preview_bounds)
                 .maintain_aspect_ratio(true)
                 .corner_radius(radius);
 
-            match image.load_for_size(ui.ctx(), bounds) {
+            match image.load_for_size(ui.ctx(), preview_bounds) {
                 Ok(TexturePoll::Ready { texture }) => {
                     ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(texture.size)));
                     let content = fit_within(texture.size, bounds);
@@ -1519,21 +1533,125 @@ fn paint_checkerboard(painter: &egui::Painter, image_rect: Rect, clip: Rect) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DaemonImages<'a> {
+    pub cache: &'a HashMap<String, crate::state::RemoteImageState>,
+    pub requests: &'a std::cell::RefCell<Vec<String>>,
+}
+
+type ImageSource<'a> = Result<(String, Option<Arc<[u8]>>), Option<&'a str>>;
+type InlineData = Arc<OnceLock<Result<Arc<[u8]>, &'static str>>>;
+
+fn inline_data(ctx: &egui::Context, src: &str) -> ImageSource<'static> {
+    let Some((mime, data)) = src.split_once(";base64,") else {
+        return Err(Some("Expected a base64 image"));
+    };
+    const MAX_ENCODED: usize = (16 * 1024 * 1024usize).div_ceil(3) * 4;
+    if data.len() > MAX_ENCODED {
+        return Err(Some("Image exceeds 16 MiB"));
+    }
+    let key = hash_bytes(src.as_bytes());
+    let id = Id::unique("inline_data_images");
+    let entry = ctx.data_mut(|d| -> Result<InlineData, Option<&str>> {
+        let cache = d.get_temp_mut_or_default::<VecDeque<(u64, InlineData)>>(id);
+        if let Some((_, result)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(result.clone());
+        }
+        let result = InlineData::default();
+        let worker = InlineRasterLoader::global().worker().ok_or(Some("Image worker unavailable"))?;
+        worker.try_send(InlineRasterJob::Base64 {
+            data: data.to_owned(),
+            result: result.clone(),
+            ctx: ctx.clone(),
+        }).map_err(|_| None)?;
+        if cache.len() >= 16 {
+            cache.pop_front();
+        }
+        cache.push_back((key, result.clone()));
+        Ok(result)
+    })?;
+    let ext = mime.strip_prefix("data:image/").unwrap_or("png").trim_end_matches("+xml");
+    match entry.get() {
+        Some(Ok(bytes)) => Ok((format!("bytes://inline-{key:x}.{ext}"), Some(bytes.clone()))),
+        Some(Err(error)) => Err(Some(error)),
+        None => Err(None),
+    }
+}
+
+impl<'a> DaemonImages<'a> {
+    fn source(self, ctx: &egui::Context, src: &str, cwd: Option<&str>) -> ImageSource<'a> {
+        use crate::state::RemoteImageState;
+        if src.starts_with("data:image/") {
+            return inline_data(ctx, src);
+        }
+        // Daemon paths can use a different platform's separators.
+        let src = src.trim();
+        let drive = |s: &str| s.as_bytes().get(1) == Some(&b':');
+        let uri = if drive(src) || src.starts_with("~/") {
+            format!("file://{src}")
+        } else {
+            resolve_image_uri(src, cwd)
+        };
+        let Some(raw) = uri.strip_prefix("file://") else {
+            return Ok((uri, None));
+        };
+        let raw = raw.strip_prefix('/').filter(|p| drive(p)).unwrap_or(raw);
+        let path = crate::wayland_dnd::percent_decode(raw);
+        let path = if drive(&path) { path.replace('\\', "/") } else { path };
+        match self.cache.get(&path) {
+            Some(RemoteImageState::Loaded(bytes, revision)) => {
+                let ext = path.rsplit_once('.').map_or("png", |(_, ext)| ext);
+                Ok((format!("bytes://timeline-{revision}.{ext}"), Some(bytes.clone())))
+            }
+            Some(RemoteImageState::Failed(err)) => Err(Some(err)),
+            Some(RemoteImageState::Pending) => Err(None),
+            None => {
+                self.requests.borrow_mut().push(path);
+                Err(None)
+            }
+        }
+    }
+}
+
+// The window bounds cover every chat width as the docks slide in and out of Zen.
+fn chat_preview_bounds(ctx: &egui::Context) -> Vec2 {
+    vec2(ctx.viewport_rect().width().max(64.0), MAX_INLINE_IMAGE_HEIGHT)
+}
+
 /// Prefetches downscaled previews for inline images in an offscreen markdown row near the viewport.
 pub fn prefetch_markdown_images(
     ctx: &egui::Context,
     md: &CachedMarkdown,
     cwd: Option<&str>,
-    max_width: f32,
+    images: DaemonImages<'_>,
     scale: f32,
 ) {
-    let bounds = vec2(max_width.max(64.0), MAX_INLINE_IMAGE_HEIGHT);
+    let bounds = chat_preview_bounds(ctx);
     for src in md.image_sources() {
-        let uri = resolve_image_uri(src, cwd);
-        if !uri.is_empty() {
-            prefetch_inline_raster(ctx, &uri, None, bounds, scale, true);
+        if let Ok((uri, bytes)) = images.source(ctx, src, cwd)
+            && !uri.is_empty()
+        {
+            prefetch_inline_raster(ctx, &uri, bytes.as_ref(), bounds, scale, true);
         }
     }
+}
+
+const MISSING_IMAGE_HEIGHT: f32 = 44.0;
+
+/// The row in the place of an image that could not be loaded, with the reason as its tooltip.
+fn show_missing_image(ui: &mut Ui, p: &Palette, title: &str, reason: &str, width: f32) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MISSING_IMAGE_HEIGHT), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    ui.painter().rect(rect, 8.0, p.surface1, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    let cy = rect.center().y;
+    paint_icon(ui, Icon::ImageOff, pos2(rect.left() + 20.0, cy), 16.0, p.foreground_muted);
+    let text = format!("Could not load {title}");
+    let font = ui_font(Weight::Regular, 13.0);
+    paint_truncated_text(ui.painter(), rect.left() + 36.0, cy, rect.width() - 48.0, &text, font, p.foreground_muted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    tooltip(resp, p, reason, None);
 }
 
 /// Shows an image at its own size or smaller, with `alt` as its caption unless that says no more
@@ -1545,11 +1663,8 @@ pub fn show_inline_image(
     cwd: Option<&str>,
     p: &Palette,
     max_width: f32,
+    images: Option<DaemonImages<'_>>,
 ) {
-    let uri = resolve_image_uri(src, cwd);
-    if uri.is_empty() {
-        return;
-    }
     let alt = if alt.trim().eq_ignore_ascii_case("image") { "" } else { alt };
     let name = match src.rsplit('/').next() {
         Some(name) if !src.starts_with("data:") => name,
@@ -1557,7 +1672,25 @@ pub fn show_inline_image(
     };
     let title = if alt.is_empty() { name } else { alt };
     let bounds = vec2(max_width.max(64.0), MAX_INLINE_IMAGE_HEIGHT);
-    show_image(ui, p, uri, None, title, bounds);
+    let (uri, bytes) = match images {
+        None => (resolve_image_uri(src, cwd), None),
+        Some(images) => match images.source(ui.ctx(), src, cwd) {
+            Ok(source) => source,
+            Err(None) => {
+                ui.allocate_space(vec2(bounds.x.min(320.0), 160.0));
+                return;
+            }
+            Err(Some(error)) => {
+                show_missing_image(ui, p, title, error, bounds.x);
+                return;
+            }
+        },
+    };
+    if uri.is_empty() {
+        return;
+    }
+    let preview_bounds = images.map_or(bounds, |_| chat_preview_bounds(ui.ctx()));
+    show_image(ui, p, uri, bytes.as_ref(), title, bounds, preview_bounds);
     if !alt.is_empty() {
         ui.add_space(6.0);
         let caption = egui::RichText::new(alt)
@@ -1583,7 +1716,12 @@ enum PreviewGeometry {
     Error,
 }
 
-/// Paints the image in `bounds`, or a placeholder while loading or on failure.
+pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str, bounds: Vec2) {
+    let uri = format!("file://{}", path.display());
+    show_image(ui, p, uri, None, name, bounds, bounds);
+}
+
+/// Paints the image in `bounds` using a texture sized for `preview_bounds`.
 fn show_image(
     ui: &mut Ui,
     p: &Palette,
@@ -1591,12 +1729,13 @@ fn show_image(
     bytes: Option<&Arc<[u8]>>,
     title: &str,
     bounds: Vec2,
+    preview_bounds: Vec2,
 ) {
     let size_id = Id::unique(("inline_image_size", &uri));
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
     let scale = ui.pixels_per_point();
-    let placeholder = vec2(bounds.x.min(320.0), 160.0);
+    let placeholder = vec2(bounds.x.min(320.0), bounds.y.min(160.0));
     // Reserve space without decoding/uploading textures far offscreen.
     if top + bounds.y < clip.top() - 80.0 || top > clip.bottom() + 80.0 {
         let near = top + bounds.y >= clip.top() - INLINE_PREVIEW_PREFETCH_MARGIN
@@ -1604,7 +1743,7 @@ fn show_image(
         // For local files, probe dimensions off-thread (and prefetch previews when near viewport)
         // so scrolling into view never stalls on full-res uploads or jumps layout height.
         let probed = if bytes.is_none() || near {
-            prefetch_inline_raster(ui.ctx(), &uri, bytes, bounds, scale, near && bytes.is_none())
+            prefetch_inline_raster(ui.ctx(), &uri, bytes, preview_bounds, scale, near && bytes.is_none())
         } else {
             None
         };
@@ -1615,7 +1754,7 @@ fn show_image(
             })
             .unwrap_or_else(|| match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
                 Some(PreviewGeometry::Image(size)) => fit_within(size, bounds),
-                Some(PreviewGeometry::Error) => vec2(bounds.x, 44.0),
+                Some(PreviewGeometry::Error) => vec2(bounds.x, MISSING_IMAGE_HEIGHT),
                 None => placeholder,
             });
         ui.allocate_space(size);
@@ -1626,7 +1765,7 @@ fn show_image(
         corner_radius: radius,
         ..Default::default()
     };
-    let (texture, natural_size) = match poll_inline_raster(ui.ctx(), &uri, bytes, bounds, scale) {
+    let (texture, natural_size) = match poll_inline_raster(ui.ctx(), &uri, bytes, preview_bounds, scale) {
         InlineRasterPoll::Ready { texture, natural } => (texture, natural),
         InlineRasterPoll::Pending { natural } => {
             if let Some(natural) = natural {
@@ -1648,38 +1787,15 @@ fn show_image(
         }
         InlineRasterPoll::Error(err) => {
             ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
-            let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
-            if !ui.is_rect_visible(rect) {
-                return;
-            }
-            ui.painter().rect(
-                rect,
-                radius,
-                p.surface1,
-                Stroke::new(1.0, p.border),
-                StrokeKind::Inside,
-            );
-            let cy = rect.center().y;
-            let icon_at = pos2(rect.left() + 20.0, cy);
-            paint_icon(ui, Icon::ImageOff, icon_at, 16.0, p.foreground_muted);
-            paint_truncated_text(
-                ui.painter(),
-                rect.left() + 36.0,
-                cy,
-                rect.width() - 48.0,
-                &format!("Could not load {title}"),
-                ui_font(Weight::Regular, 13.0),
-                p.foreground_muted,
-            );
-            tooltip(resp, p, &err, None);
+            show_missing_image(ui, p, title, &err, bounds.x);
             return;
         }
         InlineRasterPoll::Fallback => {
             let image = image_source(uri.clone(), bytes)
-                .fit_to_exact_size(bounds)
+                .fit_to_exact_size(preview_bounds)
                 .maintain_aspect_ratio(true)
                 .corner_radius(radius);
-            match image.load_for_size(ui.ctx(), bounds) {
+            match image.load_for_size(ui.ctx(), preview_bounds) {
                 Ok(TexturePoll::Ready { texture }) => (texture, texture.size),
                 Ok(TexturePoll::Pending { size }) => {
                     let size = size.map_or(placeholder, |s| fit_within(s, bounds));
@@ -1695,30 +1811,7 @@ fn show_image(
                 }
                 Err(error) => {
                     ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
-                    let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
-                    if !ui.is_rect_visible(rect) {
-                        return;
-                    }
-                    ui.painter().rect(
-                        rect,
-                        radius,
-                        p.surface1,
-                        Stroke::new(1.0, p.border),
-                        StrokeKind::Inside,
-                    );
-                    let cy = rect.center().y;
-                    let icon_at = pos2(rect.left() + 20.0, cy);
-                    paint_icon(ui, Icon::ImageOff, icon_at, 16.0, p.foreground_muted);
-                    paint_truncated_text(
-                        ui.painter(),
-                        rect.left() + 36.0,
-                        cy,
-                        rect.width() - 48.0,
-                        &format!("Could not load {title}"),
-                        ui_font(Weight::Regular, 13.0),
-                        p.foreground_muted,
-                    );
-                    tooltip(resp, p, &error_text(&error), None);
+                    show_missing_image(ui, p, title, &error_text(&error), bounds.x);
                     return;
                 }
             }
@@ -2630,7 +2723,8 @@ pub fn show_inline_svg(
                     .show(ui, |ui| {
                         let svg = get_or_cache_svg(source);
                         let bounds = vec2(ui.available_width(), MAX_INLINE_IMAGE_HEIGHT);
-                        show_image(ui, p, svg.uri, Some(&svg.bytes), "SVG", bounds);
+                        let preview_bounds = chat_preview_bounds(ui.ctx());
+                        show_image(ui, p, svg.uri, Some(&svg.bytes), "SVG", bounds, preview_bounds);
                     });
             } else {
                 let job = highlighted_source(ui, p, source, "svg", code_font_size);
@@ -3520,7 +3614,7 @@ mod tests {
             let top = ui.cursor().top();
             ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)));
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 420.0));
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 420.0), vec2(300.0, 420.0));
             assert_eq!(ui.cursor().top() - top, 160.0);
             assert!(ui.ctx().try_load_bytes(uri).is_err());
         });
@@ -3550,6 +3644,52 @@ mod tests {
             assert_eq!(rgba.len(), width * height * 4);
             assert_eq!(rgba[..4], [10, 20, 30, 255], "{uri}");
         }
+    }
+
+    #[test]
+    fn timeline_inline_base64_reuses_worker_result_without_daemon() {
+        let ctx = egui::Context::default();
+        let src = "data:image/png;base64,iVBORw0KGgo=";
+        let requests = Default::default();
+        let images = DaemonImages { cache: &HashMap::new(), requests: &requests };
+        let _ = images.source(&ctx, src, None);
+        let entry = ctx.data(|d| {
+            let id = Id::unique("inline_data_images");
+            d.get_temp::<VecDeque<(u64, InlineData)>>(id).unwrap()[0].1.clone()
+        });
+        let bytes = entry.wait().as_ref().unwrap();
+        assert_eq!(&**bytes, b"\x89PNG\r\n\x1a\n");
+        let (uri, cached) = images.source(&ctx, src, None).unwrap();
+        assert!(uri.ends_with(".png"));
+        assert!(Arc::ptr_eq(bytes, &cached.unwrap()));
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn timeline_images_use_daemon_bytes_and_never_open_host_paths() {
+        use crate::state::RemoteImageState;
+        let ctx = egui::Context::default();
+        let path = "/tmp/screens/setup 1.png";
+        let bytes: Arc<[u8]> = Arc::from([1, 2, 3]);
+        let cache = HashMap::from([
+            (path.to_owned(), RemoteImageState::Loaded(bytes.clone(), 42)),
+            ("/tmp/pending.png".into(), RemoteImageState::Pending),
+            ("/tmp/gone.png".into(), RemoteImageState::Failed("gone".into())),
+        ]);
+        let requests = Default::default();
+        let images = DaemonImages { cache: &cache, requests: &requests };
+        for src in ["file:///tmp/screens/setup%201.png", "screens/setup%201.png"] {
+            let (uri, loaded) = images.source(&ctx, src, Some("/tmp")).unwrap();
+            assert!(uri.starts_with("bytes://"));
+            assert!(Arc::ptr_eq(&loaded.unwrap(), &bytes));
+        }
+        assert_eq!(images.source(&ctx, "/tmp/pending.png", None), Err(None));
+        assert_eq!(images.source(&ctx, "/tmp/gone.png", None), Err(Some("gone")));
+        let url = "https://example.org/shot.png";
+        assert_eq!(images.source(&ctx, url, None), Ok((url.into(), None)));
+        assert!(requests.borrow().is_empty());
+        assert_eq!(images.source(&ctx, r"C:\shots\setup.png", Some("/repo")), Err(None));
+        assert_eq!(&*requests.borrow(), &["C:/shots/setup.png"]);
     }
 
     #[test]
@@ -3761,6 +3901,117 @@ mod tests {
     }
 
     #[test]
+    fn zen_timeline_reuses_chat_image_texture_through_both_transitions() {
+        use crate::state::{AgentTimeline, RemoteImageState, TimelineRow, TimelineRowKind};
+        use crate::ui::{render_app, tests::test_ctx_and_state};
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.get_mut("agent-0").unwrap().snapshot.status = "idle".into();
+        state.frame_stats.show_hud = false;
+        state.config.animate_interface = true;
+        state.config.zen_mode = false;
+        state.show_left_sidebar = true;
+        state.show_right_explorer = true;
+        state.sync_theme(&ctx);
+
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1600, 200, image::Rgba([30, 140, 240, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let path = "/tmp/zen-panorama.png";
+        let revision = u64::MAX;
+        let uri = format!("bytes://timeline-{revision}.png");
+        state.remote_images.insert(path.into(), RemoteImageState::Loaded(png.into(), revision));
+        let timeline = state.timelines.entry("agent-0".into())
+            .or_insert_with(|| AgentTimeline::new("agent-0"));
+        timeline.loaded = true;
+        timeline.rows.push(TimelineRow {
+            id: 1,
+            time: String::new(),
+            ts_secs: None,
+            last_height: 0.0,
+            kind: TimelineRowKind::Assistant {
+                md: CachedMarkdown::from_text(format!("![image]({path})")),
+                message_id: None,
+            },
+            turn_id: None,
+            turn_metrics: Vec::new(),
+        });
+
+        let ctx_id = preview_ctx_id(&ctx);
+        let mut time = 10.0;
+        let mut frame = |state: &mut crate::state::AppState| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| render_app(ui, state))
+        };
+        let cache_key_matches = |key: &InlinePreviewKey| key.ctx_id == ctx_id && key.uri == uri;
+        let (key, texture) = (0..400).find_map(|_| {
+            frame(&mut state).textures_delta.clear();
+            let guard = InlineRasterLoader::global().state.lock().unwrap();
+            let uploaded = guard.entries.iter().find_map(|(key, entry)| match entry {
+                InlinePreviewEntry::Uploaded { handle, .. } if cache_key_matches(key) => {
+                    Some((key.clone(), handle.id()))
+                }
+                _ => None,
+            });
+            drop(guard);
+            if uploaded.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            uploaded
+        }).expect("initial chat image uploads");
+
+        let image_rect = |mut out: egui::FullOutput| {
+            let uploaded = out.textures_delta.set.iter().any(|(id, _)| *id == texture);
+            let freed = out.textures_delta.free.contains(&texture);
+            out.textures_delta.clear();
+            assert!(!uploaded && !freed, "chat image texture changed");
+            let guard = InlineRasterLoader::global().state.lock().unwrap();
+            assert_eq!(guard.entries.keys().filter(|other| cache_key_matches(other)).count(), 1);
+            assert!(guard.entries.contains_key(&key));
+            assert!(!guard.pending_decodes.iter().any(&cache_key_matches), "chat image decode queued");
+            drop(guard);
+
+            ctx.tessellate(out.shapes, out.pixels_per_point).iter().find_map(|primitive| {
+                match &primitive.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture => {
+                        Some(mesh.calc_bounds())
+                    }
+                    _ => None,
+                }
+            }).expect("original chat image is visible")
+        };
+
+        let mut normal = Rect::NOTHING;
+        for _ in 0..80 {
+            normal = image_rect(frame(&mut state));
+        }
+        for zen in [true, false] {
+            state.config.zen_mode = zen;
+            let mut saw_blend = false;
+            let mut rect = normal;
+            for _ in 0..90 {
+                rect = image_rect(frame(&mut state));
+                let gray = crate::motion::desaturation();
+                saw_blend |= gray > 0.0 && gray < 1.0;
+            }
+            assert!(saw_blend);
+            assert!(!state.zen_panels.moving(zen));
+            assert_eq!(crate::motion::desaturation(), if zen { 1.0 } else { 0.0 });
+            if zen {
+                assert!(rect.width() > normal.width(), "the chat image reflows as the docks close");
+            } else {
+                assert_eq!(rect.width(), normal.width());
+            }
+        }
+    }
+
+    #[test]
     fn preview_outcomes_keep_recent_errors_and_fallbacks_at_capacity() {
         let mut state = InlineRasterState::default();
         for i in 0..MAX_INLINE_OUTCOMES {
@@ -3869,7 +4120,7 @@ mod tests {
         for _ in 0..200 {
             let mut ready = false;
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+                show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0), vec2(300.0, 200.0));
                 ready = matches!(
                     poll_inline_raster(ui.ctx(), uri, Some(&bytes), vec2(300.0, 200.0), 1.0),
                     InlineRasterPoll::Ready { .. }
@@ -3892,7 +4143,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+                    show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0), vec2(300.0, 200.0));
                 },
             );
             out.textures_delta.clear();
@@ -3926,7 +4177,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(scroll_input, |ui| {
             in_show_image.store(true, Relaxed);
-            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0), vec2(300.0, 200.0));
             in_show_image.store(false, Relaxed);
         });
         out.textures_delta.clear();
@@ -3939,7 +4190,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(follow_input, |ui| {
             in_show_image.store(true, Relaxed);
-            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0), vec2(300.0, 200.0));
             in_show_image.store(false, Relaxed);
         });
         out.textures_delta.clear();

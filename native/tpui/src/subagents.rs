@@ -3,7 +3,7 @@
 
 use crate::protocol::{AgentSnapshot, AgentStatus, ProviderSubagentDescriptor, ToolCallDetail};
 use crate::state::AgentEntry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const PARENT_LABEL: &str = "paseo.parent-agent-id";
 
@@ -12,104 +12,174 @@ pub fn parent_id(agent: &AgentSnapshot) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
+#[derive(Clone, Debug, Default)]
+struct Links {
+    children: std::ops::Range<usize>,
+    owner: Option<usize>,
+    below: Option<AgentStatus>,
+    orphan: bool,
+}
+
 /// How the agents known to the app are related.
 #[derive(Clone, Debug, Default)]
 pub struct Subagents {
-    /// The agents each agent started, oldest first.
-    children: HashMap<String, Vec<String>>,
-    /// The agent at the top of the chain that started a subagent.
-    owners: HashMap<String, String>,
-    /// What the subagents of an agent add to its status.
-    below: HashMap<String, AgentStatus>,
-    /// Subagents whose agent is gone or on another daemon.
-    orphans: HashSet<String>,
+    index: HashMap<String, usize>,
+    links: Vec<Links>,
+    /// The agents each agent started, oldest first, in adjacent slices.
+    children: Vec<String>,
+    /// One name per owner, shared by every descendant.
+    roots: Vec<String>,
+    has_orphans: bool,
+    has_activity: bool,
+    #[cfg(test)]
+    edges_visited: usize,
 }
 
 impl Subagents {
     pub fn new(agents: &HashMap<String, AgentEntry>) -> Self {
-        let mut links = Self::default();
-        for (id, entry) in agents {
-            let Some(first_parent) = parent_id(&entry.snapshot) else {
-                continue;
-            };
-            if agents.contains_key(first_parent) {
-                links
-                    .children
-                    .entry(first_parent.to_owned())
-                    .or_default()
-                    .push(id.clone());
+        let mut indexed = Self::default();
+        let nodes: Vec<_> = agents.iter().filter_map(|(id, entry)| {
+            Some((id, &entry.snapshot, parent_id(&entry.snapshot)?))
+        }).collect();
+        if nodes.is_empty() {
+            return indexed;
+        }
+        indexed.index = nodes.iter().enumerate().map(|(i, (id, ..))| ((*id).clone(), i)).collect();
+        // Reuse the edge buffer for the walk once the child ranges are filled.
+        let mut edges = Vec::with_capacity(nodes.len());
+        let mut roots = Vec::new();
+        for (i, &(id, _, parent)) in nodes.iter().enumerate() {
+            let p = if let Some(&p) = indexed.index.get(parent) {
+                p
+            } else if agents.contains_key(parent) {
+                let p = indexed.index.len();
+                indexed.index.insert(parent.to_owned(), p);
+                roots.push((p, parent));
+                p
             } else {
-                links.orphans.insert(id.clone());
-                continue;
-            }
-            let mut chain = Vec::new();
-            let mut at = id.as_str();
-            let parent_of = |id: &str| {
-                let parent = parent_id(&agents.get(id)?.snapshot)?;
-                agents.get_key_value(parent).map(|(id, _)| id.as_str())
-            };
-            while let Some(parent) = parent_of(at) {
-                if parent == id || chain.contains(&parent) {
-                    chain.clear();
-                    break;
-                }
-                chain.push(parent);
-                at = parent;
-            }
-            let Some(owner) = chain.last() else {
+                roots.push((i, id));
                 continue;
             };
-            links.owners.insert(id.clone(), (*owner).to_owned());
-            let status = entry.snapshot.agent_status();
-            if matches!(status, AgentStatus::NeedsInput | AgentStatus::Running) {
-                for above in chain {
-                    let below = links.below.entry(above.to_owned()).or_insert(status);
+            edges.push((p, i));
+        }
+
+        // Size the links once, after discovering all roots. Counted slots give each parent one range.
+        indexed.links = vec![Links::default(); indexed.index.len()];
+        for &(parent, _) in &edges {
+            indexed.links[parent].children.end += 1;
+        }
+        let mut offset = 0;
+        for link in &mut indexed.links {
+            offset += link.children.end;
+            link.children = offset..offset;
+        }
+        let mut order = vec![0; edges.len()];
+        for (p, i) in edges.drain(..) {
+            let start = &mut indexed.links[p].children.start;
+            *start -= 1;
+            order[*start] = i;
+        }
+        for link in &indexed.links {
+            order[link.children.clone()].sort_unstable_by(|&a, &b| {
+                let key = |i: usize| (nodes[i].1.created_at.as_deref(), nodes[i].0);
+                key(a).cmp(&key(b))
+            });
+        }
+        indexed.children = order.iter().map(|&i| nodes[i].0.clone()).collect();
+
+        // Each agent has at most one parent. Starting only at roots (including orphans)
+        // leaves cycles and their descendants ownerless, while preserving their child lists.
+        for (root, name) in roots {
+            // Only an orphan is both a root and a node with a parent label.
+            if root < nodes.len() {
+                indexed.links[root].orphan = true;
+                indexed.has_orphans = true;
+            }
+            let children = &order[indexed.links[root].children.clone()];
+            if children.is_empty() {
+                continue;
+            }
+            let owner = indexed.roots.len();
+            indexed.roots.push(name.to_owned());
+            edges.extend(children.iter().map(|&child| (root, child)));
+            let mut i = 0;
+            while i < edges.len() {
+                let (_, child) = edges[i];
+                let link = &mut indexed.links[child];
+                link.owner = Some(owner);
+                edges.extend(order[link.children.clone()].iter().map(|&next| (child, next)));
+                i += 1;
+            }
+            // Children contribute before their parents, even through an idle or failed agent.
+            for (parent, child) in edges.drain(..).rev() {
+                #[cfg(test)]
+                { indexed.edges_visited += 1; }
+                let own = nodes[child].1.agent_status();
+                let status = indexed.links[child].below.map_or(own, |below| own.min(below));
+                if matches!(status, AgentStatus::NeedsInput | AgentStatus::Running) {
+                    indexed.has_activity = true;
+                    let below = indexed.links[parent].below.get_or_insert(status);
                     *below = status.min(*below);
                 }
             }
         }
-        for children in links.children.values_mut() {
-            children.sort_by(|a, b| {
-                let created = |id: &String| agents[id].snapshot.created_at.as_deref();
-                created(a).cmp(&created(b)).then_with(|| a.cmp(b))
-            });
-        }
-        links
+        indexed
     }
 
     pub fn is_empty(&self) -> bool {
-        self.owners.is_empty() && self.orphans.is_empty() && self.below.is_empty()
+        self.roots.is_empty() && !self.has_orphans
+    }
+
+    fn get(&self, id: &str) -> Option<&Links> {
+        self.index.get(id).map(|&i| &self.links[i])
     }
 
     /// The agents that `id` started, oldest first.
     pub fn of(&self, id: &str) -> &[String] {
-        if self.children.is_empty() {
-            return &[];
-        }
-        self.children.get(id).map_or(&[], Vec::as_slice)
+        self.get(id).map_or(&[], |link| &self.children[link.children.clone()])
     }
 
     /// The agent a subagent is kept with. `None` for an agent that stands on its own.
     pub fn owner(&self, id: &str) -> Option<&str> {
-        if self.owners.is_empty() {
-            return None;
+        Some(&self.roots[self.get(id)?.owner?])
+    }
+
+    /// Owned descendants in depth-first order, oldest sibling first.
+    pub(crate) fn descendants<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        let mut next = self.of(id);
+        // Each child has one parent. A branch is either rooted throughout or entirely ownerless.
+        if next.first().is_some_and(|child| self.owner(child).is_none()) {
+            next = &[];
         }
-        self.owners.get(id).map(String::as_str)
+        let mut pending = Vec::new();
+        std::iter::from_fn(move || {
+            let (child, siblings) = next.split_first()?;
+            let children = self.of(child);
+            next = if children.is_empty() {
+                if siblings.is_empty() { pending.pop().unwrap_or_default() } else { siblings }
+            } else {
+                if !siblings.is_empty() {
+                    pending.push(siblings);
+                }
+                children
+            };
+            Some(child.as_str())
+        })
     }
 
     /// Whether `id` is a subagent that no agent here leads to.
     pub fn is_orphan(&self, id: &str) -> bool {
-        !self.orphans.is_empty() && self.orphans.contains(id)
+        self.has_orphans && self.get(id).is_some_and(|link| link.orphan)
     }
 
     /// `own`, the status of agent `id`, with what its subagents do.
     pub fn status(&self, id: &str, own: AgentStatus) -> AgentStatus {
-        if self.below.is_empty() {
+        if !self.has_activity {
             return own;
         }
-        match (own, self.below.get(id)) {
+        match (own, self.get(id).and_then(|link| link.below)) {
             (_, Some(AgentStatus::NeedsInput)) => AgentStatus::NeedsInput,
-            (AgentStatus::Unread | AgentStatus::Idle, Some(below)) => *below,
+            (AgentStatus::Unread | AgentStatus::Idle, Some(below)) => below,
             _ => own,
         }
     }
@@ -119,47 +189,40 @@ impl Subagents {
 pub fn order_provider_subagents_tree<'a>(
     descs: &'a [ProviderSubagentDescriptor],
 ) -> Vec<(usize, &'a ProviderSubagentDescriptor)> {
-    let by_id: HashSet<&str> = descs.iter().map(|d| d.id.as_str()).collect();
-    let mut children_of: HashMap<&str, Vec<&'a ProviderSubagentDescriptor>> = HashMap::new();
-    let mut roots: Vec<&'a ProviderSubagentDescriptor> = Vec::new();
-    for desc in descs {
+    // Newest sibling first, so popping the stack restores input order. Removing the head
+    // when visiting an ID also cuts cycles and duplicate descriptors.
+    let end = descs.len();
+    let mut heads: HashMap<&str, usize> = descs.iter().map(|d| (d.id.as_str(), end)).collect();
+    let mut sibling = vec![end; end];
+    let mut roots = Vec::new();
+    for (index, desc) in descs.iter().enumerate() {
         let parent = desc
             .parent_subagent_id
             .as_deref()
             .map(str::trim)
-            .filter(|pid| !pid.is_empty() && *pid != desc.id.as_str() && by_id.contains(*pid));
-        if let Some(pid) = parent {
-            children_of.entry(pid).or_default().push(desc);
+            .filter(|pid| !pid.is_empty() && *pid != desc.id.as_str());
+        if let Some(head) = parent.and_then(|pid| heads.get_mut(pid)) {
+            sibling[index] = std::mem::replace(head, index);
         } else {
-            roots.push(desc);
+            roots.push(index);
         }
     }
-    let mut ordered = Vec::with_capacity(descs.len());
-    let mut visited = HashSet::with_capacity(descs.len());
-    fn visit<'a>(
-        node: &'a ProviderSubagentDescriptor,
-        depth: usize,
-        children_of: &HashMap<&str, Vec<&'a ProviderSubagentDescriptor>>,
-        visited: &mut HashSet<&'a str>,
-        out: &mut Vec<(usize, &'a ProviderSubagentDescriptor)>,
-    ) {
-        if !visited.insert(node.id.as_str()) {
-            return;
+    let mut ordered = Vec::with_capacity(heads.len());
+    let mut pending = Vec::new();
+    // After the roots, start any remaining cycles in input order.
+    for root in roots.into_iter().chain(0..end) {
+        if heads.is_empty() {
+            break;
         }
-        out.push((depth, node));
-        if let Some(children) = children_of.get(node.id.as_str()) {
-            for child in children {
-                visit(child, depth + 1, children_of, visited, out);
+        pending.push((root, 0));
+        while let Some((index, depth)) = pending.pop() {
+            let node = &descs[index];
+            let Some(mut child) = heads.remove(node.id.as_str()) else { continue };
+            ordered.push((depth, node));
+            while child != end {
+                pending.push((child, depth + 1));
+                child = sibling[child];
             }
-        }
-    }
-    for root in roots {
-        visit(root, 0, &children_of, &mut visited, &mut ordered);
-    }
-    // Include any cycle remnants so no subagent is ever silently dropped.
-    for desc in descs {
-        if !visited.contains(desc.id.as_str()) {
-            visit(desc, 0, &children_of, &mut visited, &mut ordered);
         }
     }
     ordered
@@ -613,6 +676,7 @@ mod tests {
         assert_eq!(links.owner("grandchild"), Some("main"));
         assert_eq!(links.of("main"), ["child", "sibling"]);
         assert_eq!(links.of("child"), ["grandchild"]);
+        assert!(links.descendants("main").eq(["child", "grandchild", "sibling"]));
         for id in ["main", "child"] {
             assert_eq!(links.status(id, AgentStatus::Idle), AgentStatus::Running);
         }
@@ -642,6 +706,60 @@ mod tests {
             assert_eq!(links.owner(id), None, "{id}");
             assert_eq!(links.is_orphan(id), id == "orphan", "{id}");
         }
+    }
+
+    #[test]
+    fn disjoint_trees_sort_siblings_by_creation_then_id_and_keep_activity_local() {
+        let mut tree = agents(&[
+            ("a", None, "w", "idle"),
+            ("z", Some("a"), "w", "running"),
+            ("b", Some("a"), "w", "idle"),
+            ("c", Some("a"), "w", "idle"),
+            ("root", None, "w", "idle"),
+            ("child", Some("root"), "w", "idle"),
+        ]);
+        tree.get_mut("c").unwrap().snapshot.created_at = None;
+        tree.get_mut("b").unwrap().snapshot.created_at = tree["z"].snapshot.created_at.clone();
+        let links = Subagents::new(&tree);
+        assert_eq!(links.links.capacity(), links.index.len());
+        assert_eq!(links.of("a"), ["c", "b", "z"]);
+        assert_eq!(links.owner("b"), Some("a"));
+        assert_eq!(links.owner("child"), Some("root"));
+        assert_eq!(links.status("a", AgentStatus::Idle), AgentStatus::Running);
+        assert_eq!(links.status("root", AgentStatus::Idle), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn only_rooted_edges_propagate_activity_once() {
+        let mut tree = agents(&[
+            ("root", Some("gone"), "w", "idle"),
+            ("failed", Some("root"), "w", "error"),
+            ("loop", Some("loop"), "w", "idle"),
+            ("tail", Some("loop"), "w", "running"),
+        ]);
+        let mut parent = "failed".to_owned();
+        for n in 0..2048 {
+            let id = format!("child-{n}");
+            tree.extend(agents(&[(&id, Some(&parent), "w", "running")]));
+            parent = id;
+        }
+        let links = Subagents::new(&tree);
+        assert_eq!(links.edges_visited, 2049);
+        assert_eq!(links.of("failed"), ["child-0"]);
+        assert_eq!(links.children.len(), 2051);
+        assert_eq!(links.children.capacity(), links.children.len());
+        assert_eq!(links.roots, ["root"]);
+        assert!(std::ptr::eq(links.owner("failed").unwrap(), links.owner(&parent).unwrap()));
+        assert!(links.is_orphan("root"));
+        assert!(!links.is_orphan("failed"));
+        assert_eq!(links.owner(&parent), Some("root"));
+        assert_eq!(links.status("root", AgentStatus::Idle), AgentStatus::Running);
+        assert_eq!(links.status("failed", AgentStatus::Failed), AgentStatus::Failed);
+        assert_eq!(links.owner("tail"), None);
+        assert_eq!(links.status("loop", AgentStatus::Idle), AgentStatus::Idle);
+        assert_eq!(links.of("loop"), ["loop", "tail"]);
+        assert_eq!(links.descendants("root").count(), 2049);
+        assert_eq!(links.descendants("loop").next(), None);
     }
 
     #[test]
@@ -850,6 +968,28 @@ mod tests {
             provider_status(AgentStatus::NeedsInput, &[mk("running", false)]),
             AgentStatus::NeedsInput
         );
+    }
+
+    #[test]
+    fn provider_order_keeps_the_first_visit_of_duplicates_and_cycle_remnants() {
+        let node = |id: &str, parent: &str| ProviderSubagentDescriptor {
+            id: id.into(),
+            parent_subagent_id: Some(parent.into()),
+            ..Default::default()
+        };
+        let nodes = [
+            node("a", "b"), node("b", "a"), node("child", " root "), node("root", "missing"),
+            node("next", "root"), node("child", "child"), node("leaf", "b"),
+        ];
+        let order = order_provider_subagents_tree(&nodes);
+        assert!(std::ptr::eq(order[1].1, &nodes[2]));
+        assert!(order.iter().map(|(depth, node)| (*depth, node.id.as_str())).eq([
+            (0, "root"), (1, "child"), (1, "next"), (0, "a"), (1, "b"), (2, "leaf"),
+        ]));
+        let chain: Vec<_> = (1..=4096).map(|i| node(&i.to_string(), &(i - 1).to_string())).collect();
+        let order = order_provider_subagents_tree(&chain);
+        assert_eq!(order.len(), chain.len());
+        assert!(order.iter().enumerate().all(|(i, (depth, node))| *depth == i && std::ptr::eq(*node, &chain[i])));
     }
 
     #[test]

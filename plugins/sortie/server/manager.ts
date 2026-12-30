@@ -45,7 +45,7 @@ async function startManager() {
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       stdout = (stdout + chunk).slice(-4096);
       const link = signInLink.exec(stdout.slice(0, stdout.lastIndexOf("\n") + 1));
-      if (link) resolve({ url: link[1], error: null });
+      if (link && link[1].startsWith(`http://127.0.0.1:${port}/`)) resolve({ url: link[1], error: null });
     });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-4096);
@@ -60,7 +60,7 @@ async function startManager() {
             cause?.code === "ENOENT"
               ? "Sortie was not found on the daemon’s PATH."
               : "Sortie Manager could not start.",
-          details: errorSummary(stderr),
+          details: stderr.includes("#") ? "" : errorSummary(stderr),
         },
       });
     };

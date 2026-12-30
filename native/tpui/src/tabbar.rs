@@ -2,6 +2,7 @@ use crate::state::AppState;
 use crate::tabs_layout::TabGroupColor;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::{
@@ -41,13 +42,29 @@ enum Request {
     },
 }
 
+#[derive(serde::Serialize)]
+struct Tab<'a> {
+    id: &'a str,
+    title: Option<&'a str>,
+    pinned: bool,
+    group: Option<&'a str>,
+}
+
 fn apply(state: &mut AppState, request: Request) -> Result<Value, String> {
+    // Commands change group membership but never pins. Validate against the
+    // original workspace tabs and fill in their groups after the command.
     let tabs = state.workspace_tabs();
+    let mut open: HashMap<_, _> = tabs.iter().map(|id| (id.as_str(), (false, None))).collect();
+    for id in state.tab_groups.pinned_tabs() {
+        if let Some((pinned, _)) = open.get_mut(id.as_str()) {
+            *pinned = true;
+        }
+    }
     let check_group = |id: &str| {
         state
             .tab_groups
             .get(id)
-            .filter(|group| group.members.iter().any(|tab| tabs.contains(tab)))
+            .filter(|group| group.members.iter().any(|tab| open.contains_key(tab.as_str())))
             .ok_or_else(|| format!("Group {id} has no tabs in the active workspace"))
     };
     let check_tabs = |ids: &[String], grouping: bool| {
@@ -55,10 +72,10 @@ fn apply(state: &mut AppState, request: Request) -> Result<Value, String> {
             return Err("Supply at least one tab ID".to_owned());
         }
         for id in ids {
-            if !tabs.contains(id) {
+            let Some((pinned, _)) = open.get(id.as_str()) else {
                 return Err(format!("Tab {id} is not open in the active workspace"));
-            }
-            if grouping && state.tab_groups.is_pinned(id) {
+            };
+            if grouping && *pinned {
                 return Err(format!("Tab {id} is pinned"));
             }
         }
@@ -111,21 +128,29 @@ fn apply(state: &mut AppState, request: Request) -> Result<Value, String> {
             state.ungroup_tabs(&group);
         }
     }
-    let groups: Vec<_> = state
-        .tab_groups
-        .groups
-        .iter()
-        .filter(|group| group.members.iter().any(|id| tabs.contains(id)))
-        .collect();
+    let mut groups = Vec::new();
+    for group in &state.tab_groups.groups {
+        let mut visible = false;
+        for id in &group.members {
+            if let Some((_, first)) = open.get_mut(id.as_str()) {
+                first.get_or_insert(group.id.as_str());
+                visible = true;
+            }
+        }
+        if visible {
+            groups.push(group);
+        }
+    }
     let tabs: Vec<_> = tabs
         .iter()
         .map(|id| {
-            json!({
-                "id": id,
-                "title": state.agents.get(id).map(|agent| agent.snapshot.display_title()),
-                "pinned": state.tab_groups.is_pinned(id),
-                "group": state.tab_groups.group_of(id).map(|group| &group.id),
-            })
+            let (pinned, group) = open[id.as_str()];
+            Tab {
+                id,
+                title: state.agents.get(id).map(|agent| agent.snapshot.display_title()),
+                pinned,
+                group,
+            }
         })
         .collect();
     Ok(json!({
@@ -454,6 +479,58 @@ mod tests {
         assert_eq!(fs::read(root.join("tpui-tabbar/SKILL.md")).unwrap(), b"mine");
         assert!(root.join("paseo-tidy/scripts/tidy.ts").is_file());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn listing_keeps_tab_order_and_first_membership_without_per_tab_scans() {
+        use crate::tabs_layout::{MEMBERSHIP_SCANS, TabGroup};
+
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.open_tabs = (0..512).map(|i| format!("tab-{i}")).collect();
+        state.open_tabs.push("tab-1".into());
+        for i in 0..512 {
+            state.tab_groups.groups.push(TabGroup {
+                id: format!("g-{i}"),
+                name: String::new(),
+                color: TabGroupColor::default(),
+                collapsed: false,
+                members: vec![format!("tab-{i}")],
+            });
+        }
+        let groups = &mut state.tab_groups.groups;
+        groups[0].members = vec!["elsewhere".into(), "tab-1".into(), "tab-1".into()];
+        groups[2].members = vec!["elsewhere".into()];
+        state.tab_groups.toggle_pin("tab-1");
+
+        MEMBERSHIP_SCANS.set(0);
+        let reply = apply(&mut state, Request::List).unwrap();
+        assert_eq!(MEMBERSHIP_SCANS.get(), 0);
+        assert_eq!(reply["groups"].as_array().unwrap().len(), 511);
+        assert_eq!(reply["groups"][0]["members"], json!(["elsewhere", "tab-1", "tab-1"]));
+        assert_eq!(reply["groups"][1]["id"], "g-1");
+        assert_eq!(reply["groups"][2]["id"], "g-3");
+        let tabs = reply["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 513);
+        assert_eq!(tabs[0]["group"], Value::Null);
+        assert_eq!(tabs[1], json!({"id":"tab-1","title":null,"pinned":true,"group":"g-0"}));
+        assert_eq!(tabs[512], tabs[1]);
+        assert_eq!(tabs[511]["group"], "g-511");
+
+        let add = Request::Add { group: "g-1".into(), tabs: vec!["tab-0".into(), "tab-1".into()] };
+        assert_eq!(apply(&mut state, add).unwrap_err(), "Tab tab-1 is pinned");
+        assert_eq!(apply(&mut state, Request::List).unwrap(), reply);
+        let remove = Request::Remove { tabs: vec!["tab-1".into()] };
+        let updated = apply(&mut state, remove).unwrap();
+        assert_eq!(updated["tabs"][1]["group"], Value::Null);
+        assert_eq!(updated["tabs"][1]["pinned"], true);
+        assert_eq!(updated["groups"][0]["id"], "g-3");
     }
 
     #[test]

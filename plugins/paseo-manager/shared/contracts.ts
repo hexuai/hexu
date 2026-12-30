@@ -31,6 +31,8 @@ export type MemoryEntry = z.infer<typeof memoryEntrySchema>;
 export const memoryMatchSchema = z.object({
   entry: memoryEntrySchema,
   score: z.number(),
+  selected: z.boolean(),
+  openInTab: z.boolean(),
 });
 export type MemoryMatch = z.infer<typeof memoryMatchSchema>;
 
@@ -168,6 +170,8 @@ export const spydrDraftSchema = z.object({
 export type SpydrDraft = z.infer<typeof spydrDraftSchema>;
 
 export const spydrStateSnapshotSchema = z.object({
+  workspaceTabOpen: z.boolean().optional(),
+  timelineOpen: z.boolean().optional(),
   enabled: z.boolean().default(true),
   elsewhere: z.boolean().default(false),
   screen: z.enum(["run", "new", "settings"]).default("run"),
@@ -202,7 +206,23 @@ export const uiStateSnapshotSchema = z.object({
   settingsLevel: z.string().default("standard"),
   managerPinned: z.boolean().default(true),
   managerName: z.string().default(DEFAULT_MANAGER_NAME),
-  daemonUrl: z.string().default(""),
+  daemonUrl: z.string().optional().transform(() => ""),
+  zenMode: z.boolean().optional(),
+  vibeMinimized: z.boolean().optional(),
+  tabsOnLeft: z.boolean().optional(),
+  tabGroups: z.array(z.object({
+    id: z.string(), name: z.string(), collapsed: z.boolean(), members: z.array(z.string()),
+  })).optional(),
+  resources: z.object({
+    view: z.string(), qosAvailable: z.boolean(), autoOptimize: z.boolean(),
+  }).optional(),
+  daemon: z.object({
+    serverId: z.string(), hostname: z.string(), version: z.string(), local: z.boolean(),
+    turboPaseo: z.boolean(), tpManaged: z.boolean().nullable(),
+  }).optional(),
+  installedPlugins: z.array(z.object({
+    id: z.string(), name: z.string().nullable(), enabled: z.boolean(), status: z.string(),
+  })).optional(),
   spydr: spydrStateSnapshotSchema.nullable().optional().default(null),
   updatedAt: z.string().optional(),
 });
@@ -514,6 +534,11 @@ export const setPluginEnabled = defineRpc({
   }),
 });
 
+export const agentSelectionSchema = z.object({
+  selectedAgentId: z.string().nullable(),
+  openTabs: z.array(z.string()),
+});
+
 export const agentSearchMatchSchema = z.object({
   agentId: z.string(),
   title: z.string().nullable(),
@@ -544,6 +569,7 @@ export const agentsSearch = defineRpc({
   output: z.object({
     matches: z.array(agentSearchMatchSchema),
     totalScanned: z.number().int().min(0),
+    uiSelection: z.enum(["live", "cached", "unavailable"]),
     openedAgentId: z.string().nullable(),
   }),
 });

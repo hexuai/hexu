@@ -1,4 +1,5 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::macos9;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -87,11 +88,20 @@ pub enum ThemeKind {
         alias = "winxp-luna"
     )]
     WinXp,
+    #[serde(
+        alias = "macos9",
+        alias = "macos-9",
+        alias = "mac-os-9",
+        alias = "platinum",
+        alias = "classic-mac",
+        alias = "os9"
+    )]
+    MacOs9,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -108,6 +118,7 @@ impl ThemeKind {
         Self::LiquidGlass,
         Self::Windows2000,
         Self::WinXp,
+        Self::MacOs9,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -128,6 +139,7 @@ impl ThemeKind {
             Self::LiquidGlass => "macOS Liquid Glass",
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
+            Self::MacOs9 => "Mac OS 9",
         }
     }
 
@@ -148,7 +160,8 @@ impl ThemeKind {
             Self::VistaAero => Self::LiquidGlass,
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
-            Self::WinXp => Self::Light,
+            Self::WinXp => Self::MacOs9,
+            Self::MacOs9 => Self::Light,
         }
     }
 
@@ -182,6 +195,7 @@ impl ThemeKind {
             | "macos liquid glass"
             | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
+            "mac os 9" | "macos9" | "macos-9" | "mac-os-9" | "platinum" | "classic-mac" | "os9" => Some(Self::MacOs9),
             "winxp"
             | "xp"
             | "win-xp"
@@ -196,9 +210,9 @@ impl ThemeKind {
         }
     }
 
-    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    /// Whether the interface is set in the classic font, see [`fonts_of`].
     pub const fn has_classic_font(self) -> bool {
-        matches!(self, Self::Windows2000 | Self::WinXp)
+        matches!(self, Self::Windows2000 | Self::WinXp | Self::MacOs9)
     }
 
     /// Swatch color, matching `theme.ts` for Paseo themes.
@@ -220,6 +234,7 @@ impl ThemeKind {
             Self::LiquidGlass => Color32::from_rgb(0x78, 0xB6, 0xFF),
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
+            Self::MacOs9 => macos9::THUMB,
         }
     }
 
@@ -245,6 +260,7 @@ impl ThemeKind {
                 | Self::LiquidGlass
                 | Self::Windows2000
                 | Self::WinXp
+                | Self::MacOs9
         )
     }
 }
@@ -302,30 +318,6 @@ pub struct GlassMaterial {
 }
 
 impl GlassMaterial {
-    pub fn desaturated(self) -> Self {
-        fn gray(color: Color32) -> Color32 {
-            let luma = (0.299 * f32::from(color.r())
-                + 0.587 * f32::from(color.g())
-                + 0.114 * f32::from(color.b())).round() as u8;
-            Color32::from_rgba_premultiplied(luma, luma, luma, color.a())
-        }
-        Self {
-            aurora_base: gray(self.aurora_base),
-            aurora_teal: gray(self.aurora_teal),
-            aurora_cyan: gray(self.aurora_cyan),
-            aurora_emerald: gray(self.aurora_emerald),
-            sheen_top: gray(self.sheen_top),
-            sheen_mid: gray(self.sheen_mid),
-            rim_top: gray(self.rim_top),
-            rim_bottom: gray(self.rim_bottom),
-            bevel_outer: gray(self.bevel_outer),
-            tint_top: gray(self.tint_top),
-            tint_bottom: gray(self.tint_bottom),
-            glow_accent: gray(self.glow_accent),
-            ..self
-        }
-    }
-
     pub const fn vista_aero() -> Self {
         Self {
             kind: GlassKind::VistaAero,
@@ -373,6 +365,7 @@ pub struct Palette {
     pub win2k: bool,
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
+    pub macos9: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -569,12 +562,15 @@ impl Palette {
             ThemeKind::LiquidGlass => Self::liquid_glass(),
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
+            ThemeKind::MacOs9 => Self::platinum(),
         }
     }
 
-    /// The palette of a page of controls, which is grey/cream instead of white in classic Windows themes.
+    /// Uses the window face for pages of controls in classic themes.
     pub const fn on_face(self) -> Self {
-        if self.win2k {
+        if self.macos9 {
+            Self { surface0: macos9::FACE, ..self }
+        } else if self.win2k {
             Self { surface0: win2k::FACE, ..self }
         } else if self.winxp {
             Self { surface0: winxp::FACE, ..self }
@@ -583,8 +579,16 @@ impl Palette {
         }
     }
 
-    /// The palette for what is drawn on a selected row, whose fill is dark blue in Windows 2000 and XP.
+    /// Colors for the contents of a selected row.
     pub const fn on_selection(self) -> Self {
+        if self.macos9 {
+            return Self {
+                surface_sidebar: macos9::SELECTION,
+                surface1: macos9::SELECTION,
+                foreground_extra_muted: macos9::TEXT,
+                ..self
+            };
+        }
         if self.win2k {
             const WHITE: Color32 = Color32::WHITE;
             const QUIET: Color32 = Color32::from_rgb(0xC6, 0xCF, 0xE6);
@@ -615,6 +619,7 @@ impl Palette {
                 accent_bright: WHITE,
                 surface_sidebar: winxp::SELECTION,
                 surface1: winxp::SELECTION,
+                surface2: Color32::from_rgb(0x1B, 0x49, 0xAE),
                 status_success: Color32::from_rgb(0xCE, 0xFC, 0xD4),
                 status_danger: Color32::from_rgb(0xFF, 0xEC, 0xEA),
                 status_warning: Color32::from_rgb(0xFF, 0xE8, 0xAD),
@@ -634,7 +639,9 @@ impl Palette {
     /// The palette for a menu, a tooltip or a raised button, whose surface stays the same on a
     /// selected row.
     pub const fn on_own_surface(self) -> Self {
-        if self.win2k {
+        if self.macos9 {
+            Self::platinum()
+        } else if self.win2k {
             Self::windows_2000()
         } else if self.winxp {
             Self::windows_xp()
@@ -754,20 +761,28 @@ impl Palette {
 
     /// The fill of a meter that is far from its limit: the accent, unless that reads as a warning.
     pub fn meter(&self) -> Color32 {
+        if self.is_accent_alarming() { self.foreground_muted } else { self.accent_bright }
+    }
+
+    /// The color of work in a chart that also marks failures: the accent, or blue where that reads as one.
+    pub fn work(&self) -> Color32 {
+        if self.is_accent_alarming() { self.dot_running } else { self.accent_bright }
+    }
+
+    fn is_accent_alarming(&self) -> bool {
         let close = |to: Color32| {
             let pairs = self.accent_bright.to_array().into_iter().zip(to.to_array());
             pairs.into_iter().all(|(a, b)| a.abs_diff(b) < 48)
         };
-        if close(self.dot_danger) || close(self.dot_warning) {
-            self.foreground_muted
-        } else {
-            self.accent_bright
-        }
+        close(self.dot_danger) || close(self.dot_warning)
     }
 
-    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    pub const fn classic_controls(&self) -> bool {
+        self.win2k || self.winxp || self.macos9
+    }
+
     pub const fn has_classic_font(&self) -> bool {
-        self.win2k || self.winxp
+        self.classic_controls()
     }
 
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
@@ -791,7 +806,7 @@ impl Palette {
     /// One of [`PROFILE_COLORS`] by its name.
     pub fn profile_color(&self, name: &str) -> Option<Color32> {
         let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
-        Some(if self.dark { dark } else { light })
+        Some(if self.macos9 { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
     }
 
     /// Keeps small text readable against its painted background.
@@ -835,7 +850,8 @@ impl Palette {
     /// Like [`Self::in_row`], for a row with the opaque fill `under`.
     pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
         if selected
-            && ((self.win2k && under == win2k::SELECTION)
+            && ((self.macos9 && under == macos9::SELECTION)
+                || (self.win2k && under == win2k::SELECTION)
                 || (self.winxp && under == winxp::SELECTION))
         {
             return self.on_selection();
@@ -868,6 +884,7 @@ impl Palette {
             dark: true,
             win2k: false,
             winxp: false,
+            macos9: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -950,10 +967,10 @@ impl Palette {
         p.surface2 = Color32::from_rgb(0x25, 0x27, 0x31);
         p.surface3 = Color32::from_rgb(0x3C, 0x3E, 0x4C);
         p.surface4 = Color32::from_rgb(0x53, 0x55, 0x64);
-        p.surface_hover = Color32::from_rgb(0x20, 0x22, 0x28);
-        p.surface_selected = Color32::from_rgb(0x29, 0x2B, 0x2F);
-        p.surface_sidebar_hover = Color32::from_rgb(0x1D, 0x1E, 0x27);
-        p.surface_sidebar_selected = Color32::from_rgb(0x27, 0x28, 0x2F);
+        p.surface_hover = Color32::from_rgb(0x1F, 0x22, 0x2C);
+        p.surface_selected = Color32::from_rgb(0x27, 0x2A, 0x35);
+        p.surface_sidebar_hover = Color32::from_rgb(0x1C, 0x1E, 0x2B);
+        p.surface_sidebar_selected = Color32::from_rgb(0x25, 0x28, 0x37);
         p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 29);
         p.foreground_muted = Color32::from_rgb(0x9A, 0x9D, 0xB0);
         p.foreground_extra_muted = Color32::from_rgb(0x81, 0x84, 0x9A);
@@ -1125,10 +1142,10 @@ impl Palette {
         p.surface2 = Color32::from_rgb(0x38, 0x3C, 0x48);
         p.surface3 = Color32::from_rgb(0x4A, 0x4F, 0x5E);
         p.surface4 = Color32::from_rgb(0x5B, 0x61, 0x75);
-        p.surface_hover = Color32::from_rgb(0x30, 0x33, 0x3A);
-        p.surface_selected = Color32::from_rgb(0x38, 0x3B, 0x41);
-        p.surface_sidebar_hover = Color32::from_rgb(0x2A, 0x2D, 0x33);
-        p.surface_sidebar_selected = Color32::from_rgb(0x32, 0x35, 0x3A);
+        p.surface_hover = Color32::from_rgb(0x2F, 0x34, 0x3F);
+        p.surface_selected = Color32::from_rgb(0x36, 0x3B, 0x47);
+        p.surface_sidebar_hover = Color32::from_rgb(0x29, 0x2D, 0x37);
+        p.surface_sidebar_selected = Color32::from_rgb(0x30, 0x35, 0x40);
         p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 26);
         p.foreground_muted = Color32::from_rgb(0xC8, 0xCC, 0xD8);
         p.foreground_extra_muted = Color32::from_rgb(0xA0, 0xA4, 0xB2);
@@ -1298,6 +1315,34 @@ impl Palette {
         p
     }
 
+    const fn platinum() -> Self {
+        Self {
+            macos9: true,
+            win2k: false,
+            swatch: ThemeKind::MacOs9.swatch(),
+            surface_sidebar: macos9::FACE,
+            surface1: macos9::FACE,
+            surface2: macos9::FACE,
+            surface3: macos9::TRACK,
+            surface4: macos9::MID,
+            surface_hover: macos9::LIGHT,
+            surface_sidebar_hover: macos9::LIGHT,
+            surface_selected: macos9::SELECTION,
+            surface_sidebar_selected: macos9::SELECTION,
+            border: macos9::SHADOW,
+            border_accent: macos9::INK,
+            border_focus: macos9::ACCENT,
+            tree_guide: macos9::RIDGE,
+            foreground_muted: macos9::TEXT,
+            foreground_extra_muted: macos9::QUIET,
+            accent: macos9::ACCENT,
+            accent_hover: macos9::ACCENT_EDGE,
+            accent_bright: macos9::ACCENT,
+            dot_running: macos9::ACCENT,
+            ..Self::windows_2000()
+        }
+    }
+
     /// Windows XP Luna: warm cream chrome, crisp white panes, royal Luna blue accents, warm
     /// amber hover highlights, Luna green primary accents, and crisp blue-grey borders.
     const fn windows_xp() -> Self {
@@ -1349,6 +1394,7 @@ impl Palette {
             dark: false,
             win2k: false,
             winxp: false,
+            macos9: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1452,7 +1498,7 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
-/// The interface fonts of the Windows 2000 and Windows XP themes or of the others.
+/// Selects the shared classic or standard interface fonts.
 pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
     if is_classic { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
 }
@@ -1584,8 +1630,11 @@ pub fn apply_palette(
         // Overlays open opaque on frame 0; zero also prevents delayed_highlight
         // from resetting hovered scrollbars to 0 after retained frames.
         style.animation_time = 0.0;
-        if p.win2k {
-            apply_win2k_style(style);
+        if p.win2k || p.macos9 {
+            apply_classic_style(style);
+            if p.macos9 {
+                macos9::style(style);
+            }
         } else if p.winxp {
             apply_winxp_style(style);
         }
@@ -1607,7 +1656,7 @@ pub fn apply_calm(ctx: &egui::Context) {
 }
 
 /// Hard edges, solid scroll bars and no fades. The pens reach egui's own frames through this.
-fn apply_win2k_style(style: &mut egui::Style) {
+fn apply_classic_style(style: &mut egui::Style) {
     let v = &mut style.visuals;
     v.window_stroke = Stroke::new(1.0, win2k::PEN_WINDOW);
     v.window_corner_radius = CornerRadius::ZERO;
@@ -1690,6 +1739,36 @@ fn apply_winxp_style(style: &mut egui::Style) {
     style.animation_time = 0.0;
 }
 
+/// Fails when two of the named fills look alike in a theme: the parts of a bar or the dots of a legend.
+#[cfg(test)]
+pub fn assert_apart(colors: impl Fn(&Palette) -> Vec<(&'static str, Color32)>) {
+    // Oklab, where equal distances look equal. Black and white are 1 apart.
+    let lab = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        let l = 0.412_22f32.mul_add(c.r(), 0.536_33f32.mul_add(c.g(), 0.051_45 * c.b())).cbrt();
+        let m = 0.211_90f32.mul_add(c.r(), 0.680_70f32.mul_add(c.g(), 0.107_40 * c.b())).cbrt();
+        let s = 0.088_30f32.mul_add(c.r(), 0.281_72f32.mul_add(c.g(), 0.629_98 * c.b())).cbrt();
+        [
+            0.210_45f32.mul_add(l, 0.793_62f32.mul_add(m, -0.004_07 * s)),
+            1.978_00f32.mul_add(l, (-2.428_59f32).mul_add(m, 0.450_59 * s)),
+            0.025_90f32.mul_add(l, 0.782_77f32.mul_add(m, -0.808_68 * s)),
+        ]
+    };
+    let mut alike = Vec::new();
+    for kind in ThemeKind::ALL {
+        let colors = colors(&Palette::for_theme(kind));
+        for (at, (name, color)) in colors.iter().enumerate() {
+            for (other, beside) in &colors[at + 1..] {
+                let apart = lab(*color).iter().zip(lab(*beside)).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
+                if apart < 0.08 {
+                    alike.push(format!("{kind:?}: {name} and {other}, {apart:.3} apart"));
+                }
+            }
+        }
+    }
+    assert!(alike.is_empty(), "{alike:#?}");
+}
+
 /// The WCAG contrast ratio of two opaque colours.
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let luminance = |c: Color32| {
@@ -1747,7 +1826,7 @@ mod tests {
             assert_eq!(on.on_own_surface(), p, "{theme:?}");
             let under = p.surface1.blend(crate::ui::widgets::selected_fill(&p));
             assert!(contrast(on.foreground, under) >= 4.5, "{theme:?}");
-            if p.win2k || p.winxp {
+            if p.classic_controls() {
                 let quiet = [on.foreground_muted, on.foreground_extra_muted, on.accent, on.accent_bright, on.meter()];
                 for color in quiet.into_iter().chain([on.status_success, on.status_warning, on.status_danger]) {
                     assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
@@ -1939,6 +2018,18 @@ mod tests {
     }
 
     #[test]
+    fn the_parts_of_a_timeline_have_colors_of_their_own() {
+        assert_apart(|p| {
+            vec![
+                ("work", p.work()),
+                ("reasoning", p.status_merged),
+                ("failed", p.status_danger),
+                ("messages", p.dot_idle),
+            ]
+        });
+    }
+
+    #[test]
     fn icons_follow_the_text_in_even_steps() {
         let sizes = |scale| [12.0, 14.0, 16.0].map(|size| scaled_icon(size, scale));
         assert_eq!(sizes(1.0), [12.0, 14.0, 16.0]);
@@ -1955,6 +2046,25 @@ mod tests {
                 let ratio = contrast(p.dot_idle, surface);
                 assert!(ratio >= 2.0, "{kind:?}: {ratio}");
             }
+        }
+    }
+
+    #[test]
+    fn macos9_aliases_and_contrast() {
+        let kind = ThemeKind::MacOs9;
+        assert_eq!(ThemeKind::WinXp.next(), kind);
+        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
+        for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
+            assert_eq!(ThemeKind::from_name(name), Some(kind));
+            assert_eq!(serde_json::from_value::<ThemeKind>(name.into()).unwrap(), kind);
+        }
+        assert_eq!(ThemeKind::from_name(kind.name()), Some(kind));
+        let p = Palette::for_theme(kind);
+        assert!(p.macos9 && !p.dark && !p.win2k && !p.winxp);
+        for bg in [p.surface0, p.surface1, p.surface_selected] {
+            assert!(contrast(p.foreground, bg) >= 7.0);
+            assert!(contrast(p.foreground_muted, bg) >= 4.5);
         }
     }
 
@@ -2064,6 +2174,7 @@ mod tests {
             ThemeKind::LiquidGlass,
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
+            ThemeKind::MacOs9,
         ]
         .into_iter()
         .chain(ThemeKind::ALL)
@@ -2108,6 +2219,7 @@ mod tests {
             ThemeKind::LiquidGlass,
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
+            ThemeKind::MacOs9,
         ] {
             let app = Palette::for_theme(kind);
             for preset in TerminalTheme::ALL {

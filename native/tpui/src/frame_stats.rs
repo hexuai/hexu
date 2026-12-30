@@ -116,10 +116,10 @@ impl FrameStats {
         if self.hud_frame == 0 || elapsed >= self.hud_window {
             if self.hud_frame != 0 && elapsed > 0.0 {
                 self.hud = (self.ema_cpu_us as f32, (self.frames_drawn - self.hud_frame) as f64 / elapsed);
+                self.hud_window = HUD_WINDOW_SECS;
             }
             self.hud_start = now;
             self.hud_frame = self.frames_drawn;
-            self.hud_window = HUD_WINDOW_SECS;
         }
 
         let passed = self.current.map_or(0.0, |current| now.floor() - current.started.floor());
@@ -159,11 +159,9 @@ impl FrameStats {
         self.current = Some(started);
     }
 
-    /// Restarts the HUD frame-rate sample window from `now` so a new VSync or Max FPS setting
-    /// is reflected promptly without blending frames from the previous cap.
-    pub fn reset_fps_window(&mut self, now: f64) {
-        self.hud_start = now;
-        self.hud_frame = self.frames_drawn;
+    /// Starts a short HUD sample at the first redraw after a VSync or Max FPS change.
+    pub fn reset_fps_window(&mut self) {
+        self.hud_frame = 0;
         self.hud_window = HUD_FAST_WINDOW_SECS;
     }
 
@@ -306,7 +304,8 @@ mod tests {
             stats.record_pass(Duration::from_micros(100), true);
         }
         // Switch cap at t = 10.5 to 20 FPS: discard prior 120 FPS frames from the HUD window.
-        stats.reset_fps_window(10.5);
+        stats.reset_fps_window();
+        stats.begin_frame(10.5, || None, None, None);
         for i in 1..=5 {
             stats.begin_frame(10.5 + i as f64 / 20.0, || None, None, None);
             stats.record_pass(Duration::from_micros(100), true);

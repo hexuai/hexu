@@ -47,7 +47,7 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
         ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
     };
     frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(1.2, vec![space(false)], &mut state);
+    frame(1.04, vec![space(false)], &mut state);
     assert_eq!(state.composer_text, " ");
     frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     frame(4.1, vec![], &mut state);
@@ -55,10 +55,10 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
     frame(4.2, vec![space(false)], &mut state);
     state.composer_text.clear();
     frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(5.19, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(5.04, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     assert!(state.composer_text.is_empty());
     state.connection = ConnectionState::Connected(Default::default());
-    frame(5.2, vec![], &mut state);
+    frame(5.05, vec![], &mut state);
     assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
     frame(5.3, vec![space(true), egui::Event::Text(" ".into())], &mut state);
@@ -119,16 +119,95 @@ fn space_hold_uses_the_configured_delay() {
     assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 
-    // Out-of-range configured delay (0 ms) clamps to the 0.2 s minimum.
+    // 0 ms configured delay starts dictation immediately on the key-down frame.
     state.composer_text.clear();
     state.config.space_hold_dictation_delay_ms = 0;
     frame(12.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(12.19, vec![], &mut state);
-    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
-    frame(12.2, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
-    frame(12.3, vec![space(false)], &mut state);
+    assert!(state.dictation.is_recording());
+    frame(12.1, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
+}
+
+fn unfocused_space_hold_fixture() -> (egui::Context, AppState) {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.connection = ConnectionState::Connected(Default::default());
+    state.config.space_hold_dictation_delay_ms = 500;
+    state.focus_composer = false;
+    run_pass(&ctx, &mut state, vec![]);
+    ctx.memory_mut(|memory| memory.surrender_focus(composer::composer_id()));
+    assert!(!ctx.memory(|memory| memory.has_focus(composer::composer_id())));
+    (ctx, state)
+}
+
+fn space_hold_input(now: f64, pressed: Option<bool>) -> egui::RawInput {
+    let mut events = vec![];
+    if let Some(pressed) = pressed {
+        events.push(egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        if pressed {
+            events.push(egui::Event::Text(" ".into()));
+        }
+    }
+    let mut input = raw_input(events);
+    input.time = Some(now);
+    input
+}
+
+#[test]
+fn space_hold_unfocused_starts_dictation_and_focuses_composer_at_deadline() {
+    let (ctx, mut state) = unfocused_space_hold_fixture();
+    for (now, pressed) in [(1.0, Some(true)), (1.49, None)] {
+        ctx.run_ui(space_hold_input(now, pressed), |ui| render_app(ui, &mut state)).textures_delta.clear();
+        assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+        assert!(!state.dictation.is_recording());
+        assert!(!ctx.memory(|memory| memory.has_focus(composer::composer_id())));
+    }
+    ctx.run_ui(space_hold_input(1.5, None), |ui| render_app(ui, &mut state)).textures_delta.clear();
+    assert!(state.dictation.is_recording());
+    assert!(ctx.memory(|memory| memory.has_focus(composer::composer_id())));
+    assert!(state.composer_text.is_empty());
+}
+
+#[test]
+fn space_hold_unfocused_quick_tap_does_not_type_or_dictate() {
+    let (ctx, mut state) = unfocused_space_hold_fixture();
+    ctx.run_ui(space_hold_input(1.0, Some(true)), |ui| render_app(ui, &mut state)).textures_delta.clear();
+    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+    ctx.run_ui(space_hold_input(1.2, Some(false)), |ui| render_app(ui, &mut state)).textures_delta.clear();
+    assert!(state.space_hold.is_none());
+    assert!(!state.dictation.is_active());
+    assert!(state.composer_text.is_empty());
+    assert!(!ctx.memory(|memory| memory.has_focus(composer::composer_id())));
+}
+
+#[test]
+fn space_hold_leaves_space_in_another_focused_text_input() {
+    let (ctx, mut state) = unfocused_space_hold_fixture();
+    let id = egui::Id::unique("test_filter");
+    let mut filter = String::new();
+    let mut frame = |now, pressed| {
+        ctx.run_ui(space_hold_input(now, pressed), |ui| {
+            render_app(ui, &mut state);
+            ui.add(egui::TextEdit::singleline(&mut filter).id(id));
+        }).textures_delta.clear();
+    };
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    frame(1.0, None);
+    assert!(ctx.text_edit_focused());
+    frame(1.1, Some(true));
+    frame(1.7, None);
+    assert_eq!(filter, " ");
+    assert!(state.space_hold.is_none());
+    assert!(!state.dictation.is_active());
+    assert!(ctx.memory(|memory| memory.has_focus(id)));
 }
 
 #[test]
@@ -434,7 +513,7 @@ fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
 }
 
 #[test]
-fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     let (ctx, mut state) = test_ctx_and_state();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
@@ -515,7 +594,18 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
     assert_eq!(state.composer_text, "draft text ");
 
-    // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+    let captured = state.manager.dictation.context.items()
+        .find(|(kind, _, _)| *kind == crate::manager::Attachment::Active).unwrap().2;
+    assert_eq!(captured["activeView"], "conversation");
+    state.active_view = crate::state::ActiveView::Settings;
+
+    let id = state.dictation.stream_id().unwrap().to_owned();
+    let _ = state.dictation.on_ack(&id, -1);
+    let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+    let actions = state.dictation.ingest_frame(frame, true);
+    state.apply_dictation_actions(&ctx, actions);
+
+    // Releasing the hold finishes transcription and leaves attachments available for review.
     run_frame(
         2.35,
         vec![egui::Event::Key {
@@ -527,8 +617,15 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         }],
         &mut state,
     );
-    assert!(state.manager.dictation.auto_send_on_final);
-    state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+    assert!(state.dictation.is_transcribing());
+    assert!(!state.manager.dictation.auto_send_on_final);
+    assert!(!state.submit_manager_dictation(&ctx));
+    let final_text = state.dictation.on_final(&id, "pin workspace api to top".into()).unwrap();
+    state.apply_dictation_actions(&ctx, vec![final_text]);
+    assert!(state.manager.dictation.open);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok())
+        .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+    assert!(state.submit_manager_dictation(&ctx));
     assert!(!state.manager.dictation.open);
     let mut cmds = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -538,7 +635,8 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         cmds.iter().any(|c| matches!(
             c,
             UiCommand::SendMessage { agent_id, text, .. }
-                if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+                if agent_id == "mgr-agent-1" && text.starts_with("pin workspace api to top\n\n<tpui-context>")
+                    && text.contains("\"activeView\":\"conversation\"")
         )),
         "expected SendMessage directly to Manager agent, got {cmds:?}"
     );
@@ -606,8 +704,27 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         }],
         &mut state,
     );
-    assert!(!state.manager.dictation.open);
-    assert!(state.manager.ensuring);
+    assert!(state.manager.dictation.open);
+    assert!(state.dictation.is_recording());
+    assert!(!state.manager.dictation.auto_send_on_final);
+
+    run_frame(9.05, vec![], &mut state);
+    assert!(state.dictation.is_recording());
+
+    run_frame(
+        9.1,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(state.manager.dictation.open);
+    assert!(!state.dictation.is_recording());
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
 }
 
 #[test]

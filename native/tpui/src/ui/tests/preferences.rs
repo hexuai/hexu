@@ -359,7 +359,7 @@ fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
     state.focus_composer = false;
 
     let run_settings = |state: &mut AppState, events: Vec<egui::Event>| {
-        state.frame_pacer.begin_frame();
+        let _ = state.frame_pacer.try_begin_frame(std::time::Instant::now());
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 3600.0))),
             events,

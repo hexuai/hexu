@@ -1,7 +1,8 @@
 //! Keeps triangles in GPU buffers between frames, and draws them where they are now.
 
 use eframe::egui_wgpu::damage::{self, Notes, Part, Parts, Pixels, is_empty, overlap, pixels};
-use eframe::egui_wgpu::{self, RenderState};
+use eframe::egui_wgpu::occlude;
+use eframe::egui_wgpu::{self, EguiPass, RenderState};
 use eframe::wgpu;
 use egui::epaint::{Mesh, Primitive, Vertex};
 use egui::{ClippedPrimitive, Color32, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
@@ -15,12 +16,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 /// The smallest room for vertices or indices, as a power of two.
 const LEAST: u32 = 6;
 /// So many draws are not worth a copy.
-const FEW: usize = 6;
+const FEW: usize = 2;
 /// So many indices more are drawn to save a draw.
 const GAP: u32 = 192;
 
 thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
+    static STRIPS: RefCell<Vec<Pixels>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Gpu {
@@ -173,6 +175,10 @@ struct Draw {
     texture: TextureId,
     bind_group: wgpu::BindGroup,
     indices: Range<u32>,
+    /// Conservative 1px-inset opaque occluder rects clipped to `clip`, computed once at upload time.
+    occluders: Vec<Pixels>,
+    /// Software-rasterizer solid/textured run splits (empty on hardware GPUs or when no large solid run exists).
+    sw_runs: Vec<occlude::SwRun>,
 }
 
 /// Slice of [`Baked`] triangles with current offset.
@@ -231,6 +237,52 @@ impl<B> Default for Batches<B> {
     }
 }
 
+/// Exact triangle-vs-rects overlap test in physical pixel space (returns `true` if any triangle in
+/// `indices`, clipped to `clip`, touches any rect in `areas`).
+fn tris_overlap_areas(vertices: &[Vertex], indices: &[u32], scale: f32, clip: Pixels, areas: &[Pixels]) -> bool {
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let p0 = vertices[i0 as usize].pos;
+        let p1 = vertices[i1 as usize].pos;
+        let p2 = vertices[i2 as usize].pos;
+        let tb = overlap(
+            [
+                (p0.x.min(p1.x).min(p2.x) * scale).floor() as i32,
+                (p0.y.min(p1.y).min(p2.y) * scale).floor() as i32,
+                (p0.x.max(p1.x).max(p2.x) * scale).ceil() as i32,
+                (p0.y.max(p1.y).max(p2.y) * scale).ceil() as i32,
+            ],
+            clip,
+        );
+        if !is_empty(tb) && areas.iter().any(|&a| !is_empty(overlap(a, tb))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Exact triangle-vs-single-rect overlap test in physical pixel space.
+fn tris_overlap_rect(vertices: &[Vertex], indices: &[u32], scale: f32, clip: Pixels, target: Pixels) -> bool {
+    let target = overlap(target, clip);
+    if is_empty(target) {
+        return false;
+    }
+    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
+        let p0 = vertices[i0 as usize].pos;
+        let p1 = vertices[i1 as usize].pos;
+        let p2 = vertices[i2 as usize].pos;
+        let tb = [
+            (p0.x.min(p1.x).min(p2.x) * scale).floor() as i32,
+            (p0.y.min(p1.y).min(p2.y) * scale).floor() as i32,
+            (p0.x.max(p1.x).max(p2.x) * scale).ceil() as i32,
+            (p0.y.max(p1.y).max(p2.y) * scale).ceil() as i32,
+        ];
+        if !is_empty(overlap(tb, target)) {
+            return true;
+        }
+    }
+    false
+}
+
 impl<B: Clone + PartialEq> Batches<B> {
     /// Add triangles to a batch at or after `start`. They can go below earlier triangles only if disjoint.
     fn add(
@@ -262,25 +314,209 @@ impl<B: Clone + PartialEq> Batches<B> {
         batch.bounds = around(batch.bounds, area);
         batch.areas.push(seen);
     }
+
+    /// Like [`Self::add`], but when a coarse bounding box overlaps an earlier batch, verifies exact
+    /// triangle-level overlap against `self.vertices` so non-overlapping interleaved meshes (such
+    /// as multi-card text/fill meshes interleaved with 16x16 icon-atlas quads) still coalesce.
+    fn add_exact(
+        &mut self,
+        start: usize,
+        clip: Pixels,
+        area: Pixels,
+        scale: f32,
+        (texture, bind_group): (TextureId, &B),
+        indices: &[u32],
+    ) {
+        let seen = overlap(area, clip);
+        let mut found = None;
+        for (i, batch) in self.all.iter().enumerate().skip(start).rev() {
+            if batch.clip == clip && batch.bind_group == *bind_group {
+                found = Some(i);
+                break;
+            }
+            let coarse = batch.areas.iter().any(|other| !is_empty(overlap(*other, seen)));
+            if coarse
+                && tris_overlap_areas(&self.vertices, indices, scale, clip, &batch.areas)
+                && tris_overlap_rect(&self.vertices, &batch.indices, scale, batch.clip, seen)
+            {
+                break;
+            }
+        }
+        let i = found.unwrap_or_else(|| {
+            let (bind_group, indices, areas) = (bind_group.clone(), Vec::new(), Vec::new());
+            self.all.push(Batch { clip, texture, bind_group, indices, bounds: area, areas });
+            self.all.len() - 1
+        });
+        let batch = &mut self.all[i];
+        batch.indices.extend_from_slice(indices);
+        batch.bounds = around(batch.bounds, area);
+        batch.areas.push(seen);
+    }
+}
+
+/// Reorders pairwise-disjoint batches to group identical `(texture, bind_group, clip)` draws while
+/// preserving exact painter's order for any pair of batches whose drawn areas overlap, then merges
+/// adjacent batches sharing `(texture, bind_group, clip)` into a single draw call.
+fn reorder_and_merge_batches<B: PartialEq>(
+    mut batches: Vec<Batch<B>>,
+    vertices: &[Vertex],
+    scale: f32,
+) -> Vec<Batch<B>> {
+    let n = batches.len();
+    if n <= 1 || n > 256 {
+        return batches;
+    }
+    let vis: Vec<Pixels> = batches.iter().map(|b| overlap(b.bounds, b.clip)).collect();
+    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_deg: Vec<u32> = vec![0; n];
+    for i in 0..n {
+        if is_empty(vis[i]) {
+            continue;
+        }
+        for j in (i + 1)..n {
+            if is_empty(overlap(vis[i], vis[j])) {
+                continue;
+            }
+            let coarse = batches[i]
+                .areas
+                .iter()
+                .any(|&a| batches[j].areas.iter().any(|&b| !is_empty(overlap(a, b))));
+            if !coarse {
+                continue;
+            }
+            let overlaps = vertices.is_empty()
+                || (tris_overlap_areas(vertices, &batches[i].indices, scale, batches[i].clip, &batches[j].areas)
+                    && tris_overlap_areas(vertices, &batches[j].indices, scale, batches[j].clip, &batches[i].areas));
+            if overlaps {
+                deps[i].push(j);
+                in_deg[j] += 1;
+            }
+        }
+    }
+    let mut slots: Vec<Option<Batch<B>>> = batches.drain(..).map(Some).collect();
+    let mut out: Vec<Batch<B>> = Vec::with_capacity(n);
+    let mut ready: Vec<usize> = (0..n).filter(|&i| in_deg[i] == 0).collect();
+
+    while !ready.is_empty() {
+        let pick_pos = if let Some(prev) = out.last() {
+            ready
+                .iter()
+                .position(|&i| {
+                    let b = slots[i].as_ref().unwrap();
+                    b.texture == prev.texture && b.bind_group == prev.bind_group && b.clip == prev.clip
+                })
+                .or_else(|| {
+                    ready.iter().position(|&i| {
+                        let b = slots[i].as_ref().unwrap();
+                        b.texture == prev.texture && b.bind_group == prev.bind_group
+                    })
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let idx = ready.remove(pick_pos);
+        let batch = slots[idx].take().unwrap();
+        if let Some(prev) = out.last_mut()
+            && prev.texture == batch.texture
+            && prev.bind_group == batch.bind_group
+            && prev.clip == batch.clip
+        {
+            prev.indices.extend_from_slice(&batch.indices);
+            prev.bounds = around(prev.bounds, batch.bounds);
+            prev.areas.extend_from_slice(&batch.areas);
+        } else {
+            out.push(batch);
+        }
+        for &next in &deps[idx] {
+            in_deg[next] -= 1;
+            if in_deg[next] == 0 {
+                let pos = ready.binary_search(&next).unwrap_or_else(|p| p);
+                ready.insert(pos, next);
+            }
+        }
+    }
+    out
 }
 
 impl Batches {
     /// `None` when a texture is gone.
-    fn upload(self, ctx: &egui::Context, gpu: &mut Gpu, scale: f32) -> Option<Arc<Baked>> {
+    fn upload(self, ctx: &egui::Context, gpu: &mut Gpu, scale: f32, cross_batch_cull: bool) -> Option<Arc<Baked>> {
         let mut textures: Vec<TextureHandle> = Vec::new();
         for batch in &self.all {
             if textures.iter().all(|held| held.id() != batch.texture) {
                 textures.push(hold(ctx, batch.texture)?);
             }
         }
-        let mut indices = Vec::with_capacity(self.all.iter().map(|batch| batch.indices.len()).sum());
-        let mut draws = Vec::with_capacity(self.all.len());
-        for Batch { clip, texture, bind_group, indices: own, bounds, .. } in self.all {
+        // Back-to-front geometry-level occlusion culling at upload time (zero per-frame cost).
+        let is_sw = gpu.render.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        let mut vertices = self.vertices;
+        let mut batches = if cross_batch_cull {
+            reorder_and_merge_batches(self.all, &vertices, scale)
+        } else {
+            self.all
+        };
+        let mut batch_occs: Vec<Vec<Pixels>> = vec![Vec::new(); batches.len()];
+        let mut active_occs: Vec<Pixels> = Vec::with_capacity(occlude::MAX_OCCLUDERS);
+        let mut scratch = occlude::CullScratch::default();
+        let (mut ov, mut oi) = (Vec::new(), Vec::new());
+        for (i, batch) in batches.iter_mut().enumerate().rev() {
+            let mut own_occs = Vec::new();
+            let occs_after: &[Pixels] = if cross_batch_cull { &active_occs } else { &[] };
+            ov.clear();
+            oi.clear();
+            if let Some((vr, ir)) = occlude::cull_mesh_geometry_into(
+                &vertices,
+                &batch.indices,
+                batch.texture,
+                scale,
+                batch.clip,
+                usize::MAX,
+                occs_after,
+                &mut own_occs,
+                &mut scratch,
+                &mut ov,
+                &mut oi,
+            ) {
+                vertices.clear();
+                vertices.extend_from_slice(&ov[vr]);
+                batch.indices.clear();
+                batch.indices.extend_from_slice(&oi[ir]);
+            }
+            if cross_batch_cull {
+                for &occ in &own_occs {
+                    occlude::push_occluder(&mut active_occs, occ);
+                }
+            }
+            batch_occs[i] = own_occs;
+        }
+        let mut indices = Vec::with_capacity(batches.iter().map(|batch| batch.indices.len()).sum());
+        let mut draws = Vec::with_capacity(batches.len());
+        for (Batch { clip, texture, bind_group, indices: own, bounds, .. }, occluders) in
+            batches.into_iter().zip(batch_occs)
+        {
             let from = indices.len() as u32;
             indices.extend(own);
-            draws.push(Draw { clip, area: bounds, texture, bind_group, indices: from..indices.len() as u32 });
+            let to = indices.len() as u32;
+            let mut sw_runs = Vec::new();
+            if is_sw && to > from {
+                occlude::scan_sw_solid_runs(
+                    &vertices,
+                    &indices[from as usize..to as usize],
+                    texture,
+                    scale,
+                    &mut sw_runs,
+                );
+                if !sw_runs.iter().any(|r| r.solid) {
+                    sw_runs.clear();
+                }
+            }
+            draws.push(Draw { clip, area: bounds, texture, bind_group, indices: from..to, occluders, sw_runs });
         }
-        let classes = [self.vertices.len(), indices.len()].map(|n| Room::class(n as u32));
+        if indices.is_empty() {
+            return None;
+        }
+        let classes = [vertices.len(), indices.len()].map(|n| Room::class(n as u32));
         let has_room = |chunk: &&mut Arc<Chunk>| {
             let free = chunk.free.lock().unwrap_or_else(PoisonError::into_inner);
             free.iter().zip(classes).all(|(room, class)| room.has(class))
@@ -295,10 +531,10 @@ impl Batches {
         };
         let queue = &gpu.render.queue;
         let start = u64::from(at[0].0) * size_of::<Vertex>() as u64;
-        queue.write_buffer(&chunk.vertices, start, bytemuck::cast_slice(&self.vertices));
+        queue.write_buffer(&chunk.vertices, start, bytemuck::cast_slice(&vertices));
         queue.write_buffer(&chunk.indices, u64::from(at[1].0) * 4, bytemuck::cast_slice(&indices));
         let looks = OnceLock::new();
-        Some(Arc::new(Baked { scale, looks, chunk, at, draws, _textures: textures, vertices: self.vertices, indices }))
+        Some(Arc::new(Baked { scale, looks, chunk, at, draws, _textures: textures, vertices, indices }))
     }
 }
 
@@ -343,10 +579,11 @@ pub fn fold(ctx: &egui::Context, groups: &[Group], clip: Rect, scale: f32) -> Op
                 };
                 let cut = widest_cut(area, cut, page);
                 let indices = &baked.indices[draw.indices.start as usize..draw.indices.end as usize];
-                batches.add(0, cut, area, (draw.texture, &draw.bind_group), indices.iter().map(|i| i + first));
+                let shifted: Vec<u32> = indices.iter().map(|i| i + first).collect();
+                batches.add_exact(0, cut, area, scale, (draw.texture, &draw.bind_group), &shifted);
             }
         }
-        let baked = batches.upload(ctx, gpu, scale)?;
+        let baked = batches.upload(ctx, gpu, scale, true)?;
         let draws = 0..baked.draws.len();
         Some(Group { baked, draws, by: Vec2::ZERO, clip })
     })
@@ -424,6 +661,7 @@ where
         let down = Vec2::new(0.0, down);
         let page = pixels(clip.translate(down), scale);
         let renderer = gpu.render.renderer.read();
+        let mut shifted_indices: Vec<u32> = Vec::new();
         for run in runs() {
             let start = batches.all.len();
             for (clip, mesh) in run {
@@ -443,13 +681,18 @@ where
                 let cut = widest_cut(area, cut, page);
                 let first = batches.vertices.len() as u32;
                 batches.vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + down, ..*v }));
-                let indices = mesh.indices.iter().map(|i| i + first);
-                batches.add(start, cut, area, (mesh.texture_id, bind_group), indices);
+                shifted_indices.clear();
+                shifted_indices.extend(mesh.indices.iter().map(|i| i + first));
+                batches.add_exact(start, cut, area, scale, (mesh.texture_id, bind_group), &shifted_indices);
             }
             ranges.push(start..batches.all.len());
         }
         drop(renderer);
-        let baked = batches.upload(ctx, gpu, scale)?;
+        let single_run = run_count == 1;
+        let baked = batches.upload(ctx, gpu, scale, single_run)?;
+        if single_run && let Some(first) = ranges.first_mut() && first.start < first.end {
+            *first = 0..baked.draws.len();
+        }
         let group = |draws: Range<usize>| {
             (!draws.is_empty()).then(|| Group { baked: Arc::clone(&baked), draws, by: -down, clip })
         };
@@ -672,6 +915,50 @@ impl egui_wgpu::CallbackTrait for Paint {
         Vec::new()
     }
 
+    fn keeps_egui_pipeline(&self) -> bool {
+        true
+    }
+
+    fn occluders(&self, info: &PaintCallbackInfo, out: &mut Vec<Pixels>) {
+        let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
+        let page = overlap(pixels(info.clip_rect, scale), [0, 0, width as i32, height as i32]);
+        let away = info.viewport.min - self.home;
+        let in_place = self.by == Vec2::ZERO && away == Vec2::ZERO;
+        for step in &self.steps {
+            if let Step::Kept(groups) = step {
+                for group in groups.iter() {
+                    if in_place && group.by == Vec2::ZERO {
+                        let outer = overlap(pixels(group.clip, scale), page);
+                        for draw in &group.baked.draws[group.draws.clone()] {
+                            if draw.occluders.is_empty() {
+                                continue;
+                            }
+                            let cut = overlap(draw.clip, outer);
+                            if is_empty(overlap(draw.area, cut)) {
+                                continue;
+                            }
+                            for &occ in &draw.occluders {
+                                occlude::push_occluder(out, overlap(occ, cut));
+                            }
+                        }
+                        continue;
+                    }
+                    for placed in group.placed(self.by + away, scale, page) {
+                        // Only emit occluders when placed on whole pixels (exact shift).
+                        if placed.more != 0 || placed.draw.occluders.is_empty() {
+                            continue;
+                        }
+                        let [dx, dy] = placed.by;
+                        for &occ in &placed.draw.occluders {
+                            let shifted = [occ[0] + dx, occ[1] + dy, occ[2] + dx, occ[3] + dy];
+                            occlude::push_occluder(out, overlap(shifted, placed.cut));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn paint(
         &self,
         info: PaintCallbackInfo,
@@ -688,12 +975,42 @@ impl egui_wgpu::CallbackTrait for Paint {
                 Step::Kept(groups) => {
                     #[cfg(feature = "bench")]
                     super::count_draws(groups);
-                    draw_kept(groups, self.by + away, &info, page, pass);
+                    draw_kept(groups, self.by + away, &info, page, pass, None);
                 }
                 Step::Moved(_) => {
                     if let (Some(white), Some(slot), Some(draws)) = (&self.white, slot, moved.next()) {
                         pass.set_bind_group(1, white, &[]);
-                        slot.draw(draws, away, &info, page, pass);
+                        slot.draw(draws, away, &info, page, pass, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_in_egui(
+        &self,
+        info: PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+        state: &mut EguiPass<'_>,
+    ) {
+        let [width, height] = info.screen_size_px;
+        let page = overlap(pixels(info.clip_rect, info.pixels_per_point), [0, 0, width as i32, height as i32]);
+        let away = info.viewport.min - self.home;
+        let slot = resources.get::<Slots>().and_then(|slots| slots.all.get(self.slot.load(Relaxed)));
+        let mut moved = slot.iter().flat_map(|slot| &slot.draws);
+        for step in &self.steps {
+            match step {
+                Step::Kept(groups) => {
+                    #[cfg(feature = "bench")]
+                    super::count_draws(groups);
+                    draw_kept(groups, self.by + away, &info, page, pass, Some(state));
+                }
+                Step::Moved(_) => {
+                    if let (Some(white), Some(slot), Some(draws)) = (&self.white, slot, moved.next()) {
+                        state.ensure_textured(pass);
+                        state.set_bind_group_1(pass, TextureId::Managed(0), white);
+                        slot.draw(draws, away, &info, page, pass, Some(state));
                     }
                 }
             }
@@ -701,54 +1018,145 @@ impl egui_wgpu::CallbackTrait for Paint {
     }
 }
 
-fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixels, pass: &mut wgpu::RenderPass<'static>) {
+fn draw_kept(
+    groups: &[Group],
+    away: Vec2,
+    info: &PaintCallbackInfo,
+    page: Pixels,
+    pass: &mut wgpu::RenderPass<'static>,
+    mut state: Option<&mut EguiPass<'_>>,
+) {
     let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
     let (mut chunk, mut bound) = (None, None);
     let (mut viewport, mut scissor) = (None, None);
-    for group in groups {
-        let baked = &group.baked;
-        for placed in group.placed(away, scale, page) {
-            let Placed { draw, at, view, cut, .. } = placed;
-            let (whole, draw_is_cut) = (draw.indices.clone(), placed.shown(draw.area) != placed.moved(draw.area));
-            if chunk != Some(Arc::as_ptr(&baked.chunk)) {
-                chunk = Some(Arc::as_ptr(&baked.chunk));
-                pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            if viewport != Some(view) {
-                viewport = Some(view);
-                pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
-            }
-            if bound != Some(&draw.bind_group) {
-                bound = Some(&draw.bind_group);
-                pass.set_bind_group(1, &draw.bind_group, &[]);
-            }
-            if scissor != Some(cut) {
-                scissor = Some(cut);
-                let [left, top, right, bottom] = cut.map(|v| v as u32);
-                pass.set_scissor_rect(left, top, right - left, bottom - top);
-            }
-            let start = baked.at[1].0;
-            let mut draw = |of: Range<u32>| pass.draw_indexed(start + of.start..start + of.end, baked.at[0].0 as i32, 0..1);
-            // Where little of a large list is drawn, most of its triangles are not worth a look by the GPU.
-            match baked.looks.get().filter(|_| draw_is_cut) {
-                Some(looks) => {
-                    let mut run: Option<Range<u32>> = None;
-                    for (part, of) in &looks[group.draws.start + at] {
-                        if is_empty(placed.shown(part.area)) {
+    STRIPS.with_borrow_mut(|strips| {
+        for group in groups {
+            let baked = &group.baked;
+            let chunk_id = Arc::as_ptr(&baked.chunk) as usize;
+            for placed in group.placed(away, scale, page) {
+                let Placed { draw, at, view, cut, .. } = placed;
+                let (whole, draw_is_cut) = (draw.indices.clone(), placed.shown(draw.area) != placed.moved(draw.area));
+                let start = baked.at[1].0;
+                let base_v = baked.at[0].0 as i32;
+                // Where little of a large list is drawn, use `baked.looks` with textured pipeline.
+                if let Some(looks) = baked.looks.get().filter(|_| draw_is_cut) {
+                    if let Some(st) = state.as_deref_mut() {
+                        occlude::subtract_occluders(cut, placed.moved(draw.area), st.occluders(), strips);
+                        if strips.is_empty() {
                             continue;
                         }
-                        match &mut run {
-                            Some(run) if of.start - run.end <= GAP => run.end = of.end,
-                            _ => run.replace(of.clone()).into_iter().for_each(&mut draw),
+                        st.set_viewport(pass, view.x, view.y);
+                        st.ensure_textured(pass);
+                        st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
+                        if st.bind_buffers(chunk_id) {
+                            pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                            pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        }
+                    } else {
+                        if chunk != Some(chunk_id) {
+                            chunk = Some(chunk_id);
+                            pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                            pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        }
+                        if viewport != Some(view) {
+                            viewport = Some(view);
+                            pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
+                        }
+                        if bound != Some(&draw.bind_group) {
+                            bound = Some(&draw.bind_group);
+                            pass.set_bind_group(1, &draw.bind_group, &[]);
+                        }
+                        strips.clear();
+                        strips.push(cut);
+                    }
+                    for &strip in strips.iter() {
+                        let [left, top, right, bottom] = strip.map(|v| v as u32);
+                        if let Some(st) = state.as_deref_mut() {
+                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                        } else if scissor != Some(strip) {
+                            scissor = Some(strip);
+                            pass.set_scissor_rect(left, top, right - left, bottom - top);
+                        }
+                        let mut emit = |of: Range<u32>| {
+                            pass.draw_indexed(start + of.start..start + of.end, base_v, 0..1);
+                        };
+                        let mut run: Option<Range<u32>> = None;
+                        for (part, of) in &looks[group.draws.start + at] {
+                            if is_empty(overlap(placed.moved(part.area), strip)) {
+                                continue;
+                            }
+                            match &mut run {
+                                Some(run) if of.start - run.end <= GAP => run.end = of.end,
+                                _ => run.replace(of.clone()).into_iter().for_each(&mut emit),
+                            }
+                        }
+                        run.into_iter().for_each(emit);
+                    }
+                } else if let Some(st) = state.as_deref_mut() {
+                    // Fast shared-pass path: single draw per Draw, culled against later occluders.
+                    if !st.occluders().is_empty() {
+                        occlude::subtract_occluders(cut, placed.moved(draw.area), st.occluders(), strips);
+                        if strips.is_empty() {
+                            continue;
+                        }
+                    } else {
+                        strips.clear();
+                        strips.push(cut);
+                    }
+                    st.set_viewport(pass, view.x, view.y);
+                    st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
+                    if st.bind_buffers(chunk_id) {
+                        pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                        pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    if st.is_software_rasterizer() && !draw.sw_runs.is_empty() {
+                        for &strip in strips.iter() {
+                            let [left, top, right, bottom] = strip.map(|v| v as u32);
+                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                            for run in &draw.sw_runs {
+                                if run.solid {
+                                    st.ensure_solid_sw(pass);
+                                } else {
+                                    st.ensure_textured(pass);
+                                }
+                                let r = (start + whole.start + run.indices.start)
+                                    ..(start + whole.start + run.indices.end);
+                                pass.draw_indexed(r, base_v, 0..1);
+                            }
+                        }
+                    } else {
+                        st.ensure_textured(pass);
+                        let range = start + whole.start..start + whole.end;
+                        for &strip in strips.iter() {
+                            let [left, top, right, bottom] = strip.map(|v| v as u32);
+                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                            pass.draw_indexed(range.clone(), base_v, 0..1);
                         }
                     }
-                    run.into_iter().for_each(draw);
+                } else {
+                    if chunk != Some(chunk_id) {
+                        chunk = Some(chunk_id);
+                        pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                        pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    if viewport != Some(view) {
+                        viewport = Some(view);
+                        pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
+                    }
+                    if bound != Some(&draw.bind_group) {
+                        bound = Some(&draw.bind_group);
+                        pass.set_bind_group(1, &draw.bind_group, &[]);
+                    }
+                    if scissor != Some(cut) {
+                        scissor = Some(cut);
+                        let [left, top, right, bottom] = cut.map(|v| v as u32);
+                        pass.set_scissor_rect(left, top, right - left, bottom - top);
+                    }
+                    pass.draw_indexed(start + whole.start..start + whole.end, base_v, 0..1);
                 }
-                None => draw(whole),
             }
         }
-    }
+    });
 }
 
 /// What a step draws, see [`Paint::note`](egui_wgpu::CallbackTrait::note).
@@ -828,16 +1236,26 @@ impl Slot {
         info: &PaintCallbackInfo,
         page: Pixels,
         pass: &mut wgpu::RenderPass<'static>,
+        mut state: Option<&mut EguiPass<'_>>,
     ) {
         let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
-        pass.set_viewport(away.x * scale, away.y * scale, width as f32, height as f32, 0.0, 1.0);
+        if let Some(st) = state.as_deref_mut() {
+            st.set_viewport(pass, away.x * scale, away.y * scale);
+            st.invalidate_buffers();
+        } else {
+            pass.set_viewport(away.x * scale, away.y * scale, width as f32, height as f32, 0.0, 1.0);
+        }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (range, clip) in draws {
             let cut = overlap(pixels(clip.translate(away), scale), page);
             if !is_empty(cut) {
                 let [left, top, right, bottom] = cut.map(|v| v as u32);
-                pass.set_scissor_rect(left, top, right - left, bottom - top);
+                if let Some(st) = state.as_deref_mut() {
+                    st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                } else {
+                    pass.set_scissor_rect(left, top, right - left, bottom - top);
+                }
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
@@ -887,7 +1305,10 @@ mod tests {
         let adapter = runtime.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         let (device, queue) = runtime.block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let target_format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
+        let mut renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            renderer.set_software_rasterizer(true);
+        }
         let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
         Some(RenderState { adapter, available_adapters: Vec::new(), instance, device, queue, target_format, renderer })
     }
@@ -988,7 +1409,12 @@ mod tests {
         });
         let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), 1.0);
         let pieces = crate::render_cache::mesh_shapes(jobs.clone()).map(|s| Piece::Shape(s, None)).collect();
-        let picture = Picture { pieces, folded: Default::default() };
+        let picture = Picture {
+            pieces,
+            folded: Default::default(),
+            static_cb: Default::default(),
+            shows: std::cell::Cell::new(0),
+        };
         let mut folded = Vec::new();
         assert!(!fold_shapes(&ctx, &picture.pieces, page, 1.0, &mut folded));
         for (id, deltas) in out.textures_delta.set.drain() {
@@ -1224,5 +1650,64 @@ mod tests {
         let (left, right) = ([0, 0, 40, 40], [60, 0, 100, 40]);
         assert_eq!(order(&[(1, left), (2, left), (1, right), (2, right)]), [(1, vec![0, 2]), (2, vec![1, 3])]);
         assert_eq!(order(&[(1, left), (2, left), (1, left)]), [(1, vec![0]), (2, vec![1]), (1, vec![2])]);
+    }
+
+    #[test]
+    fn exact_batch_coalescing_merges_interleaved_icons_and_preserves_overlapping_order() {
+        let window = [0, 0, 400, 400];
+        let mut batches: Batches<u8> = Batches::default();
+        let push_rect = |batches: &mut Batches<u8>, tex: TextureId, bg: u8, rect: Rect| {
+            let base = batches.vertices.len() as u32;
+            batches.vertices.extend([
+                Vertex::untextured(rect.left_top(), Color32::WHITE),
+                Vertex::untextured(rect.right_top(), Color32::WHITE),
+                Vertex::untextured(rect.right_bottom(), Color32::WHITE),
+                Vertex::untextured(rect.left_bottom(), Color32::WHITE),
+            ]);
+            let idxs = [base, base + 1, base + 2, base, base + 2, base + 3];
+            let area = [rect.min.x as i32, rect.min.y as i32, rect.max.x as i32, rect.max.y as i32];
+            batches.add_exact(0, window, area, 1.0, (tex, &bg), &idxs);
+        };
+        // Simulate 8 cards where each Managed(0) mesh combines the previous card's text and the next
+        // card's background (so its coarse bbox spans past the previous card's icon), interleaved
+        // with 16x16 Managed(1) icons.
+        for row in 0..8 {
+            let y = row as f32 * 40.0;
+            // Card background (Managed(0))
+            push_rect(&mut batches, TextureId::Managed(0), 0, Rect::from_min_max(pos2(0.0, y), pos2(300.0, y + 36.0)));
+            // Card icon (Managed(1)) over card background
+            push_rect(&mut batches, TextureId::Managed(1), 1, Rect::from_min_max(pos2(8.0, y + 10.0), pos2(24.0, y + 26.0)));
+            // Combined label (disjoint from icon) + next separator in one Managed(0) mesh whose
+            // coarse bbox overlaps the icon rect vertically.
+            let base = batches.vertices.len() as u32;
+            let label = Rect::from_min_max(pos2(36.0, y + 8.0), pos2(280.0, y + 28.0));
+            let sep = Rect::from_min_max(pos2(0.0, y + 34.0), pos2(300.0, y + 36.0));
+            for r in [label, sep] {
+                batches.vertices.extend([
+                    Vertex::untextured(r.left_top(), Color32::WHITE),
+                    Vertex::untextured(r.right_top(), Color32::WHITE),
+                    Vertex::untextured(r.right_bottom(), Color32::WHITE),
+                    Vertex::untextured(r.left_bottom(), Color32::WHITE),
+                ]);
+            }
+            let idxs = [
+                base, base + 1, base + 2, base, base + 2, base + 3,
+                base + 4, base + 5, base + 6, base + 4, base + 6, base + 7,
+            ];
+            let coarse = [0, y as i32 + 8, 300, y as i32 + 36];
+            batches.add_exact(0, window, coarse, 1.0, (TextureId::Managed(0), &0), &idxs);
+        }
+        let merged = reorder_and_merge_batches(batches.all, &batches.vertices, 1.0);
+        assert_eq!(merged.len(), 2, "all 8 interleaved cards must collapse to 2 batches");
+        assert_eq!(merged[0].bind_group, 0);
+        assert_eq!(merged[1].bind_group, 1);
+
+        // Now add a Managed(0) badge that genuinely overlaps the first icon; painter's order MUST
+        // keep it in a 3rd batch AFTER the icons.
+        let mut with_badge = Batches { vertices: batches.vertices, all: merged };
+        push_rect(&mut with_badge, TextureId::Managed(0), 0, Rect::from_min_max(pos2(12.0, 12.0), pos2(22.0, 22.0)));
+        let ordered = reorder_and_merge_batches(with_badge.all, &with_badge.vertices, 1.0);
+        assert_eq!(ordered.len(), 3, "overlapping badge must stay after icon batch");
+        assert_eq!(ordered.iter().map(|b| b.bind_group).collect::<Vec<_>>(), [0, 1, 0]);
     }
 }

@@ -3,7 +3,7 @@ mod tests;
 
 use super::{AppState, reading_key};
 use crate::display::plural;
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentSnapshot, AgentStatus};
 use crate::session::forget;
 use crate::tabs_layout::{PaneContent, TabGroupColor};
 use std::collections::HashSet;
@@ -14,28 +14,10 @@ pub(super) const MAX_CLOSED_TABS: usize = 1000;
 impl AppState {
     /// Closes a tab and selects its neighbour cleanly, fetching/subscribing it.
     pub fn close_tab(&mut self, id: &str) {
-        let visible_before = self.visual_workspace_tabs();
-        let vis_pos = visible_before.iter().position(|t| t == id);
-        let parent_for_redirect = self
-            .agents
-            .get(id)
-            .and_then(|a| crate::subagents::parent_id(&a.snapshot))
-            .map(ToOwned::to_owned)
-            .filter(|p| p != id && self.agents.contains_key(p) && !self.closed_tabs.contains(p));
+        let selected = self.selected_agent_id.as_deref() == Some(id);
+        let next = selected.then(|| self.redirect_after_close(id)).flatten();
         let remaining_split_content = self.drop_tab(id);
-        if self.selected_agent_id.as_deref() == Some(id) {
-            let remaining: Vec<String> = visible_before
-                .into_iter()
-                .filter(|t| t != id && self.agents.contains_key(t))
-                .collect();
-            let next = parent_for_redirect.or_else(|| {
-                vis_pos.and_then(|idx| {
-                    remaining
-                        .get(idx)
-                        .or_else(|| idx.checked_sub(1).and_then(|i| remaining.get(i)))
-                        .cloned()
-                })
-            });
+        if selected {
             if let Some(next_id) = next {
                 self.select_agent(next_id);
             } else {
@@ -55,6 +37,22 @@ impl AppState {
         self.subscribe_timelines();
     }
 
+    fn redirect_after_close(&self, id: &str) -> Option<String> {
+        if let Some(parent) = self.agents.get(id).and_then(|a| crate::subagents::parent_id(&a.snapshot))
+            && parent != id && self.agents.contains_key(parent) && !self.closed_tabs.contains(parent)
+        {
+            return Some(parent.to_owned());
+        }
+        let tabs = self.visual_workspace_tabs();
+        let at = tabs.iter().position(|t| t == id)?;
+        let mut remaining = tabs.into_iter().filter(|t| t != id && self.agents.contains_key(t));
+        if at == 0 {
+            return remaining.next();
+        }
+        let previous = remaining.nth(at - 1)?;
+        Some(remaining.next().unwrap_or(previous))
+    }
+
     /// Takes the tab of a missing agent out of the strip. If the agent returns, so does the tab,
     /// unless the user had closed it.
     pub(super) fn forget_tab(&mut self, id: &str) {
@@ -69,11 +67,52 @@ impl AppState {
     /// Returns the surviving split pane content if closing this tab collapsed a split layout.
     fn drop_tab(&mut self, id: &str) -> Option<PaneContent> {
         self.closed_tabs.insert(id.to_owned());
-        self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);
         self.broadcast.remove_target(id);
+        self.finish_drop_tab(id, &reading_key(id))
+    }
+
+    /// Filter the shared lists once. Pane removal still follows the original close order.
+    fn drop_tabs(&mut self, ids: Vec<String>) {
+        match ids.as_slice() {
+            [] => return,
+            [id] => {
+                self.drop_tab(id);
+                return;
+            }
+            _ => {}
+        }
+        let mut key = reading_key("");
+        let prefix = key.len();
+        for id in &ids {
+            key.truncate(prefix);
+            key.push_str(id);
+            self.finish_drop_tab(id, &key);
+        }
+        // Only the newly closed IDs leave the lists. An older closed tab may still be pinned.
+        if self.closed_tabs.is_empty() {
+            self.closed_tabs.extend(ids);
+            let keep = |id: &str| !self.closed_tabs.contains(id);
+            self.open_tabs.retain(|id| keep(id));
+            self.tab_groups.prune(keep);
+            self.broadcast.prune(keep);
+            return;
+        }
+        let closing: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let keep = |id: &str| !closing.contains(id);
+        self.open_tabs.retain(|id| keep(id));
+        self.tab_groups.prune(keep);
+        self.broadcast.prune(keep);
+        let count = closing.len();
+        drop(closing);
+        self.closed_tabs.reserve(count);
+        self.closed_tabs.extend(ids);
+    }
+
+    fn finish_drop_tab(&mut self, id: &str, reading: &str) -> Option<PaneContent> {
+        self.closing_tabs.remove(id);
         let mut remaining_single = None;
         if let Some(mut layout) = self.split_layout.take() {
             let mut keep_split = true;
@@ -90,7 +129,7 @@ impl AppState {
                 self.clear_split_docks();
             }
         }
-        forget(&reading_key(id));
+        forget(reading);
         if let Some(tl) = self.timelines.get_mut(id) {
             tl.current = false;
         }
@@ -114,21 +153,33 @@ impl AppState {
     }
 
     pub(crate) fn agent_is_actively_working(&self, agent_id: &str) -> bool {
-        let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
-            return false;
-        };
+        self.agents.get(agent_id).is_some_and(|entry| self.active_work(agent_id, &entry.snapshot))
+    }
+
+    fn active_work(&self, agent_id: &str, agent: &AgentSnapshot) -> bool {
         agent.is_running()
             || agent.has_pending_permissions()
             || agent.background_tasks() > 0
-            || self.active_provider_subagents(agent_id) > 0
+            || self.provider_subagents_of(agent_id).iter()
+                .any(|desc| !desc.is_archived() && desc.agent_status() == AgentStatus::Running)
+    }
+
+    fn has_unfinished_children(&self, agent_id: &str) -> bool {
+        !self.subagents.is_empty() && self.unfinished_descendants(agent_id).next().is_some()
     }
 
     pub(crate) fn tab_has_active_work(&self, agent_id: &str) -> bool {
-        self.agent_is_actively_working(agent_id) || self.unfinished_below(agent_id) > 0
+        self.agent_is_actively_working(agent_id) || self.has_unfinished_children(agent_id)
     }
 
     fn is_panel_managed_agent(&self, agent_id: &str) -> bool {
         self.spydr.owns(agent_id) || self.bug_reports.owns(agent_id)
+    }
+
+    fn can_reopen(&self, id: &str) -> bool {
+        !self.cancelling_closed_tabs.contains(id)
+            && !self.is_panel_managed_agent(id)
+            && self.subagents.owner(id).is_none()
     }
 
     /// Reopens a closed top-level tab whenever its agent is actively working so running work never
@@ -138,16 +189,12 @@ impl AppState {
             self.cancelling_closed_tabs.remove(agent_id);
             return false;
         }
-        if self.cancelling_closed_tabs.contains(agent_id)
-            || !self.closed_tabs.contains(agent_id)
-            || self.is_panel_managed_agent(agent_id)
-            || self.subagents.owner(agent_id).is_some()
-        {
+        if !self.closed_tabs.contains(agent_id) || !self.can_reopen(agent_id) {
             return false;
         }
-        self.closed_tabs.remove(agent_id);
-        if !self.open_tabs.contains(&agent_id.to_owned()) {
-            self.open_tabs.push(agent_id.to_owned());
+        let id = self.closed_tabs.take(agent_id).unwrap();
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id);
         }
         self.changes.pane(crate::pane::Pane::Tabs);
         self.changes.pane(crate::pane::Pane::Sidebar);
@@ -158,38 +205,46 @@ impl AppState {
         if self.closed_tabs.is_empty() && self.cancelling_closed_tabs.is_empty() {
             return;
         }
-        let ids: Vec<String> = self
-            .closed_tabs
-            .iter()
-            .chain(self.cancelling_closed_tabs.iter())
-            .cloned()
-            .collect();
-        let mut reopened = false;
-        for id in ids {
-            reopened |= self.sync_closed_tab_activity(&id);
+        let mut cancelling = std::mem::take(&mut self.cancelling_closed_tabs);
+        cancelling.retain(|id| self.tab_has_active_work(id));
+        self.cancelling_closed_tabs = cancelling;
+
+        let mut closed = std::mem::take(&mut self.closed_tabs);
+        let mut reopened: Vec<_> = closed.extract_if(|id| self.tab_has_active_work(id) && self.can_reopen(id)).collect();
+        self.closed_tabs = closed;
+        if reopened.is_empty() {
+            return;
         }
-        if reopened {
-            self.subscribe_timelines();
+        // The closed set already guarantees the new IDs are unique.
+        if reopened.len() > 8 {
+            let open: HashSet<_> = self.open_tabs.iter().collect();
+            reopened.retain(|id| !open.contains(id));
+        } else {
+            reopened.retain(|id| !self.open_tabs.contains(id));
         }
+        self.open_tabs.extend(reopened);
+        self.changes.pane(crate::pane::Pane::Tabs);
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        self.subscribe_timelines();
     }
 
     /// Closes every idle visible tab in the current strip except `keep_id`. Running tabs stay open.
     pub fn close_other_tabs(&mut self, keep_id: &str) {
-        let mut to_close = Vec::new();
+        let query = self.tab_filter_query().map(str::to_ascii_lowercase);
         let mut skipped = 0usize;
-        for id in self.displayed_workspace_tabs() {
-            if id == keep_id {
-                continue;
-            }
-            if self.tab_has_active_work(&id) {
+        let tabs = self.workspace_tab_ids();
+        let mut to_close = Vec::with_capacity(tabs.len().saturating_sub(1));
+        for id in tabs {
+            if id == keep_id { continue; }
+            let Some(entry) = self.agents.get(id) else { continue };
+            if query.as_ref().is_some_and(|q| !entry.matches(q)) { continue; }
+            if self.active_work(id, &entry.snapshot) || self.has_unfinished_children(id) {
                 skipped += 1;
             } else {
-                to_close.push(id);
+                to_close.push(id.clone());
             }
         }
-        for id in to_close {
-            self.drop_tab(&id);
-        }
+        self.drop_tabs(to_close);
         if self.agents.contains_key(keep_id) {
             self.select_agent(keep_id.to_owned());
         }
@@ -201,19 +256,19 @@ impl AppState {
 
     /// Closes every idle visible tab to the right of `anchor_id`. Running tabs stay open.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
-        let tabs = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
-        let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
+        let mut to_close = self.tab_groups.visual_tabs(self.displayed_workspace_tab_ids().iter().copied());
+        let Some(pos) = to_close.iter().position(|t| t == anchor_id) else {
             return;
         };
-        let mut to_close = Vec::new();
+        to_close.drain(..=pos);
         let mut skipped = 0usize;
-        for id in &tabs[pos + 1..] {
+        to_close.retain(|id| {
             if self.tab_has_active_work(id) {
                 skipped += 1;
-            } else {
-                to_close.push(id.clone());
+                return false;
             }
-        }
+            true
+        });
         if to_close.is_empty() {
             if skipped > 0 {
                 self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
@@ -224,9 +279,7 @@ impl AppState {
             .selected_agent_id
             .as_deref()
             .is_some_and(|sel| to_close.iter().any(|id| id == sel));
-        for id in &to_close {
-            self.drop_tab(id);
-        }
+        self.drop_tabs(to_close);
         if closing_selected && self.agents.contains_key(anchor_id) {
             self.select_agent(anchor_id.to_owned());
         }
@@ -247,56 +300,65 @@ impl AppState {
 
     pub fn workspace_tab_match_count(&self) -> (usize, usize) {
         let query = self.sidebar_filter.trim().to_ascii_lowercase();
-        let tabs = self.workspace_tabs();
+        let tabs = self.workspace_tab_ids();
         let matching = tabs.iter().filter(|id| self.tab_matches_query(id, &query)).count();
         (matching, tabs.len())
     }
 
-    pub fn displayed_workspace_tabs(&self) -> Vec<String> {
+    #[cfg(test)]
+    fn displayed_workspace_tabs(&self) -> Vec<String> {
+        self.displayed_workspace_tab_ids().into_iter().cloned().collect()
+    }
+
+    pub(crate) fn displayed_workspace_tab_ids(&self) -> Vec<&String> {
         let query = self.tab_filter_query().map(str::to_ascii_lowercase);
-        let mut tabs = self.workspace_tabs();
+        let mut tabs = self.workspace_tab_ids();
         tabs.retain(|id| self.tab_matches_query(id, query.as_deref().unwrap_or_default()));
         tabs
     }
 
     /// Visual tab order for the active workspace after grouping tabs beside their group chips.
     pub fn visual_workspace_tabs(&self) -> Vec<String> {
-        self.tab_groups.visual_tabs(&self.workspace_tabs())
+        self.tab_groups.visual_tabs(self.workspace_tab_ids().iter().copied())
     }
 
     /// Saves a new tab order for the active workspace (or `open_tabs` when no workspace is active).
     pub fn set_workspace_tab_order(&mut self, order: Vec<String>) {
         if let Some(ws_id) = self.selected_workspace_id.clone() {
-            let mut deduped = Vec::with_capacity(order.len());
-            let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
-            for id in order {
-                if seen.insert(id.clone()) {
-                    deduped.push(id);
-                }
-            }
-            if let Some(prev) = self.tab_order.get(&ws_id) {
-                for id in prev {
-                    if self.agents.contains_key(id) && seen.insert(id.clone()) {
-                        deduped.push(id.clone());
-                    }
-                }
-            }
-            self.tab_order.insert(ws_id, deduped);
+            self.set_tab_order_for_workspace(&ws_id, order);
         } else {
-            let mut next = Vec::with_capacity(self.open_tabs.len());
-            let mut seen: HashSet<String> = HashSet::with_capacity(self.open_tabs.len());
+            let mut remaining: HashSet<&str> = self.open_tabs.iter().map(String::as_str).collect();
+            let mut next = Vec::with_capacity(remaining.len());
             for id in order {
-                if self.open_tabs.contains(&id) && seen.insert(id.clone()) {
+                if remaining.remove(id.as_str()) {
                     next.push(id);
                 }
             }
             for id in &self.open_tabs {
-                if seen.insert(id.clone()) {
+                if remaining.remove(id.as_str()) {
                     next.push(id.clone());
                 }
             }
             self.open_tabs = next;
         }
+    }
+
+    pub(crate) fn set_tab_order_for_workspace(&mut self, workspace_id: &str, order: Vec<String>) {
+        let mut deduped = Vec::with_capacity(order.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
+        for id in order {
+            if seen.insert(id.clone()) {
+                deduped.push(id);
+            }
+        }
+        if let Some(prev) = self.tab_order.get(workspace_id) {
+            for id in prev {
+                if self.agents.contains_key(id) && seen.insert(id.clone()) {
+                    deduped.push(id.clone());
+                }
+            }
+        }
+        self.tab_order.insert(workspace_id.to_owned(), deduped);
     }
 
     /// Reorders a pinned tab among pins or updates an unpinned tab’s order and group.
@@ -383,13 +445,18 @@ impl AppState {
         self.subscribe_timelines();
     }
 
-    pub fn set_broadcast_targets(&mut self, targets: Vec<String>) {
-        let valid: Vec<String> = targets
-            .into_iter()
-            .filter(|id| self.agents.contains_key(id))
-            .collect();
-        self.broadcast.set_targets(valid);
-        self.subscribe_timelines();
+    pub fn set_broadcast_targets(&mut self, mut targets: Vec<String>) {
+        // Each known ID maps to one stable entry while the agent map is borrowed.
+        // Deduplicate by that address so we only hash the ID once.
+        let agents = &self.agents;
+        let mut seen = HashSet::with_capacity_and_hasher(
+            targets.len().min(agents.len()),
+            crate::ui::widgets::FxBuildHasher,
+        );
+        targets.retain(|id| agents.get(id).is_some_and(|entry| seen.insert(std::ptr::from_ref(entry))));
+        drop(seen);
+        self.broadcast.set_unique_targets(targets);
+        self.subscribe_with_broadcast(|_| true);
     }
 
     pub fn broadcast_to_group(&mut self, group_id: &str) {
@@ -404,8 +471,8 @@ impl AppState {
     /// Points the message box at `targets`, which takes at least two of them.
     fn start_broadcast(&mut self, targets: Vec<String>, noun: &str) {
         self.set_broadcast_targets(targets);
-        let count = self.broadcast_valid_targets().len();
-        if count == 0 {
+        let count = self.broadcast.targets.len();
+        if count < 2 {
             self.broadcast.clear();
             self.show_toast("Multi-send needs at least two open tabs");
             return;
@@ -426,14 +493,16 @@ impl AppState {
         self.broadcast.clear();
     }
 
+    /// Active picks still present in the agent list, including a lone pick.
+    pub(crate) fn known_broadcast_targets(&self) -> impl Iterator<Item = (&str, &crate::protocol::AgentSnapshot)> {
+        let targets = if self.broadcast.active { self.broadcast.targets.as_slice() } else { &[] };
+        targets.iter().filter_map(|id| Some((id.as_str(), &self.agents.get(id)?.snapshot)))
+    }
+
     /// The agents that get the next message besides the usual one. A single pick waits for a
     /// second, or the message would leave for another tab than the one on screen.
     pub fn broadcast_valid_targets(&self) -> Vec<String> {
-        if !self.broadcast.active {
-            return Vec::new();
-        }
-        let known = |id: &&String| self.agents.contains_key(*id);
-        let targets: Vec<String> = self.broadcast.targets.iter().filter(known).cloned().collect();
+        let targets: Vec<String> = self.known_broadcast_targets().map(|(id, _)| id.to_owned()).collect();
         if targets.len() < 2 { Vec::new() } else { targets }
     }
 }

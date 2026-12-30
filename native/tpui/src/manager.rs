@@ -1,6 +1,10 @@
+mod active_ui;
+pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
+mod organization;
 mod resources;
+mod settings;
 mod surface;
 mod microvm;
 
@@ -442,8 +446,8 @@ pub struct ManagerUiStateSnapshot {
     pub settings_level: &'static str,
     pub manager_pinned: bool,
     pub manager_name: String,
-    pub daemon_url: String,
-    pub spydr: ManagerSpydrSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spydr: Option<ManagerSpydrSnapshot>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -451,8 +455,27 @@ pub struct ManagerDictationState {
     pub open: bool,
     pub text: String,
     pub auto_send_on_final: bool,
-    pub pending_prompt: Option<String>,
+    pending_prompt: Option<ManagerPrompt>,
     pub focus_input: bool,
+    pub context: DictationContext,
+    pub preview: Option<Attachment>,
+}
+
+#[derive(Clone, Debug)]
+struct ManagerPrompt {
+    text: String,
+    context: DictationContext,
+}
+
+impl ManagerDictationState {
+    fn restore(&mut self, prompt: ManagerPrompt) {
+        self.text = prompt.text;
+        self.context = prompt.context;
+        self.preview = None;
+        self.auto_send_on_final = false;
+        self.open = true;
+        self.focus_input = true;
+    }
 }
 
 struct PendingChatSplit {
@@ -488,6 +511,7 @@ pub struct ManagerState {
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
     pending_chat_split: Option<PendingChatSplit>,
+    settings_requests: settings::SettingsRequests,
     pending_microvm: Option<microvm::Pending>,
     pub(crate) resources: resources::Resources,
     pending_board: Option<(String, String)>,
@@ -516,6 +540,7 @@ impl ManagerState {
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
         self.resources = Default::default();
@@ -535,14 +560,14 @@ impl ManagerState {
             self.open_beside_on_ready = false;
             self.ensure_call = None;
             if let Some(prompt) = self.dictation.pending_prompt.take() {
-                self.dictation.text = prompt;
-                self.dictation.open = true;
+                self.dictation.restore(prompt);
             }
             self.error = Some("Connection dropped before Manager chat could open".into());
         }
     }
 
     pub fn reset_watch(&mut self) {
+        self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
         self.watched = false;
@@ -1138,7 +1163,38 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
     }
 }
 
+fn live_manager_context(state: &AppState, managed: Option<bool>, include_spydr: bool) -> Value {
+    let mut ui = json!(build_ui_state(state, include_spydr));
+    ui["zenMode"] = json!(state.config.zen_mode);
+    ui["tabsOnLeft"] = json!(state.config.tabs_on_left);
+    ui["vibeMinimized"] = json!(state.vibe.minimized);
+    if include_spydr {
+        ui["spydr"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
+        ui["spydr"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+    }
+    ui["resources"] = json!({
+        "view": state.process_page.view(),
+        "qosAvailable": state.resource_qos_available(),
+        "autoOptimize": state.config.auto_optimize,
+    });
+    ui["installedPlugins"] = json!(state.plugins.iter().map(|plugin| json!({
+        "id": plugin.id, "name": plugin.name, "enabled": plugin.enabled, "status": plugin.status,
+    })).collect::<Vec<_>>());
+    if let crate::state::ConnectionState::Connected(info) = &state.connection {
+        ui["daemon"] = json!({
+            "serverId": info.server_id, "hostname": info.hostname, "version": info.version,
+            "local": state.is_local_host(), "turboPaseo": info.is_turbopaseo_daemon(),
+            "tpManaged": managed,
+        });
+    }
+    ui
+}
+
 pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
+    build_ui_state(state, true)
+}
+
+fn build_ui_state(state: &AppState, include_spydr: bool) -> ManagerUiStateSnapshot {
     let theme = state
         .config
         .active_plugin_theme
@@ -1176,8 +1232,7 @@ pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
         settings_level,
         manager_pinned: state.config.manager_pinned,
         manager_name: state.manager_display_name().to_owned(),
-        daemon_url: state.daemon_url.clone(),
-        spydr: build_spydr_snapshot(state),
+        spydr: include_spydr.then(|| build_spydr_snapshot(state)),
     }
 }
 
@@ -1484,6 +1539,16 @@ impl AppState {
             self.show_toast("Manager plugin is not enabled or connected");
             return;
         }
+        let selection = crate::ui::manager_dictation::selected_chat_text(ctx, |agent| {
+            self.active_view == ActiveView::Conversation
+                && self.split_layout.as_ref().map_or_else(
+                    || self.selected_agent_id.as_deref() == Some(agent),
+                    |layout| layout.pane_for_agent(agent)
+                        .is_some_and(|id| layout.maximized_pane().is_none_or(|pane| pane == id)),
+                )
+        });
+        self.manager.dictation.context = DictationContext::capture(self, selection.as_deref());
+        self.manager.dictation.preview = None;
         self.manager.dictation.open = true;
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
@@ -1495,22 +1560,26 @@ impl AppState {
     }
 
     /// Handles releasing the Manager dictation shortcut (`Ctrl+Space`).
-    /// When held long enough (`held_to_talk`), finalizes dictation and auto-sends to Manager.
+    /// Releasing a hold sends after transcription when the draft has no attachments.
     pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
         if !self.manager.dictation.open {
             return;
         }
-        if held_to_talk {
-            if self.dictation.is_recording() {
-                self.manager.dictation.auto_send_on_final = true;
+        if held_to_talk && self.dictation.is_recording() {
+            if self.manager.dictation.context.is_empty() {
+                self.finish_and_send_manager_dictation(ctx);
+            } else {
                 self.finish_dictation(ctx);
-            } else if !self.manager.dictation.text.trim().is_empty() {
-                self.submit_manager_dictation(ctx);
             }
         } else {
             self.manager.dictation.focus_input = true;
         }
         self.changes.everything();
+    }
+
+    pub(crate) fn finish_and_send_manager_dictation(&mut self, ctx: &egui::Context) {
+        self.finish_dictation(ctx);
+        self.manager.dictation.auto_send_on_final = self.dictation.is_transcribing();
     }
 
     /// Receives finalized voice transcript while the Manager Dictation overlay is open.
@@ -1542,11 +1611,16 @@ impl AppState {
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = false;
+        self.manager.dictation.context = Default::default();
+        self.manager.dictation.preview = None;
         self.changes.everything();
     }
 
     /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
     pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
+        if self.dictation.is_recording() || self.dictation.is_transcribing() {
+            return false;
+        }
         let prompt = self.manager.dictation.text.trim().to_owned();
         if prompt.is_empty() {
             return false;
@@ -1558,20 +1632,25 @@ impl AppState {
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = false;
-        self.send_prompt_to_manager(ctx, prompt);
+        let context = std::mem::take(&mut self.manager.dictation.context);
+        self.manager.dictation.preview = None;
+        self.send_manager_prompt(ctx, ManagerPrompt { text: prompt, context });
         true
     }
 
     /// Sends `prompt` straight to the Manager agent, ensuring the agent exists first if needed.
     pub(crate) fn send_prompt_to_manager(&mut self, ctx: &egui::Context, prompt: String) {
+        self.send_manager_prompt(ctx, ManagerPrompt { text: prompt, context: Default::default() });
+    }
+
+    fn send_manager_prompt(&mut self, ctx: &egui::Context, prompt: ManagerPrompt) {
         if !self.manager_available() {
-            self.manager.dictation.text = prompt;
-            self.manager.dictation.open = true;
+            self.manager.dictation.restore(prompt);
             self.show_toast("Could not send to Manager: plugin is not connected");
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
-            self.dispatch_manager_message(ctx, agent_id, prompt);
+            self.dispatch_manager_message(ctx, agent_id, prompt.context.attach(&prompt.text));
             return;
         }
         self.manager.dictation.pending_prompt = Some(prompt);
@@ -1710,6 +1789,7 @@ impl AppState {
         }
 
         self.finish_manager_microvm();
+        self.finish_manager_settings();
         self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {
@@ -1785,7 +1865,7 @@ impl AppState {
                             }
                             self.changes.pane(Pane::Sidebar);
                             if let Some(prompt) = pending_prompt {
-                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt);
+                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt.context.attach(&prompt.text));
                             }
                             if open {
                                 self.show_manager_chat(reply.agent_id, beside);
@@ -1795,8 +1875,7 @@ impl AppState {
                             let msg = "Manager plugin returned an empty agent ID";
                             self.manager.error = Some(msg.to_owned());
                             if let Some(prompt) = pending_prompt {
-                                self.manager.dictation.text = prompt;
-                                self.manager.dictation.open = true;
+                                self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
                                 self.show_toast(msg);
@@ -1806,8 +1885,7 @@ impl AppState {
                             let msg = format!("Invalid Manager reply: {err}");
                             self.manager.error = Some(msg.clone());
                             if let Some(prompt) = pending_prompt {
-                                self.manager.dictation.text = prompt;
-                                self.manager.dictation.open = true;
+                                self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
                                 self.show_toast(msg);
@@ -1818,8 +1896,7 @@ impl AppState {
                         let msg = format!("Could not open Manager chat: {reason}");
                         self.manager.error = Some(msg.clone());
                         if let Some(prompt) = pending_prompt {
-                            self.manager.dictation.text = prompt;
-                            self.manager.dictation.open = true;
+                            self.manager.dictation.restore(prompt);
                         }
                         if open || self.manager.dictation.open {
                             self.show_toast(msg);
@@ -3489,11 +3566,11 @@ impl AppState {
         match action.as_str() {
             "open_spydr" => {
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
-                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id.as_ref() {
-                    self.selected_workspace_id = Some(ws.clone());
-                    self.spydr.view.pending_workspace = Some(ws.clone());
+                    self.select_workspace(ws.clone());
                 }
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.pending_workspace.clone_from(&ws_id);
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {
@@ -4275,6 +4352,7 @@ fn apply_spydr_settings_patch(
 
 #[cfg(test)]
 mod tests {
+    mod organization;
     use super::*;
     use crate::client::DaemonClientHandle;
     use crate::plugins::PluginListItem;
@@ -4304,6 +4382,134 @@ mod tests {
             ..Default::default()
         });
         (state, rx)
+    }
+
+    #[test]
+    fn manager_live_context_omits_connection_credentials() {
+        let (mut state, _) = connected_state_with_manager();
+        state.daemon_url = "wss://user:secret@localhost/?token=secret".into();
+        state.config.zen_mode = true;
+        state.plugins[0].path = "secret".into();
+        let ui = live_manager_context(&state, Some(true), true);
+        assert!(!ui.to_string().contains("secret"));
+        assert_eq!(ui["zenMode"], true);
+        assert_eq!(ui["daemon"]["tpManaged"], true);
+        assert_eq!(ui["installedPlugins"][0]["id"], PLUGIN);
+        assert_eq!(ui["spydr"]["timelineOpen"], false);
+    }
+
+    #[test]
+    fn manager_dictation_hold_sends_after_transcribing_when_attachments_are_removed() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.manager.agent_id = Some("manager".into());
+        state.open_manager_dictation(&ctx);
+        let attachments = state.manager.dictation.context.items().map(|(kind, _, _)| kind)
+            .collect::<Vec<_>>();
+        for attachment in attachments {
+            state.manager.dictation.context.remove(attachment);
+        }
+
+        let id = state.dictation.stream_id().unwrap().to_owned();
+        let _ = state.dictation.on_ack(&id, -1);
+        let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+        let actions = state.dictation.ingest_frame(frame, true);
+        state.apply_dictation_actions(&ctx, actions);
+        state.release_manager_dictation_hold(&ctx, true);
+        assert!(state.dictation.is_transcribing());
+        assert!(state.manager.dictation.auto_send_on_final);
+
+        let transcript = state.dictation.on_final(&id, "Place this workspace first".into()).unwrap();
+        state.apply_dictation_actions(&ctx, vec![transcript]);
+        assert!(!state.manager.dictation.open);
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|command| matches!(
+            command,
+            UiCommand::SendMessage { agent_id, text, .. }
+                if agent_id == "manager" && text == "Place this workspace first"
+        )));
+    }
+
+    #[test]
+    fn manager_active_ui_reports_live_tab_selection_and_visible_splits() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.workspaces.insert("ws".into(), crate::protocol::WorkspaceDescriptor {
+            id: "ws".into(), name: "Feature".into(), project_id: Some("project".into()),
+            project_display_name: Some("Project".into()), workspace_directory: Some("/repo/feature".into()),
+            ..Default::default()
+        });
+        state.selected_workspace_id = Some("ws".into());
+        for id in ["review", "draft"] {
+            let agent = AgentSnapshot { id: id.into(), title: Some(format!("{id} chat")),
+                workspace_id: Some("ws".into()), status: "idle".into(), ..Default::default() };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        for i in 0..300 {
+            let id = format!("chat-{i}");
+            let agent = AgentSnapshot {
+                id: id.clone(), workspace_id: Some("ws".into()), ..Default::default()
+            };
+            state.agents.insert(id, crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.rebuild_sorted_agents();
+        state.closed_tabs.insert("chat-0".into());
+        state.selected_agent_id = Some("review".into());
+        let group = state.tab_groups.create_group(Some("review".into()), None);
+        state.tab_groups.toggle_pin("review");
+        state.split_layout = crate::tabs_layout::SplitLayout::from_contents(
+            &[PaneContent::agent("review"), PaneContent::browser(Some("docs".into()))],
+            SplitAxis::Horizontal,
+        );
+        state.browser.tabs.push(crate::browser::BrowserTabSummary {
+            browser_id: "docs".into(), title: "Documentation".into(), ..Default::default()
+        });
+
+        let inspect = request(json!({"domain": "ui", "action": "active"}));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["activeView"], "conversation");
+        assert_eq!(ui["selectedWorkspace"], json!({
+            "id": "ws", "name": "Feature", "projectId": "project", "projectName": "Project", "cwd": "/repo/feature",
+        }));
+        assert_eq!(ui["selectedAgent"], json!({
+            "id": "review", "title": "review chat", "status": "idle", "workspaceId": "ws",
+        }));
+        assert_eq!(ui["activeTab"]["id"], "review");
+        assert_eq!(ui["activeTab"]["groupId"], group);
+        assert_eq!(ui["activeTab"]["pinned"], true);
+        assert_eq!(ui["openTabs"][0]["active"], true);
+        assert_eq!(ui["openTabs"][1]["id"], "docs");
+        assert_eq!(ui["openTabs"][1]["active"], false);
+        assert_eq!(ui["openTabs"][1]["splitPane"], 2);
+        assert_eq!(ui["openTabsOmitted"], 290);
+        assert_eq!(ui["focusedPane"], 1);
+        assert_eq!(ui["visibleSplits"].as_array().unwrap().len(), 2);
+        assert_eq!(ui["visibleSplits"][1]["content"]["title"], "Documentation");
+        assert!(ui.to_string().len() < 3_000);
+
+        let selection = request(json!({"domain": "ui", "action": "agent_selection",
+            "agentIds": ["review", "draft", "chat-0"]}));
+        assert!(state.apply_manager_action(&ctx, &selection));
+        let reply = response(&mut rx);
+        assert_eq!(reply["data"], json!({"selectedAgentId": "review", "openTabs": ["review", "draft"]}));
+
+        assert!(state.split_layout.as_mut().unwrap().toggle_maximize(Some(2)));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["focusedPane"], 2);
+        assert_eq!(ui["visibleSplits"].as_array().unwrap().len(), 1);
+        assert_eq!(ui["activeTab"]["kind"], "browser");
+        assert_eq!(ui["activeTab"]["title"], "Documentation");
+        assert!(state.apply_manager_action(&ctx, &selection));
+        assert_eq!(response(&mut rx)["data"]["selectedAgentId"], Value::Null);
+
+        state.active_view = ActiveView::Settings;
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["activeTab"]["title"], "Settings");
+        assert_eq!(ui["focusedPane"], Value::Null);
+        assert_eq!(ui["visibleSplits"], json!([]));
+        assert!(live_manager_context(&state, None, false).get("spydr").is_none());
     }
 
     #[test]
@@ -5423,13 +5629,19 @@ mod tests {
 
         // Snapshot includes Spydr run details, settings, and counts.
         let snap = build_ui_state_snapshot(&state);
-        assert!(snap.spydr.enabled);
-        assert_eq!(snap.spydr.total_run_count, 1);
-        assert_eq!(snap.spydr.runs.len(), 1);
-        assert_eq!(snap.spydr.runs[0].id, root_id);
-        assert_eq!(snap.spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
-        assert_eq!(snap.spydr.settings.workers, 2);
-        assert_eq!(snap.spydr.settings.merge, "reconcile");
+        let spydr = snap.spydr.unwrap();
+        assert!(spydr.enabled);
+        assert_eq!(spydr.total_run_count, 1);
+        assert_eq!(spydr.runs.len(), 1);
+        assert_eq!(spydr.runs[0].id, root_id);
+        assert_eq!(spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
+        assert_eq!(spydr.settings.workers, 2);
+        assert_eq!(spydr.settings.merge, "reconcile");
+        assert!(state.apply_manager_action(
+            &ctx,
+            &request(json!({"domain":"views","action":"spydr_timeline"})),
+        ));
+        assert_eq!(live_manager_context(&state, None, true)["spydr"]["timelineOpen"], true);
 
         // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
         let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);
@@ -5599,6 +5811,64 @@ mod tests {
     }
 
     #[test]
+    fn manager_settings_surface_reports_and_applies_tpui_preferences() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        let call = |state: &mut AppState, rx: &mut _, payload| {
+            assert!(state.apply_manager_action(&ctx, &request(payload)));
+            response(rx)["data"].clone()
+        };
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"splitPaneGap","value":7}));
+        assert_eq!(result["oldValue"], crate::config::DEFAULT_SPLIT_PANE_GAP);
+        assert_eq!(result["newValue"], 7);
+        assert_eq!(state.config.split_pane_gap, 7);
+
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"showFpsHud","value":false}));
+        assert_eq!(result["newValue"], false);
+        assert!(!state.frame_stats.show_hud);
+
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"list",
+            "scope":"tpui","query":"split pane gap"}));
+        assert_eq!(result["settings"][0]["value"], 7);
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"max_fps","value":60}));
+        assert_eq!(result["key"], "maxFps");
+        assert_eq!(state.config.max_fps, Some(60));
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"motion","value":false}));
+        assert_eq!(result["key"], "animateInterface");
+        assert!(!state.config.animate_interface);
+    }
+
+    #[test]
+    fn manager_settings_surface_uses_live_git_patch_and_waits_for_save() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for value in [false, true] {
+            let config = crate::protocol::DaemonConfig {
+                git: Some(crate::protocol::GitSettings { use_ugit: Some(!value), ..Default::default() }),
+                ..Default::default()
+            };
+            state.confirmed_daemon_config = Some(config);
+            assert!(state.apply_manager_action(&ctx, &request(json!({
+                "domain":"settings","action":"set","key":"ugit","value":value,"confirm":true
+            }))));
+            assert!(matches!(rx.try_recv(), Ok(UiCommand::SetDaemonConfig(patch))
+                if patch == crate::ui::settings::use_ugit_patch(value)));
+            assert!(rx.try_recv().is_err());
+            state.pending_daemon_config_saves -= 1;
+            state.confirmed_daemon_config.as_mut().unwrap().git.as_mut().unwrap().use_ugit = Some(value);
+            state.finish_manager_settings_save(None);
+            let reply = response(&mut rx);
+            assert_eq!(reply["data"]["newValue"], value);
+            assert_eq!(reply["data"]["effectiveValue"], value);
+            assert_eq!(reply["data"]["restartRequired"], false);
+        }
+    }
+
+    #[test]
     fn manager_surface_rejects_unconfirmed_and_preview_actions() {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
@@ -5670,6 +5940,70 @@ mod tests {
     }
 
     #[test]
+    fn manager_lists_saved_host_presence_without_credentials() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.config.hosts = vec![
+            crate::config::SavedHost {
+                id: "local".into(), label: "Local".into(), ws_url: state.daemon_url.clone(),
+                password: Some("hidden".into()), ..Default::default()
+            },
+            crate::config::SavedHost {
+                id: "remote".into(), label: "Remote".into(), ws_url: "wss://remote.test".into(),
+                server_id: Some("remote-server".into()), ..Default::default()
+            }
+        ];
+        state.host_presence.insert("remote-server".into(), crate::protocol::HostStatus::Connecting);
+        assert!(state.apply_manager_action(&ctx, &request(json!({"domain":"system","action":"hosts"}))));
+        let hosts = response(&mut rx);
+        assert_eq!(hosts["data"]["hosts"], json!([
+            {"id":"local","label":"Local","current":true,"status":"Online"},
+            {"id":"remote","label":"Remote","current":false,"status":"Connecting"}
+        ]));
+        for (confirm, dry_run) in [(false, false), (true, true)] {
+            assert!(!state.apply_manager_action(&ctx, &request(json!({
+                "domain":"system","action":"switch_host","hostId":"remote","confirm":confirm,"dryRun":dry_run
+            }))));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn manager_qos_log_filters_before_limiting_and_restore_raises_priority() {
+        use crate::processes::qos::{DecisionKind, QosEvent};
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().into(), ..Default::default()
+        });
+        state.agents.insert("a".into(), crate::state::AgentEntry::from_snapshot(
+            AgentSnapshot { id: "a".into(), ..Default::default() }, None));
+        state.config.experimental_resource_qos = true;
+        state.config.auto_optimize = true;
+        state.processes.qos.headroom = Some("pressure sample".into());
+        state.processes.qos.throttled.insert("a".into());
+        for (timestamp, kind) in [
+            (3, DecisionKind::Skipped), (2, DecisionKind::Throttled), (1, DecisionKind::Throttled)
+        ] {
+            state.processes.qos.recent.push_back(QosEvent {
+                timestamp, kind, agent: Some("a".into()), trigger: "pressure".into(),
+                action: "set priority".into(), measurement: None, detail: None,
+            });
+        }
+        let log = request(json!({"domain":"resources","action":"qos_log","outcome":"throttled","limit":1}));
+        assert!(state.apply_manager_action(&ctx, &log));
+        let result = response(&mut rx);
+        assert_eq!(result["data"]["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(result["data"]["decisions"][0]["timestamp"], 2);
+        assert_eq!(result["data"]["pressure"], "pressure sample");
+        let restore = request(json!({"domain":"resources","action":"qos_restore","agentId":"a","confirm":true}));
+        assert!(state.apply_manager_action(&ctx, &restore));
+        assert_eq!(response(&mut rx)["data"]["priority"], "high");
+        assert_eq!(state.config.agent_priorities["a"], crate::processes::qos::Priority::High);
+    }
+
+    #[test]
     fn manager_resources_watch_replies_with_live_values_and_gates_only_qos() {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
@@ -5692,8 +6026,8 @@ mod tests {
         assert_eq!(summary["data"]["disk"]["used"], 70);
         assert_eq!(summary["data"]["experimentalResourceQos"], false);
         assert_eq!(summary["data"]["agents"][0]["priority"], "normal");
-        let change = json!({"action":"set_agent_priority","agentId":"a","priority":"low"});
-        for input in [change.clone(), json!({"action":"set_auto_optimize","enabled":true})] {
+        let change = json!({"action":"set_agent_priority","agentId":"a","priority":"low","confirm":true});
+        for input in [change.clone(), json!({"action":"set_auto_optimize","enabled":true,"confirm":true})] {
             let reply = send(&mut state, &mut rx, input);
             assert_eq!(reply["ok"], false);
             assert!(reply["message"].as_str().unwrap().contains("Experimental"));
@@ -5703,7 +6037,7 @@ mod tests {
         state.config.experimental_resource_qos = true;
         assert_eq!(send(&mut state, &mut rx, change)["ok"], true);
         assert_eq!(send(&mut state, &mut rx, json!({"action":"inspect"}))["data"]["agents"][0]["priority"], "low");
-        assert_eq!(send(&mut state, &mut rx, json!({"action":"set_auto_optimize","enabled":true}))["ok"], true);
+        assert_eq!(send(&mut state, &mut rx, json!({"action":"set_auto_optimize","enabled":true,"confirm":true}))["ok"], true);
         assert!(state.processes.qos_key.is_some());
         assert!(!state.processes.qos_restore_requested());
         state.config.experimental_resource_qos = false;
@@ -5712,9 +6046,9 @@ mod tests {
         assert!(state.processes.qos_key.is_none());
         assert!(state.processes.qos_restore_requested());
         for input in [
-            json!({"action":"set_cpu_limit","percent":0}),
-            json!({"action":"set_cpu_limit","percent":null}),
-            json!({"action":"set_disk_limit","diskMode":"bad"}),
+            json!({"action":"set_cpu_limit","percent":0,"confirm":true}),
+            json!({"action":"set_cpu_limit","percent":null,"confirm":true}),
+            json!({"action":"set_disk_limit","diskMode":"bad","confirm":true}),
             json!({"action":"compact_database","mode":"vacuum","confirm":true}),
         ] { assert_eq!(send(&mut state, &mut rx, input)["ok"], false); }
     }
@@ -6112,7 +6446,7 @@ mod tests {
         assert_eq!(input["text"], "hello");
         assert!(rx.try_recv().is_err());
         assert!(state.manager_surface_call(&plugin_id, call));
-        state.answer_manager_surface(&method, call, Ok(json!({"post":{"id":12},"failed":[]})));
+        state.answer_manager_surface(&ctx, &method, call, Ok(json!({"post":{"id":12},"failed":[]})));
         assert_eq!(response(&mut rx)["data"]["postId"], 12);
         assert!(!state.manager_surface_call(&plugin_id, call));
         assert_eq!(state.board.drafts["ws"].text, "unsent");

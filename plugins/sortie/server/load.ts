@@ -68,6 +68,9 @@ export function loadOf(histories: Reading[][], now: number): Load {
     return reading && time - reading.time <= timing.staleMs ? reading : undefined;
   };
   const machines = histories.flatMap((readings) => latestAt(readings, now) ?? []);
+  const history = machines.map(({ id }) => ({
+    id, cpu: [] as (number | null)[], memory: [] as (number | null)[],
+  }));
   const series: Load["series"] = { cpu: [], memory: [], disk: [], network: [] };
   // Slots start at multiples of their length, so a bar keeps its value while it moves to the left.
   const lastSlot = Math.floor(now / timing.slotMs);
@@ -76,6 +79,11 @@ export function loadOf(histories: Reading[][], now: number): Load {
     const present = histories.flatMap((readings) => latestAt(readings, time) ?? []);
     const sum = (key: Exclude<keyof MachineLoad, "id">) =>
       present.reduce((total, reading) => total + reading[key], 0);
+    for (const row of history) {
+      const sample = present.find((reading) => reading.id === row.id);
+      row.cpu.push(sample?.cpu ?? null);
+      row.memory.push(sample ? percent(sample.memoryUsed, sample.memoryTotal) : null);
+    }
     const known = present.length > 0;
     series.cpu.push(known ? sum("cpu") / present.length : null);
     series.memory.push(known ? percent(sum("memoryUsed"), sum("memoryTotal")) : null);
@@ -83,6 +91,7 @@ export function loadOf(histories: Reading[][], now: number): Load {
     series.network.push(known ? sum("received") + sum("sent") : null);
   }
   return {
+    history,
     machines: machines.map(({ time: _time, rxTotal: _rx, txTotal: _tx, ...machine }) => machine),
     series,
   };
@@ -105,7 +114,7 @@ function start(id: string, stream: Stream) {
       stream.error = "";
       stream.readings.push(reading);
       const oldest = Date.now() - timing.slotMs * timing.slots - timing.staleMs;
-      while (stream.readings[0].time < oldest) stream.readings.shift();
+      while (stream.readings.length > 256 || stream.readings[0].time < oldest) stream.readings.shift();
     }
   });
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {

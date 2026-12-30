@@ -468,13 +468,17 @@ impl Daemon {
                     );
                 });
                 row_rule(ui, p);
+                if self.offers_cli_install() {
+                    let detail = "tp installs and updates the TurboPaseo daemon.";
+                    setting_row(ui, p, "tp is not installed", detail, |ui| {
+                        if choose(ui, "Install tp") {
+                            self.install_cli(ui.ctx());
+                        }
+                    });
+                    row_rule(ui, p);
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                    if self.offers_cli_install()
-                        && TextButton::new(ButtonKind::Primary, "Install tp").show(ui, p).clicked()
-                    {
-                        self.install_cli(ui.ctx());
-                    }
                     let desktop = matches!(&state.connection, ConnectionState::Connected(info) if info.desktop_managed);
                     if let Some(s) = &self.survey {
                         let other = if current == Runtime::StandardPaseo {

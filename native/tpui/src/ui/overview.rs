@@ -156,7 +156,8 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
         let frame = egui::Frame::new()
             .fill(p.surface1)
             .stroke(ui.visuals().window_stroke)
-            .corner_radius(CornerRadius::same(12))
+            // The arrow of a scroll bar would cross a rounder corner.
+            .corner_radius(if p.classic_controls() { CornerRadius::same(4) } else { CornerRadius::same(12) })
             .shadow(shadow)
             // A scroll bar is painted in the space on the right.
             .inner_margin(egui::Margin { right: 0, ..egui::Margin::same(6) })

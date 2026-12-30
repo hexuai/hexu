@@ -312,6 +312,7 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> 
 
 fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action) -> io::Result<Action> {
     let tag = crate::releases::release_tag().unwrap_or(concat!("tpui-v", env!("CARGO_PKG_VERSION")));
+    recover_publish(root, target)?;
     let previous = match fs::symlink_metadata(target) {
         Ok(meta) if meta.is_dir() => {
             let marker = read_json(&target.join(MARKER))?;
@@ -359,7 +360,7 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
             }
             replace(target, &stage)?;
         } else {
-            fs::rename(&stage, target)?;
+            publish_rename(&stage, target)?;
         }
         Ok(match installed {
             None => install,
@@ -370,18 +371,60 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
     result
 }
 
+fn recover_publish(root: &Path, target: &Path) -> io::Result<()> {
+    let mut entries = fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries.into_iter().rev() {
+        if !entry.file_type()?.is_dir()
+            || !entry.file_name().to_string_lossy().starts_with(".stage-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "old") && !target.try_exists()? {
+            publish_rename(&path, target)?;
+        } else if let Err(err) = fs::remove_dir_all(&path) {
+            log::warn!(
+                "Could not remove old Manager stage {}: {err}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn publish_rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return crate::releases::rename_scanned(from, to);
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
 fn replace(target: &Path, stage: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return crate::skills::exchange(target, stage);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let backup = stage.with_extension("old");
-        fs::rename(target, &backup)?;
-        if let Err(e) = fs::rename(stage, target) {
-            fs::rename(backup, target)?;
+        let ready = stage.with_extension("ready");
+        publish_rename(stage, &ready)?;
+        publish_rename(target, &backup)?;
+        if let Err(e) = publish_rename(&ready, target) {
+            publish_rename(&backup, target).map_err(|restore| {
+                io::Error::other(format!(
+                    "{e}; could not restore {}: {restore}",
+                    backup.display()
+                ))
+            })?;
             return Err(e);
         }
-        fs::remove_dir_all(backup)
+        if let Err(err) = fs::remove_dir_all(&backup) {
+            log::warn!(
+                "Could not remove old Manager bundle {}: {err}",
+                backup.display()
+            );
+        }
+        Ok(())
     }
 }
 
@@ -424,3 +467,27 @@ pub(crate) fn digest(root: &Path) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn restores_windows_backup_and_removes_abandoned_staging() {
+        let root = std::env::temp_dir().join(crate::client::next_req_id("manager-recovery"));
+        let target = root.join(PLUGIN);
+        let backup = root.join(".stage-17.old");
+        let abandoned = root.join(".stage-18");
+        fs::create_dir_all(&backup).unwrap();
+        fs::create_dir(&abandoned).unwrap();
+        fs::write(backup.join("original.txt"), "last install").unwrap();
+        recover_publish(&root, &target).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("original.txt")).unwrap(),
+            "last install"
+        );
+        assert!(!backup.exists());
+        assert!(!abandoned.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

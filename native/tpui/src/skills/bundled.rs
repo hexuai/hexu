@@ -262,7 +262,15 @@ impl Change {
             .as_nanos();
         let name = dir.file_name().unwrap().to_string_lossy();
         let stage = dir.with_file_name(format!(".tpui-backup-{name}-{nonce}"));
+        let _update_lock = super::lock_skill_update(dir)?;
         fs::create_dir(&stage)?;
+        let _recovery_lock = match crate::session::lock_private(&stage, "update.lock") {
+            Ok(lock) => lock,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&stage);
+                return Err(error);
+            }
+        };
         let swap = stage.join("original");
         let pending = stage.join("pending");
         let prepared = (|| -> io::Result<()> {
@@ -310,9 +318,12 @@ impl Change {
         if exchange(dir, &swap).is_ok() {
             return Ok(());
         }
-        fs::rename(&swap, &pending)?;
+        super::rename_skill(&swap, &pending)?;
+        crate::session::write_private(&stage, "origin.txt", name.as_bytes())?;
         let result = replace_with_backup(dir, &pending, &swap);
-        if result.is_err() && matches!(swap.try_exists(), Ok(false)) {
+        if result.is_ok() {
+            fs::remove_file(stage.join("origin.txt"))?;
+        } else if matches!(swap.try_exists(), Ok(false)) {
             let _ = fs::remove_dir_all(stage);
         }
         result
@@ -320,9 +331,9 @@ impl Change {
 }
 
 pub(super) fn replace_with_backup(dir: &Path, new: &Path, original: &Path) -> io::Result<()> {
-    fs::rename(dir, original)?;
-    if let Err(error) = fs::rename(new, dir) {
-        fs::rename(original, dir).map_err(|restore| {
+    super::rename_skill(dir, original)?;
+    if let Err(error) = super::rename_skill(new, dir) {
+        super::rename_skill(original, dir).map_err(|restore| {
             io::Error::other(format!(
                 "{error}. Restore {} manually: {restore}",
                 original.display()

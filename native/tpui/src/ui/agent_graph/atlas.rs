@@ -8,11 +8,13 @@ use egui::{Color32, ColorImage, Mesh, Pos2, TextureId, Vec2};
 use std::f32::consts::{PI, TAU};
 use std::sync::{Arc, LazyLock};
 
-pub(super) const WIDTH: usize = 1024;
-pub(super) const HEIGHT: usize = 768;
-/// Pixels around a planet. The texture holds two turns, so that any half of one lies in a row.
-pub(super) const TURN: usize = 256;
-pub(super) const SURFACE_HEIGHT: usize = 128;
+pub(super) const WIDTH: usize = 2048;
+pub(super) const HEIGHT: usize = 2048;
+/// Pixels around a planet. A turn and a half plus padding cover every visible hemisphere.
+pub(super) const TURN: usize = 680;
+pub(super) const STRIDE: usize = WIDTH / 2;
+pub(super) const TOP: usize = 512;
+pub(super) const SURFACE_HEIGHT: usize = 512;
 pub const SURFACES: usize = 6;
 
 /// A part of the texture, in pixels.
@@ -29,20 +31,36 @@ pub const GLOW: Cell = Cell { x: 0, y: 0, size: 256 };
 pub const RAYS: Cell = Cell { x: 256, y: 0, size: 256 };
 pub const NEBULAE: [Cell; 2] = [Cell { x: 512, y: 0, size: 256 }, Cell { x: 768, y: 0, size: 256 }];
 /// A small ball in the light.
-pub const BALL: Cell = Cell { x: 0, y: 640, size: 128 };
+pub const BALL: Cell = Cell { x: 0, y: 256, size: 128 };
 /// A thin circle.
-pub const CIRCLE: Cell = Cell { x: 128, y: 640, size: 128 };
+pub const CIRCLE: Cell = Cell { x: 128, y: 256, size: 128 };
 /// A line of light, bright along its middle.
-pub(super) const BEAM: Cell = Cell { x: 256, y: 640, size: 128 };
+pub(super) const BEAM: Cell = Cell { x: 256, y: 256, size: 128 };
+
+/// Reflected light, polar curtains and thin air over the limb, independent of surface rotation.
+pub const AIR: Cell = Cell { x: 1024, y: 0, size: 256 };
+pub const AURORA: Cell = Cell { x: 1280, y: 0, size: 256 };
+pub const CORONA: Cell = Cell { x: 1536, y: 0, size: 256 };
+
+/// Baked, lit discs for bodies too small to resolve the turning map.
+pub fn disc(surface: usize) -> Cell {
+    Cell { x: 384 + surface * 128, y: 256, size: 128 }
+}
+
+/// The lower half of the context dial. Rotate it half a turn for the far side.
+pub fn dial(fraction: f32) -> Cell {
+    let i = (fraction.clamp(0.0, 1.0) * 32.0).round() as usize;
+    Cell { x: (i % 32) * 64, y: 384 + (i / 32) * 64, size: 64 }
+}
 
 impl Cell {
     pub(super) fn pixels(self) -> [usize; 3] {
         [self.x, self.y, self.size]
     }
 
-    /// Its place and size in one number, ten bits each.
+    /// Its place and size in one number, eleven bits per coordinate.
     pub(super) fn packed(self) -> u32 {
-        (self.x | self.y << 10 | self.size << 20) as u32
+        (self.x | self.y << 11 | self.size << 22) as u32
     }
 
     /// The texture coordinates of a point in the cell, whose sides are 0 and 1.
@@ -112,34 +130,35 @@ fn cloud(p: Vec3, octaves: u32) -> f32 {
 
 /// How bright a surface is at `p` on the unit ball.
 fn surface(kind: usize, p: Vec3) -> f32 {
-    match kind {
+    let grain = noise(p * 84.0) - 0.5;
+    let eddies = cloud(p * 22.0, 3) - 0.5;
+    let base = match kind {
         // A star: grains and darker spots.
         0 => {
             let spots = ((cloud(p * 2.6, 3) - 0.60) * 6.0).clamp(0.0, 1.0);
-            0.70 + 0.42 * cloud(p * 11.0, 2) - 0.34 * spots
+            0.74 + 0.28 * eddies - 0.38 * spots + 0.16 * (grain * 5.0).cos()
         }
         // Bands of gas.
         1 => {
             let swirl = cloud(p * 2.6, 4) * 1.5 + cloud(Vec3::new(p.x * 2.0, p.y * 12.0, p.z * 2.0), 2);
-            0.68 + 0.27 * (p.y * 13.0 + swirl * 2.6).sin()
+            let belt = p.y * 13.0 + swirl * 2.6 + eddies * 0.62;
+            let jet = (belt * 6.0 + swirl * 8.0).sin();
+            let lace = (belt * 14.0 + 4.0 * jet).cos();
+            0.66 + 0.19 * belt.sin() + 0.10 * jet + 0.047 * lace + 0.14 * eddies
         }
         // Continents, seas and ice at the poles.
         2 => {
-            let height = cloud(p * 2.3, 5);
+            let height = cloud(p * 2.3, 5) + 0.07 * eddies;
             let ice = ((p.y.abs() + (height - 0.5) * 0.5 - 0.80) * 14.0).clamp(0.0, 1.0);
             let land = ((height - 0.51) * 22.0).clamp(0.0, 1.0);
             let ground = egui::lerp(0.40 + height * 0.18..=0.62 + (height - 0.5) * 1.7, land);
-            egui::lerp(ground..=1.0, ice)
+            egui::lerp(ground + 0.19 * (1.0 - (height - 0.51).abs() * 96.0).max(0.0)..=0.98, ice)
         }
         // Craters.
         3 => {
             let mut shade = 0.60 + 0.36 * (cloud(p * 5.0, 4) - 0.5);
-            for i in 0..34_u32 {
-                let turn = chance(i * 3 + 400) * TAU;
-                let y = chance(i * 3 + 401) * 2.0 - 1.0;
-                let out = (1.0 - y * y).sqrt();
-                let far = (p - Vec3::new(turn.cos() * out, y, turn.sin() * out)).length();
-                let part = far / (0.07 + 0.24 * chance(i * 3 + 402).powi(3));
+            for &(center, radius) in CRATERS.iter() {
+                let part = (p - center).length() / radius;
                 if part < 0.82 {
                     shade -= 0.15;
                 } else if part < 1.1 {
@@ -150,16 +169,25 @@ fn surface(kind: usize, p: Vec3) -> f32 {
         }
         // Storms.
         4 => {
-            let bend = cloud(p * 1.7, 3) * 3.4;
-            0.36 + 0.66 * cloud(p * 2.1 + Vec3::new(bend, bend * 0.6, -bend), 4)
+            let bend = cloud(p * 1.7, 3) * 3.4 + 0.22 * eddies;
+            0.20 + 0.90 * cloud(p * 2.1 + Vec3::new(bend, bend * 0.6, -bend), 5)
         }
         // Ice with cracks.
         _ => {
             let ridge = 1.0 - (cloud(p * 3.1, 4) * 2.0 - 1.0).abs() * 3.2;
-            0.90 - 0.48 * ridge.clamp(0.0, 1.0).powi(3) - 0.16 * cloud(p * 1.4, 2)
+            0.90 - 0.48 * ridge.clamp(0.0, 1.0).powi(3) - 0.16 * cloud(p * 1.4, 2) - 0.25 * (1.0 - eddies.abs() * 20.0).max(0.0)
         }
-    }
+    };
+    base + 0.064 * grain + 0.13 * eddies
 }
+
+static CRATERS: LazyLock<[(Vec3, f32); 34]> = LazyLock::new(|| std::array::from_fn(|i| {
+    let seed = i as u32 * 3 + 400;
+    let turn = chance(seed) * TAU;
+    let y = chance(seed + 1) * 2.0 - 1.0;
+    let out = (1.0 - y * y).sqrt();
+    (Vec3::new(turn.cos() * out, y, turn.sin() * out), 0.07 + 0.24 * chance(seed + 2).powi(3))
+}));
 
 /// The value of a cell at a point whose coordinates go from -1 to 1.
 fn cell_value(x: f32, y: f32, which: usize) -> f32 {
@@ -200,6 +228,43 @@ pub fn draw() -> ColorImage {
             }
         }
     }
+    // The light is fixed in screen space. The aurora leans with the axis.
+    for y in 0..AIR.size {
+        for x in 0..AIR.size {
+            let pos = |i: usize| (i as f32 - 127.5) / 108.0;
+            let (u, v) = (pos(x), pos(y));
+            let r = (u * u + v * v).sqrt();
+            let theta = v.atan2(u);
+            let sun = (0.52 - 0.40 * u - 0.53 * v).clamp(0.0, 1.0);
+            let limb = (-(r - 1.0).abs() * 70.0).exp();
+            let haze = (-(r - 1.0).abs() * 21.0).exp();
+            let spot = (u + 0.30).powi(2) + (v + 0.35).powi(2);
+            let specular = 0.58 * (-spot * 175.0).exp() + 0.20 * (-spot * 13.0).exp();
+            let sky = specular + (0.85 * limb + 0.33 * haze) * (0.24 + sun);
+            let streak = noise(Vec3::new(u * 53.0, v * 9.0, 2.0));
+            let pole = v + 0.71 + u * u * 0.32 + 0.025 * (u * 19.0).sin();
+            let curtain = (-pole.abs() * 22.0).exp() * (0.32 + streak) * ((1.0 - r) * 10.0).clamp(0.0, 1.0);
+            let plume = (13.0 * theta + 2.0 * (7.0 * theta).sin()).cos();
+            let flare = (limb * 0.52 + haze * (0.45 + plume * 0.42)) * (0.54 + streak);
+            let fade = ((1.15 - r) * 16.0).clamp(0.0, 1.0);
+            for (cell, intensity) in [(AIR, sky), (AURORA, curtain), (CORONA, flare)] {
+                put(cell.x + x, cell.y + y, Color32::from_white_alpha(level(intensity * fade, x, y)));
+            }
+        }
+    }
+    for i in 0..=32 {
+        let part = i as f32 / 32.0;
+        let cell = dial(part);
+        for y in 0..64 {
+            for x in 0..64 {
+                let (u, v) = ((x as f32 - 31.5) / 28.0, (y as f32 - 31.5) / 28.0);
+                let way = v.atan2(-u) / PI;
+                let beam = (-((u.hypot(v) - 1.0) * 17.0).powi(2)).exp();
+                let strength = if v < 0.0 { 0.0 } else if way < part { 1.0 } else { 0.21 };
+                put(cell.x + x, cell.y + y, Color32::from_white_alpha(level(strength * beam, x, y)));
+            }
+        }
+    }
     for kind in 0..SURFACES {
         let (left, top) = surface_origin(kind);
         for y in 0..SURFACE_HEIGHT {
@@ -209,7 +274,12 @@ pub fn draw() -> ColorImage {
                 let p = Vec3::new(up.cos() * turn.cos(), up.sin(), up.cos() * turn.sin());
                 let shade = Color32::from_gray(level(surface(kind, p), x, y));
                 put(left + x, top + y, shade);
-                put(left + x + TURN, top + y, shade);
+                if x + 1 == TURN {
+                    put(left - 1, top + y, shade);
+                }
+                if x + TURN + 1 < STRIDE {
+                    put(left + x + TURN, top + y, shade);
+                }
             }
         }
     }
@@ -221,6 +291,18 @@ pub fn draw() -> ColorImage {
             let far = u.hypot(v) / 0.9;
             let cover = ((1.0 - far) * 24.0 + 0.5).clamp(0.0, 1.0);
             let shade = lit(u / 0.9, v / 0.9) * cover;
+            if cover > 0.0 {
+                let p = Vec3::new(u / 0.9, v / 0.9, (1.0 - far * far).max(0.0).sqrt());
+                for kind in 0..SURFACES {
+                    let cell = disc(kind);
+                    let albedo = surface(kind, p);
+                    let diffuse = if kind == 0 { 1.0 } else { lit(p.x, p.y) };
+                    let shine = (-((p.x + 0.3).powi(2) + (p.y + 0.35).powi(2)) * 35.0).exp();
+                    let value = diffuse * (0.24 + 0.82 * albedo) + 0.44 * shine;
+                    let gray = level(value * cover, x, y);
+                    put(cell.x + x, cell.y + y, Color32::from_rgba_premultiplied(gray, gray, gray, level(cover, x, y)));
+                }
+            }
             let gray = level(shade, x, y);
             put(BALL.x + x, BALL.y + y, Color32::from_rgba_premultiplied(gray, gray, gray, level(cover, x, y)));
             let line = (1.0 - ((u.hypot(v) - 0.9) / 0.06).abs()).max(0.0);
@@ -233,14 +315,14 @@ pub fn draw() -> ColorImage {
 }
 
 fn surface_origin(kind: usize) -> (usize, usize) {
-    (kind % 2 * 2 * TURN, 256 + kind / 2 * SURFACE_HEIGHT)
+    (1 + kind % 2 * STRIDE, TOP + kind / 2 * SURFACE_HEIGHT)
 }
 
 /// The light on a ball at a point of its face, from above on the left.
 fn lit(x: f32, y: f32) -> f32 {
     let z = (1.0 - x * x - y * y).max(0.0).sqrt();
     let sun = (-0.52 * x - 0.58 * y + 0.63 * z).max(0.0);
-    0.07 + 1.0 * sun.powf(0.85)
+    0.12 + 1.08 * sun.powf(0.85) + 0.42 * (1.0 - z).powi(4)
 }
 
 /// Batches atlas-textured primitives in draw order.
@@ -269,7 +351,7 @@ impl Canvas {
     }
 
     pub fn sprite(&mut self, cell: Cell, at: Pos2, half: Vec2, turn: f32, color: Color32) {
-        let (sin, cos) = turn.sin_cos();
+        let (sin, cos) = if turn == 0.0 { (0.0, 1.0) } else { turn.sin_cos() };
         if let Some(picture) = &mut self.picture {
             picture.sprite(cell, at, half, (cos, sin), color);
             return;
@@ -494,11 +576,13 @@ mod tests {
 
     #[test]
     fn the_cells_lie_apart_and_inside_the_texture() {
-        let mut cells = [GLOW, RAYS, NEBULAE[0], NEBULAE[1], BALL, CIRCLE, BEAM].map(area).to_vec();
+        let mut cells = [GLOW, RAYS, NEBULAE[0], NEBULAE[1], BALL, CIRCLE, BEAM, AIR, AURORA, CORONA].map(area).to_vec();
+        cells.extend((0..SURFACES).map(|i| area(disc(i))));
+        cells.extend((0..=32).map(|i| area(dial(i as f32 / 32.0))));
         for kind in 0..SURFACES {
             let (x, y) = surface_origin(kind);
             let uv = |x: usize, y: usize| Pos2::new(x as f32 / WIDTH as f32, y as f32 / HEIGHT as f32);
-            cells.push(Rect::from_min_max(uv(x, y), uv(x + 2 * TURN, y + SURFACE_HEIGHT)).shrink(1e-4));
+            cells.push(Rect::from_min_max(uv(x - 1, y), uv(x + STRIDE - 1, y + SURFACE_HEIGHT)).shrink(1e-4));
         }
         for (i, a) in cells.iter().enumerate() {
             assert!(Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)).contains_rect(*a), "{i}");
@@ -516,7 +600,7 @@ mod tests {
                 canvas.planet(Pos2::ZERO, 80.0, &look, &mut Wrap::default());
                 for vertex in &canvas.mesh.vertices {
                     let (px, py) = (vertex.uv.x * WIDTH as f32, vertex.uv.y * HEIGHT as f32);
-                    assert!((x as f32..=(x + 2 * TURN) as f32).contains(&px), "{surface} {spin} {px}");
+                    assert!((x as f32..=(x + STRIDE - 1) as f32).contains(&px), "{surface} {spin} {px}");
                     assert!((y as f32..=(y + SURFACE_HEIGHT) as f32).contains(&py), "{surface} {spin} {py}");
                 }
                 assert!(canvas.mesh.is_valid());
@@ -607,7 +691,7 @@ mod tests {
             let row: Vec<u8> = (0..TURN).map(|i| at(x + i, y + 40).r()).collect();
             let (least, most) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
             assert!(most - least > 12, "surface {kind} is flat");
-            assert_eq!(at(x + 3, y + 40), at(x + 3 + TURN, y + 40), "both turns are the same");
+            assert_eq!(at(x + 3, y + 40), at(x + 3 + TURN, y + 40), "the wrap repeats the map");
         }
         for cell in [GLOW, RAYS, NEBULAE[0], NEBULAE[1]] {
             for i in 0..cell.size {

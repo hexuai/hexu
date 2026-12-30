@@ -76,6 +76,52 @@ fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
         .and_then(parse_iso_secs)
 }
 
+/// Fill an existing ID buffer when rebuilding the same list.
+fn write_id(ids: &mut Vec<String>, at: usize, id: &String) {
+    if let Some(slot) = ids.get_mut(at) {
+        slot.clone_from(id);
+    } else {
+        ids.push(id.clone());
+    }
+}
+
+/// On 64-bit targets, fourteen decimal digits fit in the six padding bytes beside the pin flag and status.
+type TimestampPrefix = [u8; 6];
+
+fn timestamp_prefix(stamp: Option<&str>) -> Option<TimestampPrefix> {
+    let Some(stamp) = stamp else { return Some([0; 6]) };
+    let &[a, b, c, d, b'-', e, f, b'-', g, h, b'T', i, j, b':', k, l, b':', m, n, ..] = stamp.as_bytes() else {
+        return None;
+    };
+    let digits = [a, b, c, d, e, f, g, h, i, j, k, l, m, n];
+    digits.iter().all(u8::is_ascii_digit).then(|| {
+        let value = digits.into_iter().fold(0u64, |value, digit| value * 10 + u64::from(digit - b'0'));
+        value.to_le_bytes()[..6].try_into().unwrap()
+    })
+}
+
+type AgentRank<'a> = (bool, AgentStatus, &'a AgentEntry, &'a String, TimestampPrefix);
+
+/// Fall back for the entire sort if even one timestamp has a different shape.
+fn timestamp_keys(ranks: &mut [AgentRank<'_>], field: impl Fn(&AgentSnapshot) -> Option<&str>) -> bool {
+    ranks.iter_mut().all(|(_, _, entry, _, key)| {
+        let Some(prefix) = timestamp_prefix(field(&entry.snapshot)) else { return false };
+        *key = prefix;
+        true
+    })
+}
+
+fn compare_timestamps(
+    keyed: bool,
+    a: TimestampPrefix,
+    b: TimestampPrefix,
+    full: impl FnOnce() -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    // Ties need the original strings for fractions, offsets and the distinction between None and zero.
+    let number = |[a, b, c, d, e, f]: TimestampPrefix| u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
+    if keyed && number(a) != number(b) { number(a).cmp(&number(b)) } else { full() }
+}
+
 /// Same as `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`, without allocations.
 fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
     for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
@@ -97,6 +143,45 @@ pub struct WorkspaceIndex {
     pub latest_agent_updated_secs: Option<i64>,
     /// Background tasks and other agents that its agents wait to hear from.
     pub waiting_on: usize,
+}
+
+impl WorkspaceIndex {
+    /// Only for a workspace with no nested agents. Other entries can change locally between
+    /// snapshots, so read their current status while updating the time and wait totals.
+    fn refresh_top_level<'a>(
+        &mut self,
+        mut lookup: impl FnMut(&str) -> Option<&'a AgentEntry>,
+        mut status: impl FnMut(&str, AgentStatus) -> AgentStatus,
+    ) {
+        self.waiting_on = 0;
+        self.latest_agent_updated_secs = None;
+        self.best_agent_status = None;
+        for id in &self.top_level_agents {
+            let entry = lookup(id);
+            if let Some(entry) = entry {
+                self.waiting_on += entry.snapshot.workspace_waits_for();
+                self.latest_agent_updated_secs = self.latest_agent_updated_secs.max(entry.updated_secs);
+            }
+            if self.best_agent_status != Some(AgentStatus::NeedsInput) {
+                let own = entry.map_or(AgentStatus::Idle, |entry| entry.snapshot.agent_status());
+                let current = status(id, own);
+                self.best_agent_status = Some(self.best_agent_status.map_or(current, |best| best.min(current)));
+            }
+        }
+    }
+
+    /// Only the updated agent can have moved in creation order. The other IDs are still sorted.
+    fn reposition_created(&mut self, id: &str, mut earlier: impl FnMut(&str) -> bool) {
+        let ids = &mut self.top_level_agents;
+        let Some(at) = ids.iter().position(|other| other == id) else { return };
+        let to = ids[..at].partition_point(|other| earlier(other));
+        if to < at {
+            ids[to..=at].rotate_right(1);
+        } else {
+            let offset = ids[at + 1..].partition_point(|other| earlier(other));
+            ids[at..=at + offset].rotate_left(1);
+        }
+    }
 }
 
 /// Background work items that wait rather than run (such as heartbeats).
@@ -128,13 +213,13 @@ impl AppState {
 
     /// The most recently active open agent in a workspace.
     pub fn latest_agent_in(&self, workspace_id: &str) -> Option<String> {
-        let latest = |id: &String| self.agents.get(id).and_then(|agent| agent.updated_secs);
         // The first of several is the last one in reverse, which `max_by_key` returns.
-        self.workspace_agents(workspace_id)
-            .into_iter()
+        self.agents_in(workspace_id)
+            .iter()
             .rev()
-            .filter(|id| !self.closed_tabs.contains(id))
-            .max_by_key(latest)
+            .filter(|id| !self.closed_tabs.contains(*id))
+            .max_by_key(|id| self.agents.get(*id).and_then(|agent| agent.updated_secs))
+            .cloned()
     }
 
     /// The agents of a workspace for which each word of `query`, which is in lower case, is in their
@@ -381,10 +466,8 @@ impl AppState {
         let (Some(ws_a), Some(ws_b)) = (self.workspaces.get(id_a), self.workspaces.get(id_b)) else {
             return id_a.cmp(id_b);
         };
-        let unpinned_a = !self.workspace_is_pinned(id_a);
-        let unpinned_b = !self.workspace_is_pinned(id_b);
-        unpinned_a
-            .cmp(&unpinned_b)
+        self.workspace_pin_sort_key(id_a, ws_a)
+            .cmp(&self.workspace_pin_sort_key(id_b, ws_b))
             .then_with(|| match self.config.sidebar_sort {
                 SidebarSort::StatusPriority => self
                     .workspace_status(id_a)
@@ -556,7 +639,7 @@ impl AppState {
         Ok(())
     }
 
-    /// Incremental O(log A + log W + shift) fast path for a single existing top-level agent upsert.
+    /// Reposition one existing top-level agent and refresh totals for its workspace.
     pub(super) fn try_upsert_agent_fast(
         &mut self,
         mut snap: AgentSnapshot,
@@ -633,7 +716,7 @@ impl AppState {
         } else {
             None
         };
-        let old_created = before.snapshot.created_at.clone();
+        let created_changed = snap.created_at != before.snapshot.created_at;
         if self
             .staged_switches
             .get(&snap.id)
@@ -649,7 +732,6 @@ impl AppState {
             snap.rate_limit_notice_at = previous.rate_limit_notice_at;
         }
         note_status(&snap, previous.agent_status());
-        let created_changed = snap.created_at != old_created;
         let needs_controls = snap.controls.is_none();
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
@@ -737,30 +819,14 @@ impl AppState {
         if let Some((ws_id, old_ws_pos, old_ws_status, tree_loc)) = ws_ctx {
             let mut ws_index = std::mem::take(&mut self.workspace_index);
             if let Some(slot) = ws_index.get_mut(&ws_id) {
-                let mut best = None;
-                let mut latest = None;
-                slot.waiting_on = 0;
-                for aid in &slot.top_level_agents {
-                    slot.waiting_on += self.agents.get(aid).map_or(0, |e| e.snapshot.workspace_waits_for());
-                    let st = self.agent_status(aid);
-                    best = Some(match best {
-                        Some(prev) => AgentStatus::min(prev, st),
-                        None => st,
-                    });
-                    if let Some(secs) = self.agents.get(aid).and_then(|e| e.updated_secs) {
-                        latest = Some(match latest {
-                            Some(prev) => i64::max(prev, secs),
-                            None => secs,
-                        });
-                    }
-                }
-                slot.best_agent_status = best;
-                slot.latest_agent_updated_secs = latest;
+                slot.refresh_top_level(
+                    |aid| self.agents.get(aid),
+                    |aid, own| self.status_with_subagents(aid, own),
+                );
                 if created_changed && slot.top_level_agents.len() > 1 {
-                    slot.top_level_agents.sort_by(|a, b| {
-                        let ca = self.agents[a].snapshot.created_at.as_deref();
-                        let cb = self.agents[b].snapshot.created_at.as_deref();
-                        ca.cmp(&cb).then_with(|| a.cmp(b))
+                    let created = &self.agents[&id].snapshot.created_at;
+                    slot.reposition_created(&id, |other| {
+                        self.agents[other].snapshot.created_at.cmp(created).then_with(|| other.cmp(&id)).is_lt()
                     });
                 }
             }
@@ -833,7 +899,7 @@ impl AppState {
                     _ => "",
                 };
                 (
-                    !self.workspace_is_pinned(id),
+                    self.workspace_pin_sort_key(id, ws),
                     sort_status,
                     self.workspace_updated_secs(id),
                     name,
@@ -843,10 +909,9 @@ impl AppState {
             })
             .collect();
         keyed.sort_unstable_by(|a, b| {
-            let (unpinned_a, status_a, updated_a, name_a, created_a, id_a) = a;
-            let (unpinned_b, status_b, updated_b, name_b, created_b, id_b) = b;
-            unpinned_a
-                .cmp(unpinned_b)
+            let (pin_a, status_a, updated_a, name_a, created_a, id_a) = a;
+            let (pin_b, status_b, updated_b, name_b, created_b, id_b) = b;
+            pin_a.cmp(pin_b)
                 .then_with(|| match sort_mode {
                     SidebarSort::StatusPriority => {
                         status_a.cmp(status_b).then_with(|| updated_b.cmp(updated_a))
@@ -879,10 +944,13 @@ impl AppState {
 
     pub fn rebuild_sorted_agents(&mut self) {
         self.subagents = Subagents::new(&self.agents);
+        let flat = self.subagents.is_empty();
         // Rebuild O(1) per-workspace agent index in a single O(A) pass, reusing map capacity.
         let mut ws_index = std::mem::take(&mut self.workspace_index);
         for slot in ws_index.values_mut() {
-            slot.top_level_agents.clear();
+            if !flat {
+                slot.top_level_agents.clear();
+            }
             slot.all_agent_count = 0;
             slot.best_agent_status = None;
             slot.latest_agent_updated_secs = None;
@@ -890,14 +958,27 @@ impl AppState {
         }
         ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
         let manager = self.pinned_manager_agent();
-        for (id, entry) in &self.agents {
+        let sort_mode = self.config.sidebar_sort;
+        let mut keyed: Vec<_> = self.agents.iter().map(|(id, entry)| {
+            let status = self.status_with_subagents(id, entry.snapshot.agent_status());
+            (!self.pinned_ids.contains(id), status, entry, id, [0; 6])
+        }).collect();
+        // With one large workspace, use the same scratch space for both orders.
+        let by_creation = self.workspaces.len() <= 1 && keyed.len() >= 16;
+        let creation_keys = by_creation && timestamp_keys(&mut keyed, |s| s.created_at.as_deref());
+        if by_creation {
+            keyed.sort_unstable_by(|(_, _, a, id_a, ka), (_, _, b, id_b, kb)| {
+                compare_timestamps(creation_keys, *ka, *kb, || a.snapshot.created_at.cmp(&b.snapshot.created_at))
+                    .then_with(|| id_a.cmp(id_b))
+            });
+        }
+        for &(_, status, entry, id, _) in &keyed {
             if manager == Some(id.as_str()) {
                 continue;
             }
             let Some(ws_id) = entry.snapshot.workspace_id.as_deref() else {
                 continue;
             };
-            let status = self.agent_status(id);
             let slot = if let Some(slot) = ws_index.get_mut(ws_id) {
                 slot
             } else {
@@ -915,14 +996,28 @@ impl AppState {
                     None => secs,
                 });
             }
-            if self.subagents.owner(id).is_none() && !self.subagents.is_orphan(id) {
+            if flat {
+                write_id(&mut slot.top_level_agents, slot.all_agent_count - 1, id);
+            } else if self.subagents.owner(id).is_none() && !self.subagents.is_orphan(id) {
                 slot.top_level_agents.push(id.clone());
             }
         }
         ws_index.retain(|_, slot| slot.all_agent_count > 0);
         for slot in ws_index.values_mut() {
-            if slot.top_level_agents.len() > 1 {
-                slot.top_level_agents.sort_by(|a, b| {
+            let ids = &mut slot.top_level_agents;
+            if flat {
+                ids.truncate(slot.all_agent_count);
+            }
+            if by_creation {
+                continue;
+            }
+            if ids.len() >= 16 {
+                ids.sort_by_cached_key(|id| {
+                    let (id, entry) = self.agents.get_key_value(id).unwrap();
+                    (entry.snapshot.created_at.as_deref(), id)
+                });
+            } else if ids.len() > 1 {
+                ids.sort_unstable_by(|a, b| {
                     let ca = self.agents[a].snapshot.created_at.as_deref();
                     let cb = self.agents[b].snapshot.created_at.as_deref();
                     ca.cmp(&cb).then_with(|| a.cmp(b))
@@ -931,29 +1026,27 @@ impl AppState {
         }
         self.workspace_index = ws_index;
 
-        let sort_mode = self.config.sidebar_sort;
-        let mut keyed: Vec<_> = self
-            .agents
-            .iter()
-            .map(|(id, entry)| {
-                let status = self.agent_status(id);
-                let sort_status = match sort_mode {
-                    SidebarSort::StatusPriority => status,
-                    _ => AgentStatus::Idle,
-                };
-                (!self.pinned_ids.contains(id), sort_status, status, entry, id.as_str())
-            })
-            .collect();
+        // Only the two-sort path benefits from packing times. Across many workspaces,
+        // avoid a second pass over the agent records for the single sidebar sort.
+        let time_keys = by_creation && match sort_mode {
+            SidebarSort::StatusPriority | SidebarSort::UpdatedAt => timestamp_keys(&mut keyed, |s| s.updated_at.as_deref()),
+            SidebarSort::CreatedAt => creation_keys,
+            SidebarSort::AlphabeticalAsc | SidebarSort::AlphabeticalDesc => false,
+        };
         keyed.sort_unstable_by(
-            |(unpinned_a, status_a, _, a, id_a), (unpinned_b, status_b, _, b, id_b)| {
+            |(unpinned_a, status_a, a, id_a, ka), (unpinned_b, status_b, b, id_b, kb)| {
                 unpinned_a
                     .cmp(unpinned_b)
                     .then_with(|| match sort_mode {
-                        SidebarSort::StatusPriority => status_a
-                            .cmp(status_b)
-                            .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
-                        SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
-                        SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
+                        SidebarSort::StatusPriority | SidebarSort::UpdatedAt => {
+                            if sort_mode == SidebarSort::StatusPriority && status_a != status_b {
+                                return status_a.cmp(status_b);
+                            }
+                            compare_timestamps(time_keys, *kb, *ka, || b.snapshot.updated_at.cmp(&a.snapshot.updated_at))
+                        }
+                        SidebarSort::CreatedAt => {
+                            compare_timestamps(time_keys, *kb, *ka, || b.snapshot.created_at.cmp(&a.snapshot.created_at))
+                        }
                         SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
                         SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
                     })
@@ -968,34 +1061,30 @@ impl AppState {
         }
         let mut listed_len = 0usize;
         let mut non_idle_agents = 0usize;
-        self.attention_rows.clear();
-        self.running_agent_ids.clear();
-        for (i, (_, _, status, _, id)) in keyed.into_iter().enumerate() {
-            let is_running = self.agents.get(id).is_some_and(|a| a.snapshot.is_running());
-            if is_running {
-                self.running_agent_ids.push(id.to_owned());
+        let mut running = 0;
+        for (i, (_, status, entry, id, _)) in keyed.into_iter().enumerate() {
+            if entry.snapshot.is_running() {
+                write_id(&mut self.running_agent_ids, running, id);
+                running += 1;
             }
-            if let Some(slot) = self.sorted_agent_ids.get_mut(i) {
-                slot.clear();
-                slot.push_str(id);
-            } else {
-                self.sorted_agent_ids.push(id.to_owned());
-            }
+            write_id(&mut self.sorted_agent_ids, i, id);
             if self.listed_agent(id) == id && !self.is_left_out(id) {
                 if status != AgentStatus::Idle {
+                    if let Some((slot, old)) = self.attention_rows.get_mut(non_idle_agents) {
+                        slot.clone_from(id);
+                        *old = status;
+                    } else {
+                        self.attention_rows.push((id.clone(), status));
+                    }
                     non_idle_agents += 1;
-                    self.attention_rows.push((id.to_owned(), status));
                 }
-                if let Some(slot) = self.listed_agent_ids.get_mut(listed_len) {
-                    slot.clear();
-                    slot.push_str(id);
-                } else {
-                    self.listed_agent_ids.push(id.to_owned());
-                }
+                write_id(&mut self.listed_agent_ids, listed_len, id);
                 listed_len += 1;
             }
         }
         self.listed_agent_ids.truncate(listed_len);
+        self.running_agent_ids.truncate(running);
+        self.attention_rows.truncate(non_idle_agents);
         self.attention_rows
             .sort_by_key(|(_, status)| Self::attention_priority(*status));
         self.non_idle_agent_count = non_idle_agents;

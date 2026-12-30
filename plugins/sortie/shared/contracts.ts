@@ -8,6 +8,7 @@ const session = z.object({
   name: z.string(),
   machine: z.string(),
   machineError: z.string(),
+  specs: z.string().optional(),
   backend: z.string(),
   profile: z.string(),
   repo: z.string(),
@@ -52,6 +53,7 @@ const machineLoad = z.object({
 const series = z.array(z.number().nullable());
 
 const load = z.object({
+  history: z.array(z.object({ id: z.string(), cpu: series, memory: series })).optional(),
   machines: z.array(machineLoad),
   /** Percentages, except the network, which is in bytes per second. */
   series: z.object({ cpu: series, memory: series, disk: series, network: series }),
@@ -122,6 +124,8 @@ export const launchProfiles = defineRpc({
 
 export const terminalActions = [
   "attach",
+  "shell",
+  "sync",
   "follow",
   "launch",
   "stop",

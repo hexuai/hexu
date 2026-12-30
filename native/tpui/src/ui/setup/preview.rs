@@ -111,8 +111,8 @@ impl Feature {
             Self::Orchestration => "Split a large task among agents, compare their answers and follow what they tell each other.",
             Self::ComputerUse => "Agents can click and type in a desktop of their own or in a Sortie cloud VM while you watch.",
             Self::VoiceVibe => match keys.display_for(ShortcutAction::ToggleDictation).as_str() {
-                "" => "Press the microphone and speak. Your words go into the message box.",
-                key => return format!("Press {key} or the microphone and speak. Your words go into the message box.").into(),
+                "" => "Hold Space in the message box or press the microphone. Your words become the message.",
+                key => return format!("Hold Space in the message box, or press {key} or the microphone. Your words become the message.").into(),
             },
             Self::Observability => "Two pages under Tools show the load on this computer and the use of your accounts.",
             Self::Manager => "A chat at the top of the sidebar that knows the app and remembers what you prefer.",
@@ -158,7 +158,7 @@ impl Feature {
             ],
             Self::Manager => vec![
                 "Ask for a setting, a past conversation or a plugin, and it goes there".into(),
-                "Hold Ctrl+Space anywhere to speak to it".into(),
+                "Press Ctrl+Space anywhere to speak to it".into(),
                 "Shift-click it to open it beside your conversation".into(),
             ],
         }
