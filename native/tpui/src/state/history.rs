@@ -4,11 +4,30 @@ mod tests;
 use super::{AgentTimeline, AppState, Reading, reading_key};
 use crate::client::{TimelinePage, UiCommand};
 use crate::session::recall;
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// History page size.
 const TIMELINE_PAGE: u32 = 100;
+const AHEAD: usize = 48;
+const CACHE_WARMUP_MAX: usize = 128;
+
+/// Keep only the best ranks. Listed IDs are unique, so even if some are already in the
+/// workspace warmup, those duplicates have already filled their slots.
+fn first_candidates<T: Ord>(ranks: impl Iterator<Item = T>) -> Vec<T> {
+    let limit = CACHE_WARMUP_MAX.max(AHEAD);
+    let mut next = BinaryHeap::with_capacity(ranks.size_hint().1.unwrap_or(limit).min(limit));
+    for rank in ranks {
+        if next.len() < limit {
+            next.push(rank);
+        } else if let Some(mut worst) = next.peek_mut()
+            && rank < *worst
+        {
+            *worst = rank;
+        }
+    }
+    next.into_sorted_vec()
+}
 
 impl AppState {
     /// Has the daemon send what changes in every open tab, split pane, and broadcast target, and in
@@ -213,58 +232,39 @@ impl AppState {
         }
     }
 
-    /// Lines up the conversations likely to be opened next: the open tabs, then those that wait for
-    /// an answer, run, or finished last. Also queues a deeper batch in the worker of the local
-    /// SQLite/disk cache, so that switching across large workspaces stays instant under load.
-    pub(super) fn queue_timelines(&mut self) {
-        const AHEAD: usize = 48;
-        const CACHE_WARMUP_MAX: usize = 128;
-        let mut next: Vec<_> = self
-            .listed_agent_ids
-            .iter()
-            .filter(|id| !self.open_tabs.contains(id))
-            .filter_map(|id| self.agents.get(id))
-            .map(|a| (a.snapshot.agent_status(), std::cmp::Reverse(a.updated_secs), &a.snapshot.id))
-            .collect();
-        next.sort();
-
-        // Warm local SQLite / persistent disk cache off-thread (open tabs -> active workspace -> rest).
-        let mut warm_ids: Vec<String> = Vec::with_capacity(CACHE_WARMUP_MAX);
-        let mut seen: HashSet<String> = HashSet::new();
-        for id in &self.open_tabs {
-            if seen.insert(id.clone()) {
-                warm_ids.push(id.clone());
-            }
-        }
-        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-            for id in self.workspace_agents(ws_id) {
-                if warm_ids.len() >= CACHE_WARMUP_MAX {
-                    break;
-                }
-                if seen.insert(id.clone()) {
-                    warm_ids.push(id);
-                }
-            }
-        }
-        for (.., id) in &next {
+    /// The daemon loads open tabs first, then agents by status and recency. The local cache
+    /// also warms the active workspace ahead of ranked agents. Both keep all open tabs.
+    fn timeline_queues(&self) -> (VecDeque<String>, Vec<(String, u32)>) {
+        let mut seen = HashSet::with_capacity(self.open_tabs.len().max(CACHE_WARMUP_MAX));
+        let mut warm_ids: Vec<_> = self.open_tabs.iter().filter(|id| seen.insert(*id)).collect();
+        let next = first_candidates(
+            self.listed_agent_ids
+                .iter()
+                .filter(|id| !seen.contains(id))
+                .filter_map(|id| self.agents.get(id))
+                .map(|a| (a.snapshot.agent_status(), std::cmp::Reverse(a.updated_secs), &a.snapshot.id)),
+        );
+        let workspace = self.selected_workspace_id.as_deref().map_or(&[][..], |ws| self.agents_in(ws));
+        for id in workspace.iter().chain(next.iter().map(|(.., id)| *id)) {
             if warm_ids.len() >= CACHE_WARMUP_MAX {
                 break;
             }
-            if seen.insert((*id).clone()) {
-                warm_ids.push((*id).clone());
+            if seen.insert(id) {
+                warm_ids.push(id);
             }
         }
-        let warm_batch: Vec<(String, u32)> = warm_ids
+        let warm_batch = warm_ids
             .into_iter()
-            .filter(|id| !self.timelines.get(id).is_some_and(|tl| tl.loaded))
-            .map(|id| {
-                let limit = Self::timeline_fetch_limit(&id);
-                (id, limit)
-            })
+            .filter(|id| !self.timelines.get(*id).is_some_and(|tl| tl.loaded))
+            .map(|id| (id.clone(), Self::timeline_fetch_limit(id)))
             .collect();
         let next = next.into_iter().take(AHEAD).map(|(.., id)| id);
-        self.timelines_to_load = self.open_tabs.iter().chain(next).cloned().collect();
+        (self.open_tabs.iter().chain(next).cloned().collect(), warm_batch)
+    }
 
+    pub(super) fn queue_timelines(&mut self) {
+        let (next, warm_batch) = self.timeline_queues();
+        self.timelines_to_load = next;
         if !warm_batch.is_empty() {
             let url = self.daemon_url.clone();
             if let Some(worker) = self.ensure_timeline_cache() {

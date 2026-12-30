@@ -138,13 +138,11 @@ impl Event<'_> {
 fn is_failed_tool(
     status: &str,
     error: &Option<String>,
-    detail: &Option<crate::protocol::ToolCallDetail>,
+    detail: Option<&crate::protocol::ToolCallDetail>,
 ) -> bool {
     status == "failed"
         || error.is_some()
-        || detail
-            .as_ref()
-            .and_then(|d| d.exit_code)
+        || detail.and_then(|d| d.exit_code)
             .is_some_and(|code| code != 0)
 }
 
@@ -185,7 +183,7 @@ fn summarize_turn(prompt: &TimelineRow, rows: &[TimelineRow], active: bool) -> T
             } => {
                 out.total += 1;
                 out.tools += 1;
-                if is_failed_tool(status, error, detail) {
+                if is_failed_tool(status, error, detail.as_deref()) {
                     out.failed += 1;
                 } else if status == "running" && active {
                     out.running += 1;
@@ -262,9 +260,9 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>, by_program: bool) -> Vec<Ev
                 } => {
                     event.kind = EventKind::Tool;
                     event.label = name;
-                    event.detail = detail.as_ref();
+                    event.detail = detail.as_deref();
                     event.summary = summary;
-                    event.failed = is_failed_tool(status, error, detail);
+                    event.failed = is_failed_tool(status, error, detail.as_deref());
                     event.state = if event.failed {
                         "Failed"
                     } else {
@@ -558,6 +556,9 @@ fn show_header(ui: &mut Ui, p: &Palette, summary: TurnSummary, open: bool) -> bo
         )
     });
     crate::flow::opens(&response);
+    if !ui.clip_rect().intersects(row.expand(160.0)) {
+        return response.clicked();
+    }
 
     let cy = rect.center().y;
     let color = if hot || open { p.foreground } else { p.foreground_muted };

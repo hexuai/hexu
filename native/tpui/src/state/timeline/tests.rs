@@ -93,6 +93,62 @@ fn a_tool_call_update_changes_its_row() {
 }
 
 #[test]
+fn tool_details_live_outside_the_row_and_reuse_their_allocation() {
+    assert!(size_of::<TimelineRow>() <= 320);
+    let mut tl = AgentTimeline::new("a");
+    let mut update = |output: &str| {
+        tl.push_item(item(json!({
+            "type": "tool_call", "callId": "shell", "name": "Bash", "status": "running",
+            "detail": { "type": "shell", "output": output }
+        })), "", None);
+        let TimelineRowKind::ToolCall { detail: Some(detail), .. } = &tl.rows[0].kind else {
+            panic!("missing shell details");
+        };
+        assert_eq!(detail.output.as_deref(), Some(output));
+        std::ptr::from_ref(detail.as_ref())
+    };
+    assert_eq!(update("first"), update("second"));
+}
+
+#[test]
+fn live_text_waits_for_history_without_a_copy_and_replays_once() {
+    let mut tl = AgentTimeline::new("a");
+    tl.fetching = true;
+    let live = said(3, "reply");
+    let text_ptr = |live: &LiveItem| match &live.item {
+        TimelineItem::AssistantMessage { text, .. } => text.as_ptr(),
+        _ => panic!("expected reply"),
+    };
+    let ptr = text_ptr(&live);
+    tl.push_live(live);
+    assert_eq!(text_ptr(&tl.meanwhile[0]), ptr);
+    assert!(tl.apply_cached("a", AgentTimeline::build_prepared("a", page(1, 2, false))));
+    assert_eq!(texts(&tl), ["1", "2", "reply"]);
+    assert_eq!(text_ptr(&tl.meanwhile[0]), ptr);
+    tl.load("a", page(1, 2, false));
+    assert_eq!(texts(&tl), ["1", "2", "reply"]);
+    assert!(tl.meanwhile.is_empty());
+}
+
+#[test]
+fn status_updates_keep_output_and_running_order() {
+    let mut tl = AgentTimeline::new("agent");
+    for id in ["a", "b", "c"] {
+        tl.push_item(item(json!({
+            "type": "tool_call", "name": "Bash", "callId": id, "status": "running",
+            "detail": {"type": "shell", "output": id}
+        })), "", None);
+    }
+    for status in ["in_progress", "completed", "completed", "pending", "running"] {
+        tl.push_item(item(json!({"type": "tool_call", "callId": "b", "status": status})), "", None);
+        let expected: &[usize] = if status == "completed" { &[0, 2] } else { &[0, 1, 2] };
+        assert_eq!(tl.running_tool_rows, expected);
+        assert!(matches!(&tl.rows[1].kind, TimelineRowKind::ToolCall { detail: Some(d), .. }
+            if d.output.as_deref() == Some("b")));
+    }
+}
+
+#[test]
 fn a_sub_agent_update_refreshes_its_label_and_keeps_its_description() {
     let tl = timeline(&[
         json!({

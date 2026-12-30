@@ -326,12 +326,12 @@ impl AppState {
                 ..
             } = &row.kind
         {
-            let is_command = is_shell_tool_call(name, detail.as_ref());
+            let is_command = is_shell_tool_call(name, detail.as_deref());
             let proc_cmd = fg_proc
                 .as_ref()
                 .map(|p| p.command_line())
                 .filter(|s| !s.is_empty());
-            let raw = extract_tool_raw_summary(summary, detail.as_ref(), is_command);
+            let raw = extract_tool_raw_summary(summary, detail.as_deref(), is_command);
             let normalized = match raw {
                 Some(text) if is_command => strip_leading_cwd_cd(text, cwd).into_owned(),
                 Some(text) => text.to_owned(),

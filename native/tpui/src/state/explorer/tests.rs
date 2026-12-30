@@ -183,15 +183,65 @@ fn incremental_diff_bodies_hydrate_individual_files_before_end_and_keep_subscrip
         })
         .unwrap();
     state.drain_daemon_events(&ctx);
+    let lines = state.explorer.diff_files[0].hunks[0].lines.as_ptr();
+    let tree = &mut state.explorer.file_tree;
+    tree.apply_loaded("src", vec![crate::protocol::FileEntry::default()], None);
+    tree.expand("src");
+    tree.begin_loading("pending");
+    let entries = tree.dirs["src"].entries.as_ptr();
+    let version = tree.version;
+
     state.selected_workspace_id = Some("wb".into());
     state.sync_explorer_for_selected();
     assert!(state.explorer.diff_files.is_empty());
+    assert!(state.explorer.file_tree.version > version);
+    let other_version = state.explorer.file_tree.version;
 
     state.selected_workspace_id = Some("wa".into());
     state.sync_explorer_for_selected();
     // Restored from the LRU cache, without an empty loading state.
     assert_eq!(state.explorer.diff_files.len(), 2);
     assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+    assert_eq!(state.explorer.diff_files[0].hunks[0].lines.as_ptr(), lines);
+    let tree = &state.explorer.file_tree;
+    assert_eq!(tree.dirs["src"].entries.as_ptr(), entries);
+    assert!(tree.version > other_version);
+    assert!(tree.is_expanded("src"));
+    assert!(!tree.is_loading("pending"));
+}
+
+#[test]
+fn scopes_with_the_same_live_comparison_keep_the_current_diff() {
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    let ws = serde_json::from_value(json!({ "id": "w", "workspaceDirectory": "/w" })).unwrap();
+    state.workspaces.insert("w".into(), ws);
+    state.selected_workspace_id = Some("w".into());
+    state.checkout_statuses.insert("/w".into(), CheckoutStatus::default());
+    state.explorer.current_cwd = "/w".into();
+    state.explorer.active_tab = ExplorerTab::Changes;
+    state.explorer.diff_scope = DiffScope::Uncommitted;
+    let compare = DiffCompare::uncommitted();
+    let whitespace = state.config.hide_whitespace;
+    state.explorer.diff_compare = Some(compare.clone());
+    state.explorer.diff_subscribed = Some(("/w".into(), compare.clone(), whitespace));
+    state.explorer.diff_files.push(ParsedDiffFile { path: "keep.rs".into(), ..Default::default() });
+    state.explorer.diff_loaded = true;
+    state.explorer.rebuild_diff_index();
+    let version = state.explorer.diff_version;
+
+    state.set_diff_scope(DiffScope::All);
+
+    assert_eq!(state.explorer.diff_version, version);
+    assert_eq!(state.explorer.diff_files[0].path, "keep.rs");
+    let saved = state.explorer.take_diff_lru("/w", &compare, whitespace).unwrap();
+    assert_eq!(saved[0].path, "keep.rs");
 }
 
 #[test]

@@ -12,7 +12,7 @@ const SIZE: [u32; 2] = [1280, 820];
 
 fn scene(name: &str) -> App {
     let mut app = App::new();
-    app.add_workspaces(40);
+    app.add_workspaces(if name == "LargeBoard" { 10_000 } else { 40 });
     let state = &mut app.state;
     state.config.show_cpu_use = false;
     state.config.show_fps_hud = false;
@@ -25,6 +25,36 @@ fn scene(name: &str) -> App {
     state.timelines.insert("ag-0".into(), history(203));
     match name {
         "Conversation" => {}
+        "LongChat" | "LongFind" => {
+            state.timelines.insert("ag-0".into(), history(10_000));
+            if name == "LongFind" {
+                state.find.open();
+                state.find.query = "turn".into();
+            }
+        }
+        "StreamTable" => {
+            let mut timeline = history(1);
+            let text = format!("| a | b | c |\n|---|---|---|\n{}", super::TABLE.repeat(200));
+            timeline.push_item(super::item(json!({
+                "type": "assistant_message", "messageId": "live", "text": text,
+            })), super::STAMP, Some(1));
+            state.timelines.insert("ag-0".into(), timeline);
+        }
+        "LargeBoard" => state.open_view(ActiveView::BetterPaseoTasks),
+        "ToolOutput" => {
+            state.timelines.insert("ag-0".into(), super::tool_history(4 << 20));
+            state.find.open();
+        }
+        "DenseFind" => {
+            let mut timeline = history(1);
+            let reply = super::item(json!({
+                "type": "assistant_message", "text": "test ".repeat(2_000),
+            }));
+            timeline.push_item(reply, super::STAMP, Some(1));
+            state.timelines.insert("ag-0".into(), timeline);
+            state.find.open();
+            state.find.query = "t".into();
+        }
         "VistaAero" | "LiquidGlass" => {
             state.theme = crate::theme::ThemeKind::from_name(name).unwrap();
             state.config.theme = state.theme;
@@ -81,6 +111,12 @@ pub fn run() {
         "Home",
         "Sidebar",
         "Conversation",
+        "LongChat",
+        "LongFind",
+        "StreamTable",
+        "ToolOutput",
+        "DenseFind",
+        "LargeBoard",
         "Split",
         "Explorer.Files",
         "Explorer.Changes",
@@ -213,6 +249,12 @@ pub fn run() {
                     c.start();
                 }
                 let start = Instant::now();
+                if name == "StreamTable" {
+                    let timeline = app.state().timelines.get_mut("ag-0").unwrap();
+                    timeline.push_item(super::item(json!({
+                        "type": "assistant_message", "messageId": "live", "text": super::TABLE,
+                    })), super::STAMP, None);
+                }
                 let mut out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, &mut app.state));
                 let layout = start.elapsed();
                 let count = out.shapes.len();

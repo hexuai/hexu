@@ -17,7 +17,7 @@ pub(super) fn tool_row(kind: &str) -> TimelineRow {
             name: String::new(),
             status: "completed".to_owned(),
             summary: String::new(),
-            detail: Some(ToolCallDetail { kind: kind.to_owned(), ..Default::default() }),
+            detail: Some(Box::new(ToolCallDetail { kind: kind.to_owned(), ..Default::default() })),
             error: None,
             timing: Default::default(),
             diff_stats: (0, 0),
