@@ -279,6 +279,7 @@ fn reset_experimental_features(config: &mut AppConfig, action: &mut SettingsActi
 
 #[derive(Clone, Debug)]
 pub enum PluginAction {
+    InstallManager,
     Browse,
     Install(String),
     CheckUpdates,
@@ -300,6 +301,7 @@ pub enum PluginAction {
 /// Read-only view of daemon plugin state passed into Settings → Plugins.
 #[derive(Clone, Copy)]
 pub struct PluginsView<'a> {
+    pub manager_install: Option<bool>,
     pub gallery: &'a crate::plugins::Gallery,
     pub features: crate::protocol::ServerFeatures,
     pub plugins: &'a [PluginListItem],

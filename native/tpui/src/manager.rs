@@ -458,6 +458,7 @@ pub struct ManagerDictationState {
 #[derive(Default)]
 pub struct ManagerState {
     pub(crate) bundle: Option<crossbeam_channel::Receiver<std::io::Result<bundle::Action>>>,
+    bundle_install: bundle::InstallState,
     #[cfg(test)]
     bundle_home: Option<std::path::PathBuf>,
     pub agent_id: Option<String>,
@@ -493,8 +494,13 @@ impl ManagerState {
         self.ensure_call
     }
 
-    pub fn disconnect(&mut self) {
+    pub(crate) fn reset_bundle(&mut self) {
         self.bundle = None;
+        self.bundle_install = Default::default();
+    }
+
+    pub fn disconnect(&mut self) {
+        self.reset_bundle();
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
