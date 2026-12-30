@@ -417,7 +417,31 @@ Checks on startup, in the background for `tp` CLI crashes, and on local daemon r
 
 ### Stroll
 
-**Stroll** (`Ctrl+Shift+P`): running agents walk promenade, idle doze on bench, finished wait with balloon; click opens.
+**Stroll** (`Ctrl+Shift+P`) shows every agent on a promenade by the sea. Click an agent to open its chat. A ring marks the chat you came from.
+
+| Agent | On the promenade |
+| --- | --- |
+| Running | Walks. A bubble shows each new tool call of a loaded chat, or the progress the agent reports. Two who meet stop to greet. |
+| Subagent of a running agent | Follows its parent |
+| Needs input | Waves |
+| Finished | Waits with a balloon. Rockets in the project's color go up if it finishes while you watch. |
+| Failed | Stands under a rain cloud |
+| Out of quota | Queues for ice cream |
+| Idle | Dozes on a bench |
+
+The dog walks with a running agent and chases the pigeons, and the guitarist plays while anyone works. Click the cat, dog, guitarist, boat, balloon, pigeons, sea, or night sky to get a reaction.
+
+Sky and light follow the local time, and the moon shows its real phase.
+
+| Input | Effect |
+| --- | --- |
+| `←` `→`, wheel, or dragging the sun or moon | Change the hour |
+| `T` | Step through dawn, noon, dusk, midnight, and live time |
+| `R` | Return to live time |
+| `F` | Fireworks |
+| `Esc` | Go back |
+
+With **Settings → Appearance → Motion** off, the scene stands still and `F` does nothing.
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/tpui-stroll.png)
 

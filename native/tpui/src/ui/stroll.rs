@@ -1,14 +1,19 @@
 //! The agents out for an evening stroll. Running ones walk along the promenade, the others stand or
-//! sit where their state puts them, and a click on one opens it.
+//! sit where their state puts them, and a click on one opens it. What they do shows in bubbles, and a
+//! finished turn sends up rockets.
 
 mod art;
+mod life;
+mod sea;
+mod sky;
 
 use crate::display::relative_time;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::AppState;
+use crate::state::{AppState, TimelineRowKind, tool_label};
 use crate::theme::ui_font;
 use crate::ui::question::asked;
+use crate::ui::timeline::{tool_row_icon, tool_target};
 use crate::ui::widgets::{paint_icon, truncated_galley};
 use egui::{Align2, Color32, CornerRadius, Id, Key, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -23,7 +28,18 @@ const SEATS: usize = 3;
 const MOST: usize = 60;
 const RIPPLE_LIFE: f32 = 1.6;
 const METEOR_LIFE: f32 = 0.85;
-const PURR_LIFE: f32 = 2.8;
+/// The parts of the height that the coast takes, and where it meets the water.
+const COAST: (f32, f32) = (0.27, 0.50);
+const SHORE: f32 = 0.487;
+const INK: Color32 = Color32::from_rgb(38, 32, 46);
+/// Seconds that a new errand shows above an agent, and how many do so at once.
+const ERRAND_LIFE: f32 = 5.0;
+const MOST_ERRANDS: usize = 4;
+/// Seconds two who meet stop for.
+const MEETING: f32 = 1.9;
+const GREETINGS: [&str; 6] = ["¡Hola!", "Buenas", "Hi!", "¿Qué tal?", "Hey", "Nice evening"];
+/// The time at which the scene stands still when motion is off.
+const STILL_AT: f32 = 40.0;
 const MAX_RIPPLES: usize = 12;
 const MAX_METEORS: usize = 8;
 
@@ -39,12 +55,28 @@ struct Scene {
     ripples: Vec<Ripple>,
     /// Shooting stars from clicking the night sky.
     meteors: Vec<Meteor>,
-    /// Last scene time the cat was petted, and total pets this visit.
-    cat_purr_at: Option<f32>,
-    cat_pets: u32,
+    life: life::Life,
+    dolphins: sea::Dolphins,
+    show: sky::Fireworks,
+    /// How far the pointer has moved the view, from -0.5 to 0.5.
+    lean: f32,
+    /// What those who work are at, and when that was last looked up.
+    errands: HashMap<String, Errand>,
+    looked: Option<f32>,
+    /// How everyone was in the last frame, to see who finishes.
+    statuses: HashMap<String, AgentStatus>,
+    balloon_lift: f32,
+    burner_until: f32,
     /// Accumulated boat travel offset (allows gentle breeze boosts when clicked).
     boat_phase: f32,
     boat_boost_until: f32,
+}
+
+#[derive(Clone)]
+struct Errand {
+    icon: Icon,
+    text: String,
+    since: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -93,9 +125,59 @@ impl Scene {
         self.meteors.push(Meteor { start, vel, born: t });
     }
 
-    fn pet_cat(&mut self, t: f32) {
-        self.cat_purr_at = Some(t);
-        self.cat_pets = self.cat_pets.saturating_add(1);
+    /// Notes what everyone who works is at, a few times a second.
+    fn look_up_errands(&mut self, state: &AppState, people: &[Person], t: f32) {
+        if self.looked.is_some_and(|looked| t - looked < 0.4) {
+            return;
+        }
+        self.looked = Some(t);
+        self.errands.retain(|id, _| people.iter().any(|person| person.id == *id && person.status == AgentStatus::Running));
+        for person in people.iter().filter(|person| person.status == AgentStatus::Running) {
+            let Some((icon, text)) = errand(state, &person.id) else {
+                continue;
+            };
+            if self.errands.get(&person.id).is_none_or(|old| old.text != text) {
+                self.errands.insert(person.id.clone(), Errand { icon, text, since: t });
+            }
+        }
+    }
+
+    /// Celebrates those who have finished since the last frame.
+    fn celebrate(&mut self, state: &AppState, people: &[Person], stage: &Stage, t: f32) {
+        for person in people {
+            let before = self.statuses.insert(person.id.clone(), person.status);
+            let finished = before == Some(AgentStatus::Running) && matches!(person.status, AgentStatus::Unread | AgentStatus::Idle);
+            if finished && let Some(walker) = self.walkers.get_mut(&person.id) {
+                walker.cheers = 3.2;
+                self.show.launch(stage, walker.at.x, 5, state.agents[&person.id].identity().0, t);
+            }
+        }
+        self.statuses.retain(|id, _| state.agents.contains_key(id));
+    }
+
+    /// Lets two who come towards each other stop for a word.
+    fn meet(&mut self, people: &[Person], stage: &Stage) {
+        let out: Vec<&str> = people
+            .iter()
+            .filter(|person| person.status == AgentStatus::Running && person.follows.is_none() && person.place.is_none())
+            .map(|person| person.id.as_str())
+            .collect();
+        for (i, a) in out.iter().enumerate() {
+            for b in &out[i + 1..] {
+                let (one, other) = (self.walkers[*a], self.walkers[*b]);
+                let gap = (other.at.x - one.at.x) * one.dir;
+                let shy = one.shy > 0.0 || other.shy > 0.0;
+                if shy || one.dir == other.dir || !(34.0..58.0).contains(&gap) || !stage.view.contains(one.at) || !stage.view.contains(other.at) {
+                    continue;
+                }
+                for (id, late) in [(a, 0.0), (b, 0.35)] {
+                    let walker = self.walkers.get_mut(*id).expect("everyone out has a walker");
+                    walker.talks = MEETING + late;
+                    walker.shy = 24.0;
+                    walker.words = walker.words.wrapping_add(1 + (seed_of(id) % 5) as u8);
+                }
+            }
+        }
     }
 
     fn prune_effects(&mut self, t: f32) {
@@ -104,13 +186,19 @@ impl Scene {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Walker {
     at: Pos2,
     /// 1 to the right, -1 to the left.
     dir: f32,
     /// How far its legs have come.
     step: f32,
+    /// Seconds left of a word with someone, until it stops for the next, and of joy.
+    talks: f32,
+    shy: f32,
+    cheers: f32,
+    /// Which greeting it uses.
+    words: u8,
 }
 
 fn scene_id() -> Id {
@@ -190,12 +278,16 @@ struct Stage {
     stand: f32,
     walk: f32,
     dark: f32,
+    /// How far the pointer moves what is at the other side of the bay.
+    far: f32,
+    /// The sun or the moon, and how strongly it throws shadows.
+    light: Option<(Pos2, f32)>,
 }
 
 impl Stage {
     fn new(view: Rect, dark: f32) -> Self {
         let y = |part: f32| (view.top() + view.height() * part).round();
-        Self { view, horizon: y(0.47), wall: y(0.64), benches: y(0.695) + 18.0, stand: y(0.86), walk: y(0.95), dark }
+        Self { view, horizon: y(0.47), wall: y(0.64), benches: y(0.695) + 18.0, stand: y(0.86), walk: y(0.95), dark, far: 0.0, light: None }
     }
 
     /// `color` as it looks at this hour.
@@ -213,6 +305,32 @@ impl Stage {
 
     fn width(&self) -> f32 {
         self.view.width().max(self.view.height() * 1.65)
+    }
+
+    /// The other side of the bay. A little wider than the view, so that it can move.
+    fn coast(&self) -> Rect {
+        let rect = self.layer(COAST.0, COAST.1);
+        rect.expand2(Vec2::new(rect.width() * 0.011, 0.0)).translate(Vec2::new(self.far, 0.0))
+    }
+
+    /// The middle of the ice cream cart.
+    fn cart(&self) -> f32 {
+        self.view.center().x + self.width() * 0.2487
+    }
+
+    /// Throws the shadow of a picture of `size`, whose middle is `middle` above `foot`, on the ground.
+    #[expect(clippy::too_many_arguments, reason = "the same as for the picture")]
+    fn cast_shadow(&self, painter: &Painter, sheet: &art::Sheet, foot: Pos2, size: Vec2, middle: f32, frame: usize, flip: bool) {
+        let Some((light, strength)) = self.light else {
+            return;
+        };
+        let aside = ((foot.x - light.x) / self.view.width() * 1.7).clamp(-1.2, 1.2);
+        let high = ((self.horizon - light.y) / (self.horizon - self.view.top())).clamp(0.0, 1.0);
+        let ahead = 0.62 - 0.34 * high;
+        sheet.shade(painter, frame, flip, strength, |u, v| {
+            let above = middle + (0.5 - v) * size.y;
+            foot + Vec2::new((u - 0.5) * size.x + above * aside, above * ahead)
+        });
     }
 
     fn layer(&self, top: f32, bottom: f32) -> Rect {
@@ -243,10 +361,10 @@ fn cast(state: &AppState, stage: &Stage) -> (Vec<Person>, usize) {
         .map(|(x, seat)| Pos2::new(x + (seat as f32 - (SEATS - 1) as f32 * 0.5) * (stage.width() * 0.021).clamp(26.0, 44.0), stage.benches))
         .collect();
     let stands = |status: AgentStatus| {
-        matches!(status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread)
+        matches!(status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Unread)
     };
     let standing = everyone.iter().filter(|(_, status)| stands(*status)).count().min(MOST);
-    let (mut people, mut seated, mut stood, mut home) = (Vec::new(), 0, 0, 0);
+    let (mut people, mut seated, mut stood, mut home, mut queued) = (Vec::new(), 0, 0, 0, 0_u8);
     let mut behind: HashMap<String, usize> = HashMap::new();
     for (id, status) in everyone {
         let leader = leader(&id);
@@ -262,9 +380,17 @@ fn cast(state: &AppState, stage: &Stage) -> (Vec<Person>, usize) {
                 }
             }
         } else if stands(status) {
-            let x = stage.view.width() * (stood as f32 + 0.5) / standing as f32;
-            place = Some(Pos2::new(stage.view.left() + x, stage.stand));
+            // They leave the guitarist in sight.
+            let left = life::guitarist_at(stage).x.max(stage.view.left()) + 40.0;
+            let x = (stage.view.right() - left) * (stood as f32 + 0.5) / standing as f32;
+            place = Some(Pos2::new(left + x, stage.stand));
             stood += 1;
+        } else if status == AgentStatus::RateLimited && queued < 12 {
+            // While they wait for quota they queue for ice cream.
+            let x = stage.cart() - 4.0 - 33.0 * f32::from(queued);
+            place = Some(Pos2::new(x, stage.view.top() + stage.view.height() * 0.752));
+            size = 1.05;
+            queued += 1;
         } else if leader.is_some() {
             // Children who are done have gone to bed.
             continue;
@@ -299,7 +425,13 @@ impl Scene {
                 at: person.place.unwrap_or(Pos2::new(egui::lerp(left..=right, chance(seed)), lane)),
                 dir: if chance(seed ^ 3) < 0.5 { -1.0 } else { 1.0 },
                 step: chance(seed ^ 5) * TAU,
+                shy: 4.0 * chance(seed ^ 9),
+                words: seed as u8,
+                ..Default::default()
             });
+            walker.talks -= dt;
+            walker.shy -= dt;
+            walker.cheers -= dt;
             let pace = PACE * (0.8 + 0.4 * chance(seed ^ 11));
             let before = walker.at;
             if let Some((lead, gap)) = lead {
@@ -320,7 +452,7 @@ impl Scene {
                         walker.dir = way.x.signum();
                     }
                 }
-            } else {
+            } else if walker.talks <= 0.0 {
                 walker.at.x += walker.dir * pace * dt;
                 walker.at.y += (lane - walker.at.y) * (dt * 1.5).min(1.0);
                 if walker.at.x > right {
@@ -332,6 +464,7 @@ impl Scene {
             let moved = (walker.at - before).length().min(3.0 * pace * dt);
             walker.step = (walker.step + moved * 0.17 / person.size) % TAU;
         }
+        self.meet(people, stage);
     }
 }
 
@@ -347,15 +480,30 @@ fn gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
 
 /// Light that fades out from `center`, slower towards its rim.
 fn glow(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
-    const SIDES: u32 = 48;
-    const RINGS: u32 = 6;
+    glow_with::<48, 6>(painter, center, radius, color);
+}
+
+/// [`glow`] with fewer corners, for small lights that there are many of.
+fn small_glow(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
+    glow_with::<20, 4>(painter, center, radius, color);
+}
+
+/// An empty mesh with space for its points and triangles, so that it does not grow step by step.
+fn mesh_for(vertices: u32, triangles: u32) -> Mesh {
     let mut mesh = Mesh::default();
+    mesh.reserve_vertices(vertices as usize);
+    mesh.reserve_triangles(triangles as usize);
+    mesh
+}
+
+fn glow_with<const SIDES: u32, const RINGS: u32>(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
+    let mut mesh = mesh_for(SIDES * (RINGS + 1), SIDES * RINGS * 2);
+    let ways: [Vec2; 48] = std::array::from_fn(|side| Vec2::angled(TAU * side as f32 / SIDES as f32) * radius);
     for ring in 0..=RINGS {
         let out = ring as f32 / RINGS as f32;
         let color = color.gamma_multiply((1.0 - out) * (1.0 - out));
         for side in 0..SIDES {
-            let way = Vec2::angled(TAU * side as f32 / SIDES as f32);
-            mesh.colored_vertex(center + way * radius * out, color);
+            mesh.colored_vertex(center + ways[side as usize] * out, color);
             if ring > 0 {
                 let [a, b] = [side, (side + 1) % SIDES].map(|side| (ring - 1) * SIDES + side);
                 mesh.add_triangle(a, b, a + SIDES);
@@ -380,7 +528,8 @@ fn paint_clouds(painter: &Painter, stage: &Stage, art: &art::Art, t: f32) {
     let span = view.width() + 480.0;
     for i in 0..5_u32 {
         let speed = 3.0 + chance(i * 11 + 3) * 4.0;
-        let x = view.left() - 240.0 + (chance(i * 13 + 7) * span + t * speed) % span;
+        let near = 1.2 + chance(i * 13 + 7);
+        let x = view.left() - 240.0 + (chance(i * 13 + 7) * span + t * speed) % span + stage.far * near;
         let y = view.top() + view.height() * (0.08 + 0.19 * chance(i * 17 + 5));
         let size = Vec2::new(360.0, 105.0) * (0.75 + 0.55 * chance(i * 23 + 9));
         art.clouds.draw(
@@ -436,7 +585,7 @@ fn paint_meteors(painter: &Painter, stage: &Stage, meteors: &[Meteor], t: f32) {
 
 fn paint_lighthouse(painter: &Painter, stage: &Stage, t: f32) {
     let view = stage.view;
-    let lantern = Pos2::new(view.center().x + stage.width() * 0.209, view.top() + view.height() * 0.406);
+    let lantern = Pos2::new(stage.coast().center().x + stage.coast().width() * 0.209, view.top() + view.height() * 0.406);
 
     // Sweeping golden lighthouse beam at dusk and night.
     if stage.dark > 0.22 {
@@ -464,30 +613,27 @@ fn paint_lighthouse(painter: &Painter, stage: &Stage, t: f32) {
     painter.circle_filled(lantern, 2.2, lamp);
 }
 
-fn paint_gulls(painter: &Painter, stage: &Stage, t: f32) {
+fn paint_gulls(art: &art::Art, painter: &Painter, stage: &Stage, t: f32) {
     let day = (1.0 - stage.dark * 1.25).clamp(0.0, 1.0);
     if day <= 0.01 {
         return;
     }
     let view = stage.view;
     let span = view.width() + 180.0;
-    let color = stage.lit(Color32::from_rgb(244, 246, 250)).gamma_multiply(0.82 * day);
-    for i in 0..4_u32 {
+    for i in 0..6_u32 {
         let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-        let speed = 18.0 + 10.0 * chance(i * 19 + 4);
+        let near = chance(i * 5 + 2);
+        let speed = 20.0 + 22.0 * near;
         let raw = (chance(i * 23 + 11) * span + t * speed * dir).rem_euclid(span);
         let x = view.left() - 90.0 + raw;
-        let y = stage.horizon - 34.0 - 90.0 * chance(i * 29 + 7) + (t * 0.9 + i as f32 * 2.1).sin() * 8.0;
-        let flap = (t * (3.6 + chance(i + 5) * 1.4) + i as f32 * 1.7).sin() * 4.2;
-        let wing = 7.5 + 2.5 * chance(i + 13);
-        let pts = [
-            Pos2::new(x - wing, y - 1.5 - flap),
-            Pos2::new(x - wing * 0.4, y - 3.0 - flap * 0.35),
-            Pos2::new(x, y),
-            Pos2::new(x + wing * 0.4, y - 3.0 - flap * 0.35),
-            Pos2::new(x + wing, y - 1.5 - flap),
-        ];
-        painter.add(Shape::line(pts.to_vec(), Stroke::new(1.4, color)));
+        let y = stage.horizon - 34.0 - 150.0 * chance(i * 29 + 7) + (t * 0.55 + i as f32 * 2.1).sin() * 16.0;
+        // They beat their wings a few times and then glide.
+        let beats = (t * 0.31 + chance(i + 40)).fract() < 0.55;
+        let frame = 12 + if beats { (t * (9.0 + 3.0 * near) + i as f32) as usize % 6 } else { 1 };
+        let scale = 17.0 + 17.0 * near;
+        let size = Vec2::new(112.0 / 96.0, 1.0) * 1.1 * scale;
+        let tint = Color32::WHITE.gamma_multiply(day);
+        art.birds.draw(painter, Rect::from_center_size(Pos2::new(x, y), size), stage.dark, frame, dir < 0.0, tint);
     }
 }
 
@@ -533,7 +679,7 @@ fn paint_sky(
     painter: &Painter,
     stage: &Stage,
     colors: (Color32, Color32),
-    hour: f32,
+    (hour, moon): (f32, f32),
     t: f32,
     scene: &Scene,
 ) -> (Rect, Rect) {
@@ -542,43 +688,60 @@ fn paint_sky(
     gradient(painter, view.with_max_y(stage.horizon), top, low);
     let stars = ((stage.dark - 0.4) / 0.6).max(0.0);
     if stars > 0.0 {
-        for i in 0..150_u32 {
-            let y = chance(i * 3 + 1).powf(1.4);
-            let at = view.min + Vec2::new(chance(i * 3) * view.width(), y * (stage.horizon - view.top()) * 0.9);
-            let twinkle = 0.65 + 0.35 * (t * (0.6 + chance(i) * 1.8) + i as f32).sin();
+        let mut mesh = mesh_for(230 * 4, 230 * 2);
+        for i in 0..230_u32 {
+            // Every third star is in the milky way.
+            let (x, y) = if i % 3 == 0 {
+                let along = chance(i * 3);
+                let off = (chance(i * 3 + 1) + chance(i * 7 + 4) - 1.0) * 0.2;
+                (along, (0.78 - 0.62 * along + off).clamp(0.0, 1.0))
+            } else {
+                (chance(i * 3), chance(i * 3 + 1).powf(1.4))
+            };
+            let at = view.min + Vec2::new(x * view.width() + stage.far * 0.4, y * (stage.horizon - view.top()) * 0.9);
+            let twinkle = 0.62 + 0.38 * (t * (0.6 + chance(i) * 2.4) + i as f32).sin();
             let shine = stars * twinkle * (1.0 - y * 0.7);
-            painter.circle_filled(at, 0.6 + chance(i * 3 + 2) * 0.9, Color32::from_white_alpha((shine * 230.0) as u8));
+            let tone = [Color32::WHITE, Color32::from_rgb(190, 212, 255), Color32::from_rgb(255, 226, 190)][i as usize % 3];
+            let size = if i % 3 == 0 { 0.8 } else { 0.9 + chance(i * 3 + 2) * 1.5 };
+            let first = mesh.vertices.len() as u32;
+            for way in [Vec2::new(0.0, -size), Vec2::new(size, 0.0), Vec2::new(0.0, size), Vec2::new(-size, 0.0)] {
+                mesh.colored_vertex(at + way, tone.gamma_multiply(shine));
+            }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
         }
+        painter.add(Shape::mesh(mesh));
     }
     paint_meteors(painter, stage, &scene.meteors, t);
     // The sun is up from 6 to 19, the moon for the rest of the day.
     let (at, by_day) = celestial_pos(stage, hour);
     let light = if by_day { Color32::from_rgb(255, 232, 170) } else { Color32::from_rgb(236, 238, 255) };
-    glow(painter, at, Vec2::splat(130.0), light.gamma_multiply(0.42));
-    painter.circle_filled(at, 24.0, light);
-    if !by_day {
-        for (x, y, r) in [(-8.0, -5.0, 5.0), (7.0, 4.0, 4.0), (-2.0, 11.0, 3.0), (9.0, -9.0, 2.5)] {
-            painter.circle_filled(at + Vec2::new(x, y), r, Color32::from_rgb(208, 212, 236));
-        }
+    let at = at + Vec2::new(stage.far * 0.5, 0.0);
+    // At dawn and dusk the light spreads along the horizon.
+    let low_sun = if by_day { 1.0 - (stage.dark * 2.0 - 1.0).abs() } else { 0.0 };
+    if low_sun > 0.05 {
+        let ember = Color32::from_rgb(255, 132, 74).gamma_multiply(0.5 * low_sun);
+        let above = painter.with_clip_rect(painter.clip_rect().with_max_y(stage.horizon));
+        glow(&above, Pos2::new(at.x, stage.horizon), Vec2::new(view.width() * 0.62, view.height() * 0.3), ember);
+    }
+    if by_day {
+        glow(painter, at, Vec2::splat(150.0), light.gamma_multiply(0.42 + 0.2 * low_sun));
+        painter.circle_filled(at, 24.0, light);
+    } else {
+        // A full moon gives more light.
+        let full = 0.5 - 0.5 * (TAU * moon).cos();
+        glow(painter, at, Vec2::splat(130.0), light.gamma_multiply(0.14 + 0.28 * full));
+        sky::paint_moon(painter, at, 24.0, moon, light);
     }
     paint_clouds(painter, stage, art, t);
-    paint_gulls(painter, stage, t);
     let sea = Rect::from_x_y_ranges(view.x_range(), stage.horizon..=stage.wall);
     let deep = stage.lit(Color32::from_rgb(24, 92, 138));
     gradient(painter, sea, low.lerp_to_gamma(deep, 0.55), deep);
-    art.coast.draw(painter, stage.layer(0.27, 0.50), stage.dark, 0, false, Color32::WHITE);
+    sea::paint_mirror(art, painter, stage, sea, t);
+    art.coast.draw(painter, stage.coast(), stage.dark, 0, false, Color32::WHITE);
     paint_lighthouse(painter, stage, t);
-    // Water reflection under sun/moon and wave glints.
-    for i in 0..110_u32 {
-        let depth = chance(i + 50);
-        let below = i % 2 == 0;
-        let x = if below { at.x + (chance(i + 90) - 0.5) * (40.0 + 150.0 * depth) } else { view.left() + chance(i + 90) * view.width() };
-        let y = sea.top() + 3.0 + depth * (sea.height() - 6.0);
-        let shine = (t * (0.7 + chance(i)) + i as f32 * 1.7).sin().max(0.0);
-        let half = 3.0 + 9.0 * depth;
-        let color = light.gamma_multiply(shine * if below { 0.6 } else { 0.16 });
-        painter.hline(x - half..=x + half, y, Stroke::new(1.4, color));
-    }
+    sea::paint_glints(painter, sea, at, light, t);
+    paint_gulls(art, painter, stage, t);
     paint_ripples(painter, &scene.ripples, light, t);
     (Rect::from_center_size(at, Vec2::splat(64.0)), sea)
 }
@@ -596,7 +759,15 @@ fn paint_boat(art: &art::Art, painter: &Painter, stage: &Stage, phase: f32, boos
         painter.hline(at.x - 14.0 - wake_len * scale..=at.x - 11.0, at.y + dy, Stroke::new(1.2, wake_color));
     }
     let rect = Rect::from_center_size(at + Vec2::new(tilt, -32.0), Vec2::new(76.0, 91.2));
+    art.boat.draw_bent(painter, (1, 14), stage.dark, 0, Color32::WHITE, |u, v| {
+        let deep = (1.0 - v) * rect.height() * 0.5;
+        let wave = (deep * 0.8 - t * 2.6).sin() * (0.5 + deep * 0.06);
+        (Pos2::new(egui::lerp(rect.x_range(), u) + wave, rect.bottom() - 10.0 + deep), 0.4 * v)
+    });
     art.boat.draw(painter, rect, stage.dark, 0, false, Color32::WHITE);
+    if stage.dark > 0.3 {
+        small_glow(painter, at + Vec2::new(tilt - 9.0, -12.0), Vec2::splat(16.0), Color32::from_rgb(255, 196, 110).gamma_multiply(0.6 * stage.dark));
+    }
     rect
 }
 
@@ -605,67 +776,43 @@ fn paint_promenade(painter: &Painter, stage: &Stage, art: &art::Art, t: f32) {
         let scale = stage.view.height() / 30.0;
         let lean = if i % 2 == 0 { 0.78 } else { -0.48 };
         let center = Pos2::new(
-            stage.view.center().x + stage.width() * x / 72.0 + scale * lean + (t * 0.6 + i as f32).sin() * 1.5,
+            stage.view.center().x + stage.width() * x / 72.0 + scale * lean,
             stage.horizon - scale * 0.8,
         );
-        art.palms.draw(painter, Rect::from_center_size(center, Vec2::new(13.5, 15.0) * scale), stage.dark, i % 2, false, Color32::WHITE);
+        let rect = Rect::from_center_size(center, Vec2::new(13.5, 15.0) * scale);
+        // The trunk bends in the wind and the leaves flutter, each a little later than the one before.
+        let i = i as f32;
+        let wind = (t * 0.7 + i * 0.9).sin() + 0.5 * (t * 1.63 + i * 2.1).sin();
+        art.palms.draw_bent(painter, (9, 9), stage.dark, i as usize % 2, Color32::WHITE, |u, v| {
+            let high = 1.0 - v;
+            let leaf = (high - 0.35).max(0.0) * (u - 0.5).abs() * 2.0;
+            let x = wind * 0.09 * high * high + (t * 2.6 + u * 6.0 + i).sin() * 0.07 * leaf;
+            let y = (t * 2.1 + u * 9.0 + v * 4.0 + i * 1.7).sin() * 0.2 * leaf;
+            (rect.min + Vec2::new(u, v) * rect.size() + Vec2::new(x, y) * scale, 1.0)
+        });
     }
     art.promenade.draw(painter, stage.layer(0.42, 1.0), stage.dark, 0, false, Color32::WHITE);
+    paint_lamplight(painter, stage, t);
 }
 
-fn paint_cat(painter: &Painter, stage: &Stage, pointer: Option<Pos2>, purr_at: Option<f32>, t: f32) -> Rect {
-    let at = Pos2::new(stage.view.left() + stage.view.width() * 0.34, stage.wall - stage.view.height() * 0.025);
-    let purring = purr_at.is_some_and(|p| t - p < PURR_LIFE);
-    let fur = stage.lit(Color32::from_rgb(52, 48, 60));
-    let tail_speed = if purring { 3.8 } else { 1.3 };
-    let tail_amp = if purring { 8.0 } else { 5.0 };
-    let tail: Vec<Pos2> = (0..=8_u16)
-        .map(|i| {
-            let k = f32::from(i) / 8.0;
-            at + Vec2::new(-9.0 - 9.0 * k + (t * tail_speed + k * 2.0).sin() * tail_amp * k, -3.0 + 19.0 * k)
-        })
-        .collect();
-    painter.add(Shape::line(tail, Stroke::new(3.5, fur)));
-    painter.add(Shape::ellipse_filled(at - Vec2::new(0.0, 9.0), Vec2::new(9.5, 11.0), fur));
-    let head = at - Vec2::new(-3.0, 23.0);
-    painter.circle_filled(head, 7.5, fur);
-    for side in [-1.0, 1.0] {
-        let ear = [(2.0, -5.0), (7.0, -3.0), (6.5, -11.5)].map(|(x, y)| head + Vec2::new(x * side, y));
-        painter.add(Shape::convex_polygon(ear.to_vec(), fur, Stroke::NONE));
+/// The halos of the street lamps at night and the light below them.
+fn paint_lamplight(painter: &Painter, stage: &Stage, t: f32) {
+    let lit = ((stage.dark - 0.3) / 0.7).clamp(0.0, 1.0);
+    if lit <= 0.0 {
+        return;
     }
-    let look = pointer.map_or(Vec2::ZERO, |to| (to - head).normalized());
-    let awake = (t * 0.37).sin() > -0.93;
-    for side in [-3.0, 3.0] {
-        let eye = head + Vec2::new(side, -0.5);
-        if purring {
-            let arc = [eye + Vec2::new(-2.0, 0.8), eye + Vec2::new(0.0, -1.2), eye + Vec2::new(2.0, 0.8)];
-            painter.add(Shape::line(arc.to_vec(), Stroke::new(1.3, Color32::from_rgb(246, 224, 132))));
-        } else if awake {
-            painter.circle_filled(eye, 2.2, Color32::from_rgb(236, 214, 98));
-            painter.circle_filled(eye + look * 1.0, 1.1, Color32::BLACK);
-        } else {
-            painter.hline(eye.x - 2.0..=eye.x + 2.0, eye.y, Stroke::new(1.0, Color32::from_rgb(150, 140, 110)));
+    let warm = Color32::from_rgb(255, 206, 132);
+    let view = stage.view;
+    let y = |part: f32| view.top() + view.height() * part;
+    for i in -6..6_i8 {
+        let x = view.center().x + stage.width() * 0.115_625 * (f32::from(i) + 0.5);
+        if x < view.left() - 90.0 || x > view.right() + 90.0 {
+            continue;
         }
+        let flicker = 0.93 + 0.07 * (t * 3.1 + f32::from(i) * 1.7).sin();
+        small_glow(painter, Pos2::new(x, y(0.514)), Vec2::splat(view.height() * 0.085), warm.gamma_multiply(0.4 * lit * flicker));
+        small_glow(painter, Pos2::new(x, y(0.715)), Vec2::new(stage.width() * 0.06, view.height() * 0.032), warm.gamma_multiply(0.26 * lit * flicker));
     }
-    if let Some(born) = purr_at
-        && t - born < PURR_LIFE
-    {
-        let age = (t - born) / PURR_LIFE;
-        let rose = Color32::from_rgb(255, 152, 168);
-        for i in 0..3_u32 {
-            let k = (age * 1.3 - i as f32 * 0.18).clamp(0.0, 1.0);
-            if k <= 0.0 || k >= 1.0 {
-                continue;
-            }
-            let fade = (PI * k).sin();
-            let drift = (k * 5.0 + i as f32 * 1.6).sin() * 5.0;
-            let pos = head + Vec2::new(drift + (i as f32 - 1.0) * 7.0, -12.0 - k * 28.0);
-            let font = ui_font(Weight::Medium, 11.0 + k * 2.0);
-            let glyph = if i == 1 { "purr" } else { "♥" };
-            painter.text(pos, Align2::CENTER_CENTER, glyph, font, rose.gamma_multiply(fade));
-        }
-    }
-    Rect::from_min_max(head + Vec2::new(-18.0, -16.0), at + Vec2::new(16.0, 10.0))
 }
 
 struct Look {
@@ -676,6 +823,9 @@ struct Look {
     /// Whether it is on its way somewhere.
     moves: bool,
     seated: bool,
+    /// Whether it waves at someone, and whether it has its ice cream.
+    waves: bool,
+    cone: bool,
     seed: u32,
 }
 
@@ -691,6 +841,8 @@ fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &
         15 - (walker.step / TAU * 16.0) as usize % 16
     } else {
         match look.status {
+            _ if look.waves => 16 + (t * 10.0) as usize % 6,
+            _ if look.cone => 23,
             AgentStatus::NeedsInput => 16 + (t * 8.0) as usize % 6,
             AgentStatus::Unread => 23,
             AgentStatus::Idle => 24,
@@ -699,7 +851,10 @@ fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &
         }
     };
     if !look.seated {
-        painter.add(Shape::ellipse_filled(foot, v(16.0, 4.0), Color32::from_black_alpha(72)));
+        stage.cast_shadow(painter, &art.coats, foot, v(55.0, 65.0), 21.0 * s, pose, flip);
+        let kind = (look.seed % 3) as usize + if look.moves { 3 } else { 0 };
+        stage.cast_shadow(painter, &art.heads, foot, v(44.0, 44.0), 48.0 * s, kind, flip);
+        painter.add(Shape::ellipse_filled(foot, v(16.0, 4.0), Color32::from_black_alpha(66)));
     }
     let body = Rect::from_center_size(foot - v(0.0, 21.0), v(55.0, 65.0));
     art.coats.draw(painter, body, stage.dark, pose, flip, look.color);
@@ -711,14 +866,13 @@ fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &
     let head = foot + v(turn * 0.6, -44.0 - bob);
     let kind = (look.seed % 3) as usize + if look.moves { 3 } else { 0 };
     art.heads.draw(painter, Rect::from_center_size(head - v(0.0, 4.0), v(44.0, 44.0)), stage.dark, kind, flip, Color32::WHITE);
-    let ink = Color32::from_rgb(38, 32, 46);
     let blinks = (t * 0.9 + chance(look.seed) * 20.0) % 4.0 < 0.12;
     for side in [-4.0, 4.0] {
         let eye = head + v(side + turn, -0.5);
         if look.seated || blinks {
-            painter.hline(eye.x - 2.0 * s..=eye.x + 2.0 * s, eye.y, Stroke::new(1.3 * s, ink));
+            painter.hline(eye.x - 2.0 * s..=eye.x + 2.0 * s, eye.y, Stroke::new(1.3 * s, INK));
         } else {
-            painter.circle_filled(eye, 1.7 * s, ink);
+            painter.circle_filled(eye, 1.7 * s, INK);
         }
     }
     let curve = match look.status {
@@ -727,13 +881,17 @@ fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &
         _ => 2.2,
     };
     let mouth = [-3.0, 0.0, 3.0].map(|x: f32| head + v(x + turn, 4.5 + if x == 0.0 { curve } else { 0.0 }));
-    painter.add(Shape::line(mouth.to_vec(), Stroke::new(1.3 * s, ink)));
+    painter.add(Shape::line(mouth.to_vec(), Stroke::new(1.3 * s, INK)));
 
     let mut space = Rect::from_min_max(head - v(17.0, 20.0), foot + v(16.0, 3.0));
     if look.moves {
         return space;
     }
     let above = head - v(0.0, 19.0);
+    if look.cone {
+        let size = Vec2::new(0.28, 0.42) * 44.0 * s;
+        art.icecream.draw(painter, Rect::from_center_size(hand + v(4.0, -3.0), size), stage.dark, 0, false, Color32::WHITE);
+    }
     match look.status {
         AgentStatus::NeedsInput => {
             let bubble = Rect::from_center_size(above + v(-20.0, -16.0 + (t * 3.0).sin() * 1.5), v(26.0, 24.0));
@@ -767,17 +925,83 @@ fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &
             space = space.union(Rect::from_center_size(balloon, v(26.0, 32.0)));
         }
         AgentStatus::Idle => {
-            for i in 0..2_u32 {
-                let rise = (t * 0.28 + chance(look.seed) + i as f32 * 0.5).fract();
-                let fade = (PI * rise).sin() * 0.8;
-                let at = head + v(9.0 + rise * 10.0, -10.0 - rise * 24.0);
-                let font = ui_font(Weight::SemiBold, 9.0 + rise * 5.0);
-                painter.text(at, Align2::CENTER_CENTER, "z", font, Color32::WHITE.gamma_multiply(fade));
-            }
+            paint_snore(painter, head, t, chance(look.seed));
         }
         AgentStatus::RateLimited | AgentStatus::Running => {}
     }
     space
+}
+
+fn paint_snore(painter: &Painter, head: Pos2, t: f32, shift: f32) {
+    for i in 0..2_u8 {
+        let rise = (t * 0.28 + shift + f32::from(i) * 0.5).fract();
+        let fade = (PI * rise).sin() * 0.8;
+        let font = ui_font(Weight::SemiBold, 9.0 + rise * 5.0);
+        let at = head + Vec2::new(9.0 + rise * 10.0, -10.0 - rise * 24.0);
+        painter.text(at, Align2::CENTER_CENTER, "z", font, Color32::WHITE.gamma_multiply(fade));
+    }
+}
+
+/// Something said out loud above `bottom`.
+fn paint_words(painter: &Painter, bottom: Pos2, words: &str, shown: f32) {
+    let shown = shown.clamp(0.0, 1.0);
+    let galley = painter.layout_no_wrap(words.to_owned(), ui_font(Weight::SemiBold, 12.0), INK.gamma_multiply(shown));
+    let rect = life::bubble(painter, bottom, galley.size() + Vec2::new(18.0, 8.0), Color32::from_white_alpha((236.0 * shown) as u8));
+    painter.galley(rect.min + Vec2::new(9.0, 4.0), galley, INK);
+}
+
+/// The space that the bubble with an errand above `bottom` takes.
+fn errand_width(painter: &Painter, errand: &Errand) -> (std::sync::Arc<egui::Galley>, Vec2) {
+    let galley = truncated_galley(painter, &errand.text, ui_font(Weight::Medium, 12.0), INK, 190.0);
+    let size = Vec2::new(galley.size().x + 38.0, galley.size().y + 10.0);
+    (galley, size)
+}
+
+/// Shows what those who work have just begun, newest first and never on top of each other.
+fn paint_errands(ui: &Ui, scene: &Scene, heads: &[(&str, Rect)], t: f32) {
+    let mut fresh: Vec<(&Errand, Rect)> = heads
+        .iter()
+        .filter(|(_, space)| ui.clip_rect().x_range().contains(space.center().x))
+        .filter_map(|(id, space)| Some((scene.errands.get(*id)?, *space)))
+        .filter(|(errand, _)| t - errand.since < ERRAND_LIFE)
+        .collect();
+    fresh.sort_by(|a, b| b.0.since.total_cmp(&a.0.since));
+    let mut taken: Vec<Rect> = Vec::new();
+    let painter = ui.painter();
+    for (errand, space) in fresh {
+        let age = t - errand.since;
+        let shown = (age / 0.18).min((ERRAND_LIFE - age) / 0.5).clamp(0.0, 1.0);
+        let (galley, size) = errand_width(painter, errand);
+        let bottom = space.center_top() + Vec2::new(0.0, -3.0 + 7.0 * (1.0 - shown));
+        // At the edge of the view it stays inside.
+        let within = ui.clip_rect().shrink(6.0 + size.x * 0.5);
+        let bottom = Pos2::new(bottom.x.max(within.left()).min(within.right().max(within.left())), bottom.y);
+        let area = Rect::from_min_size(bottom - Vec2::new(size.x * 0.5, size.y + 6.0), size);
+        if taken.len() == MOST_ERRANDS || taken.iter().any(|other| other.expand(3.0).intersects(area)) {
+            continue;
+        }
+        taken.push(area);
+        let rect = life::bubble(painter, bottom, size, Color32::from_white_alpha((240.0 * shown) as u8));
+        paint_icon(ui, errand.icon, rect.left_center() + Vec2::new(17.0, 0.0), 14.0, INK.gamma_multiply(shown));
+        painter.galley_with_override_text_color(rect.min + Vec2::new(29.0, 5.0), galley, INK.gamma_multiply(shown));
+    }
+}
+
+/// The call that an agent waits for, or else what it says it is doing.
+fn errand(state: &AppState, id: &str) -> Option<(Icon, String)> {
+    let snap = &state.agents.get(id)?.snapshot;
+    let row = state.timelines.get(id).and_then(|timeline| timeline.active_running_tool_row());
+    if let Some(TimelineRowKind::ToolCall { name, detail, summary, .. }) = row.map(|row| &row.kind) {
+        let detail = detail.as_deref();
+        let label = tool_label(name, detail);
+        let (target, is_path) = tool_target(summary.lines().next().unwrap_or_default(), detail, Some(&snap.cwd));
+        let target = if is_path { target.rsplit(['/', '\\']).next().unwrap_or_default() } else { &target };
+        let text = if target.trim().is_empty() { label.clone() } else { format!("{label} {}", target.trim()) };
+        return Some((tool_row_icon(&label, detail, true), text));
+    }
+    let progress = snap.progress()?;
+    let percent = progress.percent;
+    Some((Icon::Sparkles, progress.status.map_or_else(|| format!("{percent}%"), |status| format!("{status} · {percent}%"))))
 }
 
 /// What an agent is up to, for the note above it.
@@ -789,8 +1013,8 @@ fn doing(state: &AppState, id: &str) -> String {
             let request = snap.pending_permissions.iter().flatten().next();
             format!("Waiting for you: {}", first(&request.map(asked).unwrap_or_default()))
         }
-        AgentStatus::Running => "Walking and working".to_owned(),
-        AgentStatus::RateLimited => "Waiting for quota".to_owned(),
+        AgentStatus::Running => errand(state, id).map_or_else(|| "Walking and working".to_owned(), |(_, text)| text),
+        AgentStatus::RateLimited => "Has an ice cream until there is quota again".to_owned(),
         AgentStatus::Failed => first(snap.last_error.as_deref().unwrap_or("Failed")),
         AgentStatus::Unread => "Finished, and has something to show you".to_owned(),
         AgentStatus::Idle => match state.agents[id].updated_secs {
@@ -830,6 +1054,7 @@ fn summary(people: &[Person], home: usize) -> String {
         (count(AgentStatus::NeedsInput), "waving at you"),
         (count(AgentStatus::Failed), "in the rain"),
         (count(AgentStatus::Unread), "with a balloon for you"),
+        (count(AgentStatus::RateLimited), "in the queue for ice cream"),
         (count(AgentStatus::Idle), "dozing"),
         (home, "at home"),
     ];
@@ -838,9 +1063,31 @@ fn summary(people: &[Person], home: usize) -> String {
     if text.is_empty() { "Nobody is out but the cat".to_owned() } else { text }
 }
 
-fn hour_now() -> f32 {
-    let now = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
-    f32::from(now.hour()) + f32::from(now.minute()) / 60.0
+/// The local time, as far as the scene goes by it.
+struct Now {
+    hour: f32,
+    secs: i64,
+    /// On the last evening of the year, and in the first hours of the next one, true once it has begun.
+    new_year: Option<bool>,
+}
+
+impl Now {
+    fn read() -> Self {
+        let now = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+        Self {
+            hour: f32::from(now.hour()) + f32::from(now.minute()) / 60.0,
+            secs: now.timestamp().as_second(),
+            new_year: new_year(now.month(), now.day(), now.hour()),
+        }
+    }
+}
+
+fn new_year(month: i8, day: i8, hour: i8) -> Option<bool> {
+    match (month, day) {
+        (12, 31) if hour >= 18 => Some(false),
+        (1, 1) if hour < 4 => Some(true),
+        _ => None,
+    }
 }
 
 fn format_clock(hour: f32) -> String {
@@ -850,19 +1097,21 @@ fn format_clock(hour: f32) -> String {
 
 /// Full-window promenade overlay when open.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
-    let Some(mut scene) = ctx.data(|d| d.get_temp::<Scene>(scene_id())) else {
+    // It is put back at the end of the frame, which saves a copy.
+    let Some(mut scene) = ctx.data_mut(|d| d.remove_temp::<Scene>(scene_id())) else {
         return;
     };
     if state.command_center.open {
         // The palette takes the focus.
-        ctx.data_mut(|d| d.remove_temp::<Scene>(scene_id()));
         return;
     }
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         close(ctx, state);
         return;
     }
-    let live_hour = hour_now();
+    let clock = Now::read();
+    let live_hour = clock.hour;
+    let mut wants_fireworks = false;
     ctx.input_mut(|i| {
         if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
             scene.nudge_hour(live_hour, 0.5);
@@ -876,14 +1125,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         if i.consume_key(egui::Modifiers::NONE, Key::R) {
             scene.hour_override = None;
         }
+        wants_fireworks = i.consume_key(egui::Modifiers::NONE, Key::F);
         let wheel = i.smooth_scroll_delta.y;
         if wheel.abs() > 0.5 {
             scene.nudge_hour(live_hour, -wheel * 0.008);
         }
     });
     let now = ctx.input(|i| i.time);
-    let dt = (now - scene.last).clamp(0.0, 0.1) as f32;
-    let t = (now - scene.opened) as f32;
+    let still = !crate::motion::is_on();
+    let dt = if still { 0.0 } else { (now - scene.last).clamp(0.0, 0.1) as f32 };
+    let t = if still { STILL_AT } else { (now - scene.opened) as f32 };
     scene.last = now;
     scene.prune_effects(t);
     let boosting = t < scene.boat_boost_until;
@@ -892,13 +1143,58 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let screen = ctx.viewport_rect();
     let hour = scene.hour_override.unwrap_or(live_hour);
     let (top, low, dark) = sky(hour);
-    let stage = Stage::new(screen, dark);
+    let mut stage = Stage::new(screen, dark);
+    let pointer = ctx.pointer_hover_pos();
+    let toward = pointer.map_or(0.0, |at| 0.5 - (at.x - screen.left()) / screen.width());
+    scene.lean += (toward - scene.lean) * (1.0 - (-3.5 * dt).exp());
+    // The other side of the bay also slides into place when the scene opens.
+    let arrival = if still { 0.0 } else { (-2.6 * t).exp() };
+    stage.far = (scene.lean * 16.0 + arrival * 9.0).clamp(-12.0, 12.0);
+    let (orb, by_day) = celestial_pos(&stage, hour);
+    let above = ((stage.horizon - orb.y) / 90.0).clamp(0.0, 1.0);
+    let moon = sky::moon_phase(clock.secs);
+    stage.light = (above > 0.0).then_some((orb, above * if by_day { 0.34 - 0.12 * dark } else { 0.16 }));
     let (people, home) = cast(state, &stage);
     scene.advance(&people, &stage, dt);
+    if still {
+        for person in &people {
+            if let (Some(place), Some(walker)) = (person.place, scene.walkers.get_mut(&person.id)) {
+                walker.at = place;
+            }
+        }
+    }
+    scene.look_up_errands(state, &people, t);
+    let leader = people
+        .iter()
+        .find(|person| scene.life.dog.friend.as_ref() == Some(&person.id) && person.status == AgentStatus::Running)
+        .or_else(|| people.iter().find(|person| person.status == AgentStatus::Running && person.follows.is_none()))
+        .and_then(|person| Some((person.id.as_str(), *scene.walkers.get(&person.id)?)));
+    scene.life.advance(&stage, scene.walkers.values(), leader, t, dt);
+    if !still {
+        scene.celebrate(state, &people, &stage, t);
+        for splash in scene.dolphins.advance(&stage, t) {
+            scene.add_ripple(splash.at, splash.born);
+        }
+        // On the night of the year the town sends up its own.
+        let pause = match clock.new_year {
+            Some(true) => 1.6,
+            Some(false) => 9.0,
+            None => f32::INFINITY,
+        };
+        let turn = t / pause;
+        if wants_fireworks || (turn.floor() > ((t - dt) / pause).floor() && pause.is_finite()) {
+            let x = if wants_fireworks { 0.5 } else { 0.12 + 0.76 * chance(turn as u32 * 3 + 1) };
+            let gold = Color32::from_rgb(255, 205, 96);
+            scene.show.launch(&stage, screen.left() + screen.width() * x, if wants_fireworks { 5 } else { 2 }, gold, t);
+        }
+        scene.show.prune(t);
+    }
+    let burns = t < scene.burner_until;
+    scene.balloon_lift += (f32::from(u8::from(burns)) - scene.balloon_lift) * (1.0 - (-dt * if burns { 0.9 } else { 0.12 }).exp());
 
     let mut chosen = None;
     egui::Area::new(Id::unique("stroll_area")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-        ui.set_opacity((t / 0.35).clamp(0.0, 1.0));
+        ui.set_opacity(if still { 1.0 } else { (t / 0.35).clamp(0.0, 1.0) });
         // Block focus and clicks behind the scene.
         ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
         let bg_resp = ui.allocate_response(screen.size(), Sense::click());
@@ -908,26 +1204,61 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             ui.put(Rect::from_center_size(screen.center(), Vec2::splat(30.0)), egui::Spinner::new());
             return;
         };
-        let (orb_rect, sea_rect) = paint_sky(art, &painter, &stage, (top, low), hour, t, &scene);
+        let (orb_rect, sea_rect) = paint_sky(art, &painter, &stage, (top, low), (hour, moon), t, &scene);
+        let fire = if burns { 1.0 } else { (0.6 * dark * (t * 0.8).sin() - 0.35).max(0.0) };
+        let balloon_rect = sky::paint_balloon(art, &painter, &stage, scene.balloon_lift, fire, t);
+        scene.show.paint(&painter, &stage, t);
+        scene.dolphins.paint(art, &painter, &stage, t);
         let boat_rect = paint_boat(art, &painter, &stage, scene.boat_phase, boosting, t);
         paint_promenade(&painter, &stage, art, t);
-        let cat_rect = paint_cat(&painter, &stage, ctx.pointer_hover_pos(), scene.cat_purr_at, t);
+        let cat_rect = scene.life.cat.paint(art, &painter, &stage, pointer, t);
+        let queue = people.iter().any(|person| person.status == AgentStatus::RateLimited);
+        let cart_rect = life::paint_vendor(art, &painter, &stage, queue, t);
         paint_fireflies(&painter, &stage, t);
 
-        // Interactive background objects registered in visual depth order (behind people):
-        // 1. Sun/moon orb: drag horizontally across the sky to scrub time of day.
+        // Those in front cover those behind them. People always take a click first.
+        let works = people.iter().any(|person| person.status == AgentStatus::Running);
+        let encore = t < scene.life.encore;
         let orb_resp = ui.interact(orb_rect, ui.scope_id().with("stroll_orb"), Sense::drag());
-        // 2. Sailboat: click for a cheerful breeze gust.
-        let boat_resp = ui.interact(boat_rect, ui.scope_id().with("stroll_boat"), Sense::click());
-        // 3. Sea-wall cat: click to pet and make it purr.
-        let cat_resp = ui.interact(cat_rect, ui.scope_id().with("stroll_cat"), Sense::click());
+        let balloon_resp = thing(ui, balloon_rect, "Hot-air balloon");
+        let boat_resp = thing(ui, boat_rect, "Bay sloop");
+        let cart_resp = thing(ui, cart_rect, "Ice cream cart");
+        let cat_resp = thing(ui, cat_rect, "The sea-wall cat");
 
-        // Those in front cover those behind them (people always take top click priority).
-        let mut order: Vec<&Person> = people.iter().collect();
-        order.sort_by(|a, b| scene.walkers[&a.id].at.y.total_cmp(&scene.walkers[&b.id].at.y));
+        enum Actor<'a> {
+            Person(&'a Person),
+            Bird(&'a life::Bird),
+            Guitarist,
+            Dog,
+        }
+        let mut order: Vec<(f32, Actor)> = people.iter().map(|person| (scene.walkers[&person.id].at.y, Actor::Person(person))).collect();
+        order.extend(scene.life.flock.birds().iter().map(|bird| (bird.at.y, Actor::Bird(bird))));
+        order.push((life::guitarist_at(&stage).y, Actor::Guitarist));
+        order.extend(scene.life.dog.at().map(|at| (at.y, Actor::Dog)));
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut guitar_resp, mut dog_resp) = (None, None);
+        let mut heads: Vec<(&str, Rect)> = Vec::new();
         let mut note = None;
         let mut hovered_any_person = false;
-        for person in order {
+        for (_, actor) in order {
+            let person = match actor {
+                Actor::Person(person) => person,
+                Actor::Bird(bird) => {
+                    bird.paint(art, &painter, &stage, t);
+                    continue;
+                }
+                Actor::Guitarist => {
+                    let rect = life::paint_guitarist(art, &painter, &stage, works || encore, encore, t);
+                    guitar_resp = Some((rect, thing(ui, rect, "The guitarist")));
+                    continue;
+                }
+                Actor::Dog => {
+                    if let Some(rect) = scene.life.dog.paint(art, &painter, &stage, t) {
+                        dog_resp = Some((rect, thing(ui, rect, "The dog")));
+                    }
+                    continue;
+                }
+            };
             let walker = &scene.walkers[&person.id];
             let entry = &state.agents[&person.id];
             let arrived = person.place.is_some_and(|place| place.distance(walker.at) < 1.0);
@@ -936,23 +1267,42 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 color: entry.identity().0,
                 icon: Icon::for_provider(&entry.snapshot.provider),
                 size: person.size,
-                moves: !arrived,
+                moves: !arrived && !(walker.talks > 0.0 && person.place.is_none()),
                 seated: arrived && person.status == AgentStatus::Idle,
+                waves: walker.talks > 0.0 && person.place.is_none(),
+                cone: arrived && person.status == AgentStatus::RateLimited,
                 seed: seed_of(&person.id),
             };
+            if state.selected_agent_id.as_ref() == Some(&person.id) {
+                // The chat that the user came from.
+                let ring = Vec2::new(22.0, 6.5) * (1.0 + 0.05 * (t * 2.4).sin()) * person.size;
+                let color = look.color.lerp_to_gamma(Color32::WHITE, 0.45);
+                painter.add(Shape::ellipse_stroke(walker.at, ring, Stroke::new(2.0, color.gamma_multiply(0.9))));
+            }
             let space = paint_person(art, ui, &stage, walker, &look, t);
+            let bottom = space.center_top() - Vec2::new(0.0, 2.0);
+            if walker.cheers > 0.0 {
+                paint_words(&painter, bottom, "Done!", walker.cheers * 2.0);
+            } else if look.waves {
+                let words = GREETINGS[usize::from(walker.words) % GREETINGS.len()];
+                paint_words(&painter, bottom, words, (walker.talks * 5.0).min((MEETING - walker.talks) * 6.0));
+            } else if person.status == AgentStatus::Running {
+                heads.push((person.id.as_str(), space));
+            }
             let resp = ui.interact(space, ui.scope_id().with(&person.id), Sense::click());
             let title = entry.snapshot.display_title();
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
             if resp.hovered() || resp.has_focus() {
                 hovered_any_person = true;
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                note = Some((&person.id, space));
+                note = Some((person.id.clone(), space));
             }
             if resp.clicked() {
                 chosen = Some(person.id.clone());
             }
         }
+
+        paint_errands(ui, &scene, &heads, t);
 
         if !hovered_any_person && (orb_resp.hovered() || orb_resp.dragged()) {
             ctx.set_cursor_icon(if orb_resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
@@ -962,31 +1312,69 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             let span = (screen.width() - 180.0).max(1.0);
             scene.nudge_hour(live_hour, dx / span * 13.0);
         }
-        if cat_resp.clicked() && chosen.is_none() {
-            scene.pet_cat(t);
+
+        // What to say about the thing at the pointer or with the focus.
+        let mut about: Option<(Rect, &str, String)> = None;
+        let mut touched = |resp: &egui::Response, rect: Rect, name: &'static str, text: &dyn Fn() -> String| {
+            if resp.hovered() || resp.has_focus() {
+                about = Some((rect, name, text()));
+            }
+            resp.clicked()
+        };
+        if orb_resp.hovered() && !orb_resp.dragged() {
+            let name = if by_day { "The sun" } else { sky::moon_name(moon) };
+            touched(&orb_resp, orb_rect, name, &|| "Drag across the sky to change the hour".to_owned());
         }
-        if boat_resp.clicked() && chosen.is_none() {
+        if touched(&balloon_resp, balloon_rect, "Hot-air balloon", &|| "Click to fire the burner".to_owned()) {
+            scene.burner_until = t + 2.6;
+        }
+        if touched(&boat_resp, boat_rect, "Bay sloop", &|| "Click for a gust of wind".to_owned()) {
             scene.boat_boost_until = t + 2.4;
             scene.add_ripple(boat_rect.center_bottom(), t);
         }
+        let waiting = || match people.iter().filter(|person| person.status == AgentStatus::RateLimited).count() {
+            0 => "Agents without quota queue here".to_owned(),
+            1 => "1 agent waits for quota".to_owned(),
+            n => format!("{n} agents wait for quota"),
+        };
+        touched(&cart_resp, cart_rect, "Ice cream cart", &waiting);
+        let cat = scene.life.cat;
+        if touched(&cat_resp, cat_rect, "The sea-wall cat", &|| cat.describe(t)) {
+            scene.life.cat.pet(t);
+        }
+        if let Some((rect, resp)) = guitar_resp {
+            let mood = || if works { "Plays while your agents work · click for an encore" } else { "Rests until someone works · click for a song" }.to_owned();
+            if touched(&resp, rect, "The guitarist", &mood) {
+                scene.life.encore = t + 7.0;
+            }
+        }
+        if let Some((rect, resp)) = dog_resp {
+            let friend = scene.life.dog.friend.as_ref().and_then(|id| state.agents.get(id));
+            let mood = || friend.map_or_else(|| "Waits for someone to walk with".to_owned(), |entry| format!("Walks with {}", entry.snapshot.display_title()));
+            if touched(&resp, rect, "The dog", &mood) {
+                scene.life.dog.call(t);
+            }
+        }
 
-        // Click water for ripples, or dark sky for a shooting star.
+        // Click water for ripples, the night sky for a shooting star, and near the pigeons to scare them.
         if bg_resp.clicked()
-            && chosen.is_none()
-            && !cat_resp.clicked()
-            && !boat_resp.clicked()
-            && !orb_resp.dragged()
             && let Some(pos) = bg_resp.interact_pointer_pos()
         {
             if sea_rect.contains(pos) {
                 scene.add_ripple(pos, t);
+                // Whoever splashes about gets visitors.
+                if scene.ripples.len() >= 3 && scene.ripples.len() % 3 == 0 {
+                    scene.dolphins.call(pos.x, t + 0.5);
+                }
             } else if pos.y < stage.horizon && stage.dark > 0.35 {
                 scene.add_meteor(pos, t);
+            } else if pos.y > stage.wall {
+                scene.life.flock.startle(&stage, pos, 120.0, t);
             }
         }
 
         let soft = Color32::from_rgb(196, 198, 214);
-        if let Some((id, space)) = note {
+        if let Some((id, space)) = &note {
             let entry = &state.agents[id];
             let lines = [
                 (entry.snapshot.display_title(), 14.0, Color32::WHITE),
@@ -994,27 +1382,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 (&entry.project_label, 12.0, entry.identity().0.lerp_to_gamma(Color32::WHITE, 0.45)),
             ];
             paint_note(&painter, space.center_top() - Vec2::new(0.0, 8.0), screen, 340.0, &lines);
-        } else if !hovered_any_person && cat_resp.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            let mood = if scene.cat_pets == 0 {
-                "Watching the pointer · click to pet".to_owned()
-            } else if scene.cat_purr_at.is_some_and(|p| t - p < PURR_LIFE) {
-                format!("Purring happily (petted {})", scene.cat_pets)
-            } else {
-                format!("Content on the wall (petted {}) · click to pet", scene.cat_pets)
-            };
-            let lines = [("The sea-wall cat", 13.5, Color32::WHITE), (mood.as_str(), 12.0, soft)];
-            paint_note(&painter, cat_rect.center_top() - Vec2::new(0.0, 8.0), screen, 280.0, &lines);
-        } else if !hovered_any_person && orb_resp.hovered() && !orb_resp.dragged() {
-            let label = if (6.0..19.0).contains(&hour) { "The sun" } else { "The moon" };
-            let lines = [(label, 13.0, Color32::WHITE), ("Drag across the sky to change the hour", 12.0, soft)];
-            paint_note(&painter, orb_rect.center_top() - Vec2::new(0.0, 6.0), screen, 260.0, &lines);
-        } else if !hovered_any_person && boat_resp.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            let lines = [("Bay sloop", 13.0, Color32::WHITE), ("Click for a gust of wind", 12.0, soft)];
-            paint_note(&painter, boat_rect.center_top() - Vec2::new(0.0, 6.0), screen, 220.0, &lines);
+        } else if let Some((rect, name, text)) = &about {
+            if *name != "Ice cream cart" && !orb_resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let lines = [(*name, 13.5, Color32::WHITE), (text.as_str(), 12.0, soft)];
+            paint_note(&painter, rect.center_top() - Vec2::new(0.0, 8.0), screen, 320.0, &lines);
         }
         let greeting = match hour {
+            _ if clock.new_year == Some(true) => "¡Feliz año nuevo!",
+            _ if clock.new_year == Some(false) => "The last paseo of the year",
             5.0..12.0 => "A morning paseo",
             12.0..18.0 => "An afternoon paseo",
             _ => "An evening paseo",
@@ -1025,15 +1402,28 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         let clock = format_clock(hour);
         let time_line =
             if scene.hour_override.is_some() { format!("{clock} · T cycle · R live") } else { format!("{clock} · T / ← → time") };
-        let hint = [(time_line.as_str(), 12.0, Color32::WHITE), ("Esc to go back", 11.5, soft)];
+        let keys = if still { "Esc back" } else { "F fireworks · Esc back" };
+        let hint = [(time_line.as_str(), 12.0, Color32::WHITE), (keys, 11.5, soft)];
         paint_note(&painter, screen.right_top(), screen.shrink(8.0), 210.0, &hint);
     });
     ctx.data_mut(|d| d.insert_temp(scene_id(), scene));
-    crate::motion::next_frame(ctx);
+    if !still {
+        crate::motion::next_frame(ctx);
+    }
     if let Some(id) = chosen {
         close(ctx, state);
         state.select_agent(id);
     }
+}
+
+/// Something in the scene that does something when it is clicked.
+fn thing(ui: &Ui, rect: Rect, name: &'static str) -> egui::Response {
+    let resp = ui.interact(rect, ui.scope_id().with(name), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(3.0), CornerRadius::same(8), Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
+    }
+    resp
 }
 
 #[cfg(test)]
@@ -1107,10 +1497,6 @@ mod tests {
         }
         assert!(scene.hour_override.is_none());
 
-        scene.pet_cat(1.0);
-        assert_eq!(scene.cat_pets, 1);
-        assert_eq!(scene.cat_purr_at, Some(1.0));
-
         scene.add_ripple(Pos2::new(100.0, 200.0), 1.0);
         scene.add_meteor(Pos2::new(300.0, 80.0), 1.0);
         scene.prune_effects(1.5);
@@ -1119,5 +1505,70 @@ mod tests {
         scene.prune_effects(3.0);
         assert!(scene.ripples.is_empty());
         assert!(scene.meteors.is_empty());
+    }
+
+    #[test]
+    fn two_who_meet_stop_for_a_word_and_go_on() {
+        let (mut scene, stage) = (Scene::default(), stage());
+        let people = [person("a", None, None), person("b", None, None)];
+        scene.advance(&people, &stage, 0.0);
+        for (id, x, dir) in [("a", 500.0, 1.0), ("b", 600.0, -1.0)] {
+            *scene.walkers.get_mut(id).unwrap() = Walker { at: Pos2::new(x, stage.walk), dir, ..Default::default() };
+        }
+        let (mut stood, mut talked) = (0.0, false);
+        for _ in 0..400 {
+            let before = scene.walkers["a"].at.x;
+            scene.advance(&people, &stage, 0.02);
+            if scene.walkers["a"].at.x == before {
+                stood += 0.02;
+                talked |= scene.walkers["b"].talks > 0.0;
+            }
+        }
+        assert!(talked && (1.0..3.0).contains(&stood), "{stood}");
+        assert!(scene.walkers["a"].at.x > scene.walkers["b"].at.x, "they passed each other");
+    }
+
+    #[test]
+    fn a_finished_turn_sends_up_rockets_and_a_failed_one_does_not() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let stage = stage();
+        for (status, wants) in [("idle", true), ("error", false)] {
+            let mut scene = Scene::default();
+            for status in ["running", status] {
+                state.agents.get_mut("agent-0").unwrap().snapshot.status = status.into();
+                let (people, _) = cast(&state, &stage);
+                scene.advance(&people, &stage, 0.02);
+                scene.celebrate(&state, &people, &stage, 1.0);
+            }
+            assert_eq!(!scene.show.is_empty(), wants, "{status}");
+        }
+    }
+
+    #[test]
+    fn an_agent_says_what_it_reports_and_only_news_shows_again() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let report = |state: &mut AppState, percent: u8, status: &str| {
+            let progress = serde_json::json!({ "percent": percent, "status": status });
+            state.agents.get_mut("agent-0").unwrap().snapshot.metadata.insert(crate::protocol::AGENT_PROGRESS_METADATA_KEY.into(), progress);
+        };
+        assert!(errand(&state, "agent-0").is_none());
+        report(&mut state, 40, "Writing tests");
+        let (people, _) = cast(&state, &stage());
+        let mut scene = Scene::default();
+        scene.look_up_errands(&state, &people, 1.0);
+        scene.look_up_errands(&state, &people, 3.0);
+        assert_eq!((scene.errands["agent-0"].text.as_str(), scene.errands["agent-0"].since), ("Writing tests · 40%", 1.0));
+        report(&mut state, 60, "Fixing lints");
+        scene.look_up_errands(&state, &people, 5.0);
+        assert_eq!(scene.errands["agent-0"].since, 5.0);
+    }
+
+    #[test]
+    fn the_year_ends_in_the_evening_and_begins_at_midnight() {
+        assert_eq!(new_year(12, 31, 17), None);
+        assert_eq!(new_year(12, 31, 23), Some(false));
+        assert_eq!(new_year(1, 1, 0), Some(true));
+        assert_eq!(new_year(1, 1, 4), None);
+        assert_eq!(new_year(6, 30, 23), None);
     }
 }
