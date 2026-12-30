@@ -3,6 +3,10 @@
 
 use crate::client::UiCommand;
 use crate::compaction;
+use crate::display::{
+    error_text, head, home_relative, model_name, plural, provider_name, relative_time,
+    single_line_summary,
+};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::MdStyle;
 use crate::protocol::{
@@ -10,11 +14,9 @@ use crate::protocol::{
     ToolCallDetail, thinking_label,
 };
 use crate::session::{recall, remember, remember_flag};
-use crate::state::{
-    AgentEntry, AppState, TimelineRow, TimelineRowKind, error_text,
-    home_relative, model_name, plural, provider_name, relative_time,
-};
+use crate::state::{AgentEntry, AppState, TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::composer::usage_tone;
 use crate::ui::explorer::show_source;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::processes::paint_cpu_use;
@@ -22,16 +24,16 @@ use crate::ui::question::{asked, short_title, subject};
 use crate::ui::timeline::{
     DetailStyle, has_known_detail, linked_subagent_description, linked_subagents, paint_call_icon,
     paint_diff_stats, relative_path, shorten_path, show_diff, show_known_detail, show_linked_subagents,
-    show_rule, show_todo_items, show_tool_detail, tool_row_icon, tool_target,
+    show_rule, show_todo_items, show_tool_detail, show_unconnected, tool_row_icon, tool_target,
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
-    head, ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
-    single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
+    tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,
@@ -579,7 +581,7 @@ fn show_row_details(
                 let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| md.render(ui, p, style, cwd.as_deref()));
+                    .show(ui, |ui| md.render(ui, &p.on_card(), style, cwd.as_deref()));
             }
         }
         TimelineRowKind::Todo { items } => {
@@ -800,7 +802,7 @@ fn show_file_details(
             Err(message) => {
                 egui::Frame::new()
                     .inner_margin(Margin::same(12))
-                    .show(ui, |ui| notice(ui, p, Icon::CircleAlert, Tone::Warning, &message));
+                    .show(ui, |ui| notice(ui, p, Icon::TriangleAlert, Tone::Warning, &message));
             }
         }
         return event;
@@ -1602,7 +1604,11 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         });
 
         if empty {
-            let (title, detail) = if query.is_empty() && provider_filter.is_empty() {
+            let unfiltered = query.is_empty() && provider_filter.is_empty();
+            if unfiltered && show_unconnected(ui, state, &p) {
+                return;
+            }
+            let (title, detail) = if unfiltered {
                 ("No tasks yet", "Agents you start show up here.")
             } else {
                 ("No matching tasks", "Try a title, a project or a provider.")
@@ -2172,8 +2178,7 @@ fn task_card(
         let size = Vec2::new(text_w, command.size().y + 2.0 * COMMAND_PAD);
         let well = Rect::from_min_size(Pos2::new(left, y), size);
         let edge = Stroke::new(1.0, p.border);
-        let fill = if p.win2k { crate::win2k::WINDOW } else { p.surface1 };
-        ui.painter().rect(well, CornerRadius::same(6), fill, edge, StrokeKind::Inside);
+        ui.painter().rect(well, CornerRadius::same(6), p.block_fill(), edge, StrokeKind::Inside);
         ui.painter().galley(well.min + Vec2::splat(COMMAND_PAD), command, p.foreground);
         y += size.y;
     }
@@ -2243,7 +2248,7 @@ fn task_card(
     paint_icon(ui, Icon::for_provider(&snap.provider), icon_at, 14.0, faint);
     let provider = provider_name(&state.providers, &snap.provider);
     let model = snap.model.as_deref().map(|m| model_name(&state.providers, &snap.provider, m));
-    let model = model.unwrap_or(&provider);
+    let model = model.as_deref().unwrap_or(&provider);
     let color = faint;
     let from = left + 20.0;
     let room = right - from;
@@ -2379,7 +2384,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 });
                 let project = workspace.map_or(&*entry.project_label, |ws| ws.effective_project_name());
                 let provider = provider_name(&state.providers, &snap.provider);
-                let named = |id| model_name(&state.providers, &snap.provider, id).to_owned();
+                let named = |id| model_name(&state.providers, &snap.provider, id).into_owned();
                 let directory = (!snap.cwd.is_empty()).then(|| home_relative(Path::new(&snap.cwd)));
                 let facts = [
                     ("Project", Some(project.to_owned())),
@@ -2497,13 +2502,7 @@ fn context_window_ratio(usage: &crate::protocol::AgentUsage) -> Option<f32> {
 
 /// Escalating color as context nears compaction.
 fn context_bar_color(ratio: f32, p: &Palette) -> Color32 {
-    if ratio >= 0.90 {
-        p.status_danger
-    } else if ratio >= 0.70 {
-        p.status_warning
-    } else {
-        p.accent_bright.gamma_multiply(0.85)
-    }
+    usage_tone(f64::from(ratio) * 100.0).map_or(p.meter(), |tone| tone.fill(p))
 }
 
 /// Left-edge status accent for cards that need attention or are actively running.
@@ -2675,7 +2674,7 @@ fn show_board_telemetry(
 /// The keys of the board, below it.
 fn show_board_shortcuts(ui: &mut Ui, p: &Palette) {
     const HINTS: [(&str, &str); 7] = [
-        ("Arrows", "move"),
+        ("↑↓←→", "move"),
         ("Enter", "open"),
         ("Space", "details"),
         ("/", "filter"),
@@ -3233,9 +3232,11 @@ mod tests {
     #[test]
     fn context_bar_color_escalates_with_utilization() {
         let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
-        assert_eq!(context_bar_color(0.4, &p), p.accent_bright.gamma_multiply(0.85));
-        assert_eq!(context_bar_color(0.75, &p), p.status_warning);
-        assert_eq!(context_bar_color(0.95, &p), p.status_danger);
+        assert_eq!(context_bar_color(0.72, &p), p.meter());
+        assert_eq!(context_bar_color(0.75, &p), p.dot_warning);
+        assert_eq!(context_bar_color(0.95, &p), p.dot_danger);
+        let claude = Palette::for_theme(crate::theme::ThemeKind::Claude);
+        assert_ne!(context_bar_color(0.4, &claude), claude.accent_bright, "it would read as a warning");
     }
 
     #[test]

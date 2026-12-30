@@ -1,6 +1,7 @@
 //! Filesystem, kernel storage I/O, and Git worktree telemetry tab inside Resources.
 
 use crate::clipboard::write_clipboard_text;
+use crate::display::{home_relative, plural, relative_time};
 use crate::fs_stats::{
     BcachefsStats, BtrfsStats, DeviceRate, Ext4Stats, F2fsStats, FsDetail, FsHealth, FsPerfSample,
     FsSpace, HealthLevel, MountedFs, NfsStats, WorktreeEntry, WorktreeLink, WorktreeSummary,
@@ -8,7 +9,7 @@ use crate::fs_stats::{
     sparkline_bars,
 };
 use crate::icons::Icon;
-use crate::state::{AppState, home_relative, plural, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, format_memory, format_rate};
@@ -294,7 +295,8 @@ pub fn show_filesystem(
             state.processes.snapshot.inotify_watches,
         );
 
-        let has_linux_kernel = cfg!(target_os = "linux") || state.is_remote_resources();
+        let has_linux_kernel =
+            if state.is_remote_resources() { snap.kernel.is_linux() } else { cfg!(target_os = "linux") };
         if has_linux_kernel || snap.sampled_secs != 0 {
             page.ensure_kernel_graphs(fs_rev, history);
             show_kernel_card(
@@ -336,12 +338,13 @@ pub fn show_filesystem(
                 None,
             );
         } else {
+            let title = if rich.is_empty() { "Mounts" } else { "Other mounts" };
             for fs in rich {
                 show_rich_fs_card(ui, p, fs, page);
                 ui.add_space(10.0);
             }
             if !compact.is_empty() {
-                show_compact_fs_card(ui, p, &compact);
+                show_compact_fs_card(ui, p, title, &compact);
                 ui.add_space(10.0);
             }
         }
@@ -466,7 +469,7 @@ fn show_kernel_card(
         } else {
             p.foreground
         };
-        let swap_tip = if has_linux_kernel {
+        let swap_tip = if has_linux_kernel && !kernel.is_partial() {
             format!(
                 "Swap: {} / {} ({:.0}%)\nRate: in {} · out {}\nZRAM: {} orig -> {} compr ({} RAM)\nOOM kills since boot: {}",
                 format_memory(swap.swap_used_bytes),
@@ -551,12 +554,13 @@ fn show_kernel_card(
                 p.foreground
             };
 
-            let vfs_val = format!(
-                "{} · {}",
-                format_compact_count(kernel.vfs.dentries),
-                format_compact_count(kernel.vfs.inodes),
-            );
-            let vfs_tip = format!(
+            let (caches_color, vfs_val) = if kernel.is_partial() {
+                (p.foreground_muted, "n/a".to_owned())
+            } else {
+                let counts = [kernel.vfs.dentries, kernel.vfs.inodes].map(format_compact_count);
+                (p.foreground, counts.join(" · "))
+            };
+            let vfs_tip = (!kernel.is_partial()).then(|| format!(
                 "Dentries: {} ({} free)\nInodes: {} ({} free)\nOpen FDs: {} / {}",
                 format_compact_count(kernel.vfs.dentries),
                 format_compact_count(kernel.vfs.dentries_unused),
@@ -564,13 +568,14 @@ fn show_kernel_card(
                 format_compact_count(kernel.vfs.inodes_unused),
                 format_compact_count(kernel.vfs.open_files),
                 format_compact_count(kernel.vfs.max_files),
-            );
+            ));
 
-            let slab_val = format!(
-                "{} / {}",
-                format_memory(kernel.mem.slab_reclaimable_bytes),
-                format_memory(kernel.mem.slab_unreclaimable_bytes),
-            );
+            let slab_val = if kernel.is_partial() {
+                "n/a".to_owned()
+            } else {
+                let mem = &kernel.mem;
+                [mem.slab_reclaimable_bytes, mem.slab_unreclaimable_bytes].map(format_memory).join(" / ")
+            };
 
             paint_kpi_strip(
                 ui,
@@ -591,13 +596,13 @@ fn show_kernel_card(
                     KpiCell {
                         label: "Dentry · Inode",
                         value: &vfs_val,
-                        color: p.foreground,
-                        tip: Some(&vfs_tip),
+                        color: caches_color,
+                        tip: vfs_tip.as_deref(),
                     },
                     KpiCell {
                         label: "Slab recl / unrecl",
                         value: &slab_val,
-                        color: p.foreground,
+                        color: caches_color,
                         tip: Some("Kernel slab cache: reclaimable / unreclaimable"),
                     },
                 ],
@@ -692,7 +697,11 @@ fn show_kernel_card(
             hairline(ui, p);
             let total_r: u64 = kernel.devices.iter().map(|d| d.read_bps).sum();
             let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
-            let io_val = format!("R {} · W {}", format_rate(total_r), format_rate(total_w));
+            let io_val = if kernel.is_partial() {
+                "n/a".to_owned()
+            } else {
+                format!("R {} · W {}", format_rate(total_r), format_rate(total_w))
+            };
             let io_tip = format!(
                 "Volume I/O across {}: {} read · {} written",
                 plural(kernel.devices.len(), "disk"),
@@ -735,6 +744,7 @@ fn show_kernel_card(
                 latest,
                 &kernel.net,
                 has_linux_kernel,
+                !kernel.is_partial(),
             );
         }
 
@@ -1640,7 +1650,7 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
     }
 }
 
-fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
+fn show_compact_fs_card(ui: &mut Ui, p: &Palette, title: &str, mounts: &[&MountedFs]) {
     list_card(ui, p, |ui| {
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(32.0)), Sense::hover());
@@ -1649,7 +1659,7 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
             rect.left() + 16.0,
             rect.center().y,
             rect.width() - 32.0,
-            "Other mounts",
+            title,
             ui_font(Weight::Medium, 12.0),
             p.foreground_muted,
         );
@@ -1765,7 +1775,7 @@ fn show_worktrees_card(
             p.foreground,
         );
         let sub = format!(
-            "{} linked · {} · {}ms scan",
+            "{} linked · {} · {} ms scan",
             wt.linked,
             plural(wt.repos_count, "repo"),
             wt.duration_ms,
@@ -2040,7 +2050,7 @@ fn show_worktrees_card(
                         slice_clicked = true;
                     }
                     let fill = if active {
-                        p.accent.gamma_multiply(0.18)
+                        p.accent_tint(0.18)
                     } else if resp.hovered() {
                         hover_fill(p)
                     } else {
@@ -2050,7 +2060,7 @@ fn show_worktrees_card(
                         srect,
                         CornerRadius::same(4),
                         fill,
-                        Stroke::new(1.0, if active { p.accent.gamma_multiply(0.55) } else { p.border }),
+                        Stroke::new(1.0, if active { p.accent_tint(0.55) } else { p.border }),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().galley(
@@ -3051,15 +3061,14 @@ fn show_kernel_perf_graphs(
     last: FsPerfSample,
     net: &crate::fs_stats::NetStats,
     has_psi: bool,
+    has_io: bool,
 ) {
     let cap = crate::fs_stats::FS_GRAPH_HISTORY_LEN;
     let n = g.read_vals.len();
     let (peak_r, peak_w, peak_psi) = (g.peak_r, g.peak_w, g.peak_psi);
-    let cols = if has_psi {
-        if ui.available_width() >= ui_row(620.0) { 3 } else { 2 }
-    } else {
-        2
-    };
+    // The network gives way in narrow windows.
+    let has_net = !has_psi || !has_io || ui.available_width() >= ui_row(620.0);
+    let cols = [has_io, has_psi, has_net].into_iter().filter(|shown| *shown).count();
     let pointer = ui.ctx().pointer_hover_pos();
 
     let (rect, slot) =
@@ -3080,12 +3089,15 @@ fn show_kernel_perf_graphs(
         let r = if idx + 1 == cols { rect.right() } else { l + col_w };
         Rect::from_min_max(Pos2::new(l, rect.top()), Pos2::new(r, rect.bottom()))
     };
+    let inner = |idx: usize, b: Rect| {
+        let (left, right) = (if idx == 0 { 16.0 } else { 12.0 }, if idx + 1 == cols { 16.0 } else { 12.0 });
+        (b.left() + left, b.right() - right)
+    };
 
     // 1. Block I/O Read / Write (with commit/OOM stall markers + interactive scrub)
-    {
+    if has_io {
         let b = box_at(0);
-        let x = b.left() + 16.0;
-        let r = b.right() - 12.0;
+        let (x, r) = inner(0, b);
         let hy = b.top() + ui_row(14.0);
         let plot = Rect::from_min_max(
             Pos2::new(x, b.top() + ui_row(25.0)),
@@ -3137,9 +3149,9 @@ fn show_kernel_perf_graphs(
 
     // 2. IO PSI (some / full %) with stall markers + interactive scrub (Linux only)
     if has_psi {
-        let b = box_at(1);
-        let x = b.left() + 12.0;
-        let r = b.right() - if cols == 2 { 16.0 } else { 12.0 };
+        let at = usize::from(has_io);
+        let b = box_at(at);
+        let (x, r) = inner(at, b);
         let hy = b.top() + ui_row(14.0);
         let plot = Rect::from_min_max(
             Pos2::new(x, b.top() + ui_row(25.0)),
@@ -3194,11 +3206,10 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // 3. Network I/O RX / TX (when 3 columns fit on Linux, or 2nd column on macOS/Windows)
-    if !has_psi || cols >= 3 {
-        let b = box_at(if has_psi { 2 } else { 1 });
-        let x = b.left() + 12.0;
-        let r = b.right() - 16.0;
+    // 3. Network I/O RX / TX
+    if has_net {
+        let b = box_at(cols - 1);
+        let (x, r) = inner(cols - 1, b);
         let hy = b.top() + ui_row(14.0);
         let plot = Rect::from_min_max(
             Pos2::new(x, b.top() + ui_row(25.0)),
@@ -3212,8 +3223,8 @@ fn show_kernel_perf_graphs(
             cap,
             y_max,
             &[
-                GraphSeries { values: &g.rx_vals, color: Tone::Success.fill(p), fill_alpha: 0.16 },
-                GraphSeries { values: &g.tx_vals, color: p.accent_bright, fill_alpha: 0.14 },
+                GraphSeries { values: &g.rx_vals, color: Tone::Info.fill(p), fill_alpha: 0.16 },
+                GraphSeries { values: &g.tx_vals, color: Tone::Warning.fill(p), fill_alpha: 0.16 },
             ],
             &[],
             pointer,
@@ -3262,6 +3273,45 @@ mod tests {
         drive.avg_read_rtt_ms = Some(2.44);
         drive.avg_commit_rtt_ms = Some(104.3);
         assert_eq!(nfs_latency(&drive), "R 2.4 · C 104 ms");
+    }
+
+    #[test]
+    fn figures_that_a_remote_daemon_does_not_send_are_not_shown_as_zero() {
+        use crate::fs_stats::{DeviceRate, KernelStorage, PsiIo};
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let texts = |kernel: &KernelStorage| {
+            let mut page = FsPage::default();
+            page.ensure_kernel_graphs(1, &[FsPerfSample::default(); 3].into());
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let (health, latest) = (FsHealth::ok("Calm", ""), FsPerfSample::default());
+                show_kernel_card(ui, &p, kernel, &health, latest, (0, 0), kernel.is_linux(), &mut page, &mut false);
+            });
+            let mut texts = Vec::new();
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            output.drop_without_applying_deltas();
+            texts
+        };
+        let count = |texts: &[String], wanted: &str| texts.iter().filter(|text| *text == wanted).count();
+        let mut kernel = KernelStorage { psi_io: Some(PsiIo::default()), ..Default::default() };
+        let remote = texts(&kernel);
+        assert_eq!(count(&remote, "Block I/O"), 0);
+        assert_eq!(count(&remote, "IO PSI") + count(&remote, "Network I/O"), 3, "both graphs and one figure");
+        assert_eq!(count(&remote, "n/a"), 4, "caches, slab, pressure and watches");
+        kernel.devices = vec![DeviceRate::default()];
+        kernel.vfs.dentries = 5;
+        let local = texts(&kernel);
+        assert_eq!(count(&local, "Block I/O"), 1);
+        assert_eq!(count(&local, "n/a"), 2, "pressure and watches");
     }
 
     #[test]

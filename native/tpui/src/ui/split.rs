@@ -13,9 +13,9 @@ use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, hover_fill, menu_caption, menu_row, menu_separator, muted, paint_hairline,
+    context_menu, hover_fill, menu_caption, menu_row, menu_separator, menu_scroll, muted, paint_hairline,
     paint_icon, paint_meter, paint_meter_mark, paint_spinner, paint_status_indicator,
-    paint_truncated_text, pointer_in, selected_fill, tooltip,
+    paint_truncated_text, pointer_in, tooltip,
 };
 use egui::{
     Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
@@ -36,8 +36,7 @@ enum SplitAction {
     ClosePane(u64),
     ToggleMaximize(u64),
     UnsplitTo(Option<PaneContent>),
-    SwapPane(u64),
-    MovePaneTo(u64, u64),
+    SwapPanes(u64, u64),
     AssignContent(u64, PaneContent),
     ToggleBroadcast(String),
     BroadcastAllPanes,
@@ -116,7 +115,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 34.0), Sense::click());
                 let hot = resp.hovered() || resp.has_focus();
                 let bg = if hot {
-                    p.accent.gamma_multiply(0.16)
+                    p.accent_tint(0.16)
                 } else {
                     p.surface2.gamma_multiply(0.75)
                 };
@@ -130,7 +129,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
                 );
                 let inner = rect.shrink2(Vec2::new(7.0, 6.0));
                 let cell_fill = if hot {
-                    p.accent.gamma_multiply(0.28)
+                    p.accent_tint(0.28)
                 } else {
                     p.foreground_muted.gamma_multiply(0.12)
                 };
@@ -156,7 +155,6 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         return;
     };
     let bounds = Rect::from_min_max(ui.max_rect().min.round(), ui.max_rect().max.round());
-    let pane_order = layout.pane_ids();
     let mut actions: Vec<SplitAction> = Vec::new();
     let mut visible_browsers: Vec<String> = Vec::new();
     if let Some(max_id) = layout.maximized_pane() {
@@ -168,7 +166,6 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
             layout.content_of_pane(max_id),
             true,
             true,
-            &pane_order,
             bounds,
             &mut visible_browsers,
             &mut actions,
@@ -181,7 +178,6 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
             opts,
             &layout.root,
             layout.active_pane,
-            &pane_order,
             bounds,
             &mut path,
             &mut visible_browsers,
@@ -203,14 +199,7 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                 state.toggle_maximize_split_pane(Some(pane_id));
             }
             SplitAction::UnsplitTo(content) => state.unsplit_to_content(content),
-            SplitAction::SwapPane(pane_id) => {
-                if let Some(layout) = &mut state.split_layout {
-                    layout.swap_with_next(pane_id);
-                }
-                state.focus_split_pane(pane_id);
-                state.changes.everything();
-            }
-            SplitAction::MovePaneTo(source_pane, target_pane) => {
+            SplitAction::SwapPanes(source_pane, target_pane) => {
                 state.drop_pane_into_split(
                     source_pane,
                     target_pane,
@@ -302,7 +291,6 @@ fn render_node(
     opts: TimelineOpts,
     node: &SplitNode,
     active_pane: u64,
-    pane_order: &[u64],
     rect: Rect,
     path: &mut Vec<bool>,
     visible_browsers: &mut Vec<String>,
@@ -318,7 +306,6 @@ fn render_node(
                 content.as_ref(),
                 *pane_id == active_pane,
                 false,
-                pane_order,
                 rect,
                 visible_browsers,
                 actions,
@@ -361,7 +348,6 @@ fn render_node(
                 opts,
                 first,
                 active_pane,
-                pane_order,
                 first_rect,
                 path,
                 visible_browsers,
@@ -376,7 +362,6 @@ fn render_node(
                 opts,
                 second,
                 active_pane,
-                pane_order,
                 second_rect,
                 path,
                 visible_browsers,
@@ -499,7 +484,6 @@ fn render_leaf(
     content: Option<&PaneContent>,
     is_active: bool,
     is_maximized: bool,
-    pane_order: &[u64],
     rect: Rect,
     visible_browsers: &mut Vec<String>,
     actions: &mut Vec<SplitAction>,
@@ -538,7 +522,6 @@ fn render_leaf(
             content,
             is_active,
             is_maximized,
-            pane_order,
             header_rect,
             actions,
         );
@@ -612,6 +595,53 @@ fn pane_header_title(state: &AppState, content: Option<&PaneContent>) -> (String
     }
 }
 
+/// The panes of a split view, each with what it shows in quotes, for the menus.
+fn pane_names(state: &AppState) -> Vec<(u64, String)> {
+    const LONGEST: usize = 32;
+    let Some(layout) = &state.split_layout else { return Vec::new() };
+    let name = |id| {
+        let (title, shown) = pane_header_title(state, layout.content_of_pane(id));
+        if !shown {
+            return "the empty pane".to_owned();
+        }
+        match title.char_indices().nth(LONGEST) {
+            Some((end, _)) => format!("“{}…”", title[..end].trim_end()),
+            None => format!("“{title}”"),
+        }
+    };
+    layout.pane_ids().into_iter().map(|id| (id, name(id))).collect()
+}
+
+/// A menu row for each pane that can change places with `pane_id`. Returns the picked one.
+fn swap_rows(ui: &mut Ui, state: &AppState, p: &Palette, pane_id: u64) -> Option<u64> {
+    let mut picked = None;
+    for (other, name) in pane_names(state) {
+        let label = format!("Swap with {name}");
+        let row = MenuRow { icon: Some(Icon::ArrowLeftRight), label: &label, ..Default::default() };
+        if other != pane_id && menu_row(ui, p, row).clicked() {
+            picked = Some(other);
+        }
+    }
+    picked
+}
+
+/// A menu row for each pane that can show a tab in place of what it has now, except `own`, which
+/// shows the tab already. Returns the picked one.
+pub(super) fn replace_rows(ui: &mut Ui, state: &AppState, p: &Palette, own: Option<u64>) -> Option<u64> {
+    let mut picked = None;
+    if !state.is_split_visible() {
+        return None;
+    }
+    for (pane_id, name) in pane_names(state) {
+        let label = format!("Show in place of {name}");
+        let row = MenuRow { icon: Some(Icon::LayoutGrid), label: &label, ..Default::default() };
+        if Some(pane_id) != own && menu_row(ui, p, row).clicked() {
+            picked = Some(pane_id);
+        }
+    }
+    picked
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_pane_header(
     ui: &mut Ui,
@@ -621,7 +651,6 @@ fn render_pane_header(
     content: Option<&PaneContent>,
     is_active: bool,
     is_maximized: bool,
-    pane_order: &[u64],
     rect: Rect,
     actions: &mut Vec<SplitAction>,
 ) {
@@ -644,7 +673,7 @@ fn render_pane_header(
     }
     paint_hairline(ui, p, rect.with_min_y(rect.bottom() - 1.0));
     if is_active {
-        let accent = group_color.unwrap_or(p.accent);
+        let accent = group_color.unwrap_or(p.accent_text());
         let line = rect.with_min_y(rect.bottom() - 2.0);
         ui.painter().rect_filled(line, CornerRadius::ZERO, accent);
     }
@@ -741,8 +770,8 @@ fn render_pane_header(
                 actions.push(SplitAction::ToggleMaximize(pane_id));
                 ui.close();
             }
-            if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
-                actions.push(SplitAction::SwapPane(pane_id));
+            if let Some(other) = swap_rows(ui, state, p, pane_id) {
+                actions.push(SplitAction::SwapPanes(pane_id, other));
                 ui.close();
             }
             if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
@@ -1010,19 +1039,8 @@ fn render_pane_header(
         if row(ui, max_icon, max_tip, &max_key) {
             actions.push(SplitAction::ToggleMaximize(pane_id));
         }
-        if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
-            actions.push(SplitAction::SwapPane(pane_id));
-        }
-        if pane_order.len() > 2 {
-            for (i, &other_id) in pane_order.iter().enumerate() {
-                if other_id == pane_id {
-                    continue;
-                }
-                let label = format!("Move to pane {}", i + 1);
-                if row(ui, Icon::ArrowLeftRight, &label, "") {
-                    actions.push(SplitAction::MovePaneTo(pane_id, other_id));
-                }
-            }
+        if let Some(other) = swap_rows(ui, state, p, pane_id) {
+            actions.push(SplitAction::SwapPanes(pane_id, other));
         }
         if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
             actions.push(SplitAction::Equalize);
@@ -1095,7 +1113,7 @@ fn show_pane_content_picker(
     let current_browser = current.and_then(PaneContent::browser_id);
     let current_is_cua = current.is_some_and(PaneContent::is_cua);
 
-    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+    menu_scroll(ui, p, 400.0, |ui| {
         let mut has_any = false;
         if !workspace_tabs.is_empty() || !other_agents.is_empty() {
             menu_caption(ui, p, "Agents");
@@ -1248,45 +1266,17 @@ fn picker_agent_row(
     title: &str,
     selected: bool,
 ) -> bool {
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hot = resp.has_focus() || pointer_in(ui, rect);
-    if hot || selected {
-        let fill = if selected { selected_fill(p) } else { hover_fill(p) };
-        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    }
-    let p = &p.when_selected(selected);
-    let cy = rect.center().y;
-    if let Some(entry) = state.agents.get(id) {
-        let status = entry.snapshot.agent_status();
-        if status != AgentStatus::Idle {
-            paint_status_indicator(ui.painter(), Pos2::new(rect.left() + 14.0, cy), status, p, state.anim_time());
-        } else {
-            paint_icon(
-                ui,
-                Icon::for_provider(&entry.snapshot.provider),
-                Pos2::new(rect.left() + 14.0, cy),
-                14.0,
-                p.foreground_muted,
-            );
-        }
-    }
-    let mut left = rect.left() + 28.0;
-    if let Some(group) = state.tab_groups.group_of(id) {
-        ui.painter()
-            .circle_filled(Pos2::new(left + 2.0, cy), 3.0, group.color.color(p.dark));
-        left += 10.0;
-    }
-    paint_truncated_text(
-        ui.painter(),
-        left,
-        cy,
-        rect.right() - left - 12.0,
-        title,
-        ui_font(Weight::Regular, 13.0),
-        p.foreground,
-    );
-    resp.clicked()
+    let Some(entry) = state.agents.get(id) else { return false };
+    let status = entry.snapshot.agent_status();
+    let row = MenuRow {
+        icon: Some(Icon::for_provider(&entry.snapshot.provider)),
+        status: (status != AgentStatus::Idle).then(|| (status, state.anim_time())),
+        dot: state.tab_groups.group_of(id).map(|group| group.color.color(p.dark)),
+        label: title,
+        selected,
+        ..Default::default()
+    };
+    menu_row(ui, p, row).clicked()
 }
 
 fn pane_candidates<'a>(
@@ -1314,7 +1304,7 @@ fn render_empty_pane(
     actions: &mut Vec<SplitAction>,
 ) {
     let avail = ui.available_rect_before_wrap();
-    let box_w = (avail.width() - 32.0).clamp(180.0, 340.0);
+    let box_w = (avail.width() - 32.0).clamp(180.0, 460.0);
     let shown = state.split_visible_agents();
     let tabs = state.visual_workspace_tabs();
     let candidates = pane_candidates(tabs.iter().chain(&state.listed_agent_ids), |id| {
@@ -1367,7 +1357,7 @@ fn render_empty_pane(
             ui.add_space(4.0);
             ui.label(muted(
                 p,
-                "Choose an agent, terminal, browser tab, or Computer Use, or start a new one.",
+                "Choose one that is open, or start a new one.",
             ));
             ui.add_space(10.0);
 
@@ -1460,7 +1450,7 @@ fn render_empty_pane(
                     actions.push(SplitAction::NewTerminal(pane_id));
                 }
                 if can_new_browser
-                    && TextButton::new(ButtonKind::Secondary, "New browser")
+                    && TextButton::new(ButtonKind::Secondary, "New browser tab")
                         .icon(Icon::Globe)
                         .show(ui, p)
                         .clicked()
@@ -1654,6 +1644,15 @@ mod tests {
         assert!(state.is_split_showing_terminal());
         assert!(state.is_split_showing_browser());
         assert!(state.is_split_showing_cua());
+        let mut names: Vec<String> = pane_names(&state).into_iter().map(|(_, name)| name).collect();
+        names.remove(1);
+        assert_eq!(names, ["“Main Agent”", "“Frontend”", "“Computer Use”"], "the menus name the panes by what they show");
+
+        for (pane, tab) in [(0, Some("ag-0")), (1, None)] {
+            let id = state.split_layout.as_ref().unwrap().pane_ids()[pane];
+            state.focus_split_pane(id);
+            assert_eq!(state.selected_agent_tab(), tab, "one tab looks selected, the one of the active pane");
+        }
 
         // With Explorer also on CUA, rendering shows the placeholder in Explorer and avoids double-rendering.
         state.show_right_explorer = true;
@@ -1843,7 +1842,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Vec<egui::epaint::ClippedShape> {
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 820.0))),
             time: Some(ctx.input(|i| i.time) + 1.0 / 60.0),
             events,
             ..Default::default()
@@ -1916,7 +1915,8 @@ mod tests {
         let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
         state.show_left_sidebar = false;
         state.show_right_explorer = true;
-        state.right_explorer_width = 400.0;
+        // Wide enough for the names of the tabs.
+        state.right_explorer_width = 480.0;
         state.explorer.active_tab = ExplorerTab::Cua;
         let right_edge = Pos2::new(820.0, 400.0);
 

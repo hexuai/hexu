@@ -377,8 +377,8 @@ pub fn classify_internal_subagent_call(
         "manage_subagents" => (InternalSubagentAction::Manage, "Manage subagents"),
         "run_workflow" | "workflow" => (InternalSubagentAction::Workflow, "Workflow"),
         "swarm" => (InternalSubagentAction::Swarm, "Swarm"),
-        "post_message" => (InternalSubagentAction::Swarm, "Board post"),
-        "read_board" => (InternalSubagentAction::Swarm, "Read board"),
+        "post_message" | "board_post" => (InternalSubagentAction::Message, "Board post"),
+        "read_board" => (InternalSubagentAction::Message, "Read board"),
         "swarm_wait" => (InternalSubagentAction::Wait, "Wait for swarm"),
         // Microagent, Pi, OMP, Muse, Gemini CLI, Goose, Hermes, Mistral Vibe, Cursor, Copilot, ACP
         "subagent"

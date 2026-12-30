@@ -41,10 +41,10 @@ export function anchors(markdown: string): Set<string> {
   return seen;
 }
 
-/** The GitHub address of `guide.md#heading`. README.md is the one of the repository. */
+/** The GitHub address of `guide.md#heading`. Use docs/README.md for the index and README.md for the quickstart. */
 export function docUrl(target: string): string {
   const [name, anchor] = target.split("#");
-  const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
+  const file = name === "README.md" || name === "docs/README.md" ? join(ROOT, name) : findDoc(name);
   if (!file) throw new Error(`docs/ has no ${name}`);
   if (anchor && !anchors(readFileSync(file, "utf8")).has(anchor)) throw new Error(`${name} has no heading #${anchor}`);
   return `${GITHUB}/blob/main/${relative(ROOT, file).replaceAll("\\", "/")}${anchor ? `#${anchor}` : ""}`;

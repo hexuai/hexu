@@ -1448,17 +1448,6 @@ impl SplitLayout {
         Self::from_preset_contents(&contents, preset)
     }
 
-    pub fn swap_with_next(&mut self, pane_id: u64) {
-        let ids = self.pane_ids();
-        if ids.len() < 2 {
-            return;
-        }
-        if let Some(pos) = ids.iter().position(|&id| id == pane_id) {
-            let other = ids[(pos + 1) % ids.len()];
-            self.root.swap_panes(pane_id, other);
-        }
-    }
-
     pub fn focus_step_content(&mut self, delta: isize) -> Option<PaneContent> {
         let ids = self.pane_ids();
         if ids.is_empty() {

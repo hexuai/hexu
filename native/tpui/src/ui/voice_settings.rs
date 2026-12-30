@@ -345,15 +345,38 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
     let env_overrides = config.env_overrides.clone();
     let features = config.features.as_mut().expect("checked above");
 
-    // -----------------------------------------------------------------------
-    // 1. Dictation (primary transcription configuration)
-    // -----------------------------------------------------------------------
     section_heading(
         ui,
         p,
         "Dictation",
         "Speech to text for the message box and Vibe mode.",
     );
+    if !in_setup {
+        let stt = &features.dictation.stt;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            if features.dictation.enabled {
+                badge(ui, p, Tone::Success, "Dictation on");
+            } else {
+                badge(ui, p, Tone::Neutral, "Dictation off");
+            }
+            if stt.provider == "local" {
+                let (tone, status) = match local_model(&models.models, stt).map(|m| m.status.as_str()) {
+                    Some("installed") => (Tone::Success, "Local model ready"),
+                    Some("downloading") => (Tone::Info, "Downloading model"),
+                    Some("extracting") => (Tone::Info, "Extracting model"),
+                    Some("failed") => (Tone::Danger, "Model download failed"),
+                    None if models.loading => (Tone::Info, "Checking local model"),
+                    None => (Tone::Warning, "Model unavailable"),
+                    _ => (Tone::Warning, "Download required"),
+                };
+                badge(ui, p, tone, status);
+            } else if stt.provider == "openai" {
+                badge(ui, p, Tone::Info, "OpenAI compatible");
+            }
+        });
+        ui.add_space(10.0);
+    }
     card(ui, p, |ui| {
         if !in_setup {
             let enabled_env = env_overrides.get("features.dictation.enabled");
@@ -448,7 +471,6 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
     });
 
     if features.dictation.stt.provider == "local" {
-        section_gap(ui);
         let model_env = env_overrides.get("features.dictation.stt.model");
         let device_env = env_overrides.get("features.dictation.stt.device");
         let saved_dictation_model = features.dictation.stt.model.clone();
@@ -529,7 +551,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
         let enabled_env = env_overrides.get("features.voiceMode.enabled");
         let hint = enabled_env
             .map(|v| format!("Set by {v}"))
-            .unwrap_or_else(|| "Downloads voice models when enabled on the daemon.".to_owned());
+            .unwrap_or_else(|| "Talk with an agent and hear its replies. The daemon downloads the voice models once this is on.".to_owned());
         setting_row(ui, p, "Enable voice mode", &hint, |ui| {
             ui.add_enabled_ui(enabled_env.is_none(), |ui| {
                 if toggle_switch(ui, p, &mut features.voice_mode.enabled, "Enable voice mode") {
@@ -864,6 +886,7 @@ fn show_recommended_setups(
         return;
     }
 
+    section_gap(ui);
     let current_model = saved_model
         .filter(|id| !id.is_empty())
         .or_else(|| models.iter().find(|m| m.kind == "stt" && m.is_default).map(|m| m.id.as_str()));
@@ -1007,7 +1030,9 @@ fn show_local_model_row(
     let title_h = ui_row(CONTROL_HEIGHT);
     let small = ui_font(Weight::Regular, 12.0);
     let about = wrapped_galley(ui, &model.description, small.clone(), p.foreground_muted, width - INDENT);
-    let (_, rect) = ui.allocate_space(Vec2::new(width, title_h + about.size().y));
+    let stacked = width < ui_row(600.0);
+    let controls_h = if stacked { title_h + 4.0 } else { 0.0 };
+    let (_, rect) = ui.allocate_space(Vec2::new(width, title_h + controls_h + about.size().y));
     let title_row = Rect::from_min_size(rect.min, Vec2::new(width, title_h));
     let select_id = ui.make_persistent_id(("voice_model_select", &model.id));
     let resp = ui.interact(rect, select_id, Sense::click());
@@ -1020,7 +1045,9 @@ fn show_local_model_row(
         out.daemon_patch = Some(build_patch(&model.id));
     }
 
-    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(title_row));
+    crate::ui::widgets::paint_focus_ring(ui, p, rect.expand(3.0), &resp);
+    let button_row = title_row.translate(Vec2::new(0.0, controls_h));
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(button_row));
     let controls = {
         let ui = &mut controls;
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1032,7 +1059,7 @@ fn show_local_model_row(
                             .show(ui, p)
                             .clicked()
                     {
-                        out.action = Some(VoiceAction::DeleteModel(model.id.clone()));
+                        ui.data_mut(|d| d.insert_temp(select_id.with("delete"), true));
                     }
                     let label = if model.in_use { "In use" } else { "Downloaded" };
                     badge(ui, p, Tone::Success, label);
@@ -1067,10 +1094,10 @@ fn show_local_model_row(
                     }
                 }
             }
-            if model.is_default {
+            if model.is_default && width >= ui_row(330.0) {
                 badge(ui, p, Tone::Neutral, "Default");
             }
-            if let Some(runtime) = model.runtime.as_deref() {
+            if let Some(runtime) = model.runtime.as_deref() && width >= ui_row(420.0) {
                 let tone = if runtime == "transcribe-cpp" {
                     Tone::Info
                 } else {
@@ -1083,6 +1110,19 @@ fn show_local_model_row(
         .rect
     };
 
+    let delete = select_id.with("delete");
+    if !model.in_use && model.status == "installed" && ui.data(|d| d.get_temp::<bool>(delete)).unwrap_or(false)
+        && let Some(confirmed) = crate::ui::widgets::confirm_dialog(
+            ui.ctx(), p, "delete_speech_model", 420.0, "Delete local model?",
+            |ui| { ui.label(muted(p, format!("Remove {} from this daemon? You can download it again.", model.label))); },
+            TextButton::new(ButtonKind::Danger, "Delete"),
+        )
+    {
+        ui.data_mut(|d| d.remove::<bool>(delete));
+        if confirmed {
+            out.action = Some(VoiceAction::DeleteModel(model.id.clone()));
+        }
+    }
     let cy = title_row.center().y;
     let (icon, icon_color) = if selected {
         (Icon::CircleCheck, p.accent_bright)
@@ -1091,7 +1131,7 @@ fn show_local_model_row(
     };
     paint_icon(ui, icon, Pos2::new(rect.left() + 8.0, cy), 16.0, icon_color);
     let left = rect.left() + INDENT;
-    let right = controls.left() - 12.0;
+    let right = if stacked { rect.right() } else { controls.left() - 12.0 };
     let weight = if selected { Weight::SemiBold } else { Weight::Medium };
     let name_w = paint_truncated_text(
         ui.painter(),
@@ -1109,7 +1149,7 @@ fn show_local_model_row(
     );
     let meta_left = left + name_w + 10.0;
     paint_truncated_text(ui.painter(), meta_left, cy, right - meta_left, &meta, small.clone(), p.foreground_muted);
-    ui.painter().galley(Pos2::new(left, title_row.bottom()), about, p.foreground_muted);
+    ui.painter().galley(Pos2::new(left, button_row.bottom()), about, p.foreground_muted);
 
     if model.status == "failed"
         && let Some(err) = model.error.as_deref().filter(|s| !s.trim().is_empty())

@@ -5,16 +5,14 @@
 
 use crate::ask::RenameTarget;
 use crate::compaction;
+use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{
-    ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
-    plural, provider_name, relative_time,
-};
+use crate::state::{AgentEntry, AppState, TimelineRowKind};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
@@ -341,10 +339,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 }
                 ui.add_space(density.sidebar_section_gap());
             }
-            let selected = state
-                .selected_agent_id
-                .as_deref()
-                .filter(|_| state.active_view == ActiveView::Conversation);
+            let selected = state.selected_agent_tab();
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -671,9 +666,7 @@ pub fn show_tabs(
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
-    let selected = (state.active_view == ActiveView::Conversation)
-        .then(|| state.selected_agent_id.clone())
-        .flatten();
+    let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
     let entries = state.tab_groups.ordered_strip(&raw_tabs);
@@ -1850,7 +1843,7 @@ fn paint_tab_preview_card(
         .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS);
     let status_badge = if let Some(secs) = quiet_secs {
         Some((
-            format!("Quiet {}", crate::state::format_duration_secs((secs / 60) * 60)),
+            format!("Quiet {}", crate::display::format_duration_secs((secs / 60) * 60)),
             p.dot_warning,
         ))
     } else {
@@ -1895,7 +1888,7 @@ fn paint_tab_preview_card(
     {
         let m = model_name(&state.providers, &entry.snapshot.provider, model_id);
         if !m.is_empty() {
-            meta_parts.push(m.to_owned());
+            meta_parts.push(m.into_owned());
         }
     }
     if !entry.snapshot.cwd.is_empty()
@@ -1912,7 +1905,7 @@ fn paint_tab_preview_card(
         extra_tags.push((
             format!(
                 "No activity for {} · inspect or Stop",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             ),
             p.dot_warning,
         ));
@@ -2424,7 +2417,7 @@ fn show_group_chip(
             } else {
                 group.name.trim()
             },
-            crate::state::plural(visible_members.len(), "tab")
+            crate::display::plural(visible_members.len(), "tab")
         );
         tooltip(resp, p, &tip, None);
     }
@@ -2497,7 +2490,7 @@ fn paint_group_hover_card(
         p.foreground,
     );
     let most_urgent = super::subagents::busy_parts(&statuses).into_iter().next();
-    let summary = most_urgent.map_or_else(|| crate::state::plural(members.len(), "tab"), |(_, text)| text);
+    let summary = most_urgent.map_or_else(|| crate::display::plural(members.len(), "tab"), |(_, text)| text);
     let summary_color = p.foreground_muted;
     let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
     painter.galley(
@@ -2879,7 +2872,7 @@ fn show_tab(
     let classic = (p.win2k || p.winxp) && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
-        p.accent.gamma_multiply(0.14)
+        p.accent_tint(0.14)
     } else {
         tab.group_color.map_or(Color32::TRANSPARENT, |gc| gc.gamma_multiply(if p.dark { 0.07 } else { 0.06 }))
     };
@@ -2913,7 +2906,7 @@ fn show_tab(
             Stroke::new(1.0, p.accent_bright.gamma_multiply(0.75)),
             StrokeKind::Inside,
         );
-    } else if tab.in_split && !active {
+    } else if tab.in_split && !active && !p.win2k {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -3011,7 +3004,7 @@ fn show_tab(
         if tab.in_broadcast {
             tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
         } else if tab.in_split {
-            tip.push_str("\nOpen in another pane");
+            tip.push_str("\nShown in the split view");
         }
         tooltip(resp, p, &tip, None);
     }
@@ -3334,7 +3327,7 @@ mod tests {
     use super::*;
     use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, TimelineItem};
-    use crate::state::AgentTimeline;
+    use crate::state::{ActiveView, AgentTimeline};
 
     /// Two workspaces of a project with `count` agents each, all with an open tab.
     fn state_with_workspaces(count: usize) -> (egui::Context, AppState) {

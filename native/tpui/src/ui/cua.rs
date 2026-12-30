@@ -8,12 +8,11 @@ use crate::pane::{self, Pane};
 use crate::session::kept_scroll;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::explorer::{MARGIN, tab_scroll};
+use crate::ui::explorer::{MARGIN, show_waiting, tab_scroll};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, badge, card, checkbox,
-    confirm_removal, copy_button, empty_state, fold_row, hairline, middle_elided_galley, muted,
-    notice, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_truncated_text, segmented_control, text_field, centered_galley, page_column, page_header,
-    tooltip, wrapped_galley,
+    confirm_removal, command_box, copy_button, empty_state, fold_row, hairline, middle_elided_galley, muted,
+    notice, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_truncated_text, segmented_control, text_field, centered_galley, page_column, page_header, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, CornerRadius, Event, Layout, MouseWheelUnit, PointerButton, Pos2, Rect, Response, RichText, Role,
@@ -57,14 +56,7 @@ pub fn show_page(ui: &mut Ui, state: &mut AppState) {
 
 pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     if !matches!(state.connection, ConnectionState::Connected(_)) {
-        empty_state(
-            ui,
-            p,
-            Icon::Monitor,
-            "Computer Use",
-            "Waiting for the daemon to reconnect.",
-            None,
-        );
+        show_waiting(ui, p, &state.connection, "Loading Computer Use");
         return;
     }
     if !state.cua_available() {
@@ -136,7 +128,7 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
                 }
 
                 if let Some(err) = state.cua.action_error.clone() {
-                    notice(ui, p, Icon::TriangleAlert, Tone::Danger, &err);
+                    notice(ui, p, Icon::CircleAlert, Tone::Danger, &err);
                 } else if let Some(msg) = state.cua.notice.clone() {
                     notice(ui, p, Icon::Info, Tone::Info, &msg);
                 }
@@ -196,12 +188,14 @@ fn title_row(
     weight: Weight,
     end: impl FnOnce(&mut Ui),
 ) {
-    let size = Vec2::new(ui.available_width(), ui_row(height));
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ui_row(height)));
     let mut slot = ui.new_child(
         UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
     );
     end(&mut slot);
+    // A button is higher than the row and makes it grow.
+    let rect = rect.union(slot.min_rect());
+    ui.advance_cursor_after_rect(rect);
     let cy = rect.center().y;
     let mut left = rect.left();
     if let Some((icon, color)) = icon {
@@ -225,6 +219,33 @@ fn option_row(ui: &mut Ui, p: &Palette, label: &str, control: impl FnOnce(&mut U
         UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)),
     );
     control(&mut slot);
+}
+
+/// Shows a hint of the daemon, with a button that copies the command which it ends with.
+fn show_hint(ui: &mut Ui, p: &Palette, hint: &str) {
+    match command_at_end(hint) {
+        Some((text, command)) => {
+            ui.label(muted(p, text));
+            command_box(ui, p, command);
+        }
+        None => show_note(ui, p, hint),
+    }
+}
+
+/// Splits "Pull the image first: `podman pull image`." into its text and its command.
+fn command_at_end(hint: &str) -> Option<(&str, &str)> {
+    let (text, rest) = hint.split_once('`')?;
+    let command = rest.trim_end_matches('.').strip_suffix('`')?;
+    let is_command = command.contains(' ') && !command.contains('`');
+    is_command.then(|| (text.trim_end().trim_end_matches(':'), command))
+}
+
+/// Shows a text of the daemon, which puts names and commands in backticks.
+fn show_note(ui: &mut Ui, p: &Palette, text: &str) {
+    let style = crate::markdown::MdStyle { font_size: 13.0, code_font_size: 12.0, muted: true };
+    let doc = super::detail_render::cached_markdown_doc(text);
+    let mut doc = doc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ui.push_id(text, |ui| doc.render(ui, p, style, None));
 }
 
 /// A path on one line, cut in its middle, with a button that copies it.
@@ -959,10 +980,10 @@ fn show_private_desktop_card(
             && status.private_desktop.state != PrivateDesktopState::Running
             && status.prerequisites.is_empty()
         {
-            ui.label(muted(p, hint));
+            show_hint(ui, p, hint);
         }
         if let Some(err) = &status.private_desktop.error {
-            notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         option_row(ui, p, "Isolation", |ui| {
@@ -985,7 +1006,7 @@ fn show_private_desktop_card(
             });
         });
 
-        option_row(ui, p, "Workspace folder", |ui| {
+        option_row(ui, p, "Workspace", |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if let Some(share) = segmented_control(
                     ui,
@@ -1089,10 +1110,13 @@ fn show_diagnostics_card(
 
         hairline(ui, p);
 
-        if let Some(bin) = &status.local.binary_path {
-            path_row(ui, p, "Binary", "Copy binary path", bin);
-        }
-        path_row(ui, p, "Socket", "Copy socket path", &status.local.socket_path);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(bin) = &status.local.binary_path {
+                path_row(ui, p, "Binary", "Copy binary path", bin);
+            }
+            path_row(ui, p, "Socket", "Copy socket path", &status.local.socket_path);
+        });
 
         if !status.local.features.is_empty() {
             let enabled: Vec<_> = status
@@ -1100,7 +1124,7 @@ fn show_diagnostics_card(
                 .features
                 .iter()
                 .filter(|(_, on)| **on)
-                .map(|(k, _)| k.as_str())
+                .map(|(k, _)| k.replace('_', " "))
                 .collect();
             let list = if enabled.is_empty() {
                 "none".to_owned()
@@ -1121,7 +1145,7 @@ fn show_diagnostics_card(
                 badge(ui, p, tone, label);
                 ui.label(
                     RichText::new(&probe.label)
-                        .font(ui_font(Weight::Medium, 12.0))
+                        .font(ui_font(Weight::Medium, 13.0))
                         .color(p.foreground),
                 );
                 ui.label(muted(p, &probe.message));
@@ -1131,7 +1155,7 @@ fn show_diagnostics_card(
         if !status.hints.is_empty() {
             hairline(ui, p);
             for hint in &status.hints {
-                ui.label(muted(p, format!("• {hint}")));
+                show_note(ui, p, &format!("- {hint}"));
             }
         }
 
@@ -1195,6 +1219,29 @@ mod tests {
     use egui::Modifiers;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    #[test]
+    fn a_hint_that_ends_with_a_command_offers_it() {
+        let hint = "Pull the desktop image first: `podman pull ghcr.io/desktop:latest`.";
+        assert_eq!(command_at_end(hint), Some(("Pull the desktop image first", "podman pull ghcr.io/desktop:latest")));
+        let hints = ["Place `cua-driver` in `~/.local/bin`.", "Try Reset desktop to recreate a clean container.", "Run `it`"];
+        for hint in hints {
+            assert_eq!(command_at_end(hint), None, "{hint}");
+        }
+    }
+
+    #[test]
+    fn the_row_after_a_command_starts_below_it() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let top = ui.cursor().top();
+            command_box(ui, &p, "one\ntwo\nthree");
+            let height = ui.min_rect().bottom() - top;
+            assert!(ui.cursor().top() >= top + height, "{} is inside of the box", ui.cursor().top());
+        });
+        output.drop_without_applying_deltas();
+    }
+
     fn make_state(has_plugin: bool) -> AppState {
         let mut state = AppState::new(
             String::new(),
@@ -1252,6 +1299,12 @@ mod tests {
         // Plugin present -> renders across off / this-computer / private-desktop / missing-driver.
         let mut state = make_state(true);
         assert!(state.cua_available());
+        state.sync_cua(true);
+        assert!(render_texts(&ctx, &mut state).iter().any(|t| t == "Loading"));
+        let connected = std::mem::replace(&mut state.connection, ConnectionState::Disconnected("gone".into()));
+        let texts = render_texts(&ctx, &mut state);
+        assert!(texts.iter().any(|t| t == "Not connected") && texts.iter().any(|t| t == "gone"), "{texts:?}");
+        state.connection = connected;
         state.sync_cua(true);
 
         // 1. Off + missing driver

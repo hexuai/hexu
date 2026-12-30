@@ -1,8 +1,21 @@
 use crate::theme::contrast;
 use egui::Color32;
 
-/// The least contrast with white of a file icon's colours on a light surface.
+/// The least contrast of a coloured icon with a light surface, and with a dark one.
 const LIGHT_CONTRAST: f32 = 2.4;
+const DARK_CONTRAST: f32 = 3.0;
+/// The surface of a usual dark theme, and the brightest part of the Vista Aero backdrop.
+const DARK_SURFACE: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
+const GLASS_SURFACE: Color32 = Color32::from_rgb(0x1F, 0x5C, 0x68);
+
+/// What a file icon lies on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Under {
+    Light,
+    Dark,
+    /// The backdrop of the dark glass theme.
+    Glass,
+}
 
 fastframe_icons::icons! {
     /// Lucide interface icons and provider marks, drawn in white and tinted at paint time.
@@ -81,6 +94,8 @@ fastframe_icons::icons! {
         ImageOff => "lucide/image-off",
         Import => "lucide/import",
         Info => "lucide/info",
+        /// The mark of an issue on GitHub.
+        Issue => "lucide/circle-dot",
         KeyRound => "lucide/key-round",
         LayoutGrid => "lucide/layout-grid",
         Leaf => "lucide/leaf",
@@ -473,19 +488,30 @@ impl FileIcon {
         }
     }
 
-    /// The icon in the colours that show on a dark or a light surface.
-    pub fn image_on(self, dark: bool, size: f32) -> egui::Image<'static> {
-        if dark {
-            return self.image(Color32::WHITE, size);
-        }
+    /// The drawing in the colours that show on `under`.
+    pub fn svg_on(self, under: Under) -> String {
         let svg = std::str::from_utf8(self.bytes()).unwrap_or_default();
-        egui::Image::from_bytes(format!("{}-light.svg", self.uri()), darken_pale(svg).into_bytes())
+        match under {
+            Under::Light => darken_pale(svg),
+            Under::Dark => with_contrast(svg, DARK_SURFACE, DARK_CONTRAST),
+            Under::Glass => with_contrast(svg, GLASS_SURFACE, DARK_CONTRAST),
+        }
+    }
+
+    pub fn image_on(self, under: Under, size: f32) -> egui::Image<'static> {
+        egui::Image::from_bytes(format!("{}-{under:?}.svg", self.uri()), self.svg_on(under).into_bytes())
             .fit_to_exact_size(egui::Vec2::splat(size))
     }
 }
 
 /// Darkens the colours of an SVG that are too pale for a light surface, and keeps their hue.
 pub(crate) fn darken_pale(svg: &str) -> String {
+    with_contrast(svg, Color32::WHITE, LIGHT_CONTRAST)
+}
+
+/// Moves the colours of an SVG that are too close to `surface` away from it, and keeps their hue.
+fn with_contrast(svg: &str, surface: Color32, least: f32) -> String {
+    let lighter = contrast(surface, Color32::WHITE) > contrast(surface, Color32::BLACK);
     let mut parts = svg.split('#');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -497,10 +523,12 @@ pub(crate) fn darken_pale(svg: &str) -> String {
         };
         let [_, r, g, b] = rgb.to_be_bytes();
         let mut color = Color32::from_rgb(r, g, b);
-        let mut less = 0;
-        while contrast(color, Color32::WHITE) < LIGHT_CONTRAST {
-            less += 1;
-            let [r, g, b] = [r, g, b].map(|channel: u8| channel.saturating_sub(less));
+        let mut by = 0;
+        while contrast(color, surface) < least {
+            by += 1;
+            let [r, g, b] = [r, g, b].map(|channel: u8| {
+                if lighter { channel.saturating_add(by) } else { channel.saturating_sub(by) }
+            });
             color = Color32::from_rgb(r, g, b);
         }
         let [r, g, b, _] = color.to_array();
@@ -529,13 +557,23 @@ mod tests {
     }
 
     #[test]
-    fn file_icons_show_on_a_light_surface() {
+    fn file_icons_show_on_every_surface() {
         for icon in FileIcon::ALL {
-            let svg = darken_pale(std::str::from_utf8(icon.bytes()).unwrap());
-            let img = load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
-            let solid = img.pixels().iter().filter(|px| px.a() == 255);
-            let palest = solid.map(|px| contrast(*px, Color32::WHITE)).fold(f32::MAX, f32::min);
-            assert!(palest > LIGHT_CONTRAST - 0.1, "{icon:?}: {palest}");
+            for (under, surface, least) in [
+                (Under::Light, Color32::WHITE, LIGHT_CONTRAST),
+                (Under::Dark, DARK_SURFACE, DARK_CONTRAST),
+                (Under::Glass, GLASS_SURFACE, DARK_CONTRAST),
+            ] {
+                let img = load_svg_bytes(icon.svg_on(under).as_bytes(), &Default::default()).unwrap();
+                let solid = img.pixels().iter().filter(|px| px.a() == 255);
+                let dimmest = solid.map(|px| contrast(*px, surface)).fold(f32::MAX, f32::min);
+                assert!(dimmest > least - 0.1, "{icon:?} on {under:?}: {dimmest}");
+            }
+        }
+        let g = crate::theme::GlassMaterial::vista_aero();
+        for at in (0..=400).map(|i| ((i % 20) as f32 / 20.0, (i / 20) as f32 / 20.0)) {
+            let backdrop = crate::ui::glass::aurora_sample(at.0, at.1, g);
+            assert!(contrast(backdrop, Color32::WHITE) >= contrast(GLASS_SURFACE, Color32::WHITE), "{at:?} {backdrop:?}");
         }
         let strong = r##"<path fill="#4a87b6"/>"##;
         assert_eq!(darken_pale(strong), strong);

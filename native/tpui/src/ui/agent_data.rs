@@ -2,10 +2,11 @@
 
 use crate::agent_data::{Item, Kind, Listing, Owner, Progress};
 use crate::clipboard::write_clipboard_text;
+use crate::display::{home_relative, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
-use crate::state::{AppState, home_relative, plural, provider_name, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, FIRST_CHEVRON_X, ROW_HEIGHT, format_memory, paint_name};

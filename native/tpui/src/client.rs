@@ -4,6 +4,7 @@ use crate::ask::{self, Ask};
 use crate::band::Band;
 use crate::daemon_socket::DaemonSocket;
 use crate::diff_stream::{DiffProgress, DiffRead};
+use crate::display::{error_text, parse_iso_secs};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
@@ -41,7 +42,6 @@ use crate::protocol::{
     build_switch_provider, build_terminal_heartbeat, build_terminal_input,
     build_unwatch_terminals, build_workspace_create,
 };
-use crate::state::{error_text, parse_iso_secs};
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
     TurbopaseoClientSession, WorkspaceFastDelta, WorkspaceOrDelta, agent_action, simple_req,
@@ -3188,8 +3188,8 @@ async fn run_client_loop(
                     continue;
                 }
             }
-            Err(reason) => {
-                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
+            Err(error) => {
+                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: error_text(&error) });
             }
         }
 

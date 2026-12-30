@@ -1,9 +1,10 @@
 //! The Add project dialog: a folder on the daemon's machine, a clone, or a new folder.
 
 use crate::client::UiCommand;
+use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::protocol::GithubRepoItem;
-use crate::state::{AddProjectState, AddProjectTab, AppState, home_relative};
+use crate::state::{AddProjectState, AddProjectTab, AppState};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::new_workspace::{KnownProject, known_projects};
@@ -12,7 +13,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
     paint_hover, key_hints, notice, paint_icon,
-    paint_project_icon, paint_spinner, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, text_field, truncated_galley,
+    paint_project_icon, paint_selection, paint_spinner, paint_truncated_text, row_galley_top, search_field,
+    segmented_control, selected_fill, text_field, truncated_galley,
 };
 use egui::{
     Align, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2,
@@ -522,7 +524,7 @@ fn show_list(
                 ui.scroll_to_rect(rect, None);
             }
             if selected {
-                ui.painter().rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+                paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
             }
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), !selected && resp.hovered());
             paint_choice(ui, &p.when_selected(selected), choice, rect, dialog.tab == AddProjectTab::Existing);
@@ -668,7 +670,7 @@ fn show_footer(
         paint_truncated_text(ui.painter(), left.left(), cy, left.width(), problem, small, color);
     } else {
         // Only the keys that no control shows.
-        let hints = [("Up/Down", "select"), ("Ctrl+1/2/3", "switch")];
+        let hints = [("↑↓", "select"), ("Ctrl+1/2/3", "switch")];
         key_hints(&mut left_ui, p, &hints[usize::from(choices.len() < 2)..]);
     }
     (close, go)

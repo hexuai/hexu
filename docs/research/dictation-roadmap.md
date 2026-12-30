@@ -4,9 +4,21 @@ Written 2026-12-29; unbuilt. Data: [dictation research](dictation-research.md).
 
 Primary metrics: (1) last-word-to-final latency, (2) word/number/name accuracy, (3) time to first right word. Rules: vary 1 parameter on identical clips/models/host in alternating runs; real-time pacing; report p50/p95; score words, numbers, names, EN, ZH separately; log outcomes/rejections in [research](dictation-research.md).
 
+[All documentation](../README.md) · [Voice settings](../guides/tpui.md#budgets-and-voice) · [Transcription benchmark](transcription-benchmark.md)
+
 ## Order
 
-**D1** Recordings & timing (blocks all) → **D2** End of speech (<=97% hands-free wait) → **D3** Pause transcription (cuts CPU tail, avoids mid-word splits) → **D4** Keep loaded (saves 2.3 s cold/5-min load) → **D5** Live text (none <15 s) → **D6** Hints & number rules → **D7** ZH/mixed models (uncompared top 2) → **D8** Word prediction (46→54% @ 2 letters) → **D9** Smaller settings.
+Run the experiments in this order.
+
+- [D1 Recordings & timing](#d1-recordings-and-timing) (blocks all)
+- [D2 End of speech](#d2-end-of-speech) (<=97% hands-free wait)
+- [D3 Pause transcription](#d3-transcribe-at-pauses) (cuts CPU tail, avoids mid-word splits)
+- [D4 Keep loaded](#d4-keep-the-model-loaded) (saves 2.3 s cold/5-min load)
+- [D5 Live text](#d5-text-while-speaking) (none <15 s)
+- [D6 Hints & number rules](#d6-hints-and-number-rules)
+- [D7 ZH/mixed models](#d7-models-for-mandarin-and-mixed-speech) (uncompared top 2)
+- [D8 Word prediction](#d8-word-prediction) (46→54% @ 2 letters)
+- [D9 Smaller settings](#d9-smaller-settings).
 
 ## D1: recordings and timing
 

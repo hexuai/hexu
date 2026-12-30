@@ -1,7 +1,8 @@
 use crate::config::WorkspaceNames;
+use crate::display::{model_name, provider_name_cow};
 use crate::navigate::{Recency, bundles};
 use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
-use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name_cow};
+use crate::state::{AgentEntry, AppState, SidebarGrouping};
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
 use egui::Color32;
@@ -1128,7 +1129,7 @@ impl SidebarTree {
                 let provider = if desc.provider.trim().is_empty() {
                     Cow::Borrowed("Internal")
                 } else {
-                    crate::state::provider_label_cow(desc.provider.trim())
+                    crate::display::provider_label_cow(desc.provider.trim())
                 };
                 meta.push_str(provider.as_ref());
                 meta.push_str(" · ");
@@ -1793,7 +1794,7 @@ pub(crate) fn agent_meta(state: &AppState, entry: &AgentEntry) -> String {
     let mut meta = provider_name_cow(&state.providers, provider).into_owned();
     if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
         meta.push_str(" · ");
-        meta.push_str(model_name(&state.providers, provider, model));
+        meta.push_str(&model_name(&state.providers, provider, model));
     }
     truncate_in_place(&mut meta, MAX_META_CHARS);
     meta
