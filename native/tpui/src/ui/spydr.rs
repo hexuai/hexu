@@ -2354,13 +2354,16 @@ fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &s
 }
 
 /// A preset with a rule above it unless it is the first. Returns whether it was picked.
-fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), button: &str) -> bool {
+/// `tip` tells more about the preset while the pointer is on its button.
+fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), (button, tip): (&str, &str)) -> bool {
     if !std::mem::take(is_first) {
         row_rule(ui, p);
     }
     let mut is_picked = false;
     setting_row(ui, p, title, detail, |ui| {
-        is_picked = TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked();
+        let resp = TextButton::new(ButtonKind::Secondary, button).show(ui, p);
+        is_picked = resp.clicked();
+        text_tooltip(resp, p, tip, ui_font(Weight::Regular, 12.0));
     });
     is_picked
 }
@@ -2441,25 +2444,20 @@ fn ranked_presets(
         };
         let Some(default) = other.or(worker) else { continue };
         let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
-            let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "unpriced".into() };
+            let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "no known price".into() };
             let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
-            let harness = m.harness.unwrap_or("unknown harness");
-            let variant = m.variant.unwrap_or("unknown variant");
-            let effort = m.effort.unwrap_or("unknown effort");
-            let source = if m.source_kind == benchmarks::SourceKind::Builtin {
-                benchmarks::BUILTIN_SOURCE_LABEL
-            } else {
-                m.source_kind.label()
-            };
-            let date = m.date.unwrap_or("unknown date");
-            format!("{provider} · {model} ({:.0}{unit}, {price}, {harness}, {variant}, effort {effort}, {source}, {date})", m.score)
+            format!("{provider} · {model} ({:.0}{unit}, {price})", m.score)
         };
-        let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles: {}, by terminal work only", describe(w, "%")),
-            _ => format!("All roles: {}, by GDPval only", describe(default, " Elo")),
+        let now = jiff::Timestamp::now().as_second();
+        let (summary, origin) = match (worker, other) {
+            (Some(w), Some(o)) => (
+                format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
+                format!("Worker: {}\nOther roles: {}", w.origin(now), o.origin(now)),
+            ),
+            (Some(w), None) => (format!("All roles: {}, by terminal work only", describe(w, "%")), w.origin(now)),
+            _ => (format!("All roles: {}, by GDPval only", describe(default, " Elo")), default.origin(now)),
         };
-        if preset_row(ui, p, is_first, (title, &summary), button) {
+        if preset_row(ui, p, is_first, (title, &summary), (button, &origin)) {
             let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
                 provider: m.provider.into(),
                 model: Some(m.id.into()),
@@ -2475,11 +2473,12 @@ fn ranked_presets(
 /// Where the scores of [`ranked_presets`] come from.
 fn benchmark_note(ui: &mut Ui, p: &Palette) {
     let store = benchmarks::current();
+    let builtin = benchmarks::BUILTIN_SOURCE_LABEL;
+    let source = if store.source == builtin { String::new() } else { format!(" and {builtin}") };
+    let date = crate::display::calendar_date(&store.date, jiff::Timestamp::now().as_second());
     let note = format!(
-        "Latest snapshot: {}, {}. Built-in source: {}. Best value uses measured task costs within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
+        "Scores from {}{source}, {date}. Best value picks the lowest cost per task within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
         store.source,
-        store.date,
-        benchmarks::BUILTIN_SOURCE_LABEL,
     );
     ui.label(muted(p, &note));
     ui.add_space(4.0);
@@ -2525,7 +2524,7 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
             provider_presets(ui, p, providers, eligible, &mut is_first, set);
         }
         let single = ("Single model", "Use your default for every role.");
-        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, "Clear overrides") {
+        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, ("Clear overrides", "")) {
             set.role_models = Default::default();
         }
     });
@@ -2543,7 +2542,7 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
     if has_scores {
         benchmark_note(ui, p);
     } else {
-        ui.label(muted(p, "No selectable model has a score from Artificial Analysis."));
+        ui.label(muted(p, "No selectable model has a benchmark score."));
     }
 }
 
@@ -2568,7 +2567,7 @@ fn provider_presets(
     } else {
         format!("Only {} is available. Use its default model for all roles.", name(&worker))
     };
-    if preset_row(ui, p, is_first, ("Auto mix", &summary), "Apply mix") {
+    if preset_row(ui, p, is_first, ("Auto mix", &summary), ("Apply mix", "")) {
         set.model = worker;
         set.role_models = roles;
     }
@@ -2577,7 +2576,7 @@ fn provider_presets(
         && let Some(other) = alternate(eligible, &set.model.provider, "claude")
     {
         let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
-        if preset_row(ui, p, is_first, ("Independent review", &summary), "Apply review") {
+        if preset_row(ui, p, is_first, ("Independent review", &summary), ("Apply review", "")) {
             set.role_models = Default::default();
             set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
         }

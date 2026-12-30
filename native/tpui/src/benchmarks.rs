@@ -103,6 +103,24 @@ impl BenchmarkEntry {
     pub fn finite_cost(&self) -> Option<f64> {
         self.cost_per_task.filter(|c| c.is_finite() && *c >= 0.0)
     }
+
+    fn origin(&self, now: i64) -> String {
+        let source = match self.source_kind {
+            SourceKind::Builtin => BUILTIN_SOURCE_LABEL,
+            // The page itself is too long for a line of a tooltip.
+            _ => self.source.split("://").last().and_then(|page| page.split('/').next()).unwrap_or(&self.source),
+        };
+        origin([self.harness.as_deref(), self.variant.as_deref()], self.effort.as_deref(), source, self.date.as_deref(), now)
+    }
+}
+
+/// How and by whom a score was measured, without the parts that nobody published.
+fn origin(setup: [Option<&str>; 2], effort: Option<&str>, source: &str, date: Option<&str>, now: i64) -> String {
+    let effort = effort.map(|effort| format!("{effort} effort"));
+    let setup: Vec<&str> = setup.into_iter().flatten().chain(effort.as_deref()).collect();
+    let date = date.map(|date| crate::display::calendar_date(date, now));
+    let source: Vec<&str> = [source].into_iter().chain(date.as_deref()).collect();
+    [setup, source].into_iter().filter(|part| !part.is_empty()).map(|part| part.join(", ")).collect::<Vec<_>>().join(" · ")
 }
 
 /// Optional overall-intelligence column reserved for authenticated Artificial Analysis
@@ -194,6 +212,16 @@ pub struct Candidate<'a> {
     pub harness: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub variant: Option<&'a str>,
+}
+
+impl Candidate<'_> {
+    pub fn origin(&self, now: i64) -> String {
+        let source = match self.source_kind {
+            SourceKind::Builtin => BUILTIN_SOURCE_LABEL,
+            kind => kind.label(),
+        };
+        origin([self.harness, self.variant], self.effort, source, self.date, now)
+    }
 }
 
 /// Strips bracket context suffixes (like `[1m]`) and 8-digit release date suffixes.
@@ -782,9 +810,10 @@ impl Benchmarks {
     }
 
     /// Compact multi-line benchmark note for model picker tooltips.
-    /// Never guesses or displays 0 for missing scores, and always labels version/source/date.
+    /// Never guesses or displays 0 for missing scores, and names the version, source and date of the others.
     pub fn picker_note(&self, provider: &str, id: &str, label: &str) -> Option<String> {
         let model = self.lookup(provider, id, label)?;
+        let now = jiff::Timestamp::now().as_second();
         let mut lines = Vec::new();
         if let Some(overall) = &model.overall_intelligence {
             let ver = overall
@@ -794,41 +823,30 @@ impl Benchmarks {
             let effort = overall
                 .effort
                 .as_deref()
-                .map_or(String::new(), |e| format!(" · {e}"));
+                .map_or(String::new(), |e| format!(" · {e} effort"));
             let date = overall
                 .date
                 .as_deref()
-                .map_or(String::new(), |d| format!(" · {d}"));
+                .map_or(String::new(), |d| format!(", {}", crate::display::calendar_date(d, now)));
             let src = overall
                 .attribution
                 .as_deref()
                 .unwrap_or(overall.source_kind.label());
-            lines.push(format!(
-                "Intelligence{ver}: {:.1}{effort} ({src}{date})",
-                overall.score
-            ));
+            lines.push(format!("Intelligence{ver}: {:.1}{effort}\n{src}{date}", overall.score));
         }
         for e in &model.benchmarks {
-            let version = e.version.as_deref().unwrap_or("unknown version");
-            let price = e
-                .finite_cost()
-                .map_or(String::new(), |cost| format!(" · {cost:.2} USD/task"));
-            let harness = e.harness.as_deref().unwrap_or("unknown harness");
-            let variant = e.variant.as_deref().unwrap_or("unknown variant");
-            let effort = e.effort.as_deref().unwrap_or("unknown effort");
-            let date = e.date.as_deref().unwrap_or("unknown date");
-            let metric = e.metric.as_deref().unwrap_or("unknown metric");
-            let source = if e.source_kind == SourceKind::Builtin {
-                BUILTIN_SOURCE_LABEL
-            } else {
-                &e.source
+            let version = e.version.as_deref().map_or(String::new(), |version| format!(" {version}"));
+            let price = e.finite_cost().map_or(String::new(), |cost| format!(" · ${cost:.2} per task"));
+            let score = match e.metric.as_deref() {
+                Some(metric) => match metric.strip_suffix("(%)") {
+                    Some(name) => format!("{}% {}", e.score, name.trim_end()),
+                    None => format!("{} {metric}", e.score),
+                },
+                None => e.score.to_string(),
             };
-            lines.push(format!(
-                "{} {version}: {} ({metric}){price} · {harness} · {variant} · Effort: {effort} · {source} · {date}",
-                e.name, e.score
-            ));
+            lines.push(format!("{}{version}: {score}{price}\n{}", e.name, e.origin(now)));
         }
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        (!lines.is_empty()).then(|| lines.join("\n\n"))
     }
 }
 
@@ -1274,5 +1292,21 @@ mod tests {
             .picker_note("google", "gemini-4-helium", "")
             .expect("intelligence note");
         assert!(note.contains("Intelligence v5.1: 55.0") && note.contains("Artificial Analysis"));
+    }
+
+    #[test]
+    fn a_note_leaves_out_what_nobody_published() {
+        let builtin = Benchmarks::builtin();
+        let note = builtin.picker_note("claude", "claude-opus-5-6", "").expect("built-in scores");
+        let first: Vec<&str> = note.lines().take(2).collect();
+        assert!(first[0].starts_with("Terminal-Bench 4.1: ") && first[0].contains("% pass@1 · $"), "{note}");
+        assert!(first[1].starts_with("mini-swe-agent, highest-scoring tested configuration · Artificial Analysis"), "{note}");
+        assert!(!note.contains("unknown"), "{note}");
+        let [terminal, _] = builtin.candidates("claude", "claude-opus-5-6", "", false);
+        assert!(!terminal.unwrap().origin(0).contains("unknown"));
+
+        let now = "2026-12-31T00:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        assert_eq!(origin([None, None], Some("max"), "openai.com", None, now), "max effort · openai.com");
+        assert_eq!(origin([Some("Stirrup"), None], None, "models.dev", Some("2025-11-02"), now), "Stirrup · models.dev, Nov 2, 2025");
     }
 }
