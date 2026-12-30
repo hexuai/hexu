@@ -7,6 +7,29 @@ use crate::ui::{SpaceHold, better_paseo, composer, new_workspace, render_app};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 
 #[test]
+fn composer_hold_to_dictate_hint_requires_an_empty_draft_and_connection() {
+    let (ctx, mut state) = test_ctx_and_state();
+    let paints = |state: &mut AppState, label: &str| {
+        state.render_cache.invalidate();
+        let mut out = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+        out.textures_delta.clear();
+        out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+        })
+    };
+    let hint = "Message the agent (hold Space to dictate)";
+    assert!(paints(&mut state, "Message the agent"));
+    assert!(!paints(&mut state, hint));
+
+    state.connection = ConnectionState::Connected(Default::default());
+    assert!(paints(&mut state, hint));
+
+    state.composer_text = "A draft".into();
+    assert!(paints(&mut state, "A draft"));
+    assert!(!paints(&mut state, hint));
+}
+
+#[test]
 fn space_hold_requires_an_empty_draft_and_continuous_press() {
     let (ctx, mut state) = test_ctx_and_state();
     state.focus_composer = true;
@@ -32,16 +55,16 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
     frame(4.2, vec![space(false)], &mut state);
     state.composer_text.clear();
     frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(6.99, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(5.19, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     assert_eq!(state.composer_text, "  ");
     state.connection = ConnectionState::Connected(Default::default());
-    frame(7.0, vec![], &mut state);
+    frame(5.2, vec![], &mut state);
     assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
-    frame(7.1, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(5.3, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     assert!(state.composer_text.is_empty());
     assert!(state.dictation.is_recording());
-    frame(7.2, vec![space(false)], &mut state);
+    frame(5.4, vec![space(false)], &mut state);
     assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 }
@@ -65,7 +88,7 @@ fn space_hold_uses_the_configured_delay() {
         ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
     };
 
-    // Shorter configured delay (0.5 s).
+    // Configured delay of 0.5 s.
     state.config.space_hold_dictation_delay_ms = 500;
     frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     frame(1.49, vec![], &mut state);
