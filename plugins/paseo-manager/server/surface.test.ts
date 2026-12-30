@@ -260,6 +260,33 @@ describe("MicroVM settings and lifecycle", () => {
     expect(bridge.pollActions()).toEqual([]);
   });
 
+  test("returns TPUI setup checks and the exact command from inspect", async () => {
+    const { bridge, api, unsubscribe } = setup();
+    unsubscribe();
+    const checks = [
+      { id: "binary", status: "missing", label: "smolvm binary", detail: "Missing binary." },
+      { id: "runtime", status: "unknown", label: "smolvm runtime", detail: "Check requires smolvm." },
+      { id: "virtualization", status: "done", label: "Hardware virtualization", detail: "KVM responds." },
+      { id: "permission", status: "failed", label: "Hypervisor access", detail: "KVM access denied." },
+    ];
+    const data = { setup: { checks, install: { shell: "sh", command: "sudo pacman -S smolvm" } }, machine: null };
+    const controller = new AbortController();
+    const stop = bridge.subscribe({
+      signal: controller.signal,
+      replies: true,
+      push: async (event) => {
+        if (event.type !== "action") return;
+        expect(event.action.payload).toMatchObject({ domain: "microvm", action: "inspect" });
+        bridge.requests.reply(event.action.id, { ok: true, message: "ok", data });
+      },
+    });
+    try {
+      expect(await microvm(api, bridge, { action: "inspect" })).toEqual({ ok: true, message: "ok", data });
+    } finally {
+      stop();
+    }
+  });
+
   test("rejects invalid settings and never dispatches previews or unconfirmed removal", async () => {
     const { bridge, api, events } = setup();
     for (const settings of [{ cpus: 0 }, { memoryMiB: 511 }, { diskGiB: 129 }, { image: "--net" }, {}]) {

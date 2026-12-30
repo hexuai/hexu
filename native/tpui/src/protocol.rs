@@ -4700,6 +4700,7 @@ pub fn build_create_terminal(
     (rows, cols): (u16, u16),
     colors: TerminalColors,
     quick: Option<&QuickTerminalTarget>,
+    install: Option<(&str, &[String])>,
 ) -> String {
     let mut message = json!({
         "type": "create_terminal_request",
@@ -4716,6 +4717,11 @@ pub fn build_create_terminal(
             message["terminalId"] = json!(quick.id);
         }
         message["name"] = json!(QUICK_TERMINAL_NAME);
+    }
+    if let Some((program, args)) = install {
+        message["name"] = json!("Install smolvm");
+        message["command"] = json!(program);
+        message["args"] = json!(args);
     }
     wrap_session(message)
 }

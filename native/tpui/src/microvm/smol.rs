@@ -524,7 +524,11 @@ async fn manager_session(
 
 pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, action: Action) -> Job<Value> {
     worker(ctx, move |executor| {
-        let runtime = if cfg!(test) { Err("smolvm probes are disabled in tests.") } else { probe::local(&executor) };
+        #[cfg(test)]
+        let setup = probe::test_setup();
+        #[cfg(not(test))]
+        let setup = probe::inspect(&executor);
+        let runtime = setup.runtime();
         let inspecting = matches!(action, Action::Refresh);
         let mut data = serde_json::json!({"machine": null});
         if inspecting {
@@ -536,6 +540,7 @@ pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, ac
                 Err(reason) => serde_json::json!({"backend": "smolVm", "available": false, "reason": reason}),
             };
             data["runtimes"] = Value::Array(vec![smolvm]);
+            data["setup"] = serde_json::to_value(&setup).map_err(|error| error.to_string())?;
             if folder.is_none() {
                 return Ok(data);
             }
