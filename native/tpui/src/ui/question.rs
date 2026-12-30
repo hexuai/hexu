@@ -667,6 +667,40 @@ mod tests {
     }
 
     #[test]
+    fn the_code_of_a_chosen_option_is_readable_in_every_theme() {
+        let request = request(json!([{ "question": "Which one?", "header": "H", "options": [
+            { "label": "Run `make test`", "description": "`CI` runs it" },
+        ] }]));
+        let mut form = form(&request);
+        form.entries[0].toggle(0);
+        let style = MdStyle { font_size: 15.0, code_font_size: 12.0, muted: false };
+        for kind in crate::theme::ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            if p.glass.is_some() {
+                continue;
+            }
+            let row = p.surface1.blend(selected_fill(&p));
+            let output = egui::Context::default().run_ui(Default::default(), |ui| {
+                show_form(ui, &p, &mut form, None, style);
+            });
+            let mut chips = 0;
+            for clipped in &output.shapes {
+                let egui::Shape::Text(text) = &clipped.shape else { continue };
+                for format in text.galley.job.sections.iter().map(|section| &section.format) {
+                    if format.font_id.family != egui::FontFamily::Monospace {
+                        continue;
+                    }
+                    chips += 1;
+                    let ratio = crate::theme::contrast(format.color, row.blend(format.background));
+                    assert!(ratio >= 4.5, "{kind:?}: {ratio:.1}");
+                }
+            }
+            output.drop_without_applying_deltas();
+            assert_eq!(chips, 2, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn a_request_is_named_after_its_question_or_plan() {
         let mut request = request(json!([
             { "question": "Run on **staging** or `prod`?\n\nMore about it.", "header": "H", "options": [] },

@@ -127,7 +127,7 @@ impl Event<'_> {
         }
         match self.kind {
             EventKind::Reasoning => p.status_merged,
-            EventKind::Tool => p.accent_bright,
+            EventKind::Tool => p.work(),
             EventKind::Assistant => p.foreground_muted,
             EventKind::Error => p.status_danger,
             EventKind::Marker => p.status_warning,
@@ -600,9 +600,9 @@ fn whole_pixel(y: f32, scale: f32) -> f32 {
 fn paint_mini_bar(painter: &egui::Painter, p: &Palette, strip: Rect, summary: TurnSummary) {
     let parts = [
         (summary.reasoning, p.status_merged),
-        (summary.tools.saturating_sub(summary.failed), p.accent_bright),
+        (summary.tools.saturating_sub(summary.failed), p.work()),
         (summary.failed, p.status_danger),
-        (summary.assistant + summary.markers, p.foreground_muted),
+        (summary.assistant + summary.markers, p.dot_idle),
     ];
     let shown = parts.iter().filter(|(count, _)| *count > 0).count();
     let room = strip.width() - (shown.max(1) - 1) as f32;
@@ -872,7 +872,7 @@ fn paint_breakdown_bar(ui: &mut Ui, p: &Palette, all_events: &[Event<'_>], span:
             if use_time { tools_ok_ms as f32 } else { tools_ok_n as f32 },
             tools_ok_ms,
             tools_ok_n,
-            p.accent_bright,
+            p.work(),
         ),
         (
             "Failed",
@@ -886,7 +886,7 @@ fn paint_breakdown_bar(ui: &mut Ui, p: &Palette, all_events: &[Event<'_>], span:
             if use_time { other_ms as f32 } else { other_n as f32 },
             other_ms,
             other_n,
-            p.foreground_muted,
+            p.dot_idle,
         ),
     ];
 

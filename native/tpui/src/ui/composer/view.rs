@@ -5,9 +5,9 @@ use super::plugins::partition_aot_composer_items;
 use super::settings::{
     AccountPick, AgentSettings, StagedSwitchAction, show_agent_settings, show_staged_switch_pill,
 };
-use super::status::{PillAction, show_cpu_pill, show_status_pills};
+use super::status::{PillAction, pill_rows, show_cpu_pill, show_status_pills};
 use super::{
-    BOX_RADIUS, DISC, DraggedSession, attach_button, composer_column, composer_frame, composer_id,
+    DISC, DraggedSession, attach_button, box_radius, composer_column, composer_frame, composer_id,
     composer_text_well, dictation_disc, show_alias_preview, show_attachments, show_dictation_strip,
     space_below_composer, take_enter,
 };
@@ -212,12 +212,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             ui.set_width(column.width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let area = ui.available_rect_before_wrap();
-            let mut pills = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
-            );
-            pills.spacing_mut().item_spacing = Vec2::splat(6.0);
+            let mut pills = pill_rows(ui, area);
             link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {
@@ -424,12 +419,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 crate::ui::glass::paint_glass_overlay_chrome(
                     ui.painter(),
                     edge,
-                    f32::from(BOX_RADIUS),
+                    f32::from(box_radius(&p)),
                     g,
                     if is_focused { 1.0 } else { 0.72 },
                 );
             }
-            composer_light::show(ui, &p, &agent_id, status, edge, BOX_RADIUS, state.anim_time());
+            composer_light::show(ui, &p, &agent_id, status, edge, box_radius(&p), state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();

@@ -616,7 +616,7 @@ fn show_daemon_card(
                     ui,
                     p,
                     "tp is not installed",
-                    "tp installs and updates the TurboPaseo daemon of this computer.",
+                    "tp installs and updates the TurboPaseo daemon.",
                     |ui| {
                         let progress = tp_updates.installer.progress;
                         let label = progress.unwrap_or("Install tp and paseo-tp");

@@ -15,7 +15,7 @@ use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, truncated_galley,
+    put_line_edit, row_galley_top, scroll_into_view, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -41,6 +41,8 @@ const LIST_PAD: f32 = 8.0;
 /// Room between the last text of a row and the right edge of the row.
 const ROW_PAD_RIGHT: f32 = 10.0;
 const CONVERSATION_SECTION: &str = "Conversations";
+const SECTION_HEADER_HEIGHT: f32 = 24.0;
+const SECTION_GAP: f32 = 8.0;
 
 fn result_row_height(section: &str) -> f32 {
     ui_row(if section == CONVERSATION_SECTION { 52.0 } else { 34.0 })
@@ -2569,6 +2571,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .map(|(title, _)| result_row_height(title))
         .fold(ui_row(34.0), f32::max);
     let (top_margin, list_max_h) = palette_vertical_budget(screen.height(), search_h, scope_h, footer_h, row_h);
+    let list_max_h = height_of_whole_rows(sections.iter().map(|(title, items)| (*title, items.len())), list_max_h);
     let width = ((screen.width() - 32.0).max(240.0).min(ui_row(PANEL_WIDTH))).round_to_pixels(ppp);
     let pos = Pos2::new(
         (screen.center().x - width * 0.5).round_to_pixels(ppp),
@@ -2683,6 +2686,25 @@ fn palette_vertical_budget(
         .max(chrome_h + row_h);
     let list_max_h = (max_panel_h - chrome_h).max(row_h);
     (top_margin, list_max_h)
+}
+
+/// The height, `max` at most, at which a list that is cut off ends with a whole row.
+fn height_of_whole_rows<'a>(sections: impl Iterator<Item = (&'a str, usize)>, max: f32) -> f32 {
+    let mut bottom = LIST_PAD;
+    let mut whole = max;
+    for (i, (title, rows)) in sections.enumerate() {
+        let row_h = result_row_height(title);
+        let top = bottom + ui_row(SECTION_HEADER_HEIGHT) + if i > 0 { SECTION_GAP } else { 0.0 };
+        let fit = (((max - LIST_PAD - top) / row_h).max(0.0) as usize).min(rows);
+        bottom = top + fit as f32 * row_h;
+        if fit > 0 {
+            whole = bottom + LIST_PAD;
+        }
+        if fit < rows {
+            return whole;
+        }
+    }
+    max
 }
 
 fn apply_scope_switch(state: &mut AppState, next_scope: CommandScope, had_prefix: bool) {
@@ -3026,12 +3048,11 @@ fn show_sections(
         return;
     }
 
-    let header_h = ui_row(24.0);
-    let section_gap = 8.0;
+    let header_h = ui_row(SECTION_HEADER_HEIGHT);
     let mut inner_h = 0.0_f32;
     for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
-            inner_h += section_gap;
+            inner_h += SECTION_GAP;
         }
         inner_h += header_h + items.len() as f32 * result_row_height(title);
     }
@@ -3046,11 +3067,11 @@ fn show_sections(
     for (i, (title, items)) in sections.iter().enumerate() {
         let row_h = result_row_height(title);
         if i > 0 {
-            y += section_gap;
+            y += SECTION_GAP;
         }
         let header_top = y;
         let header_bottom = header_top + header_h;
-        if header_bottom >= viewport.top() && header_bottom <= viewport.bottom() {
+        if header_bottom >= viewport.top() && header_top <= viewport.bottom() {
             let hrect = Rect::from_min_size(
                 Pos2::new(left_x, origin.y + header_top),
                 Vec2::new(inner_w, header_h),
@@ -3093,7 +3114,7 @@ fn show_sections(
             (0, 0)
         } else {
             let f = ((viewport.top() - items_top) / row_h).floor().max(0.0) as usize;
-            let l = (((viewport.bottom() - items_top) / row_h).floor().max(0.0) as usize).min(items.len());
+            let l = (((viewport.bottom() - items_top) / row_h).ceil().max(0.0) as usize).min(items.len());
             (f.min(items.len()), l)
         };
 
@@ -3109,7 +3130,7 @@ fn show_sections(
                 if moved {
                     let above = if selected_idx == 0 { ui_row(32.0) } else { 0.0 };
                     let target = rect.with_min_y(rect.top() - above);
-                    ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
+                    scroll_into_view(ui, target);
                 }
                 let _ = pill.select(ui, egui::Id::unique(("palette_row", selected_idx)), rect);
             }
@@ -3132,7 +3153,7 @@ fn show_sections(
             if selected && moved {
                 let above = if index == 0 { ui_row(32.0) } else { 0.0 };
                 let target = rect.with_min_y(rect.top() - above);
-                ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
+                scroll_into_view(ui, target);
             }
             let bare = !selected || pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), bare && resp.hovered());
@@ -4096,6 +4117,43 @@ mod tests {
         let text = fastframe_text::detect();
         let url = "ws://127.0.0.1:6767/ws".to_owned();
         AppState::new(url, None, ThemeKind::PaseoDark, text, None, config)
+    }
+
+    #[test]
+    fn a_long_list_ends_with_a_whole_row_and_shows_cut_rows_when_scrolled() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.command_center.open_with_scope(CommandScope::Commands);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+        // How far the last row that is drawn reaches past the end of the list.
+        let mut overhang = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, &mut state));
+            out.textures_delta.clear();
+            let panel = ctx.memory(|m| m.area_rect(egui::Id::unique("paseo_cmd_panel"))).expect("the palette");
+            let last = out.platform_output.accesskit_update.take().expect("accessible names").nodes.iter()
+                .filter_map(|(_, node)| node.bounds())
+                .filter(|b| b.x0 as f32 > panel.left() && b.width() as f32 == panel.width() - 2.0 * LIST_PAD - 2.0)
+                .map(|b| b.y1 as f32)
+                .fold(0.0, f32::max);
+            last - (panel.bottom() - 2.0 - ui_row(FOOTER_HEIGHT))
+        };
+        let row = result_row_height("Commands");
+        overhang(Vec::new());
+        overhang(Vec::new());
+        // The row before it ends above the padding.
+        assert_eq!(overhang(vec![egui::Event::PointerMoved(Pos2::new(640.0, 400.0))]), row - LIST_PAD);
+        overhang(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -15.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            overhang(Vec::new());
+        }
+        assert_eq!(overhang(Vec::new()), row - LIST_PAD - 15.0);
     }
 
     #[test]

@@ -1631,6 +1631,24 @@ pub fn prefetch_markdown_images(
     }
 }
 
+const MISSING_IMAGE_HEIGHT: f32 = 44.0;
+
+/// The row in the place of an image that could not be loaded, with the reason as its tooltip.
+fn show_missing_image(ui: &mut Ui, p: &Palette, title: &str, reason: &str, width: f32) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, MISSING_IMAGE_HEIGHT), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    ui.painter().rect(rect, 8.0, p.surface1, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    let cy = rect.center().y;
+    paint_icon(ui, Icon::ImageOff, pos2(rect.left() + 20.0, cy), 16.0, p.foreground_muted);
+    let text = format!("Could not load {title}");
+    let font = ui_font(Weight::Regular, 13.0);
+    paint_truncated_text(ui.painter(), rect.left() + 36.0, cy, rect.width() - 48.0, &text, font, p.foreground_muted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    tooltip(resp, p, reason, None);
+}
+
 /// Shows an image at its own size or smaller, with `alt` as its caption unless that says no more
 /// than "image". A click opens it in the lightbox.
 pub fn show_inline_image(
@@ -1658,7 +1676,7 @@ pub fn show_inline_image(
                 return;
             }
             Err(Some(error)) => {
-                ui.label(format!("Could not load {title}")).on_hover_text(error);
+                show_missing_image(ui, p, title, error, bounds.x);
                 return;
             }
         },
@@ -1729,7 +1747,7 @@ fn show_image(
             })
             .unwrap_or_else(|| match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
                 Some(PreviewGeometry::Image(size)) => fit_within(size, bounds),
-                Some(PreviewGeometry::Error) => vec2(bounds.x, 44.0),
+                Some(PreviewGeometry::Error) => vec2(bounds.x, MISSING_IMAGE_HEIGHT),
                 None => placeholder,
             });
         ui.allocate_space(size);
@@ -1762,30 +1780,7 @@ fn show_image(
         }
         InlineRasterPoll::Error(err) => {
             ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
-            let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
-            if !ui.is_rect_visible(rect) {
-                return;
-            }
-            ui.painter().rect(
-                rect,
-                radius,
-                p.surface1,
-                Stroke::new(1.0, p.border),
-                StrokeKind::Inside,
-            );
-            let cy = rect.center().y;
-            let icon_at = pos2(rect.left() + 20.0, cy);
-            paint_icon(ui, Icon::ImageOff, icon_at, 16.0, p.foreground_muted);
-            paint_truncated_text(
-                ui.painter(),
-                rect.left() + 36.0,
-                cy,
-                rect.width() - 48.0,
-                &format!("Could not load {title}"),
-                ui_font(Weight::Regular, 13.0),
-                p.foreground_muted,
-            );
-            tooltip(resp, p, &err, None);
+            show_missing_image(ui, p, title, &err, bounds.x);
             return;
         }
         InlineRasterPoll::Fallback => {
@@ -1809,30 +1804,7 @@ fn show_image(
                 }
                 Err(error) => {
                     ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
-                    let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
-                    if !ui.is_rect_visible(rect) {
-                        return;
-                    }
-                    ui.painter().rect(
-                        rect,
-                        radius,
-                        p.surface1,
-                        Stroke::new(1.0, p.border),
-                        StrokeKind::Inside,
-                    );
-                    let cy = rect.center().y;
-                    let icon_at = pos2(rect.left() + 20.0, cy);
-                    paint_icon(ui, Icon::ImageOff, icon_at, 16.0, p.foreground_muted);
-                    paint_truncated_text(
-                        ui.painter(),
-                        rect.left() + 36.0,
-                        cy,
-                        rect.width() - 48.0,
-                        &format!("Could not load {title}"),
-                        ui_font(Weight::Regular, 13.0),
-                        p.foreground_muted,
-                    );
-                    tooltip(resp, p, &error_text(&error), None);
+                    show_missing_image(ui, p, title, &error_text(&error), bounds.x);
                     return;
                 }
             }

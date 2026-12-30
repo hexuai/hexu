@@ -135,8 +135,9 @@ pub(super) fn plan<'a>(
                     applied: target,
                 }),
                 Ok(_) => {
-                    report.diagnostic(decision(DecisionKind::Skipped, format!("PID {} {control:?} unchanged", process.pid))
-                        .detail("Control is already at the target or has a protected scheduling value"));
+                    let action = format!("PID {} {} unchanged", process.pid, control.label());
+                    report.diagnostic(decision(DecisionKind::Skipped, action)
+                        .detail("It is as low already, or set by another program"));
                 }
                 Err(err) => {
                     let kind = match err.kind() {
@@ -144,11 +145,11 @@ pub(super) fn plan<'a>(
                         io::ErrorKind::PermissionDenied => DecisionKind::Refused,
                         _ => DecisionKind::Error,
                     };
-                    let action = format!("Cannot inspect PID {} {control:?}", process.pid);
+                    let action = format!("Could not read the {} of PID {}", control.label(), process.pid);
                     if kind != DecisionKind::Skipped {
-                        report.error = Some(format!("{action}: {err}"));
+                        report.error = Some(format!("{action}: {}", error_text(&err)));
                     }
-                    report.diagnostic(decision(kind, action).detail(err.to_string()));
+                    report.diagnostic(decision(kind, action).detail(cause(&err)));
                 }
             }
         };
@@ -186,7 +187,7 @@ pub(super) fn plan<'a>(
                     Ok(tasks) => tasks,
                     Err(error) => {
                         report.diagnostic(decision(DecisionKind::Skipped, format!("PID {} thread priorities unchanged", process.pid))
-                            .detail(error.to_string()));
+                            .detail(cause(&error)));
                         continue;
                     }
                 };

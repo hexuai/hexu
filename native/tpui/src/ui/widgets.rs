@@ -995,6 +995,17 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
 }
 
+/// `rect` with the room it needs above and below to be clear of the fades of its scroll area.
+pub fn clear_of_fades(ui: &Ui, rect: Rect) -> Rect {
+    let egui::style::ScrollFadeStyle { strength, size } = ui.spacing().scroll.fade;
+    rect.expand2(Vec2::new(0.0, if strength > 0.0 { size } else { 0.0 }))
+}
+
+/// Scrolls a row of a list to where all of it is readable.
+pub fn scroll_into_view(ui: &Ui, row: Rect) {
+    ui.scroll_to_rect(clear_of_fades(ui, row), None);
+}
+
 /// Fades horizontal `text` overflow at `view` edges against background `fill`.
 pub fn paint_text_fades(ui: &Ui, view: Rect, text: Rangef, fill: Color32) {
     let fill = ui.stack().bg_color().blend(fill);
@@ -2683,6 +2694,8 @@ pub fn select(
     } else if p.winxp && framed {
         let center = drop_button(ui, rect).center();
         paint_icon(ui, Icon::ChevronDown, center, 11.0, winxp::BORDER_DARK);
+    } else if p.macos9 && !icon_only {
+        win2k::paint_glyph(ui.painter(), Glyph::Down, Pos2::new(rect.right() - pad - 5.0, cy), color);
     } else if !icon_only {
         paint_icon(
             ui,
@@ -3789,15 +3802,12 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> 
     let shown = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(if p.macos9 { CornerRadius::ZERO } else { CornerRadius::same(8) })
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
         });
-    if p.macos9 {
-        macos9::group(ui.painter(), shown.response.rect);
-    }
     if let Some(g) = p.glass {
         super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 8.0, g, 0.78);
     }
@@ -4754,6 +4764,7 @@ pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str
 
 /// Widest line of an empty state's hint.
 const EMPTY_STATE_WIDTH: f32 = 440.0;
+const EMPTY_STATE_MARGIN: f32 = 16.0;
 
 /// An icon, a title and a hint in the middle of the remaining space. Returns whether the action
 /// button was clicked.
@@ -4796,7 +4807,7 @@ pub fn empty_state(
         if !detail.is_empty() {
             ui.add_space(4.0);
             ui.scope(|ui| {
-                ui.set_max_width(ui.available_width().min(EMPTY_STATE_WIDTH));
+                ui.set_max_width((ui.available_width() - 2.0 * EMPTY_STATE_MARGIN).min(EMPTY_STATE_WIDTH));
                 ui.add(egui::Label::new(muted(p, detail)).selectable(true));
             });
         }
@@ -4976,12 +4987,12 @@ pub fn middle_elided_galley(
         let prefix_room = budget - tail_width(tail);
         let head = glyphs[..tail].partition_point(|glyph| glyph.max_x() <= prefix_room);
         let suffix = &text[indices[tail]..];
-        let candidate = layout(format!("{}…{suffix}", &text[..indices[head]]));
-        if candidate.size().x <= width {
-            return candidate;
-        }
-        let suffix = layout(format!("…{suffix}"));
-        if suffix.size().x <= width { suffix } else { ellipsis }
+        // Kerning beside the ellipsis can make the line wider than the sum of its parts.
+        (0..=head)
+            .rev()
+            .map(|head| layout(format!("{}…{suffix}", &text[..indices[head]])))
+            .find(|line| line.size().x <= width)
+            .unwrap_or(ellipsis)
     })
 }
 
@@ -5057,6 +5068,40 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_scrolled_to_is_clear_of_the_fades() {
+        let ctx = egui::Context::default();
+        let spacing = ctx.global_style().spacing.clone();
+        let clear = spacing.scroll.fade.size..=spacing.scroll.fade.size + spacing.item_spacing.y;
+        let row_of = |shown: usize| {
+            let mut place = (Rect::NOTHING, Rect::NOTHING);
+            for pass in 0..40 {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let list = egui::ScrollArea::vertical().max_height(120.0).animated(false).show(ui, |ui| {
+                        for i in 0..20 {
+                            let (row, _) = ui.allocate_exact_size(Vec2::new(100.0, 30.0), Sense::hover());
+                            if i == shown {
+                                place.0 = row;
+                                if pass == 1 {
+                                    scroll_into_view(ui, row);
+                                }
+                            }
+                        }
+                    });
+                    place.1 = list.inner_rect;
+                });
+                output.drop_without_applying_deltas();
+            }
+            place
+        };
+        let (row, view) = row_of(10);
+        assert!(clear.contains(&(view.bottom() - row.bottom())), "{row:?} in {view:?}");
+        let (row, view) = row_of(4);
+        assert!(clear.contains(&(row.top() - view.top())), "{row:?} in {view:?}");
+        let (row, view) = row_of(0);
+        assert_eq!(row.top(), view.top());
+    }
 
     #[test]
     fn a_disabled_button_wraps_like_an_enabled_one() {
@@ -5311,6 +5356,23 @@ mod tests {
                     assert!(!Arc::ptr_eq(&cut, &changed));
                 }
                 assert_eq!(galley(text, 13.0, Color32::WHITE, 500.0).text(), text);
+            }
+        });
+    }
+
+    #[test]
+    fn middle_elision_fills_the_line_at_every_width() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let name = "a-very-long-file-name-that-needs-truncation-in-the-dock.test.tsx";
+        frame(&ctx, Vec::new(), |ui| {
+            for width in 100..300 {
+                let width = width as f32;
+                let color = Color32::WHITE;
+                let cut = middle_elided_galley(ui.painter(), name, ui_font(Weight::Regular, 13.0), color, width);
+                let (text, size) = (cut.text(), cut.size().x);
+                assert!(text.starts_with("a-") && text.ends_with(".tsx"), "{text} at {width}");
+                assert!(size <= width && size > width - 14.0, "{text} is {size} wide at {width}");
             }
         });
     }

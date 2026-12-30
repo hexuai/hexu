@@ -1701,12 +1701,13 @@ pub fn paint_glass_orb(
                 rim.lerp_to_gamma(g.glow_accent, a.sin().max(0.0) * (0.24 + 0.14 * glow))
             });
 
-            // Upper specular dome reflection (classic Vista Aero glass orb highlight).
-            let dome_center = Pos2::new(center.x, center.y - radius * 0.34);
-            let rx = radius * 0.72;
-            let ry = radius * 0.48;
+            // Upper specular reflection (classic Vista Aero glass orb highlight). It ends above the
+            // icon of a button: a white stop square that runs into it looks like a trash can.
+            let dome_center = Pos2::new(center.x, center.y - radius * 0.62);
+            let rx = radius * 0.64;
+            let ry = radius * 0.28;
             let top = Pos2::new(dome_center.x, dome_center.y - ry * 0.25);
-            let shine = scale_alpha(Color32::WHITE, 0.68 + 0.18 * glow);
+            let shine = scale_alpha(Color32::WHITE, 0.5 + 0.18 * glow);
             add_glint(&mut mesh, dome_center, Vec2::new(rx, ry), (top, shine));
 
             painter.add(Shape::mesh(mesh));
@@ -1924,6 +1925,26 @@ mod tests {
                 assert_eq!(mesh.calc_bounds(), rect);
             }
         }
+    }
+
+    #[test]
+    fn the_light_on_an_aero_orb_ends_above_the_icon() {
+        let p = Palette::for_theme(ThemeKind::VistaAero);
+        let ctx = egui::Context::default();
+        let mut lowest = f32::NEG_INFINITY;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_glass_orb(ui.painter(), Pos2::new(50.0, 50.0), 14.0, p.surface3, p.glass.unwrap(), 0.0);
+            ctx.graphics(|gr| {
+                for entry in gr.get(ui.layer_id()).unwrap().all_entries() {
+                    let Shape::Mesh(mesh) = &entry.shape else { continue };
+                    let light = mesh.vertices.iter().rposition(|v| v.color != Color32::TRANSPARENT).unwrap();
+                    let ends = mesh.vertices[light..].iter().map(|v| v.pos.y);
+                    lowest = ends.fold(lowest, f32::max);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        assert!((38.0..=45.5).contains(&lowest), "the light reaches {lowest}, the stop square starts at 45");
     }
 
     #[test]
