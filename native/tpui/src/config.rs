@@ -1088,6 +1088,18 @@ impl TitlebarStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphMode {
+    Guild,
+    Platinum,
+    Sortie,
+    Spydr,
+    #[default]
+    #[serde(other)]
+    Classic,
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1096,6 +1108,8 @@ pub struct AppConfig {
     pub setup_pending: bool,
     pub dismiss_self_install: bool,
     pub theme: ThemeKind,
+    #[serde(default)]
+    pub agent_graph_mode: GraphMode,
     /// Window titlebar and frame decoration style.
     #[serde(default)]
     pub titlebar_style: TitlebarStyle,
@@ -1382,6 +1396,7 @@ impl Default for AppConfig {
             show_fps_hud: true,
             show_overview: true,
             zen_mode: false,
+            agent_graph_mode: GraphMode::default(),
             animate_interface: true,
             animate_home: true,
             arena_visualizations: true,
