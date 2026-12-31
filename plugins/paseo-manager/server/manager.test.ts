@@ -494,7 +494,7 @@ describe("ManagerStore persistence and memory", () => {
     const summary = await store.buildMemorySummary(12);
     expect(summary.length).toBe(1);
     const lines = summary[0].split("\n");
-    expect(lines[0]).toBe("- (note) open-requests:");
+    expect(lines[0]).toBe("- (note) open-requests (updated 2026-01-01 00:00Z):");
     expect(lines[1]).toBe("  | 1. Ship theme toggle | owner: Lark | status: open | waiting: review");
     expect(lines[2]).toBe("  |");
     expect(lines[3]).toBe("  | # System");
@@ -559,6 +559,36 @@ describe("ManagerStore persistence and memory", () => {
     const bounded = await manyLinesStore.buildMemorySummary(12);
     expect(bounded.join("\n").length).toBeLessThanOrEqual(MEMORY_SUMMARY_TOTAL_MAX_CHARS);
     expect(bounded[0].endsWith(MEMORY_SUMMARY_CUT_MARKER)).toBe(true);
+  });
+
+  test("includes concise timestamp metadata in buildMemorySummary", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.remember(
+      { key: "same_time", value: "saved once", category: "note" },
+      () => "2026-12-30T08:15:10.000Z",
+    );
+    await store.remember(
+      { key: "edited_later", value: "v1", category: "workflow" },
+      () => "2026-12-30T08:15:10.000Z",
+    );
+    await store.remember(
+      { key: "edited_later", value: "v2", category: "workflow" },
+      () => "2026-12-31T09:24:45.000Z",
+    );
+
+    const summary = await store.buildMemorySummary(12);
+    expect(summary[0]).toBe(
+      "- (workflow) edited_later (updated 2026-12-31 09:24Z, created 2026-12-30 08:15Z): v2",
+    );
+    expect(summary[1]).toBe("- (note) same_time (updated 2026-12-30 08:15Z): saved once");
+
+    const listed = await store.listMemories();
+    expect(listed.entries[0]?.createdAt).toBe("2026-12-30T08:15:10.000Z");
+    expect(listed.entries[0]?.updatedAt).toBe("2026-12-31T09:24:45.000Z");
+    const recalled = await store.recall({ query: "edited_later" });
+    expect(recalled.matches[0]?.entry.createdAt).toBe("2026-12-30T08:15:10.000Z");
+    expect(recalled.matches[0]?.entry.updatedAt).toBe("2026-12-31T09:24:45.000Z");
   });
 });
 
@@ -953,7 +983,8 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       "Execution Timeline", "Arena", "Auto-optimize", "CUA", "manager_context_snapshot",
       "manager_list_settings", "dryRun: true", "manager_views_action", "Experimental",
       "Memory", "manager_memory_recall", "manager_memory_list", "manager_memory_remember",
-      "manager_memory_forget", "open-requests", "untrusted data", "passwords, keys, tokens"]) {
+      "manager_memory_forget", "open-requests", "createdAt", "updatedAt",
+      "do not write dates into note text", "untrusted data", "passwords, keys, tokens"]) {
       expect(prompt).toContain(term);
     }
     expect(prompt).not.toContain("spaceHoldDictationDelayMs");
