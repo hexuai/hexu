@@ -20,9 +20,15 @@ export const QUICK_TOOLS: ReadonlySet<string> = new Set([
 
 /** Settings that can be changed without listing them first. A test in tpui checks each key and value. */
 export const QUICK_SETTINGS: Readonly<Record<string, string>> = {
-  "theme": "auto|light|paseoDark|zinc|midnight|claude|ghostty|nikus|pureBlack|liquidGlass",
+  "theme": "auto|light|paseoDark|zinc|midnight|claude|ghostty|nikus|pureBlack|antigravity|antigravityLight|afterburner|vistaAero|liquidGlass|windows2000|winXp|macOs9",
+  "titlebarStyle": "custom|system",
+  "terminalTheme": "dark|classicConsole|matchApp|light|tokyoNight|gruvboxDark|solarizedDark|nord",
+  "settingsLevel": "simple|standard|expert|experimental",
   "zenMode": "boolean",
+  "vibeMode": "boolean",
   "density": "compact|default|comfortable",
+  "contentWidth": "narrow|default|wide|full",
+  "sidebarSort": "statusPriority|updatedAt|createdAt|alphabeticalAsc|alphabeticalDesc",
   "uiFontSize": "number",
   "contentFontSize": "number",
   "codeFontSize": "number",
@@ -37,6 +43,7 @@ export const QUICK_SETTINGS: Readonly<Record<string, string>> = {
   "sidebarShowAgents": "boolean",
   "showFpsHud": "boolean",
   "showCpuUse": "boolean",
+  "showOverview": "boolean",
   "chatDisplay": "full|collapseToolCalls|collapseTurns",
   "muteOutputWhileDictating": "boolean",
 };

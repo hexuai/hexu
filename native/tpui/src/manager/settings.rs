@@ -184,6 +184,11 @@ fn range(key: &str) -> Value {
             config::CLIPBOARD_SYNC_MAX_KIB_RANGE.end()
         ]),
         "betterPaseo.detailsZoomPercent" => json!([60, 190]),
+        "bugReports.daily" => json!([1, 20]),
+        "bugReports.minutes" => json!([10, 600]),
+        "microvm.limits.cpus" => json!([1, 16]),
+        "microvm.limits.memoryMib" => json!([512, 32768]),
+        "microvm.limits.diskGib" => json!([1, 128]),
         _ => Value::Null,
     }
 }
@@ -396,10 +401,194 @@ pub(super) struct SettingsRequests {
     live_save: Option<(String, LiveSetting, Value, Value)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiveSetting {
     Ugit,
     Dictation,
+    VoiceMode,
+    AutoArchiveAfterMerge,
+    IdleRuntimeCleanup,
+    ResumeOnStartup,
+    DefaultSystemPrompt,
+    EnableTerminalAgentHooks,
+    UsageEnabled,
+    ToolsEnabled,
+    ToolsOrchestration,
+    ToolsSchedules,
+    ToolsChangeRequests,
+    ToolsBrowser,
+    GitMaxProcessConcurrency,
+    GitMaxProcessesPerSecond,
+}
+
+impl LiveSetting {
+    const DAEMON_LIVE: [Self; 15] = [
+        Self::Dictation,
+        Self::VoiceMode,
+        Self::AutoArchiveAfterMerge,
+        Self::IdleRuntimeCleanup,
+        Self::ResumeOnStartup,
+        Self::DefaultSystemPrompt,
+        Self::EnableTerminalAgentHooks,
+        Self::UsageEnabled,
+        Self::ToolsEnabled,
+        Self::ToolsOrchestration,
+        Self::ToolsSchedules,
+        Self::ToolsChangeRequests,
+        Self::ToolsBrowser,
+        Self::GitMaxProcessConcurrency,
+        Self::GitMaxProcessesPerSecond,
+    ];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Ugit => "ugit",
+            Self::Dictation => "dictationEnabled",
+            Self::VoiceMode => "voiceModeEnabled",
+            Self::AutoArchiveAfterMerge => "autoArchiveAfterMerge",
+            Self::IdleRuntimeCleanup => "idleRuntimeCleanup",
+            Self::ResumeOnStartup => "resumeOnStartup",
+            Self::DefaultSystemPrompt => "defaultSystemPrompt",
+            Self::EnableTerminalAgentHooks => "enableTerminalAgentHooks",
+            Self::UsageEnabled => "usageEnabled",
+            Self::ToolsEnabled => "toolsEnabled",
+            Self::ToolsOrchestration => "tools.orchestration",
+            Self::ToolsSchedules => "tools.schedules",
+            Self::ToolsChangeRequests => "tools.changeRequests",
+            Self::ToolsBrowser => "tools.browser",
+            Self::GitMaxProcessConcurrency => "git.maxProcessConcurrency",
+            Self::GitMaxProcessesPerSecond => "git.maxProcessesPerSecond",
+        }
+    }
+
+    const fn section(self) -> &'static str {
+        match self {
+            Self::Ugit | Self::AutoArchiveAfterMerge | Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => "Git",
+            Self::Dictation | Self::VoiceMode => "Voice",
+            _ => "Agents",
+        }
+    }
+
+    const fn alias(self) -> &'static str {
+        match self {
+            Self::Dictation => "Enable dictation",
+            Self::VoiceMode => "Enable voice mode",
+            Self::AutoArchiveAfterMerge => "Auto archive merged workspaces",
+            Self::IdleRuntimeCleanup => "Idle runtime cleanup",
+            Self::ResumeOnStartup => "Resume agents on startup",
+            Self::DefaultSystemPrompt => "Default system prompt",
+            Self::EnableTerminalAgentHooks => "Terminal agent hooks",
+            Self::UsageEnabled => "Check provider usage",
+            Self::ToolsEnabled => "Agent tools enabled",
+            Self::ToolsOrchestration => "Orchestration tools",
+            Self::ToolsSchedules => "Schedule tools",
+            Self::ToolsChangeRequests => "Change request tools",
+            Self::ToolsBrowser => "Browser tools",
+            Self::GitMaxProcessConcurrency => "Git concurrent processes",
+            Self::GitMaxProcessesPerSecond => "Git process starts per second",
+            Self::Ugit => "Use ugit",
+        }
+    }
+
+    const fn value_type(self) -> &'static str {
+        match self {
+            Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => "integer",
+            Self::Ugit => "boolean or auto",
+            _ => "boolean",
+        }
+    }
+
+    const fn env_key(self) -> Option<&'static str> {
+        match self {
+            Self::Dictation => Some("features.dictation.enabled"),
+            Self::VoiceMode => Some("features.voiceMode.enabled"),
+            _ => None,
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::DAEMON_LIVE
+            .into_iter()
+            .find(|setting| local_key_matches(setting.key(), key))
+    }
+
+    fn read(self, state: &AppState) -> Option<Value> {
+        let cfg = state.confirmed_daemon_config.as_ref()?;
+        match self {
+            Self::Ugit => cfg.git?.use_ugit.map(|v| json!(v)),
+            Self::Dictation => state
+                .features()
+                .speech_settings
+                .then(|| cfg.features.as_ref().map(|f| json!(f.dictation.enabled)))
+                .flatten(),
+            Self::VoiceMode => state
+                .features()
+                .speech_settings
+                .then(|| cfg.features.as_ref().map(|f| json!(f.voice_mode.enabled)))
+                .flatten(),
+            Self::AutoArchiveAfterMerge => cfg.auto_archive_after_merge.map(|v| json!(v)),
+            Self::IdleRuntimeCleanup => cfg.idle_runtime_cleanup.map(|v| json!(v)),
+            Self::ResumeOnStartup => cfg.resume_on_startup.map(|v| json!(v)),
+            Self::DefaultSystemPrompt => cfg.default_system_prompt.map(|v| json!(v)),
+            Self::EnableTerminalAgentHooks => cfg.enable_terminal_agent_hooks.map(|v| json!(v)),
+            Self::UsageEnabled => cfg.usage.and_then(|u| u.enabled).map(|v| json!(v)),
+            Self::ToolsEnabled => cfg.tools.and_then(|t| t.enabled).map(|v| json!(v)),
+            Self::ToolsOrchestration => cfg.tools.and_then(|t| t.groups.orchestration).map(|v| json!(v)),
+            Self::ToolsSchedules => cfg.tools.and_then(|t| t.groups.schedules).map(|v| json!(v)),
+            Self::ToolsChangeRequests => cfg.tools.and_then(|t| t.groups.change_requests).map(|v| json!(v)),
+            Self::ToolsBrowser => cfg
+                .tools
+                .and_then(|t| t.groups.browser)
+                .or_else(|| cfg.browser_tools.and_then(|b| b.enabled))
+                .map(|v| json!(v)),
+            Self::GitMaxProcessConcurrency => cfg.git.and_then(|g| g.max_process_concurrency).map(|v| json!(v)),
+            Self::GitMaxProcessesPerSecond => cfg.git.and_then(|g| g.max_processes_per_second).map(|v| json!(v)),
+        }
+    }
+
+    fn parse_patch(self, state: &AppState, value: &Value) -> Result<(Value, Value), &'static str> {
+        match self {
+            Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => {
+                let n = value
+                    .as_u64()
+                    .filter(|&n| (1..=1000).contains(&n))
+                    .ok_or("Expected a positive integer between 1 and 1000.")?;
+                let field = if self == Self::GitMaxProcessConcurrency {
+                    "maxProcessConcurrency"
+                } else {
+                    "maxProcessesPerSecond"
+                };
+                Ok((json!(n), json!({ "git": { field: n } })))
+            }
+            Self::Ugit => Err("Use the ugit handler."),
+            _ => {
+                let enabled = value.as_bool().ok_or("Daemon toggle expects a boolean.")?;
+                let patch = match self {
+                    Self::Dictation => json!({ "features": { "dictation": { "enabled": enabled } } }),
+                    Self::VoiceMode => json!({ "features": { "voiceMode": { "enabled": enabled } } }),
+                    Self::AutoArchiveAfterMerge => json!({ "autoArchiveAfterMerge": enabled }),
+                    Self::IdleRuntimeCleanup => json!({ "idleRuntimeCleanup": enabled }),
+                    Self::ResumeOnStartup => json!({ "resumeOnStartup": enabled }),
+                    Self::DefaultSystemPrompt => json!({ "defaultSystemPrompt": enabled }),
+                    Self::EnableTerminalAgentHooks => json!({ "enableTerminalAgentHooks": enabled }),
+                    Self::UsageEnabled => json!({ "usage": { "enabled": enabled } }),
+                    Self::ToolsEnabled => json!({ "tools": { "enabled": enabled } }),
+                    Self::ToolsOrchestration => json!({ "tools": { "groups": { "orchestration": enabled } } }),
+                    Self::ToolsSchedules => json!({ "tools": { "groups": { "schedules": enabled } } }),
+                    Self::ToolsChangeRequests => json!({ "tools": { "groups": { "changeRequests": enabled } } }),
+                    Self::ToolsBrowser => crate::protocol::browser_tools_patch(
+                        enabled,
+                        state
+                            .confirmed_daemon_config
+                            .as_ref()
+                            .is_some_and(|cfg| cfg.browser_tools.is_some()),
+                    ),
+                    Self::Ugit | Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => unreachable!(),
+                };
+                Ok((json!(enabled), patch))
+            }
+        }
+    }
 }
 
 fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
@@ -538,14 +727,27 @@ impl AppState {
                 if scope == "tpui" {
                     return Ok(json!({"settings": local}));
                 }
-                if let Some(enabled) = self.manager_dictation_enabled()
-                    && matches_query(
-                        query,
-                        &["dictationEnabled", "Enable dictation", "Voice", "daemon"],
-                    )
-                {
-                    local.push(json!({"key":"dictationEnabled","scope":"daemon","section":"Voice",
-                        "value":enabled,"type":"boolean","supportsUnset":false,"restartRequired":false}));
+                for setting in LiveSetting::DAEMON_LIVE {
+                    if let Some(value) = setting.read(self)
+                        && matches_query(query, &[setting.key(), setting.alias(), setting.section(), "daemon"])
+                    {
+                        let mut row = json!({
+                            "key": setting.key(),
+                            "scope": "daemon",
+                            "section": setting.section(),
+                            "value": value,
+                            "type": setting.value_type(),
+                            "supportsUnset": false,
+                            "restartRequired": false,
+                        });
+                        if matches!(
+                            setting,
+                            LiveSetting::GitMaxProcessConcurrency | LiveSetting::GitMaxProcessesPerSecond
+                        ) {
+                            row["range"] = json!([1, 1000]);
+                        }
+                        local.push(row);
+                    }
                 }
                 Work::List {
                     local,
@@ -592,26 +794,21 @@ impl AppState {
             return Err("Another daemon settings request is in progress.");
         }
         if let Work::Set { key, value } = &work
-            && key == "dictationenabled"
+            && let Some(setting) = LiveSetting::from_key(key)
         {
-            let enabled = value.as_bool().ok_or("Dictation expects a boolean.")?;
-            let old = self
-                .manager_dictation_enabled()
-                .ok_or("Dictation settings are unavailable.")?;
-            if self.confirmed_daemon_config.as_ref().is_some_and(|config| {
-                config
-                    .env_overrides
-                    .contains_key("features.dictation.enabled")
-            }) {
-                return Err("Dictation is controlled by the daemon environment.");
+            let old = setting
+                .read(self)
+                .ok_or("This daemon setting is unavailable.")?;
+            if let Some(env_key) = setting.env_key()
+                && self
+                    .confirmed_daemon_config
+                    .as_ref()
+                    .is_some_and(|config| config.env_overrides.contains_key(env_key))
+            {
+                return Err("This setting is controlled by the daemon environment.");
             }
-            self.submit_manager_live_setting(
-                id.to_owned(),
-                LiveSetting::Dictation,
-                json!(old),
-                json!(enabled),
-                json!({"features": {"dictation": {"enabled": enabled}}}),
-            )?;
+            let (new_val, patch) = setting.parse_patch(self, value)?;
+            self.submit_manager_live_setting(id.to_owned(), setting, old, new_val, patch)?;
             return Ok(Value::Null);
         }
         let effective = self.manager_effective_ugit();
@@ -787,19 +984,6 @@ impl AppState {
         }
     }
 
-    fn manager_dictation_enabled(&self) -> Option<bool> {
-        self.features()
-            .speech_settings
-            .then(|| {
-                self.confirmed_daemon_config
-                    .as_ref()?
-                    .features
-                    .as_ref()
-                    .map(|speech| speech.dictation.enabled)
-            })
-            .flatten()
-    }
-
     fn submit_manager_live_setting(
         &mut self,
         id: String,
@@ -822,8 +1006,13 @@ impl AppState {
                 Some(error) => Err(error),
                 None => match key {
                     LiveSetting::Ugit => Ok(git_change(old, new, self.manager_effective_ugit())),
-                    LiveSetting::Dictation => Ok(json!({"key":"dictationEnabled","scope":"daemon",
-                        "oldValue":old,"newValue":self.manager_dictation_enabled(),"restartRequired":false})),
+                    other => Ok(json!({
+                        "key": other.key(),
+                        "scope": "daemon",
+                        "oldValue": old,
+                        "newValue": other.read(self).unwrap_or(new),
+                        "restartRequired": false,
+                    })),
                 },
             });
         }
@@ -891,6 +1080,24 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 10, "{seen}");
+
+        // Every built-in ThemeKind must be listed in QUICK_SETTINGS["theme"].
+        let theme_line = list
+            .lines()
+            .find(|line| line.trim_start().starts_with("\"theme\":"))
+            .expect("theme entry in QUICK_SETTINGS");
+        let [_, _, _, values, _] = theme_line.split('"').collect::<Vec<_>>()[..] else {
+            panic!("{theme_line}");
+        };
+        let listed_themes: std::collections::HashSet<&str> = values.split('|').collect();
+        for theme in ThemeKind::ALL {
+            let encoded = encode(theme);
+            let name = encoded.as_str().expect("theme serializes to string");
+            assert!(
+                listed_themes.contains(name),
+                "ThemeKind::{theme:?} ({name}) missing from QUICK_SETTINGS.theme"
+            );
+        }
     }
 
     #[test]
@@ -1088,5 +1295,148 @@ esac
             assert_eq!(desired.patch(), None);
         }
         assert!(Ugit::from_value(&json!(1)).is_err());
+    }
+
+    #[test]
+    fn every_app_config_leaf_key_and_live_daemon_setting_is_accounted_for_in_manager() {
+        /// Explicit exclusions for internal, transient, or credential-bearing `AppConfig` fields
+        /// that MUST NOT be exposed as generic Manager settings.
+        const EXCLUDED_APP_CONFIG_KEYS: &[(&str, &str)] = &[
+            ("hosts", "Contains saved host passwords/endpoints; use manager_system_action hosts/switch_host"),
+            ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
+            ("setupPending", "Internal first-run wizard state"),
+            ("setupCalm", "Internal first-run wizard choice"),
+            ("dismissSelfInstall", "Internal update banner dismissal"),
+            ("dismissedUpdates", "Internal update notice dismissal list"),
+            ("managerSeenOn", "Internal per-daemon Manager presence tracking"),
+            ("alerts.needsInputOnly", "Private backing flag exposed via alertMode"),
+            ("keybindings", "Managed via keybindings.overrides map"),
+            ("ownerAvatar", "Tagged enum exposed as whole setting ownerAvatar"),
+            ("bugReports.agent", "Nested agent choice object exposed via bugReports.agent"),
+        ];
+
+        fn collect_leaves(prefix: &str, value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Object(map) if !map.is_empty() => {
+                    for (k, v) in map {
+                        let next = if prefix.is_empty() {
+                            k.clone()
+                        } else {
+                            format!("{prefix}.{k}")
+                        };
+                        if matches!(
+                            next.as_str(),
+                            "ownerAvatar" | "bugReports.agent" | "keybindings.overrides" | "agentPriorities"
+                        ) {
+                            out.push(next);
+                        } else {
+                            collect_leaves(&next, v, out);
+                        }
+                    }
+                }
+                _ => out.push(prefix.to_owned()),
+            }
+        }
+
+        let cfg = AppConfig::default();
+        let raw = encode(&cfg);
+        let mut leaves = Vec::new();
+        collect_leaves("", &raw, &mut leaves);
+
+        let doc = local_document(&cfg, false);
+        let rows = local_rows(&doc, &[], "");
+        let listed: std::collections::HashSet<&str> = rows
+            .iter()
+            .filter_map(|row| row["key"].as_str())
+            .collect();
+        let excluded: std::collections::HashSet<&str> = EXCLUDED_APP_CONFIG_KEYS
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+
+        for leaf in &leaves {
+            let is_listed = listed.contains(leaf.as_str());
+            let is_excluded = excluded.contains(leaf.as_str())
+                || leaf.split('.').next().is_some_and(|top| excluded.contains(top));
+            assert!(
+                is_listed || is_excluded,
+                "AppConfig leaf key `{leaf}` is neither exposed in manager/settings.rs nor listed in EXCLUDED_APP_CONFIG_KEYS"
+            );
+        }
+
+        // Verify all LiveSetting::DAEMON_LIVE entries read, validate, and build patches cleanly.
+        let mut state = AppState::new(
+            config::DEFAULT_DAEMON_URL.into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        let mut server = crate::protocol::ServerInfo::default();
+        server.features.speech_settings = true;
+        state.connection = ConnectionState::Connected(server);
+        state.confirmed_daemon_config = Some(crate::protocol::DaemonConfig {
+            auto_archive_after_merge: Some(false),
+            idle_runtime_cleanup: Some(true),
+            resume_on_startup: Some(false),
+            default_system_prompt: Some(true),
+            enable_terminal_agent_hooks: Some(false),
+            usage: Some(crate::protocol::UsageSettings { enabled: Some(true) }),
+            tools: Some(crate::protocol::ToolSettings {
+                enabled: Some(true),
+                groups: crate::protocol::ToolGroups {
+                    orchestration: Some(true),
+                    schedules: Some(true),
+                    change_requests: Some(false),
+                    browser: Some(true),
+                },
+            }),
+            git: Some(crate::protocol::GitSettings {
+                max_process_concurrency: Some(4),
+                max_processes_per_second: Some(8),
+                use_ugit: Some(false),
+            }),
+            features: Some(crate::protocol::SpeechFeatures {
+                dictation: crate::protocol::DictationFeatureSettings {
+                    enabled: true,
+                    ..Default::default()
+                },
+                voice_mode: crate::protocol::VoiceModeFeatureSettings {
+                    enabled: false,
+                    ..Default::default()
+                },
+            }),
+            ..Default::default()
+        });
+
+        for setting in LiveSetting::DAEMON_LIVE {
+            assert_eq!(LiveSetting::from_key(setting.key()), Some(setting));
+            let val = setting
+                .read(&state)
+                .unwrap_or_else(|| panic!("expected readable live setting {}", setting.key()));
+            let sample = if setting.value_type() == "integer" {
+                json!(12)
+            } else {
+                json!(!val.as_bool().unwrap())
+            };
+            let (parsed, patch) = setting
+                .parse_patch(&state, &sample)
+                .unwrap_or_else(|e| panic!("{}: {e}", setting.key()));
+            assert_eq!(parsed, sample);
+            assert!(patch.is_object(), "{} patch must be JSON object", setting.key());
+
+            // Wrong type must be rejected.
+            let bad = if setting.value_type() == "integer" {
+                json!(0)
+            } else {
+                json!("not-a-bool")
+            };
+            assert!(
+                setting.parse_patch(&state, &bad).is_err(),
+                "{} must reject invalid value {bad}",
+                setting.key()
+            );
+        }
     }
 }

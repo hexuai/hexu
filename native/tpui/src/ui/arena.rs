@@ -538,7 +538,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 }
 
 /// Clears the active Arena round and replay state for the selected workspace.
-pub(super) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
+pub(crate) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
     let workspace = state.selected_workspace_id.clone();
     ctx.data_mut(|d| {
         if let Some(mut show) = d.get_temp::<Show>(show_id()) {
@@ -549,6 +549,32 @@ pub(super) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
     let session = state.arena.session_mut(workspace.as_deref());
     session.round = None;
     session.fight = None;
+}
+
+/// Replays the finished Arena duel end for the selected workspace, if eligible.
+pub(crate) fn replay_round(ctx: &egui::Context, state: &mut AppState) -> Result<(), &'static str> {
+    if !state.config.show_arena_visualizations() {
+        return Err("Arena visualizations are off.");
+    }
+    let animates = state.config.animates_interface() && state.config.animation_effects.graph_and_arena;
+    if !animates {
+        return Err("Arena animations are off.");
+    }
+    let workspace = state.selected_workspace_id.clone();
+    let session = state.arena.session_mut(workspace.as_deref());
+    let fight = session
+        .fight
+        .as_mut()
+        .filter(|fight| fight.winner().is_some() && fight.is_over())
+        .ok_or("No finished Arena duel is ready to replay.")?;
+    fight.replay();
+    ctx.data_mut(|d| {
+        if let Some(mut show) = d.get_temp::<Show>(show_id()) {
+            show.player = None;
+            d.insert_temp(show_id(), show);
+        }
+    });
+    Ok(())
 }
 
 /// Two cards of one height side by side under the fighters (stacked when narrow).

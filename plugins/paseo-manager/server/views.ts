@@ -32,8 +32,13 @@ export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
       bridge.request("layout", { ...input, workspaceId: ws?.id }),
     );
   }
-  if (["switch_tab", "rename_tab", "close_tab"].includes(action) && !agentId)
+  if (["switch_tab", "rename_tab", "close_tab", "pin_tab"].includes(action) && !agentId)
     throw new Error("Specify agentId.");
+  if (action === "set_window_state" && !input.windowState) throw new Error("Specify windowState.");
+  if (action === "zoom" && !input.zoomAction) throw new Error("Specify zoomAction.");
+  if (action === "broadcast" && !input.broadcastMode) throw new Error("Specify broadcastMode.");
+  if (action === "broadcast" && input.broadcastMode === "tabs" && !agentIds?.length)
+    throw new Error("Specify agentIds for broadcastMode tabs.");
   if (["rename_tab", "rename_group"].includes(action) && !name) throw new Error("Specify name.");
   if (action === "rename_group" && !groupId) throw new Error("Specify groupId.");
   if (
@@ -41,7 +46,13 @@ export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
     (action === "ungroup" && !groupId && !agentId)
   )
     throw new Error("Specify the tabs or group.");
-  return dispatch(paseo, bridge, "layout", input, action === "close_tab");
+  return dispatch(
+    paseo,
+    bridge,
+    "layout",
+    input,
+    ["close_tab", "close_other_tabs", "close_tabs_right"].includes(action),
+  );
 }
 
 export function browser(paseo: PaseoApi, bridge: UiBridge, input: Browser) {
@@ -86,6 +97,9 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
   }
   if (action === "review_stage" && (!input.agentId || !input.path || !input.line || !input.side || !input.text))
     throw new Error("Specify agentId, path, line, side and comment text.");
+  if (action === "open_view" && !input.view) throw new Error("Specify view.");
+  if (action === "step_workspace" && !input.direction) throw new Error("Specify direction (back or forward).");
+  if (action === "yolo_set" && input.enabled === undefined) throw new Error("Specify enabled.");
   if (action === "explorer" && !input.tab) throw new Error("Specify tab.");
   if (
     action === "open_file" &&
@@ -100,6 +114,7 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "bug_triage_start"].includes(action),
+    ["archive", "arena_launch", "arena_stop", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "bug_triage_start"].includes(action) ||
+      (action === "yolo_set" && input.enabled === true),
   );
 }

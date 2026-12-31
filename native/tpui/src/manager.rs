@@ -855,6 +855,7 @@ fn parse_settings_level(raw: &str) -> Option<SettingsLevel> {
         "simple" => Some(SettingsLevel::Simple),
         "standard" => Some(SettingsLevel::Standard),
         "expert" => Some(SettingsLevel::Expert),
+        "experimental" => Some(SettingsLevel::Experimental),
         _ => None,
     }
 }

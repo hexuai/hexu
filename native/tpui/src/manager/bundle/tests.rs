@@ -349,3 +349,61 @@ fn manual_install_preserves_an_unregistered_manager_directory() {
     assert_eq!(fs::read_to_string(orphan.join("keep.txt")).unwrap(), "user files");
     assert_eq!(fs::read_dir(&orphan).unwrap().count(), 1);
 }
+
+#[test]
+fn bundle_version_upgrades_across_release_trains_and_never_downgrades() {
+    // Combined daemon build v0.23.2-tp-9 (CARGO_PKG_VERSION 1.1.13, bundleVersion 1) upgrades
+    // an older tpui-v1.1.11 bundle (bundleVersion 0) even though tpui-v* tags sort ahead of v*-tp-*.
+    assert!(should_update_installed(1, 0, "v0.23.2-tp-9", "1.1.13", "tpui-v1.1.11"));
+    assert!(!is_older_than_installed(1, 0, "v0.23.2-tp-9", "1.1.13", "tpui-v1.1.11"));
+
+    // A lower bundleVersion never downgrades a newer installed bundle even with a higher tag.
+    assert!(!should_update_installed(1, 2, "tpui-v9.9.9", "9.9.9", "v0.23.2-tp-9"));
+    assert!(is_older_than_installed(1, 2, "tpui-v9.9.9", "9.9.9", "v0.23.2-tp-9"));
+
+    // Equal bundleVersion falls back to combined-aware build comparison.
+    assert!(should_update_installed(1, 1, "v0.23.2-tp-9", "1.1.13", "tpui-v1.1.11"));
+    assert!(!should_update_installed(1, 1, "v0.23.2-tp-9", "1.1.11", "tpui-v1.1.11"));
+    assert!(!should_update_installed(1, 1, "tpui-v1.1.11", "1.1.11", "tpui-v1.1.13"));
+
+    // End-to-end prepare(): an intact pre-bundleVersion install with a newer-looking tag is still
+    // upgraded when our embedded bundle carries a higher bundleVersion, and never downgraded when
+    // the installed copy carries a higher bundleVersion.
+    let home = Home::new();
+    home.config(json!({"pluginsEnabled":true}));
+    let Action::Install { path, .. } = prepare(&home.0, "local", None, false).unwrap() else {
+        panic!()
+    };
+    home.config(
+        json!({"pluginsEnabled":true,"plugins":{(PLUGIN):{"enabled":true,"source":"directory","path":path}}}),
+    );
+    let target = home.target();
+    let marker = target.join(MARKER);
+    let file = target.join("index.server.ts");
+
+    // Simulate an older pre-bundleVersion copy (bundleVersion omitted -> 0) with a higher tag string.
+    fs::write(&file, "pre-vibe-options").unwrap();
+    fs::write(target.join("paseo-plugin.json"), r#"{"id":"paseo-manager"}"#).unwrap();
+    let pre_digest = digest(&target).unwrap();
+    fs::write(
+        &marker,
+        json!({"owner":"tpui","id":PLUGIN,"version":1,"tag":"tpui-v9.9.9","digest":pre_digest}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        prepare(&home.0, "local", Some(&path), false).unwrap(),
+        Action::Reload(path.clone())
+    );
+    assert_ne!(fs::read_to_string(&file).unwrap(), "pre-vibe-options");
+
+    // Simulate a future bundleVersion (999) installed on disk: must never downgrade.
+    fs::write(&file, "future-bundle").unwrap();
+    let future_digest = digest(&target).unwrap();
+    fs::write(
+        &marker,
+        json!({"owner":"tpui","id":PLUGIN,"version":1,"bundleVersion":999,"tag":"tpui-v0.0.1","digest":future_digest}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(prepare(&home.0, "local", Some(&path), false).unwrap(), Action::Skip);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "future-bundle");
+}

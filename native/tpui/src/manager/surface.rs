@@ -92,13 +92,13 @@ impl AppState {
             (domain, action),
             ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
                     | "set_auto_optimize" | "set_agent_priority" | "set_cpu_limit" | "set_disk_limit")
-                | ("layout", "close_tab")
+                | ("layout", "close_tab" | "close_other_tabs" | "close_tabs_right")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
-                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
+                | ("views", "archive" | "arena_launch" | "arena_stop" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
                 | ("subscriptions", "switch")
-                | ("system", "switch_host")
-        );
+                | ("system", "switch_host" | "reload_plugin")
+        ) || (domain == "views" && action == "yolo_set" && p["enabled"] == true);
         let dry_run = p["dryRun"] == true;
         let organize = domain == "layout" && organization::supports(action);
         let result = if (dry_run && !organize && !matches!(domain, "microvm" | "plugins")) || (guarded && p["confirm"] != true)
@@ -154,6 +154,7 @@ impl AppState {
                     | "cases"
                     | "usage"
                     | "routing"
+                    | "yolo_status"
             )
         {
             self.changes.everything();
@@ -201,6 +202,12 @@ impl AppState {
             };
             return self.manager_request_chat_split(id, p["workspaceId"].as_str(), axis, Some(request_id));
         }
+        if matches!(
+            action,
+            "set_sidebar" | "set_explorer" | "set_focus_mode" | "set_window_state" | "zoom" | "broadcast"
+        ) {
+            return self.manager_layout_chrome(ctx, action, p);
+        }
         // Reading and grouping tabs leaves the user where they are. The other actions go to the workspace.
         let elsewhere = p["workspaceId"].as_str().filter(|id| {
             matches!(action, "list" | "group" | "ungroup" | "rename_group")
@@ -236,7 +243,56 @@ impl AppState {
             }
             "create_tab" => self.open_new_agent_in_workspace(self.selected_workspace_id.clone()),
             "switch_tab" => self.select_agent(tab(field(p, "agentId")?)?),
+            "next_tab" => {
+                crate::ui::tabs::step_tab(self, 1);
+                return Ok(json!({ "active": self.selected_agent_id }));
+            }
+            "prev_tab" => {
+                crate::ui::tabs::step_tab(self, -1);
+                return Ok(json!({ "active": self.selected_agent_id }));
+            }
+            "pin_tab" => {
+                let id = tab(field(p, "agentId")?)?;
+                let currently = self.tab_groups.is_pinned(&id);
+                let desired = p["pinned"].as_bool().unwrap_or(!currently);
+                if desired != currently {
+                    self.tab_groups.toggle_pin(&id);
+                }
+                return Ok(json!({ "agentId": id, "pinned": self.tab_groups.is_pinned(&id) }));
+            }
             "close_tab" => self.close_tab(&tab(field(p, "agentId")?)?),
+            "close_other_tabs" => {
+                let id = match p["agentId"].as_str() {
+                    Some(id) => tab(id)?,
+                    None => self
+                        .selected_agent_id
+                        .as_deref()
+                        .ok_or("No active tab in this workspace.")
+                        .and_then(&tab)?,
+                };
+                self.close_other_tabs(&id);
+                return Ok(json!({ "active": self.selected_agent_id, "tabs": self.visual_workspace_tabs() }));
+            }
+            "close_tabs_right" => {
+                let id = match p["agentId"].as_str() {
+                    Some(id) => tab(id)?,
+                    None => self
+                        .selected_agent_id
+                        .as_deref()
+                        .ok_or("No active tab in this workspace.")
+                        .and_then(&tab)?,
+                };
+                self.close_tabs_to_right(&id);
+                return Ok(json!({ "active": self.selected_agent_id, "tabs": self.visual_workspace_tabs() }));
+            }
+            "reopen_closed_tabs" => {
+                let ws = self
+                    .selected_workspace_id
+                    .clone()
+                    .ok_or("Select a workspace first.")?;
+                self.reopen_tabs(ws);
+                return Ok(json!({ "tabs": self.visual_workspace_tabs() }));
+            }
             "rename_tab" => {
                 let id = tab(field(p, "agentId")?)?;
                 if self.is_manager_agent_id(&id) {
@@ -312,6 +368,21 @@ impl AppState {
                         self.drop_pane_into_split(pane, target, crate::tabs_layout::SplitDropZone::Center);
                     }
                     "unsplit" => self.unsplit_to_content(None),
+                    "close_pane" => {
+                        self.close_split_pane(pane);
+                        return Ok(json!({
+                            "splitPaneCount": self.split_layout.as_ref().map_or(0, |l| l.pane_ids().len()),
+                            "focusedPane": self.split_layout.as_ref().map(|l| l.active_pane),
+                        }));
+                    }
+                    "next_pane" => {
+                        self.focus_next_split_pane(1);
+                        return Ok(json!({ "focusedPane": self.split_layout.as_ref().map(|l| l.active_pane) }));
+                    }
+                    "prev_pane" => {
+                        self.focus_next_split_pane(-1);
+                        return Ok(json!({ "focusedPane": self.split_layout.as_ref().map(|l| l.active_pane) }));
+                    }
                     "focus_pane" => self.focus_split_pane(pane),
                     "maximize" => {
                         self.toggle_maximize_split_pane(Some(pane));
@@ -322,6 +393,103 @@ impl AppState {
             }
         }
         Ok(json!({}))
+    }
+
+    fn manager_layout_chrome(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
+        match action {
+            "set_sidebar" => {
+                self.show_left_sidebar = p["visible"].as_bool().unwrap_or(!self.show_left_sidebar);
+                self.changes.pane(Pane::Sidebar);
+                Ok(json!({
+                    "sidebarOpen": self.show_left_sidebar,
+                    "explorerOpen": self.show_right_explorer,
+                    "focusMode": self.focus_mode,
+                }))
+            }
+            "set_explorer" => {
+                self.show_right_explorer = p["visible"].as_bool().unwrap_or(!self.show_right_explorer);
+                if self.show_right_explorer {
+                    self.focus_mode = false;
+                }
+                self.changes.pane(Pane::Explorer);
+                Ok(json!({
+                    "sidebarOpen": self.show_left_sidebar,
+                    "explorerOpen": self.show_right_explorer,
+                    "focusMode": self.focus_mode,
+                }))
+            }
+            "set_focus_mode" => {
+                self.focus_mode = p["enabled"].as_bool().unwrap_or(!self.focus_mode);
+                self.changes.pane(Pane::Sidebar);
+                self.changes.pane(Pane::Explorer);
+                Ok(json!({
+                    "sidebarOpen": self.show_left_sidebar,
+                    "explorerOpen": self.show_right_explorer,
+                    "focusMode": self.focus_mode,
+                }))
+            }
+            "set_window_state" => {
+                let state_name = field(p, "windowState")?;
+                let cmd = match state_name {
+                    "maximize" => egui::ViewportCommand::Maximized(true),
+                    "restore" => egui::ViewportCommand::Maximized(false),
+                    "minimize" => egui::ViewportCommand::Minimized(true),
+                    "fullscreen" => egui::ViewportCommand::Fullscreen(true),
+                    "exit_fullscreen" => egui::ViewportCommand::Fullscreen(false),
+                    _ => return Err("Unknown windowState."),
+                };
+                ctx.send_viewport_cmd(cmd);
+                Ok(json!({ "windowState": state_name }))
+            }
+            "zoom" => {
+                let op = field(p, "zoomAction")?;
+                let next = match op {
+                    "in" => (ctx.zoom_factor() + 0.1).min(2.0),
+                    "out" => (ctx.zoom_factor() - 0.1).max(0.6),
+                    "reset" => 1.0,
+                    _ => return Err("Unknown zoomAction."),
+                };
+                ctx.set_zoom_factor(next);
+                Ok(json!({ "zoomPercent": (next * 100.0).round() as i32 }))
+            }
+            "broadcast" => {
+                let mode = field(p, "broadcastMode")?;
+                match mode {
+                    "all" => self.broadcast_to_open_tabs(),
+                    "splits" => {
+                        if !self.is_split_visible() {
+                            return Err("No split layout is visible.");
+                        }
+                        self.broadcast_to_split_panes();
+                    }
+                    "tabs" => {
+                        let ids = p["agentIds"]
+                            .as_array()
+                            .filter(|arr| !arr.is_empty())
+                            .ok_or("Specify agentIds for broadcastMode tabs.")?;
+                        let mut targets = Vec::with_capacity(ids.len());
+                        for item in ids {
+                            let id = item.as_str().ok_or("Invalid agentId.")?;
+                            if !self.agents.contains_key(id) {
+                                return Err("Unknown agent.");
+                            }
+                            if !targets.iter().any(|existing: &String| existing == id) {
+                                targets.push(id.to_owned());
+                            }
+                        }
+                        self.broadcast.active = true;
+                        self.broadcast.targets = targets;
+                    }
+                    "clear" => self.clear_broadcast(),
+                    _ => return Err("Unknown broadcastMode."),
+                }
+                Ok(json!({
+                    "active": self.broadcast.active,
+                    "targets": self.broadcast.targets,
+                }))
+            }
+            _ => Err("Unknown layout action."),
+        }
     }
 
     fn manager_open_web(&mut self, ctx: &egui::Context, url: &str) -> Reply {
@@ -576,6 +744,16 @@ impl AppState {
                     })
                     .collect::<Vec<_>>();
                 Ok(json!({"skills":skills,"loading":self.skills.busy()}))
+            }
+            "reload_plugin" => {
+                let plugin_id = field(p, "pluginId")?;
+                if !self.plugins.iter().any(|item| item.id == plugin_id) {
+                    return Err("Plugin not found.");
+                }
+                self.send_cmd(UiCommand::PluginReload {
+                    plugin_id: plugin_id.to_owned(),
+                });
+                Ok(json!({ "pluginId": plugin_id, "reloadRequested": true }))
             }
             _ => Err("Unknown system action."),
         }
@@ -840,6 +1018,182 @@ impl AppState {
                 return Ok(json!({"confirmationPending":self.loss_question.is_some()}));
             }
             "arena" | "arena_inspect" | "arena_launch" => return self.manager_arena(action, p),
+            "arena_stop" => {
+                self.manager_select_workspace(p);
+                let ws = self.selected_workspace_id.clone();
+                if !self
+                    .arena
+                    .session(ws.as_deref())
+                    .round
+                    .as_ref()
+                    .is_some_and(crate::arena::Round::active)
+                {
+                    return Err("No active Arena round in this workspace.");
+                }
+                for cmd in self.arena.stop_for(ws.as_deref()) {
+                    self.send_cmd(cmd);
+                }
+                return Ok(json!({ "workspaceId": ws, "stopped": true }));
+            }
+            "arena_reset" => {
+                self.manager_select_workspace(p);
+                let ws = self.selected_workspace_id.clone();
+                crate::ui::arena::reset_round(ctx, self);
+                return Ok(json!({ "workspaceId": ws, "reset": true }));
+            }
+            "arena_replay" => {
+                self.manager_select_workspace(p);
+                let ws = self.selected_workspace_id.clone();
+                crate::ui::arena::replay_round(ctx, self)?;
+                return Ok(json!({ "workspaceId": ws, "replayed": true }));
+            }
+            "open_view" => {
+                let raw = field(p, "view")?;
+                let view = parse_active_view(raw).ok_or("Unknown view.")?;
+                if view == ActiveView::Settings
+                    && let Some(section) = p["section"].as_str()
+                {
+                    let prev = self.config.settings_level;
+                    crate::ui::settings::open_section_by_name(section, &mut self.config.settings_level);
+                    if self.config.settings_level != prev {
+                        self.config.save();
+                    }
+                }
+                self.open_view(view);
+                return Ok(json!({ "activeView": active_view_key(self.active_view) }));
+            }
+            "step_workspace" => {
+                let delta = match field(p, "direction")? {
+                    "back" => -1,
+                    "forward" => 1,
+                    _ => return Err("Choose back or forward."),
+                };
+                self.step_workspace(delta);
+                return Ok(json!({ "workspaceId": self.selected_workspace_id }));
+            }
+            "focus_set_next" => {
+                if self.config.focus_sets.is_empty() {
+                    return Err("No focus sets configured.");
+                }
+                self.next_focus_set();
+                return Ok(json!({
+                    "active": self.active_focus_set().map(|set| &set.name),
+                    "sets": self.config.focus_sets.iter().take(50).map(|set| &set.name).collect::<Vec<_>>(),
+                }));
+            }
+            "find_in_chat" => {
+                let open = p["open"].as_bool().unwrap_or(true);
+                if open {
+                    self.active_view = ActiveView::Conversation;
+                    self.find.open();
+                    if let Some(query) = p["query"].as_str() {
+                        self.find.query = query.to_owned();
+                    }
+                } else {
+                    self.find.open = false;
+                }
+                return Ok(json!({ "open": self.find.open, "query": self.find.query }));
+            }
+            "refresh" => {
+                self.refresh();
+                return Ok(json!({ "refreshed": true }));
+            }
+            "sidebar_filter" => {
+                if let Some(query) = p["query"].as_str() {
+                    self.sidebar_filter = query.to_owned();
+                    self.sidebar_tree.mark_dirty();
+                }
+                if let Some(only) = p["matchingTabsOnly"].as_bool() {
+                    self.filter_open_tabs = only;
+                }
+                self.changes.pane(Pane::Sidebar);
+                return Ok(json!({
+                    "query": self.sidebar_filter,
+                    "matchingTabsOnly": self.filter_open_tabs,
+                }));
+            }
+            "visual_ask_playground" => {
+                use crate::ui::visual_ask::model::VisualAskKind;
+                if !self.config.builtin_plugin_uis.use_visual_ask() {
+                    return Err("Visual Ask is disabled.");
+                }
+                if let Some(name) = p["widget"].as_str() {
+                    let kind = VisualAskKind::ALL
+                        .into_iter()
+                        .find(|k| k.key() == name)
+                        .ok_or("Unknown Visual Ask widget.")?;
+                    self.visual_ask.playground_kind = kind;
+                }
+                if p["reset"] == true {
+                    self.visual_ask.reset_playground_active();
+                }
+                self.visual_ask.bump();
+                self.open_view(ActiveView::VisualAsk);
+                let available: Vec<&'static str> = VisualAskKind::ALL.into_iter().map(VisualAskKind::key).collect();
+                return Ok(json!({
+                    "widget": self.visual_ask.playground_kind.key(),
+                    "availableWidgets": available,
+                    "pendingPromptCount": self.visual_ask.pending_queue.len(),
+                }));
+            }
+            "yolo_status" => {
+                let remaining = self
+                    .yolo_until
+                    .map(|until| (until - jiff::Timestamp::now().as_second()).max(0));
+                return Ok(json!({
+                    "enabled": self.yolo_mode,
+                    "remainingSeconds": remaining,
+                }));
+            }
+            "yolo_set" => {
+                if !self.config.builtin_plugin_uis.use_yolo() {
+                    return Err("YOLO mode is disabled.");
+                }
+                let enabled = p["enabled"].as_bool().ok_or("Specify enabled.")?;
+                if enabled {
+                    let minutes = p["minutes"].as_u64().and_then(|m| u32::try_from(m).ok());
+                    self.enable_yolo_mode_for(minutes);
+                } else {
+                    self.disable_yolo_mode();
+                }
+                let remaining = self
+                    .yolo_until
+                    .map(|until| (until - jiff::Timestamp::now().as_second()).max(0));
+                return Ok(json!({
+                    "enabled": self.yolo_mode,
+                    "remainingSeconds": remaining,
+                }));
+            }
+            "setup_wizard" => {
+                crate::ui::setup::open(self);
+                return Ok(json!({ "open": true }));
+            }
+            "feature_tour" => {
+                crate::ui::setup::open_tour(self);
+                return Ok(json!({ "open": true }));
+            }
+            "add_project" => {
+                self.open_add_project();
+                return Ok(json!({ "open": self.add_project.open }));
+            }
+            "command_palette" => {
+                let scope_str = p["scope"].as_str().unwrap_or("all");
+                let scope = match scope_str {
+                    "workspaces" => CommandScope::Workspaces,
+                    "conversations" | "chats" => CommandScope::Conversations,
+                    "all" => CommandScope::All,
+                    _ => return Err("Unknown Command Palette scope."),
+                };
+                self.command_center.open_with_scope(scope);
+                if let Some(query) = p["query"].as_str() {
+                    self.command_center.query = query.trim().to_owned();
+                }
+                return Ok(json!({
+                    "open": self.command_center.open,
+                    "scope": scope_str,
+                    "query": self.command_center.query,
+                }));
+            }
             "explorer" | "board_read" => {
                 let tab = if action == "board_read" {
                     ExplorerTab::Board
@@ -1301,4 +1655,416 @@ pub(super) fn account_summary(value: Value) -> Reply {
         "autoSwitch": state.auto_switch,
         "strategy": state.routing_strategy
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::band::{Mood, SoundStyle};
+    use crate::client::{DaemonClientHandle, UiCommand};
+    use crate::config::AppConfig;
+    use crate::plugins::PluginListItem;
+    use crate::protocol::ServerInfo;
+    use crate::theme::ThemeKind;
+    use crate::ui::visual_ask::model::VisualAskKind;
+    use std::collections::HashSet;
+
+    fn test_window() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            crate::config::DEFAULT_DAEMON_URL.into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        (state, sent)
+    }
+
+    fn dispatch(
+        state: &mut AppState,
+        sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        ctx: &egui::Context,
+        payload: Value,
+    ) -> Value {
+        while sent.try_recv().is_ok() {}
+        let req = ManagerUiAction {
+            id: "req-1".into(),
+            kind: "surface".into(),
+            payload,
+        };
+        state.apply_surface(ctx, &req);
+        let mut reply = None;
+        while let Ok(cmd) = sent.try_recv() {
+            if let UiCommand::PluginRpc { method, input, .. } = cmd
+                && method == "manager.ui.reply"
+                && input["id"] == "req-1"
+            {
+                reply = Some(input["result"].clone());
+            }
+        }
+        reply.expect("expected manager.ui.reply")
+    }
+
+    #[test]
+    fn vibe_options_supports_reggae_all_ten_styles_and_full_resolved_readback() {
+        let ctx = egui::Context::default();
+        let (mut state, mut sent) = test_window();
+
+        // Fails cleanly when Vibe Mode is not running.
+        let closed = dispatch(
+            &mut state,
+            &mut sent,
+            &ctx,
+            json!({ "domain": "views", "action": "vibe_options", "musicStyle": "Reggae" }),
+        );
+        assert_eq!(closed["ok"], false);
+
+        state.enter_vibe_mode(&ctx);
+
+        // Live regression case: Reggae music style with resolved readback.
+        let reggae = dispatch(
+            &mut state,
+            &mut sent,
+            &ctx,
+            json!({ "domain": "views", "action": "vibe_options", "musicStyle": "Reggae" }),
+        );
+        assert_eq!(reggae["ok"], true);
+        assert_eq!(reggae["data"]["musicStyle"], "Reggae");
+        assert_eq!(reggae["data"]["currentStyle"], "Reggae");
+        assert_eq!(state.vibe.band.style(), SoundStyle::Reggae);
+        assert_eq!(reggae["data"]["availableStyles"].as_array().unwrap().len(), 10);
+
+        // Every one of the 9 named styles + Random succeeds and updates state.
+        for style in SoundStyle::ALL {
+            let reply = dispatch(
+                &mut state,
+                &mut sent,
+                &ctx,
+                json!({ "domain": "views", "action": "vibe_options", "musicStyle": style.label() }),
+            );
+            assert_eq!(reply["ok"], true, "style {}", style.label());
+            assert_eq!(reply["data"]["musicStyle"], style.label());
+            assert_eq!(reply["data"]["currentStyle"], style.label());
+            assert_eq!(state.vibe.band.style(), style);
+        }
+        let random = dispatch(
+            &mut state,
+            &mut sent,
+            &ctx,
+            json!({ "domain": "views", "action": "vibe_options", "musicStyle": "Random" }),
+        );
+        assert_eq!(random["ok"], true);
+        assert_eq!(random["data"]["musicStyle"], "Random");
+        assert_eq!(random["data"]["currentStyle"], "Classic");
+
+        // Mood, layout, sound, volume, handsFree, syncResources, potato + read-only readback.
+        let full = dispatch(
+            &mut state,
+            &mut sent,
+            &ctx,
+            json!({
+                "domain": "views",
+                "action": "vibe_options",
+                "musicStyle": "Reggae",
+                "mood": "Ember",
+                "layout": "stream",
+                "sound": false,
+                "volume": 7,
+                "handsFree": true,
+                "syncResources": false,
+                "potato": true,
+            }),
+        );
+        assert_eq!(full["ok"], true);
+        assert_eq!(full["data"]["musicStyle"], "Reggae");
+        assert_eq!(full["data"]["mood"], "Ember");
+        assert_eq!(full["data"]["layout"], "stream");
+        assert_eq!(full["data"]["sound"], false);
+        assert_eq!(full["data"]["volume"], 7);
+        assert_eq!(full["data"]["handsFree"], true);
+        assert_eq!(full["data"]["syncResources"], false);
+        assert_eq!(full["data"]["potato"], true);
+        assert_eq!(full["data"]["active"], true);
+
+        // Pure readback with no mutation keys returns resolved state.
+        let readback = dispatch(
+            &mut state,
+            &mut sent,
+            &ctx,
+            json!({ "domain": "views", "action": "vibe_options" }),
+        );
+        assert_eq!(readback["ok"], true);
+        assert_eq!(readback["data"]["musicStyle"], "Reggae");
+        assert_eq!(readback["data"]["mood"], "Ember");
+        assert_eq!(readback["data"]["volume"], 7);
+
+        // Invalid values are rejected cleanly.
+        for bad in [
+            json!({ "domain": "views", "action": "vibe_options", "musicStyle": "Dubstep" }),
+            json!({ "domain": "views", "action": "vibe_options", "mood": "Neon" }),
+            json!({ "domain": "views", "action": "vibe_options", "layout": "grid" }),
+            json!({ "domain": "views", "action": "vibe_options", "volume": 11 }),
+            json!({ "domain": "views", "action": "vibe_options", "musicStyle": "Classic", "syncResources": true }),
+        ] {
+            let reply = dispatch(&mut state, &mut sent, &ctx, bad.clone());
+            assert_eq!(reply["ok"], false, "expected rejection for {bad}");
+        }
+    }
+
+    #[test]
+    fn newly_exposed_layout_views_and_system_controls_respect_guards_and_readback() {
+        let ctx = egui::Context::default();
+        let (mut state, mut sent) = test_window();
+        state.plugins.push(PluginListItem {
+            id: "sortie".into(),
+            enabled: true,
+            ..Default::default()
+        });
+
+        // Sidebar, explorer, focus mode, window state, zoom.
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "set_sidebar", "visible": false }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["sidebarOpen"], false);
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "set_explorer", "visible": true }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["explorerOpen"], true);
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "set_focus_mode", "enabled": true }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["focusMode"], true);
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "set_window_state", "windowState": "maximize" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["windowState"], "maximize");
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "zoom", "zoomAction": "in" }));
+        assert_eq!(r["ok"], true);
+        assert!(r["data"]["zoomPercent"].as_i64().unwrap() > 100);
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": "zoom", "zoomAction": "reset" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["zoomPercent"], 100);
+
+        // Guarded close_other_tabs / close_tabs_right refuse without confirm: true.
+        for action in ["close_other_tabs", "close_tabs_right"] {
+            let unconfirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": action }));
+            assert_eq!(unconfirmed["ok"], false, "{action} must require confirmation");
+        }
+
+        // open_view, find_in_chat, sidebar_filter, visual_ask_playground, setup_wizard, feature_tour, add_project, command_palette.
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "open_view", "view": "settings", "section": "voice" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["activeView"], "settings");
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "find_in_chat", "open": true, "query": "reggae" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["open"], true);
+        assert_eq!(r["data"]["query"], "reggae");
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "sidebar_filter", "query": "alpha", "matchingTabsOnly": true }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["query"], "alpha");
+        assert_eq!(r["data"]["matchingTabsOnly"], true);
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "visual_ask_playground", "widget": "motion_curve", "reset": true }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["widget"], "motion_curve");
+        assert_eq!(r["data"]["availableWidgets"].as_array().unwrap().len(), 7);
+
+        // YOLO status + confirm-gated enable + unguarded disable.
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_status" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["enabled"], false);
+        let unconfirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_set", "enabled": true, "minutes": 10 }));
+        assert_eq!(unconfirmed["ok"], false);
+        assert!(!state.yolo_mode);
+        let confirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_set", "enabled": true, "minutes": 10, "confirm": true }));
+        assert_eq!(confirmed["ok"], true);
+        assert_eq!(confirmed["data"]["enabled"], true);
+        let disabled = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_set", "enabled": false }));
+        assert_eq!(disabled["ok"], true);
+        assert_eq!(disabled["data"]["enabled"], false);
+
+        // Guarded reload_plugin + arena_stop.
+        let unconfirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "system", "action": "reload_plugin", "pluginId": "sortie" }));
+        assert_eq!(unconfirmed["ok"], false);
+        let confirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "system", "action": "reload_plugin", "pluginId": "sortie", "confirm": true }));
+        assert_eq!(confirmed["ok"], true);
+        assert_eq!(confirmed["data"]["reloadRequested"], true);
+
+        let unconfirmed_arena = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "arena_stop" }));
+        assert_eq!(unconfirmed_arena["ok"], false);
+
+        let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "command_palette", "query": "vibe", "scope": "all" }));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["data"]["open"], true);
+        assert_eq!(r["data"]["query"], "vibe");
+    }
+
+    #[test]
+    fn every_command_palette_command_is_accounted_for_in_manager() {
+        /// Every `Command::ALL` and `Command::SYSTEM` entry must be either exposed via a Manager
+        /// tool/setting/surface action OR explicitly documented here with rationale.
+        const EXPOSED_COMMANDS: &[&str] = &[
+            "NewWorkspace",
+            "NewAgentInWorkspace",
+            "AddProject",
+            "StopAgent",
+            "TogglePinWorkspace",
+            "CloseTab",
+            "CloseOtherTabs",
+            "ReopenClosedTabs",
+            "NewTabGroup",
+            "RemoveTabFromGroup",
+            "SplitHorizontal",
+            "SplitVertical",
+            "SplitWithTerminal",
+            "SplitWithBrowser",
+            "SplitWithCua",
+            "ToggleMaximizePane",
+            "CloseSplitPane",
+            "UnsplitAll",
+            "NextSplitPane",
+            "PrevSplitPane",
+            "ToggleBroadcastAll",
+            "BroadcastSplitPanes",
+            "ClearBroadcast",
+            "ArchiveAgent",
+            "ArchiveWorkspace",
+            "Open(Tasks)",
+            "Open(Schedules)",
+            "Open(Spydr)",
+            "Open(VisualAsk)",
+            "Open(Arena)",
+            "Open(Skills)",
+            "Open(Aliases)",
+            "Open(AgentGraph)",
+            "Open(Map)",
+            "Open(Processes)",
+            "Open(Statistics)",
+            "Open(Subscriptions)",
+            "Open(ImportSessions)",
+            "Open(Sweep)",
+            "Open(Cleanup)",
+            "Open(Yolo)",
+            "Open(BugReports)",
+            "StepWorkspace { back: true }",
+            "StepWorkspace { back: false }",
+            "NextFocusSet",
+            "ExplorerTab(Files)",
+            "ExplorerTab(Changes)",
+            "ExplorerTab(Tasks)",
+            "ExplorerTab(Disk)",
+            "ExplorerTab(Processes)",
+            "ExplorerTab(Subagents)",
+            "ExplorerTab(Board)",
+            "ExplorerTab(Sortie)",
+            "ExplorerTab(Cua)",
+            "ExplorerTab(Memory)",
+            "TerminalTabs",
+            "ToggleQuickTerminal",
+            "BrowserTabs",
+            "NextAttention",
+            "NextTab",
+            "PrevTab",
+            "ToggleDictation",
+            "ToggleSidebar",
+            "ToggleTasksCard",
+            "ToggleExplorer",
+            "Find",
+            "ToggleFocus",
+            "ToggleOverview",
+            "CycleTheme",
+            "ToggleZen",
+            "Density(Compact)",
+            "Density(Default)",
+            "Density(Comfortable)",
+            "ContentWidth(Narrow)",
+            "ContentWidth(Default)",
+            "ContentWidth(Wide)",
+            "ContentWidth(Full)",
+            "SidebarSort(StatusPriority)",
+            "SidebarSort(UpdatedAt)",
+            "SidebarSort(CreatedAt)",
+            "SidebarSort(AlphabeticalAsc)",
+            "SidebarSort(AlphabeticalDesc)",
+            "ZoomIn",
+            "ZoomOut",
+            "ZoomReset",
+            "Refresh",
+            "Settings",
+            "ExperimentalSettings",
+            "SetupWizard",
+            "FeatureTour",
+            "LocalDaemonControl",
+            "LocalDaemonDoctor",
+            "ToggleHud",
+            "Stroll",
+            "ToggleVibeMode",
+            "ToggleYoloMode",
+        ];
+
+        const EXCLUDED_COMMANDS: &[(&str, &str)] = &[
+            ("CopyWorkspacePath", "Copies directly to OS clipboard; Manager reads workspace paths via manager_active_ui/manager_context_snapshot"),
+            ("FocusComposer", "Interactive keyboard cursor focus inside local window"),
+            ("LocalDaemonStart", "Host daemon process lifecycle stays operator-controlled"),
+            ("LocalDaemonStop", "Host daemon process lifecycle stays operator-controlled (hosts active agents incl. Manager)"),
+            ("LocalDaemonRestart", "Host daemon process lifecycle stays operator-controlled (hosts active agents incl. Manager)"),
+            ("LocalDaemonLogs", "Daemon log viewer UI; diagnostics read via manager_system_action tp_status/tp_doctor"),
+            ("Restart", "Desktop process restart stays operator-controlled"),
+        ];
+
+        let exposed: HashSet<&str> = EXPOSED_COMMANDS.iter().copied().collect();
+        let excluded: HashSet<&str> = EXCLUDED_COMMANDS.iter().map(|(k, _)| *k).collect();
+        assert!(
+            exposed.is_disjoint(&excluded),
+            "Command listed in both EXPOSED_COMMANDS and EXCLUDED_COMMANDS"
+        );
+
+        let all_keys = crate::ui::command_center::command_parity_keys();
+        let all_set: HashSet<&str> = all_keys.iter().map(String::as_str).collect();
+        for key in &all_keys {
+            assert!(
+                exposed.contains(key.as_str()) || excluded.contains(key.as_str()),
+                "Command `{key}` is neither exposed in Manager nor documented in EXCLUDED_COMMANDS"
+            );
+        }
+        for key in exposed.union(&excluded) {
+            assert!(
+                all_set.contains(key),
+                "Stale command `{key}` no longer exists in Command::ALL / Command::SYSTEM"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_surface_schema_matches_vibe_styles_moods_and_visual_ask_widgets() {
+        let surface_ts = include_str!("../../../../plugins/paseo-manager/shared/surface.ts");
+        for style in SoundStyle::ALL {
+            assert!(
+                surface_ts.contains(&format!("\"{}\"", style.label())),
+                "SoundStyle `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                style.label()
+            );
+        }
+        assert!(surface_ts.contains("\"Random\""));
+        for mood in Mood::ALL {
+            assert!(
+                surface_ts.contains(&format!("\"{}\"", mood.label())),
+                "Mood `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                mood.label()
+            );
+        }
+        for kind in VisualAskKind::ALL {
+            assert!(
+                surface_ts.contains(&format!("\"{}\"", kind.key())),
+                "VisualAskKind `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                kind.key()
+            );
+        }
+    }
 }

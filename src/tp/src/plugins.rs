@@ -114,6 +114,71 @@ fn recover(root: &Path, id: &str) -> Result {
     }
     Ok(())
 }
+fn bundle_version(dir: &Path) -> u64 {
+    json_file(dir.join("paseo-plugin.json"))["bundleVersion"]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+/// Computes the exact digest format written by TPUI's `manager/bundle.rs` so `tp` can verify
+/// whether `~/.paseo/plugins/.tpui/<id>` is an unmodified TPUI-bundled copy.
+fn tpui_bundle_digest(root: &Path) -> io::Result<String> {
+    fn visit(dir: &Path, prefix: &str, hash: &mut Sha256) -> io::Result<()> {
+        let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| io::ErrorKind::InvalidData)?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                hash.update(format!("D:{prefix}{name}\0"));
+                visit(&entry.path(), &format!("{prefix}{name}/"), hash)?;
+            } else if !kind.is_file() {
+                return Err(io::ErrorKind::InvalidData.into());
+            } else if !prefix.is_empty() || name != MARK {
+                hash.update(format!("F:{prefix}{name}\0"));
+                let mut file = fs::File::open(entry.path())?;
+                let mut contents = Sha256::new();
+                let mut buffer = [0u8; 8192];
+                loop {
+                    let count = io::Read::read(&mut file, &mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    contents.update(&buffer[..count]);
+                }
+                hash.update(contents.finalize());
+            }
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    visit(root, "", &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn intact_tpui_bundle_version(path: &Path, id: &str) -> Option<u64> {
+    if !dir(path) {
+        return None;
+    }
+    let marker = json_file(path.join(MARK));
+    if marker["owner"] != "tpui" || marker["id"] != id || marker["version"] != 1 {
+        return None;
+    }
+    let expected = marker["digest"].as_str()?;
+    let actual = tpui_bundle_digest(path).ok()?;
+    if actual != expected {
+        return None;
+    }
+    Some(
+        marker["bundleVersion"]
+            .as_u64()
+            .unwrap_or_else(|| bundle_version(path)),
+    )
+}
+
 fn swap(root: &Path, id: &str, src: &Path, marker: &Json) -> Result {
     let target = root.join(id);
     let old = root.join(format!(".{id}.old.{}", process::id()));
@@ -277,6 +342,8 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         ))
     }
     let mut entries = Vec::new();
+    let mut path_migrations: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let tpui_root = root.join(".tpui");
     for (id, src) in sources {
         recover(&root, &id)?;
         let target = root.join(&id);
@@ -286,7 +353,36 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         let points = entry["path"]
             .as_str()
             .is_some_and(|s| !s.is_empty() && resolve(s) == target);
-        let category = if managed.get(&id).is_some()
+        let tpui_target = tpui_root.join(&id);
+        let points_tpui = entry["source"] == "directory"
+            && entry["path"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && resolve(s) == tpui_target);
+        let tpui_bundle = if points_tpui && managed.get(&id).is_none() && (!present || (dir(&target) && marker.is_file())) {
+            intact_tpui_bundle_version(&tpui_target, &id)
+        } else {
+            None
+        };
+        let src_bundle_ver = bundle_version(&src);
+        let category = if let Some(tpui_ver) = tpui_bundle {
+            if src_bundle_ver > tpui_ver && !bad {
+                let mut hash = Sha256::new();
+                tree(&src, None, "", &mut hash)?;
+                let digest = format!("{:x}", hash.finalize());
+                swap(
+                    &root,
+                    &id,
+                    &src,
+                    &json!({"version":1,"id":id,"bundleVersion":src_bundle_ver,"tag":tag,"digest":digest}),
+                )?;
+                path_migrations.push((id.clone(), tpui_target.clone(), target.clone()));
+                ids.insert(id.clone());
+                "updated"
+            } else {
+                // Keep a newer or equal TPUI-bundled copy untouched so tp never downgrades it.
+                "unchanged"
+            }
+        } else if managed.get(&id).is_some()
             || present && (!dir(&target) || !marker.is_file())
             || entry.is_object() && !points
         {
@@ -304,7 +400,7 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
                     &root,
                     &id,
                     &src,
-                    &json!({"version":1,"id":id,"tag":tag,"digest":digest}),
+                    &json!({"version":1,"id":id,"bundleVersion":src_bundle_ver,"tag":tag,"digest":digest}),
                 )?
             }
             if !points && !bad {
@@ -324,10 +420,11 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         };
         data[category].as_array_mut().unwrap().push(json!(id));
     }
-    if !entries.is_empty() {
+    if !entries.is_empty() || !path_migrations.is_empty() {
         merge_plugin_config(
             &config,
             &entries,
+            &path_migrations,
             cfg.get("pluginsEnabled").is_none(),
             || {},
         )?;
@@ -360,6 +457,7 @@ fn parse_config(bytes: Option<&[u8]>) -> Json {
 fn merge_plugin_config(
     path: &Path,
     entries: &[(String, Json)],
+    path_migrations: &[(String, PathBuf, PathBuf)],
     seed_plugins_enabled: bool,
     mut before_compare: impl FnMut(),
 ) -> Result {
@@ -382,6 +480,16 @@ fn merge_plugin_config(
         for (id, entry) in entries {
             if cfg["plugins"].get(id).is_none() {
                 cfg["plugins"][id] = entry.clone();
+            }
+        }
+        for (id, old_path, new_path) in path_migrations {
+            if let Some(existing) = cfg["plugins"].get_mut(id).and_then(Json::as_object_mut)
+                && existing
+                    .get("path")
+                    .and_then(Json::as_str)
+                    .is_some_and(|s| resolve(s) == *old_path)
+            {
+                existing.insert("path".into(), json!(new_path));
             }
         }
         if seed_plugins_enabled && cfg.get("pluginsEnabled").is_none() {
@@ -481,6 +589,7 @@ mod merge_tests {
         merge_plugin_config(
             &path,
             &[("sortie".into(), json!({"enabled":true}))],
+            &[],
             true,
             || {
                 if !hook_ran {
@@ -503,5 +612,123 @@ mod merge_tests {
         assert_eq!(saved["pluginsEnabled"], false);
         assert_eq!(saved["plugins"]["other"]["enabled"], true);
         assert_eq!(saved["plugins"]["sortie"]["enabled"], true);
+    }
+
+    #[test]
+    fn tp_sync_upgrades_intact_tpui_bundle_and_never_downgrades_newer_or_user_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let opt = temp.path().join("opt");
+        let release_dir = opt.join("v0.23.2-tp-9");
+        let src = release_dir.join("plugins/paseo-manager");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("paseo-plugin.json"),
+            r#"{"id":"paseo-manager","bundleVersion":2}"#,
+        )
+        .unwrap();
+        fs::write(src.join("index.server.ts"), "export const v = 2;").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("v0.23.2-tp-9", opt.join("current")).unwrap();
+        #[cfg(windows)]
+        fs::write(opt.join("current"), "v0.23.2-tp-9\n").unwrap();
+
+        let tpui_dir = home.join("plugins/.tpui/paseo-manager");
+        fs::create_dir_all(&tpui_dir).unwrap();
+        fs::write(
+            tpui_dir.join("paseo-plugin.json"),
+            r#"{"id":"paseo-manager"}"#,
+        )
+        .unwrap();
+        fs::write(tpui_dir.join("index.server.ts"), "export const v = 0;").unwrap();
+        let digest = tpui_bundle_digest(&tpui_dir).unwrap();
+        files::save(
+            &tpui_dir.join(MARK),
+            &json!({"owner":"tpui","id":"paseo-manager","version":1,"tag":"tpui-v1.1.11","digest":digest}),
+        )
+        .unwrap();
+        files::save(
+            &home.join("config.json"),
+            &json!({
+                "pluginsEnabled": true,
+                "plugins": {
+                    "paseo-manager": {
+                        "source": "directory",
+                        "path": tpui_dir,
+                        "enabled": false
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        let paths = Paths {
+            home: home.clone(),
+            opt: opt.clone(),
+            prefix: temp.path().to_path_buf(),
+            bin: temp.path().join("bin"),
+        };
+
+        // Newer tp bundleVersion (2 > 0) migrates path to plugins/paseo-manager and preserves enabled: false.
+        let out = sync(&paths, "v0.23.2-tp-9").unwrap();
+        assert_eq!(out["updated"], json!(["paseo-manager"]));
+        assert_eq!(out["skipped_user"], json!([]));
+        let saved = json_file(home.join("config.json"));
+        let migrated = home.join("plugins/paseo-manager");
+        assert_eq!(saved["plugins"]["paseo-manager"]["path"], json!(migrated));
+        assert_eq!(saved["plugins"]["paseo-manager"]["enabled"], false);
+        assert_eq!(
+            fs::read_to_string(migrated.join("index.server.ts")).unwrap(),
+            "export const v = 2;"
+        );
+
+        // Now test that an older tp bundle (bundleVersion 1) does NOT downgrade a newer intact .tpui bundle (bundleVersion 3).
+        let home2 = temp.path().join("home2");
+        let tpui_dir2 = home2.join("plugins/.tpui/paseo-manager");
+        fs::create_dir_all(&tpui_dir2).unwrap();
+        fs::write(
+            tpui_dir2.join("paseo-plugin.json"),
+            r#"{"id":"paseo-manager","bundleVersion":3}"#,
+        )
+        .unwrap();
+        fs::write(tpui_dir2.join("index.server.ts"), "export const v = 3;").unwrap();
+        let digest2 = tpui_bundle_digest(&tpui_dir2).unwrap();
+        files::save(
+            &tpui_dir2.join(MARK),
+            &json!({"owner":"tpui","id":"paseo-manager","version":1,"bundleVersion":3,"tag":"tpui-v1.2.0","digest":digest2}),
+        )
+        .unwrap();
+        files::save(
+            &home2.join("config.json"),
+            &json!({
+                "pluginsEnabled": true,
+                "plugins": {
+                    "paseo-manager": {
+                        "source": "directory",
+                        "path": tpui_dir2,
+                        "enabled": true
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        let paths2 = Paths {
+            home: home2.clone(),
+            opt: opt.clone(),
+            prefix: temp.path().to_path_buf(),
+            bin: temp.path().join("bin"),
+        };
+        let out2 = sync(&paths2, "v0.23.2-tp-9").unwrap();
+        assert_eq!(out2["unchanged"], json!(["paseo-manager"]));
+        assert_eq!(out2["updated"], json!([]));
+        assert_eq!(
+            json_file(home2.join("config.json"))["plugins"]["paseo-manager"]["path"],
+            json!(tpui_dir2)
+        );
+
+        // User-modified .tpui copy (digest mismatch) is preserved as skipped_user.
+        fs::write(tpui_dir2.join("index.server.ts"), "export const custom = true;").unwrap();
+        let out3 = sync(&paths2, "v0.23.2-tp-9").unwrap();
+        assert_eq!(out3["skipped_user"], json!(["paseo-manager"]));
     }
 }

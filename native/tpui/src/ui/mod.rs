@@ -2,7 +2,7 @@ mod accounts;
 pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
-mod arena;
+pub(crate) mod arena;
 pub mod better_paseo;
 pub mod browser;
 #[cfg(tpui_ghostty)]

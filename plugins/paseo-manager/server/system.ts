@@ -70,6 +70,11 @@ export async function system(
     case "tp_migrate_preview": return tpDiagnostic(["migrate", "--dry-run"], input.dryRun);
   }
   if (input.action === "hosts") return bridge.request("system", input);
+  if (input.action === "reload_plugin") {
+    if (!input.pluginId) return { ok: false, message: "Specify pluginId." };
+    return preview(input, true, "reload plugin " + input.pluginId)
+      ?? bridge.request("system", input);
+  }
   if (input.action === "switch_host") {
     if (!input.hostId) return { ok: false, message: "Specify hostId from hosts." };
     return preview(input, true, "switch to saved host " + input.hostId)
