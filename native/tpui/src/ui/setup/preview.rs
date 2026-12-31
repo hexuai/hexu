@@ -253,7 +253,7 @@ const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
     ("paseo-statistics", "Statistics"),
     ("tpui-agent-graph", "Agent graph"),
     ("tpui-agent-arena", "Agent arena"),
-    ("spydr", "Spydr"),
+    ("hive", "Hive"),
     ("tpui-map", "Map"),
     ("tpui-sweep", "Sweep"),
     ("paseo-cleanup", "Cleanup"),

@@ -1158,8 +1158,8 @@ impl OnboardingPreset {
     /// Short human-readable summary chips for tucked-away tools.
     pub const fn hidden_labels(self) -> &'static [&'static str] {
         match self {
-            Self::Focused => &["Spydr", "Agent arena", "Agent graph", "Resources", "Statistics", "YOLO mode"],
-            Self::Standard => &["Spydr", "Agent arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
+            Self::Focused => &["Hive", "Agent arena", "Agent graph", "Resources", "Statistics", "YOLO mode"],
+            Self::Standard => &["Hive", "Agent arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
             Self::Everything | Self::Daredevil => &[],
         }
     }
@@ -1181,7 +1181,7 @@ impl OnboardingPreset {
             ("paseo-statistics", power),
             ("tpui-agent-graph", power),
             ("tpui-agent-arena", power),
-            ("spydr", power),
+            ("hive", power),
             ("tpui-map", power),
             ("tpui-sweep", power),
             ("paseo-cleanup", power),
@@ -3340,12 +3340,12 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.apply_onboarding_preset(OnboardingPreset::Focused);
         assert_eq!(cfg.settings_level, SettingsLevel::Simple);
-        assert_eq!(cfg.plugin_ui_mode("spydr"), PluginUiMode::Off);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
         assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
 
         cfg.apply_onboarding_preset(OnboardingPreset::Everything);
         assert_eq!(cfg.settings_level, SettingsLevel::Expert);
-        assert_eq!(cfg.plugin_ui_mode("spydr"), PluginUiMode::BuiltIn);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::BuiltIn);
         assert_eq!(cfg.plugin_ui_mode("paseo-yolo"), PluginUiMode::BuiltIn);
         assert_eq!(cfg.plugin_ui_mode("paseo-visual-ask"), PluginUiMode::BuiltIn);
         assert!(!cfg.experimental_aot_plugins);
@@ -3367,7 +3367,7 @@ mod tests {
         assert!(!cfg.microvm.enabled);
 
         cfg.apply_onboarding_preset(OnboardingPreset::Focused);
-        assert_eq!(cfg.plugin_ui_mode("spydr"), PluginUiMode::Off);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
         assert_eq!(cfg.plugin_ui_mode("paseo-visual-ask"), PluginUiMode::Off);
         assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
     }

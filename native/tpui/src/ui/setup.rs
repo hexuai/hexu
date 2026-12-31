@@ -2250,7 +2250,7 @@ mod tests {
         assert!(!wizard.draft.show_cpu_use);
         assert!(!wizard.draft.show_fps_hud);
         assert_eq!(wizard.draft.plugin_ui_mode("better-paseo"), crate::config::PluginUiMode::BuiltIn);
-        assert_eq!(wizard.draft.plugin_ui_mode("spydr"), crate::config::PluginUiMode::Off);
+        assert_eq!(wizard.draft.plugin_ui_mode("hive"), crate::config::PluginUiMode::Off);
         assert_eq!(wizard.draft.plugin_ui_mode("tpui-agent-arena"), crate::config::PluginUiMode::Off);
         assert_eq!(wizard.draft.plugin_ui_mode("tpui-resources"), crate::config::PluginUiMode::Off);
         assert_eq!(wizard.draft.plugin_ui_mode("paseo-visual-ask"), crate::config::PluginUiMode::Off);
@@ -2328,7 +2328,7 @@ mod tests {
         assert_eq!(state.config.onboarding_preset, OnboardingPreset::Focused);
         assert_eq!(state.config.plugin_ui_mode("tpui-schedules"), crate::config::PluginUiMode::BuiltIn);
         assert_eq!(state.config.plugin_ui_mode("paseo-statistics"), crate::config::PluginUiMode::BuiltIn);
-        assert_eq!(state.config.plugin_ui_mode("spydr"), crate::config::PluginUiMode::Off);
+        assert_eq!(state.config.plugin_ui_mode("hive"), crate::config::PluginUiMode::Off);
         assert!(state.config.show_fps_hud);
     }
 
@@ -2393,7 +2393,7 @@ mod tests {
         let focused_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Focused), Scene::Presets);
         assert!(focused_preview.iter().any(|t| t == "Tasks"));
         assert!(focused_preview.iter().any(|t| t == "1 shown"));
-        assert!(!focused_preview.iter().any(|t| t == "Spydr"));
+        assert!(!focused_preview.iter().any(|t| t == "Hive"));
         assert!(!focused_preview.iter().any(|t| t == "CPU"));
         assert!(!focused_preview.iter().any(|t| t == "FPS"));
 
@@ -2406,7 +2406,7 @@ mod tests {
 
         let all_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Everything), Scene::Presets);
         assert!(all_preview.iter().any(|t| t == "17 shown"));
-        assert!(all_preview.iter().any(|t| t == "Spydr"));
+        assert!(all_preview.iter().any(|t| t == "Hive"));
         assert!(all_preview.iter().any(|t| t == "CPU"));
         assert!(all_preview.iter().any(|t| t == "FPS"));
     }
