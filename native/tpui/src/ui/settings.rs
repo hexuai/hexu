@@ -306,6 +306,7 @@ pub enum PluginAction {
 /// Read-only view of daemon plugin state passed into Settings → Plugins.
 #[derive(Clone, Copy)]
 pub struct PluginsView<'a> {
+    pub connected: bool,
     pub manager_install: Option<bool>,
     pub gallery: &'a crate::plugins::Gallery,
     pub features: crate::protocol::ServerFeatures,
@@ -2894,7 +2895,7 @@ fn show_sidebar_section(
     group_heading(ui, p, Icon::Pin, "Manager", "Your pinned assistant in the sidebar and side tabs.");
     card(ui, p, |ui| {
         let mgr_hint = format!(
-            "Press {} anywhere to dictate to Manager.",
+            "Press {} anywhere to dictate to the Manager.",
             super::manager_dictation::shortcut_label()
         );
         ping_row(ui, "settings.manager_pinned", |ui| {

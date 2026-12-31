@@ -2318,7 +2318,7 @@ pub fn compute_overall_health(
     nvme: &[NvmeHealth],
     swap: &SwapZramStats,
 ) -> FsHealth {
-    let mut worst = FsHealth::ok("Calm", "Filesystems and I/O nominal");
+    let mut worst = FsHealth::ok("Calm", "No disk or filesystem needs attention");
     for fs in filesystems {
         if fs.health.level > worst.level {
             let FsHealth { level, label, reason } = fs.health.clone();
@@ -2411,7 +2411,7 @@ pub fn classify_fs_health(
             if let Some(j) = &e.jbd2 && j.avg_commit_ms >= 150 {
                 return FsHealth::warn("Journal busy", format!("JBD2 avg commit {} ms", j.avg_commit_ms));
             }
-            FsHealth::ok("Calm", "ext4 nominal")
+            FsHealth::ok("Calm", "No ext4 errors")
         }
         FsDetail::Zfs(z) => {
             if z.state != "ONLINE" {
@@ -2426,7 +2426,7 @@ pub fn classify_fs_health(
             if z.arc_size > 0 && z.arc_hit_pct < 70.0 {
                 return FsHealth::warn("ARC cold", format!("ARC hit ratio {:.0}%", z.arc_hit_pct));
             }
-            FsHealth::ok("Calm", "ZFS pool online")
+            FsHealth::ok("Calm", "The ZFS pool is online")
         }
         FsDetail::F2fs(f) => {
             if let Some(h) = classify_space_health(space) {
@@ -2436,7 +2436,7 @@ pub fn classify_fs_health(
             if total_seg > 0 && f.free_segments * 10 < total_seg {
                 return FsHealth::warn("GC tight", format!("{} free segments", f.free_segments));
             }
-            FsHealth::ok("Calm", "F2FS nominal")
+            FsHealth::ok("Calm", "Enough free segments")
         }
         FsDetail::Nfs(n) => {
             if n.timeouts > 0 {
@@ -2445,10 +2445,10 @@ pub fn classify_fs_health(
             if n.retransmits > 0 {
                 return FsHealth::warn("Retransmits", format!("{} RPC retransmits", n.retransmits));
             }
-            FsHealth::ok("Online", "NFS mount responsive")
+            FsHealth::ok("Online", "The NFS server answers")
         }
         FsDetail::Xfs(_) | FsDetail::Bcachefs(_) | FsDetail::Generic => {
-            classify_space_health(space).unwrap_or_else(|| FsHealth::ok("Calm", "Nominal"))
+            classify_space_health(space).unwrap_or_else(|| FsHealth::ok("Calm", "Enough free space"))
         }
     }
 }
@@ -2541,7 +2541,7 @@ pub fn classify_btrfs_health(b: &BtrfsStats, psi: Option<&PsiIo>) -> FsHealth {
         return FsHealth::warn("Trim queue", format!("{} discardable extents", format_compact_count(b.discard.extents)));
     }
 
-    FsHealth::ok("Calm", "Metadata and commits nominal")
+    FsHealth::ok("Calm", "Metadata and commits are fine")
 }
 
 // ---------------------------------------------------------------------------

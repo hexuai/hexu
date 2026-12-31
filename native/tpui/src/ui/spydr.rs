@@ -1128,7 +1128,7 @@ impl Page<'_> {
                 ui.add_space(4.0);
                 let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 paint_icon(ui, Icon::Bot, icon.center(), 15.0, p.foreground_muted);
-                lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), true)]);
+                lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), false)]);
                 stepper(ui, &p, "Agents at once", &mut concurrency, AGENTS, 1);
             }
         });
@@ -1334,7 +1334,7 @@ impl Page<'_> {
         paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, p.foreground_muted);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {text}, {time}")));
         let resp = if resp.hovered() {
-            lines_tooltip(resp, p, &[(title.clone(), true), (text, false)])
+            lines_tooltip(resp, p, &[(title.clone(), false), (text, false)])
         } else {
             resp
         };
@@ -2315,13 +2315,16 @@ fn auto_mix(providers: &[&ProviderSnapshotEntry]) -> Option<(ModelChoice, [Optio
 }
 
 /// A preset with a rule above it unless it is the first. Returns whether it was picked.
-fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), button: &str) -> bool {
+/// `tip` tells more about the preset while the pointer is on its button.
+fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), (button, tip): (&str, &str)) -> bool {
     if !std::mem::take(is_first) {
         row_rule(ui, p);
     }
     let mut is_picked = false;
     setting_row(ui, p, title, detail, |ui| {
-        is_picked = TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked();
+        let resp = TextButton::new(ButtonKind::Secondary, button).show(ui, p);
+        is_picked = resp.clicked();
+        text_tooltip(resp, p, tip, ui_font(Weight::Regular, 12.0));
     });
     is_picked
 }
@@ -2351,22 +2354,17 @@ fn ranked_presets(
             }
         };
         let Some(default) = other.or(worker) else { continue };
-        let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!(
-                "Worker: {}\nOther roles: {}",
-                model_picker::describe_candidate(providers, w, "%"),
-                model_picker::describe_candidate(providers, o, " Elo"),
+        let describe = |m: benchmarks::Candidate<'_>, unit: &str| model_picker::describe_candidate(providers, m, unit);
+        let now = jiff::Timestamp::now().as_second();
+        let (summary, origin) = match (worker, other) {
+            (Some(w), Some(o)) => (
+                format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
+                format!("Worker: {}\nOther roles: {}", w.origin(now), o.origin(now)),
             ),
-            (Some(w), None) => format!(
-                "All roles: {}, by terminal work only",
-                model_picker::describe_candidate(providers, w, "%"),
-            ),
-            _ => format!(
-                "All roles: {}, by GDPval only",
-                model_picker::describe_candidate(providers, default, " Elo"),
-            ),
+            (Some(w), None) => (format!("All roles: {}, by terminal work only", describe(w, "%")), w.origin(now)),
+            _ => (format!("All roles: {}, by GDPval only", describe(default, " Elo")), default.origin(now)),
         };
-        if preset_row(ui, p, is_first, (title, &summary), button) {
+        if preset_row(ui, p, is_first, (title, &summary), (button, &origin)) {
             let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
                 provider: m.provider.into(),
                 model: Some(m.id.into()),
@@ -2395,7 +2393,7 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
             provider_presets(ui, p, providers, eligible, &mut is_first, set);
         }
         let single = ("Single model", "Use your default for every role.");
-        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, "Clear overrides") {
+        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, ("Clear overrides", "")) {
             set.role_models = Default::default();
         }
     });
@@ -2413,7 +2411,7 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
     if has_scores {
         model_picker::show_benchmark_note(ui, p);
     } else {
-        ui.label(muted(p, "No selectable model has a score from Artificial Analysis."));
+        ui.label(muted(p, "No selectable model has a benchmark score."));
     }
 }
 
@@ -2438,7 +2436,7 @@ fn provider_presets(
     } else {
         format!("Only {} is available. Use its default model for all roles.", name(&worker))
     };
-    if preset_row(ui, p, is_first, ("Auto mix", &summary), "Apply mix") {
+    if preset_row(ui, p, is_first, ("Auto mix", &summary), ("Apply mix", "")) {
         set.model = worker;
         set.role_models = roles;
     }
@@ -2447,7 +2445,7 @@ fn provider_presets(
         && let Some(other) = model_picker::alternate_provider(eligible, &set.model.provider, "claude")
     {
         let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
-        if preset_row(ui, p, is_first, ("Independent review", &summary), "Apply review") {
+        if preset_row(ui, p, is_first, ("Independent review", &summary), ("Apply review", "")) {
             set.role_models = Default::default();
             set.role_models[Role::Reviewer as usize] = Some(ModelChoice {
                 provider: other.into(),
@@ -3571,7 +3569,7 @@ mod tests {
         };
         frame(Vec::new());
         let closed = frame(Vec::new());
-        let pos = find(&closed, "Choose a provider").expect("the select").center();
+        let pos = find(&closed, "Choose provider").expect("the select").center();
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,

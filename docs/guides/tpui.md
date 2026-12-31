@@ -297,6 +297,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 ### Agents and changes
 
 - `Ctrl+Shift+I` visits the next agent needing attention without answering its request; `Ctrl+Alt+Enter` sends and advances (`Cmd` on macOS). Right-click → **Open beside conversation** compares chats.
+- `Esc` first closes what is open: it clears or leaves a field, answers an inline question with **Keep**, or closes a thread or details in the right panel. With nothing open it stops the running agent.
 - Drag across blocks to copy one Markdown selection; click checkboxes to toggle locally.
 - **Waiting on command** (above composer) shows foreground command and elapsed time; **Stop** cancels.
 - **Changes**: click diff line to append location + text to draft (`Esc`/outside closes). **Turn edits** shows per-turn patches.
@@ -314,7 +315,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 ## Agent arena
 
-**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model each + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
+**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
 
 Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 

@@ -39,7 +39,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
     empty_state, hairline, has_open_menu, label_at, menu_row, menu_separator, muted,
-    neutral_fill, paint_cached_text, paint_file_icon, paint_focus_ring, paint_hover, paint_icon, paint_meter,
+    name_button, neutral_fill, paint_cached_text, paint_file_icon, paint_focus_ring, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     row_galley_top, scroll_with_key, search_field, segmented_control, select,
     show_with_end_fades, tooltip,
@@ -65,6 +65,19 @@ const MIN_WIDTH: f32 = 310.0;
 /// Where [`with_explorer_state`] keeps the view state of the explorer.
 pub fn view_id() -> Id {
     Id::unique("paseo_right_explorer_view")
+}
+
+/// Whether the shown tab has something open that Escape closes.
+pub(in crate::ui) fn has_open_part(state: &AppState) -> bool {
+    if !state.show_right_explorer || state.focus_mode || state.active_view != ActiveView::Conversation {
+        return false;
+    }
+    match state.explorer.active_tab {
+        ExplorerTab::Board => state.board.avatar_picker_open || state.board.detail.is_some(),
+        ExplorerTab::Tasks => with_explorer_state(view_id(), |view| view.tasks_inspected.is_some()),
+        ExplorerTab::Processes => with_explorer_state(view_id(), |view| view.process_confirming.is_some()),
+        _ => false,
+    }
 }
 
 /// The resizable dock with the selected workspace's files, changes and terminals.
@@ -2184,13 +2197,14 @@ fn show_changes_filter_strip(
         if resp.changed() {
             changed = true;
         }
-        if resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        // Escape has taken the focus from the field.
+        if resp.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             if !view.changes_filter.is_empty() {
                 view.changes_filter.clear();
                 changed = true;
+                resp.request_focus();
             } else {
                 view.changes_filter_open = false;
-                resp.surrender_focus();
             }
         }
     });
@@ -2250,6 +2264,8 @@ fn show_changes_filter_strip(
                 DiffStatusFilter::Deleted => "Deleted files",
                 DiffStatusFilter::Unreviewed => "Files not yet marked reviewed",
             };
+            paint_focus_ring(ui, p, rect, &resp);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, filter.label()));
             tooltip(resp.clone(), p, tip, None);
             if resp.clicked() {
                 view.changes_status_filter = if active && filter != DiffStatusFilter::All {
@@ -2331,6 +2347,7 @@ fn show_review_progress(ui: &mut Ui, p: &Palette, reviewed: usize, total: usize)
         ui_font(Weight::Regular, 11.0),
         clear_color,
     );
+    name_button(ui, p, &clear_resp, "Reset reviewed files");
     if clear_resp.clicked() {
         clear = true;
     }
@@ -2739,6 +2756,7 @@ fn show_single_file_diff(
                 p.foreground_muted
             };
             paint_icon(ui, Icon::CircleCheck, check_rect.center(), 14.0, check_color);
+            name_button(ui, p, &check_resp, review_tip);
             tooltip(check_resp.clone(), p, review_tip, Some("V"));
             if check_resp.clicked() {
                 view.toggle_reviewed(&file.path);
@@ -3092,16 +3110,9 @@ fn show_diff_rows(
                     &check_resp,
                     index > 0,
                 );
-                tooltip(
-                    check_resp.clone(),
-                    p,
-                    if is_reviewed {
-                        "Mark file as not reviewed"
-                    } else {
-                        "Mark file as reviewed"
-                    },
-                    None,
-                );
+                let review_tip = if is_reviewed { "Mark file as not reviewed" } else { "Mark file as reviewed" };
+                name_button(ui, p, &check_resp, review_tip);
+                tooltip(check_resp.clone(), p, review_tip, None);
                 flow::opens(&resp);
                 if check_resp.clicked() {
                     outcome.reviewed_file = Some(*file_idx);
@@ -3362,6 +3373,9 @@ fn paint_diff_file_header(
     };
     let painter = ui.painter();
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
+    if hidden.is_none() {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, !collapsed, path));
+    }
     if ruled {
         let y = rect.top() + 0.5;
         painter.hline(rect.x_range(), y, Stroke::new(1.0, p.border));

@@ -177,12 +177,24 @@ pub(super) fn alerts(ui: &mut Ui, p: &Palette, c: &mut AppConfig) -> bool {
 }
 
 pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
-    let custom = p.win2k || p.winxp || style == TitlebarStyle::Custom;
+    let custom = style == TitlebarStyle::Custom;
     let glass = custom && p.glass.is_some_and(|g| g.kind == crate::theme::GlassKind::LiquidGlass);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(36.0)), Sense::hover());
+    let height = if p.win2k { 26.0 } else { 36.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(height)), Sense::hover());
+    ui.add_space(10.0);
     let bar = rect.shrink2(Vec2::new(0.0, 3.0));
     if p.macos9 {
         return crate::macos9::preview_bar(ui.painter(), bar);
+    }
+    if p.win2k || p.winxp {
+        let right = crate::ui::setup::preview::paint_windows_bar(ui.painter(), p, bar);
+        let mark = Pos2::new(bar.left() + 14.0, bar.center().y);
+        crate::ui::home::paint_turbine(ui.painter(), mark, 18.0, 0.0, mark);
+        let start = bar.left() + 28.0;
+        let font = ui_font(Weight::Bold, 12.0);
+        let color = Color32::WHITE;
+        paint_truncated_text(ui.painter(), start, mark.y, right - start - 5.0, "TurboPaseo", font, color);
+        return;
     }
     ui.painter().rect(
         bar,
@@ -220,7 +232,6 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
             paint_window_glyph(ui.painter(), center, button, false, p.foreground_muted, 1.25);
         }
     }
-    ui.add_space(10.0);
 }
 
 fn sample_order(sort: SidebarSort) -> [usize; 3] {
@@ -329,7 +340,7 @@ pub(super) fn conversation(ui: &mut Ui, p: &Palette, c: &AppConfig) {
         let bubble = chat
             .with_min_x(chat.right() - (width * f32::from(c.user_bubble_percent) / 100.0).round())
             .with_max_y(chat.top() + line + 4.0);
-        ui.painter().rect_filled(bubble, 7, selected_fill(p));
+        ui.painter().rect(bubble, 7, p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
         let label = |rect: Rect, text: &str, color| {
             paint_truncated_text(
                 ui.painter(),
@@ -344,7 +355,7 @@ pub(super) fn conversation(ui: &mut Ui, p: &Palette, c: &AppConfig) {
         label(
             bubble,
             if bubble.width() < ui_row(104.0) { "Test" } else { "Run the tests" },
-            p.on_selection().foreground,
+            p.foreground,
         );
         let mut row = Rect::from_min_size(Pos2::new(chat.left(), bubble.bottom() + 4.0), Vec2::new(width, line));
         for name in tools {

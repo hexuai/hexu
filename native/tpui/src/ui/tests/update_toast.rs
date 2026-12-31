@@ -262,6 +262,36 @@ fn the_notice_follows_a_sidebar_that_hides_and_comes_back() {
 }
 
 #[test]
+fn the_list_of_the_sidebar_ends_above_the_notice() {
+    let (ctx, mut state) = state();
+    settle(&ctx, &mut state);
+    assert_eq!(state.update_toast.covers, 0.0);
+    state.update_ready = true;
+    settle(&ctx, &mut state).expect("a notice");
+    let list = state.update_toast.sidebar.expect("a sidebar");
+    let notice = place(&ctx, CARD).expect("the notice");
+    let gap = notice.top() - (list.bottom() - state.update_toast.covers);
+    assert!((5.0..=7.0).contains(&gap), "{notice:?} in {list:?}");
+    // The painted list is cut there too.
+    state.changes.pane(crate::pane::Pane::Sidebar);
+    let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+    out.textures_delta.clear();
+    let ends: Vec<f32> =
+        out.shapes.iter().filter(|s| s.clip_rect.min == list.min).map(|s| s.clip_rect.bottom()).collect();
+    assert!(!ends.is_empty(), "the list has something to say");
+    assert!(ends.iter().all(|end| *end < notice.top()), "{ends:?} behind {notice:?}");
+
+    state.show_left_sidebar = false;
+    settle(&ctx, &mut state).expect("a notice");
+    assert_eq!(state.update_toast.covers, 0.0, "it is beside the conversation");
+    state.show_left_sidebar = true;
+    settle(&ctx, &mut state).expect("a notice");
+    click(&ctx, &mut state, CLOSE_BUTTON);
+    settle(&ctx, &mut state);
+    assert_eq!(state.update_toast.covers, 0.0, "it was closed");
+}
+
+#[test]
 fn settings_questions_and_zen_hide_the_notice() {
     let (ctx, mut state) = state();
     state.update_ready = true;

@@ -184,7 +184,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 let width = ui.available_width();
                 let hint = "Filter workspaces";
                 let filter = &mut state.sidebar_filter;
-                if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
+                let field = search_field(ui, &p, "sidebar_filter", filter, hint, width);
+                ui.data_mut(|d| d.insert_temp(filter_field_key(), field.id));
+                if field.changed() {
                     tree.mark_dirty();
                 }
                 if !state.sidebar_filter.trim().is_empty() {
@@ -217,6 +219,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ),
         );
         state.update_toast.sidebar = Some(list);
+        let list = list.with_max_y((list.bottom() - state.update_toast.covers).max(list.top()));
         let list = if p.win2k {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
@@ -733,17 +736,13 @@ pub(super) fn show_pinned_manager_row(
     });
 
     let shortcut = super::manager_dictation::shortcut_label();
-    let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
-        format!("{display_name} assistant (pinned)\n{err}\nPress {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
-    } else if state.manager.memory_count > 0 {
-        format!(
-            "{display_name} assistant (pinned)\n{} saved {}\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
-            state.manager.memory_count,
-            if state.manager.memory_count == 1 { "memory" } else { "memories" }
-        )
-    } else {
-        format!("{display_name} assistant (pinned)\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+    let about = match (state.manager.error.as_deref(), state.manager.memory_count) {
+        (Some(error), _) => format!("{error}\n"),
+        (None, 0) => String::new(),
+        (None, 1) => "1 saved memory\n".to_owned(),
+        (None, count) => format!("{count} saved memories\n"),
     };
+    let tooltip_text = format!("{about}{shortcut} asks it from anywhere\nShift+click opens it beside this chat");
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
         action = Some(if shift {
@@ -1938,6 +1937,15 @@ fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     });
 }
 
+fn filter_field_key() -> egui::Id {
+    egui::Id::unique("sidebar_filter_field")
+}
+
+/// The field that filters the list, once it was drawn.
+pub(super) fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp(filter_field_key()))
+}
+
 /// Whether a row stands for the open conversation or its workspace.
 fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     match &row.kind {
@@ -2690,7 +2698,9 @@ fn draw_workspace_row(
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
     let starts_agent = state.starts_agent_in() == Some(workspace_id.as_str());
     let is_open = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str());
-    let shows_agent = is_open && state.active_view == ActiveView::Conversation;
+    // The chat of the pinned Manager has a row of its own above the list.
+    let shows_manager = state.manager_row_visible() && state.is_manager_chat_selected();
+    let shows_agent = is_open && state.active_view == ActiveView::Conversation && !shows_manager;
     // Terminals and browser tabs belong to the workspace, not to one of its agents.
     let shows_tab =
         is_open && matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);

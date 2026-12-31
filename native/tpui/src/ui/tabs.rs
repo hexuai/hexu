@@ -2504,6 +2504,12 @@ fn show_group_chip(
     if resp.clicked() && action.is_none() && !tab_drag::is_active(ui.ctx()) {
         action = Some(Action::ToggleGroupCollapsed(group.id.clone()));
     }
+    let name = if group.name.trim().is_empty() { "Tab group" } else { group.name.trim() };
+    let tabs = crate::display::plural(visible_members.len(), "tab");
+    resp.widget_info(|| {
+        let open = !group.collapsed;
+        egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, open, format!("{name}, {tabs}"))
+    });
     if group.collapsed
         && resp.hovered()
         && !has_open_menu(ui, &resp)
@@ -2512,16 +2518,7 @@ fn show_group_chip(
         paint_group_hover_card(ui, state, p, group, visible_members, pill_rect, vertical);
     } else {
         let tip_state = if group.collapsed { "click to expand" } else { "click to collapse" };
-        let tip = format!(
-            "{} ({}): {tip_state}, right-click to edit",
-            if group.name.trim().is_empty() {
-                "Tab group"
-            } else {
-                group.name.trim()
-            },
-            crate::display::plural(visible_members.len(), "tab")
-        );
-        tooltip(resp, p, &tip, None);
+        tooltip(resp, p, &format!("{name} ({tabs}): {tip_state}, right-click to edit"), None);
     }
     (rect, action)
 }

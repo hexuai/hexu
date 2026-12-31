@@ -1016,7 +1016,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
     }
     if let Some(wt) = &fs_snap.worktrees {
         if wt.prunable > 0 {
-            let title = format!("{} ready to prune", plural(wt.prunable, "ghost worktree"));
+            let title = format!("{} ready to prune", plural(wt.prunable, "missing worktree"));
             let detail = format!("Across {}", plural(wt.repos.iter().filter(|r| r.prunable > 0).count(), "repository"));
             let tip = format!("{title}\n{detail}\nClick to open Filesystem and prune");
             out.push(Suggestion {
@@ -1026,7 +1026,7 @@ fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
                 icon: Icon::Scissors,
                 title,
                 detail,
-                figure: format!("{} ghost", wt.prunable),
+                figure: format!("{} missing", wt.prunable),
                 tooltip: tip,
                 click: ClickAction::SwitchTab {
                     view: ProcessView::Filesystem,

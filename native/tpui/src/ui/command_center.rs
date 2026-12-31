@@ -3053,7 +3053,11 @@ fn show_sections(
         let search = &state.command_center.conversation_search;
         let searching = !search.query.is_empty() && search.busy();
         let msg = if scope == CommandScope::Conversations && !state.features().agent_history_search {
-            "Connect to a daemon with conversation search"
+            if matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
+                "This daemon cannot search conversations"
+            } else {
+                "Connect to a daemon to search conversations"
+            }
         } else if scope == CommandScope::Conversations && clean_query.is_empty() {
             "Search messages across your agents"
         } else if searching {

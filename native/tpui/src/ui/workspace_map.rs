@@ -327,7 +327,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     let clicked = response.clicked();
     if response.hovered() {
-        let mut lines = vec![(title.to_owned(), true), (ws.name_beside_title().to_owned(), false)];
+        let mut lines = vec![(title.to_owned(), false), (ws.name_beside_title().to_owned(), false)];
         if let Some(secs) = state.workspace_touched_secs(&tile.id) {
             lines.push((format!("Last visit: {}", relative_time(secs, state.frame_now_secs)), false));
         }

@@ -478,9 +478,11 @@ impl Find {
 
 struct Marks {
     needle: Vec<char>,
+    /// Behind a match, and its text.
     fill: Color32,
-    current_fill: Color32,
     ink: Color32,
+    current_fill: Color32,
+    current_ink: Color32,
     current: Option<Hit>,
     /// The message being drawn, and how many matches of it were passed.
     row: Option<u64>,
@@ -504,8 +506,9 @@ pub fn begin(find: &Find, p: &Palette) {
         needle: fold(&find.query),
         // Opaque marks keep the same contrast on message bubbles and inline code.
         fill: p.status_text(p.surface1.lerp_to_gamma(p.status_warning, 0.32), p.foreground),
-        current_fill: p.status_text(p.accent, p.foreground),
         ink: p.foreground,
+        current_fill: p.accent,
+        current_ink: p.on_accent(p.accent),
         current: find.hits.get(find.at),
         row: None,
         seen: 0,
@@ -569,7 +572,7 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
             return;
         }
         let mut shapes = Vec::new();
-        let mut covered = Vec::new();
+        let (mut covered, mut current) = (Vec::new(), Vec::new());
         let mut rows = RowCursor::new(galley);
         let mut sections = galley.job.sections.as_slice();
         scan(galley.text(), &m.needle, |start, byte| {
@@ -593,23 +596,25 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
                 if !clip.intersects(rect) {
                     continue;
                 }
-                let fill = if is_current { m.current_fill } else { m.fill };
-                if redraw {
-                    covered.push((start, rect, fill));
+                if is_current {
+                    current.push((start, rect));
+                } else if redraw {
+                    covered.push((start, rect));
                 } else {
-                    shapes.push(Shape::rect_filled(rect, CornerRadius::same(2), fill));
+                    shapes.push(Shape::rect_filled(rect, CornerRadius::same(2), m.fill));
                 }
             }
         });
-        if !shapes.is_empty() || !covered.is_empty() {
+        if !shapes.is_empty() {
             ui.painter().set(slot, Shape::Vec(shapes));
-            show_covered(ui, origin, galley, &covered, m.needle.len(), m.ink);
         }
+        show_covered(ui, origin, galley, &covered, m.needle.len(), (m.fill, m.ink));
+        show_covered(ui, origin, galley, &current, m.needle.len(), (m.current_fill, m.current_ink));
     });
 }
 
-/// Redraws marked code and colored spans with the same contrast as plain text.
-fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect, Color32)], length: usize, ink: Color32) {
+/// Redraws the current match, and marked code and colored spans, in the `ink` for the `fill`.
+fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect)], length: usize, (fill, ink): (Color32, Color32)) {
     if covered.is_empty() {
         return;
     }
@@ -621,7 +626,7 @@ fn show_covered(ui: &Ui, origin: Pos2, galley: &Galley, covered: &[(usize, Rect,
     let text = ui.painter().layout_job(job);
     let mut original = RowCursor::new(galley);
     let mut plain = RowCursor::new(&text);
-    for &(start, rect, fill) in covered {
+    for &(start, rect) in covered {
         ui.painter().rect_filled(rect, CornerRadius::same(2), fill);
         let place = |rows: &mut RowCursor<'_>| {
             let first = rows.parts(start..start + length).next();
@@ -801,7 +806,7 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect, has_card
             right -= 8.0;
         }
 
-        let field = id.with("field");
+        let field = field_id();
         let focused = ui.memory(|m| m.has_focus(field));
         if focused {
             ui.input_mut(|i| {
@@ -838,6 +843,10 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect, has_card
 }
 
 /// Closes the bar, back to the message box. Returns whether it was open.
+pub fn field_id() -> Id {
+    Id::unique("find_in_conversation").with("field")
+}
+
 pub fn close_bar(state: &mut AppState) -> bool {
     let was_open = state.find.open;
     if was_open {
@@ -930,11 +939,11 @@ mod tests {
         for theme in crate::theme::ThemeKind::ALL {
             let p = Palette::for_theme(theme);
             begin(&find, &p);
-            let (other, current) = with(|m| (m.fill, m.current_fill)).unwrap();
+            let (other, current) = with(|m| ((m.fill, m.ink), (m.current_fill, m.current_ink))).unwrap();
             end();
-            assert_ne!(other, current, "{theme:?}");
-            for fill in [other, current] {
-                assert!(fill.is_opaque() && crate::theme::contrast(fill, p.foreground) >= 4.5, "{theme:?} {fill:?}");
+            assert_ne!(other.0, current.0, "{theme:?}");
+            for (fill, ink) in [other, current] {
+                assert!(fill.is_opaque() && crate::theme::contrast(fill, ink) >= 4.5, "{theme:?} {fill:?}");
             }
         }
     }

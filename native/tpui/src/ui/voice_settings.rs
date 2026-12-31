@@ -350,7 +350,7 @@ pub fn show(
             ui,
             p,
             "Review before sending",
-            "Keep dictation from Manager Ctrl+Space and chat hold-Space as a draft until you send it.",
+            "Keep what you say to the Manager (Ctrl+Space) or while holding Space as a draft.",
             |ui| {
                 toggle_switch(ui, p, review_manager_dictation_before_send, "Review before sending");
             },
@@ -361,7 +361,7 @@ pub fn show(
 }
 
 fn dictation_heading(ui: &mut Ui, p: &Palette) {
-    section_heading(ui, p, "Dictation", "Speech to text for the message box, Manager, and Vibe mode.");
+    section_heading(ui, p, "Dictation", "Speech to text for the message box, the Manager and Vibe mode.");
 }
 
 /// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the
