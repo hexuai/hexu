@@ -14,7 +14,7 @@ pub(crate) type PinnedWorkspaceOrder = BTreeMap<String, (usize, Option<String>)>
 #[serde(rename_all = "camelCase", default)]
 pub struct HostLayout {
     pub tabs: Vec<String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(skip_serializing_if = "BTreeSet::is_empty", rename = "hiveTabs")]
     pub spydr_tabs: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,

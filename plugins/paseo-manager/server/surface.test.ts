@@ -215,13 +215,13 @@ describe("Manager live requests", () => {
       "close_tab",
       "schedule_action",
       "inbox_action",
-      "spydr_action",
+      "hive_action",
       "cua_action",
     ] as const) {
       const action =
         kind === "inbox_action"
           ? "archive_finished"
-          : kind === "spydr_action"
+          : kind === "hive_action"
             ? "stop_run"
             : "delete";
       expect(await dispatchUi(bridge, { kind, payload: { action } })).toMatchObject({

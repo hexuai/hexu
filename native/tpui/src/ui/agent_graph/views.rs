@@ -13,7 +13,7 @@ const MODES: [(GraphMode, Icon, &str, &str); 5] = [
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop icons"),
     (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
-    (GraphMode::Spydr, Icon::Waypoints, "Spydr", "Parent connections"),
+    (GraphMode::Spydr, Icon::Hive, "Hive", "Parent connections"),
 ];
 
 #[derive(Default)]
@@ -438,7 +438,7 @@ impl Board<'_> {
             }
             GraphMode::Sortie => art::rack(&p, l, palette),
             GraphMode::Spydr => {
-                art::silk(&p, l, palette);
+                art::honeycomb(&p, l, palette);
                 self.cables(&p);
             }
             GraphMode::Classic => unreachable!(),
@@ -700,7 +700,13 @@ impl Tile<'_> {
         outline(p, r, 12, 1.5, accent);
         let y = r.center().y;
         let pos = pos2(if left { r.right() - 30.0 } else { r.left() + 30.0 }, y);
-        p.circle_stroke(pos, 19.0, Stroke::new(1.5, self.tint));
+        let hex: Vec<Pos2> = (0..6)
+            .map(|k| {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / 6.0;
+                pos + vec2(a.cos(), a.sin()) * 20.0
+            })
+            .collect();
+        p.add(egui::Shape::closed_line(hex, Stroke::new(1.5, self.tint)));
         self.signal(pos.x, pos.y);
         let label = if left { r.with_max_x(r.right() - 43.0) } else { r.with_min_x(r.left() + 43.0) };
         let label = label.shrink2(vec2(15.0, 7.0));

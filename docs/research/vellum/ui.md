@@ -156,7 +156,7 @@ Three seemingly simple indicators have different definitions of time or complete
 
 ### 4. Spydr as a durable coordinator
 
-This is the clearest case for moving substantial logic. [Spydr’s current implementation](../../../native/tpui/src/spydr.rs) advances tasks, saves state, owns a run from one window and handles agent creation, reads, retries and cancellation. [The user guide](../../guides/tpui.md#spydr) tells users to keep TPUI open for launching agents.
+This is the clearest case for moving substantial logic. [Spydr’s current implementation](../../../native/tpui/src/spydr.rs) advances tasks, saves state, owns a run from one window and handles agent creation, reads, retries and cancellation. [The user guide](../../guides/tpui.md#hive) tells users to keep TPUI open for launching agents.
 
 A proposed module would own the following private records. Keep sensitive task descriptions and results in host storage unless their replication is explicitly enabled. A reference needs a retention policy of its own if the workflow must outlive provider cleanup.
 

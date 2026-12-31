@@ -799,13 +799,13 @@ impl AppState {
                     self.finish_dictation(ctx);
                 }
             }
-            "spydr_timeline" => {
+            "hive_timeline" => {
                 if !self.config.builtin_plugin_uis.use_spydr() || self.spydr.is_elsewhere() {
-                    return Err("Spydr is unavailable in this window.");
+                    return Err("Hive is unavailable in this window.");
                 }
-                let run = self.spydr.view.run_id().ok_or("Focus a Spydr run first.")?;
+                let run = self.spydr.view.run_id().ok_or("Focus a Hive run first.")?;
                 if !self.spydr.tasks().contains_key(&run) {
-                    return Err("Spydr run no longer available.");
+                    return Err("Hive run no longer available.");
                 }
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_timeline(run);

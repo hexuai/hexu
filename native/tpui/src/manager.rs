@@ -53,7 +53,7 @@ pub const MEMORY_CATEGORIES: [&str; 6] = [
 const UI_STATE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// Why nothing happened, in the toast of an action that the Manager has to confirm.
 const UNCONFIRMED: &str = "The Manager did not confirm it";
-const NO_RUN: &str = "No Spydr run started";
+const NO_RUN: &str = "No Hive run started";
 const MAX_PENDING_ACTIONS: usize = 32;
 const MAX_REPORTED_TABS: usize = 32;
 const MAX_REPORTED_SPYDR_RUNS: usize = 24;
@@ -533,7 +533,7 @@ pub struct ManagerUiStateSnapshot {
     pub settings_level: &'static str,
     pub manager_pinned: bool,
     pub manager_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", rename = "hive")]
     pub spydr: Option<ManagerSpydrSnapshot>,
 }
 
@@ -707,7 +707,7 @@ pub const fn active_view_key(view: ActiveView) -> &'static str {
         ActiveView::Settings => "settings",
         ActiveView::AgentGraph => "agent_graph",
         ActiveView::Arena => "arena",
-        ActiveView::Spydr => "spydr",
+        ActiveView::Spydr => "hive",
         ActiveView::Terminal => "terminal",
         ActiveView::Browser => "browser",
         ActiveView::Statistics => "statistics",
@@ -734,7 +734,7 @@ fn parse_active_view(name: &str) -> Option<ActiveView> {
         "settings" => Some(ActiveView::Settings),
         "agent_graph" | "agent-graph" | "graph" => Some(ActiveView::AgentGraph),
         "arena" | "agent_arena" | "agent-arena" => Some(ActiveView::Arena),
-        "spydr" => Some(ActiveView::Spydr),
+        "hive" => Some(ActiveView::Spydr),
         "terminal" => Some(ActiveView::Terminal),
         "browser" => Some(ActiveView::Browser),
         "statistics" | "stats" => Some(ActiveView::Statistics),
@@ -1286,8 +1286,8 @@ fn live_manager_context(state: &AppState, managed: Option<bool>, include_spydr: 
     ui["tabsOnLeft"] = json!(state.config.tabs_on_left);
     ui["vibeMinimized"] = json!(state.vibe.minimized);
     if include_spydr {
-        ui["spydr"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
-        ui["spydr"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+        ui["hive"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
+        ui["hive"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
     }
     ui["resources"] = json!({
         "view": state.process_page.view(),
@@ -2454,7 +2454,7 @@ impl AppState {
                 operation.as_str(),
                 "archive_finished" | "respond_permission" | "answer_question"
             ),
-            "spydr_action" => matches!(
+            "hive_action" => matches!(
                 operation.as_str(),
                 "start_run" | "launch_run" | "stop_run" | "stop_task" | "cancel_run"
                     | "retry_run" | "retry_task" | "approve_run" | "approve_task" | "reject_run" | "reject_task"
@@ -3756,7 +3756,7 @@ impl AppState {
                     _ => false,
                 }
             }
-            "spydr_action" => self.apply_spydr_action(ctx, payload),
+            "hive_action" => self.apply_spydr_action(ctx, payload),
             "open_feature_tour" => {
                 crate::ui::setup::open_tour(self);
                 true
@@ -3823,7 +3823,7 @@ impl AppState {
         let action = raw_action.trim().to_ascii_lowercase();
 
         if !self.config.builtin_plugin_uis.use_spydr() && action != "open_settings" {
-            self.show_toast(Toast::warning("Spydr is off").detail("Turn it on in Settings → Plugins"));
+            self.show_toast(Toast::warning("Hive is off").detail("Turn it on in Settings → Plugins"));
             return false;
         }
 
@@ -3851,7 +3851,7 @@ impl AppState {
                 | "apply_preset"
         );
         if requires_lock && self.spydr.is_elsewhere() {
-            self.show_toast(Toast::warning("Another window runs Spydr for this daemon"));
+            self.show_toast(Toast::warning("Another window runs Hive for this daemon"));
             return false;
         }
 
@@ -3865,7 +3865,7 @@ impl AppState {
         };
 
         match action.as_str() {
-            "open_spydr" => {
+            "open_hive" => {
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
                 if let Some(ws) = ws_id.as_ref() {
                     self.select_workspace(ws.clone());
@@ -3875,19 +3875,19 @@ impl AppState {
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {
-                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 }
                 self.changes.everything();
                 true
             }
             "open_settings" => {
                 if !self.config.builtin_plugin_uis.use_spydr() {
-                    self.show_toast(Toast::warning("Spydr is off").detail("Turn it on in Settings → Plugins"));
+                    self.show_toast(Toast::warning("Hive is off").detail("Turn it on in Settings → Plugins"));
                     return false;
                 }
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_settings_screen();
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -3919,7 +3919,7 @@ impl AppState {
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_new_screen();
                 self.spydr.view.set_draft(draft);
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -3986,7 +3986,7 @@ impl AppState {
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str)
                     && let Err(err) = crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset)
                 {
-                    self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
+                    self.show_toast(Toast::failed("Could not apply the Hive preset").detail(err));
                     return false;
                 }
                 if let Some(settings_obj) = payload.get("settings").and_then(Value::as_object) {
@@ -4021,8 +4021,8 @@ impl AppState {
                 self.selected_workspace_id = Some(ws_id);
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_run_view(Some(run_id));
-                self.show_toast(Toast::done(format!("Started the Spydr run “{}”", single_line_summary(&title, 60))));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Started the Hive run “{}”", single_line_summary(&title, 60))));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4033,7 +4033,7 @@ impl AppState {
                 let root = self.spydr.root_of(id);
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_run_view(Some(root));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4045,7 +4045,7 @@ impl AppState {
                 self.open_view(ActiveView::Spydr);
                 let tasks = self.spydr.tasks().clone();
                 self.spydr.view.focus_task(task_id, root, &tasks);
-                crate::ui::ping::trigger_subtle(ctx, format!("spydr.task.{task_id}"), None);
+                crate::ui::ping::trigger_subtle(ctx, format!("hive.task.{task_id}"), None);
                 self.changes.everything();
                 true
             }
@@ -4054,8 +4054,8 @@ impl AppState {
                     return false;
                 };
                 self.spydr.set_paused(id, true);
-                self.show_toast(Toast::done(format!("Paused Spydr task #{id}")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Paused Hive task #{id}")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4064,8 +4064,8 @@ impl AppState {
                     return false;
                 };
                 self.spydr.set_paused(id, false);
-                self.show_toast(Toast::done(format!("Resumed Spydr task #{id}")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Resumed Hive task #{id}")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4076,12 +4076,12 @@ impl AppState {
                 let stopped = self.spydr.stop(id);
                 let msg = if stopped > 0 {
                     let noun = if stopped == 1 { "agent" } else { "agents" };
-                    format!("Stopped {stopped} Spydr {noun} and paused task #{id}")
+                    format!("Stopped {stopped} Hive {noun} and paused task #{id}")
                 } else {
-                    format!("Paused Spydr task #{id}")
+                    format!("Paused Hive task #{id}")
                 };
                 self.show_toast(Toast::done(msg));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4090,8 +4090,8 @@ impl AppState {
                     return false;
                 };
                 self.spydr.retry(id);
-                self.show_toast(Toast::working(format!("Trying the failed tasks of Spydr run #{} again", self.spydr.root_of(id))));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::working(format!("Trying the failed tasks of Hive run #{} again", self.spydr.root_of(id))));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4103,8 +4103,8 @@ impl AppState {
                     return false;
                 }
                 self.spydr.approve(id);
-                self.show_toast(Toast::done(format!("Approved Spydr run #{id}")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Approved Hive run #{id}")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4120,28 +4120,28 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 self.spydr.reject(id, notes);
-                self.show_toast(Toast::done(format!("Sent Spydr run #{id} back for rework")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Sent Hive run #{id} back for rework")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
             "delete_run" | "delete_task" => {
                 if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    self.show_toast(Toast::warning("Spydr run not deleted").detail(UNCONFIRMED));
+                    self.show_toast(Toast::warning("Hive run not deleted").detail(UNCONFIRMED));
                     return false;
                 }
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
                 self.spydr.delete(id);
-                self.show_toast(Toast::done(format!("Deleted Spydr task #{id}")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Deleted Hive task #{id}")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
             "clear_completed" => {
                 if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    self.show_toast(Toast::warning("Finished Spydr runs not deleted").detail(UNCONFIRMED));
+                    self.show_toast(Toast::warning("Finished Hive runs not deleted").detail(UNCONFIRMED));
                     return false;
                 }
                 let closed_roots: Vec<SpydrTaskId> = self
@@ -4162,8 +4162,8 @@ impl AppState {
                     self.spydr.delete(root_id);
                 }
                 let noun = if count == 1 { "run" } else { "runs" };
-                self.show_toast(Toast::done(format!("Deleted {count} finished Spydr {noun}")));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done(format!("Deleted {count} finished Hive {noun}")));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4210,7 +4210,7 @@ impl AppState {
                         None
                     });
                 let Some(agent_id) = agent_id.filter(|id| self.agents.contains_key(id)) else {
-                    self.show_toast(Toast::warning("Spydr has no chat to open here"));
+                    self.show_toast(Toast::warning("Hive has no chat to open here"));
                     return false;
                 };
                 self.active_view = ActiveView::Conversation;
@@ -4233,13 +4233,13 @@ impl AppState {
                 match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
                     Ok(label) => {
                         self.spydr.set_settings(next_settings);
-                        self.show_toast(Toast::done(format!("Applied the Spydr preset {label}")));
-                        crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                        self.show_toast(Toast::done(format!("Applied the Hive preset {label}")));
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                         self.changes.everything();
                         true
                     }
                     Err(err) => {
-                        self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
+                        self.show_toast(Toast::failed("Could not apply the Hive preset").detail(err));
                         false
                     }
                 }
@@ -4251,7 +4251,7 @@ impl AppState {
                     match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
                         Ok(_) => touched = true,
                         Err(err) => {
-                            self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
+                            self.show_toast(Toast::failed("Could not apply the Hive preset").detail(err));
                             return false;
                         }
                     }
@@ -4265,8 +4265,8 @@ impl AppState {
                     return false;
                 }
                 self.spydr.set_settings(next_settings);
-                self.show_toast(Toast::done("Updated Spydr settings"));
-                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.show_toast(Toast::done("Updated Hive settings"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
             }
@@ -4288,7 +4288,7 @@ impl AppState {
                     changed = true;
                 }
                 if changed {
-                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                     self.changes.everything();
                 }
                 changed
@@ -4702,7 +4702,7 @@ mod tests {
         assert_eq!(ui["zenMode"], true);
         assert_eq!(ui["daemon"]["tpManaged"], true);
         assert_eq!(ui["installedPlugins"][0]["id"], PLUGIN);
-        assert_eq!(ui["spydr"]["timelineOpen"], false);
+        assert_eq!(ui["hive"]["timelineOpen"], false);
     }
 
     #[test]
@@ -4954,7 +4954,7 @@ mod tests {
         assert_eq!(ui["activeTab"]["title"], "Settings");
         assert_eq!(ui["focusedPane"], Value::Null);
         assert_eq!(ui["visibleSplits"], json!([]));
-        assert!(live_manager_context(&state, None, false).get("spydr").is_none());
+        assert!(live_manager_context(&state, None, false).get("hive").is_none());
     }
 
     #[test]
@@ -6042,8 +6042,8 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-open".into(),
-                kind: "spydr_action".into(),
-                payload: json!({ "action": "open_spydr", "query": "turbopaseo" }),
+                kind: "hive_action".into(),
+                payload: json!({ "action": "open_hive", "query": "turbopaseo" }),
             }
         ));
         assert_eq!(state.active_view, ActiveView::Spydr);
@@ -6058,7 +6058,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-new".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({
                     "action": "new_run",
                     "workspaceId": "ws-tp",
@@ -6080,7 +6080,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-preset".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "apply_preset", "preset": "auto_mix" }),
             }
         ));
@@ -6092,7 +6092,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-start".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({
                     "confirm": true,
                     "action": "start_run",
@@ -6128,9 +6128,9 @@ mod tests {
         assert_eq!(spydr.settings.merge, "reconcile");
         assert!(state.apply_manager_action(
             &ctx,
-            &request(json!({"domain":"views","action":"spydr_timeline"})),
+            &request(json!({"domain":"views","action":"hive_timeline"})),
         ));
-        assert_eq!(live_manager_context(&state, None, true)["spydr"]["timelineOpen"], true);
+        assert_eq!(live_manager_context(&state, None, true)["hive"]["timelineOpen"], true);
 
         // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
         let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);
@@ -6139,14 +6139,14 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-focus-task".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "focus_task", "taskId": child_id }),
             }
         ));
         assert_eq!(state.spydr.view.selected_id(), Some(child_id));
         assert_eq!(
             crate::ui::ping::active_target(&ctx).as_deref(),
-            Some(format!("spydr.task.{child_id}").as_str())
+            Some(format!("hive.task.{child_id}").as_str())
         );
 
         // pause_run and resume_run toggle paused state cleanly.
@@ -6154,7 +6154,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-pause".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "pause_run", "taskId": root_id }),
             }
         ));
@@ -6163,7 +6163,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-resume".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "resume_run", "taskId": root_id }),
             }
         ));
@@ -6177,7 +6177,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-stop".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "stop_run", "confirm": true, "taskId": root_id }),
             }
         ));
@@ -6190,7 +6190,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-reject".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({
                     "confirm": true,
                     "action": "reject_run",
@@ -6209,7 +6209,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-approve".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "approve_run", "confirm": true, "runId": root_id }),
             }
         ));
@@ -6226,7 +6226,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-open-agent".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "open_agent", "agentId": "spydr-agent-1" }),
             }
         ));
@@ -6242,7 +6242,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-del-no".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "delete_run", "taskId": root_id }),
             }
         ));
@@ -6252,7 +6252,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-clear-no".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "clear_completed" }),
             }
         ));
@@ -6260,7 +6260,7 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-clear-yes".into(),
-                kind: "spydr_action".into(),
+                kind: "hive_action".into(),
                 payload: json!({ "action": "clear_completed", "confirm": true }),
             }
         ));
@@ -6272,8 +6272,8 @@ mod tests {
             &ctx,
             &ManagerUiAction {
                 id: "spy-disabled".into(),
-                kind: "spydr_action".into(),
-                payload: json!({ "action": "open_spydr" }),
+                kind: "hive_action".into(),
+                payload: json!({ "action": "open_hive" }),
             }
         ));
         let _ = rx.try_recv();
