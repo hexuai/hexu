@@ -1,11 +1,20 @@
-use super::{ActiveView, AppState, ComposerDraft, ConnectionState};
+use super::{ActiveView, AppState, ComposerDraft, ConnectionState, WorkspacePlacement};
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::dictation::ListenMode;
 use crate::protocol::AgentStatus;
 use crate::toast::Toast;
 
+enum SpaceDictationTarget {
+    Agent(String),
+    NewWorkspace {
+        workspace_id: Option<String>,
+        placement: WorkspacePlacement,
+        cwd: String,
+    },
+}
+
 pub(crate) struct SpaceDictation {
-    agent_id: Option<String>,
+    target: SpaceDictationTarget,
     pub(crate) released: bool,
     transcript: Option<String>,
 }
@@ -19,15 +28,23 @@ fn append_transcript(draft: &mut String, text: &str) {
 
 impl AppState {
     pub(crate) fn track_space_dictation(&mut self, agent_id: Option<String>) {
-        self.space_dictation = Some(SpaceDictation { agent_id, released: false, transcript: None });
+        let target = match agent_id {
+            Some(id) => SpaceDictationTarget::Agent(id),
+            None => SpaceDictationTarget::NewWorkspace {
+                workspace_id: self.new_workspace.workspace_id.clone(),
+                placement: self.new_workspace.placement,
+                cwd: self.new_workspace.cwd.trim().to_owned(),
+            },
+        };
+        self.space_dictation = Some(SpaceDictation { target, released: false, transcript: None });
     }
 
     pub(crate) fn space_dictation_hint(&self) -> Option<&'static str> {
-        let dictation = self.space_dictation.as_ref()?;
+        self.space_dictation.as_ref()?;
         if !self.dictation.is_recording() {
             return None;
         }
-        Some(if dictation.agent_id.is_some() && !self.config.review_manager_dictation_before_send {
+        Some(if !self.config.review_manager_dictation_before_send {
             "Release Space to send"
         } else {
             "Release Space to insert"
@@ -40,13 +57,13 @@ impl AppState {
 
     /// Applies the transcript after this frame's composer edits and attachment drops.
     pub(crate) fn deliver_space_transcript(&mut self, ctx: &egui::Context) {
-        let Some(SpaceDictation { agent_id, released, transcript: Some(text) }) =
+        let Some(SpaceDictation { target, released, transcript: Some(text) }) =
             self.space_dictation.take_if(|hold| hold.transcript.is_some())
         else {
             return;
         };
-        match agent_id {
-            Some(id) if self.agents.contains_key(&id) => {
+        match target {
+            SpaceDictationTarget::Agent(id) if self.agents.contains_key(&id) => {
                 let selected = self.selected_agent_id.as_deref() == Some(&id);
                 let empty = if selected {
                     self.composer_text.is_empty() && self.pasted_images.is_empty()
@@ -67,18 +84,39 @@ impl AppState {
                     append_transcript(&mut self.drafts.entry(id).or_default().text, &text);
                 }
             }
-            Some(_) => {
+            SpaceDictationTarget::Agent(_) => {
                 if self.selected_agent_id.as_ref().is_none_or(|id| !self.agents.contains_key(id)) {
                     self.open_new_agent_in_workspace(None);
                 }
                 self.insert_dictated_text(&text);
                 self.show_toast(Toast::warning("Original chat is gone").detail("Dictation kept as a draft"));
             }
-            None => {
-                append_transcript(&mut self.new_workspace.prompt, &text);
-                if self.active_view == ActiveView::NewWorkspace {
-                    self.focus_composer = true;
-                    self.cursor_to_end = true;
+            SpaceDictationTarget::NewWorkspace { workspace_id, placement, cwd } => {
+                let same_target = self.new_workspace.workspace_id == workspace_id
+                    && self.new_workspace.placement == placement
+                    && self.new_workspace.cwd.trim() == cwd;
+                if released
+                    && same_target
+                    && !self.creating
+                    && !self.config.review_manager_dictation_before_send
+                    && self.new_workspace.prompt.is_empty()
+                    && self.new_workspace_images.is_empty()
+                {
+                    self.new_workspace.prompt = text;
+                    self.create_new_agent(ctx);
+                    if !self.creating
+                        && !self.new_workspace.prompt.is_empty()
+                        && self.active_view == ActiveView::NewWorkspace
+                    {
+                        self.focus_composer = true;
+                        self.cursor_to_end = true;
+                    }
+                } else {
+                    append_transcript(&mut self.new_workspace.prompt, &text);
+                    if self.active_view == ActiveView::NewWorkspace {
+                        self.focus_composer = true;
+                        self.cursor_to_end = true;
+                    }
                 }
             }
         }

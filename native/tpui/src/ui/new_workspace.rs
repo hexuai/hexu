@@ -275,7 +275,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         state.finish_dictation(ui.ctx());
         return false;
     }
-    create && !state.dictation.is_transcribing()
+    create && !state.dictation.is_transcribing() && !state.has_space_transcript()
 }
 
 fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
