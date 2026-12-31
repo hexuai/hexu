@@ -4,6 +4,7 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::toast::Toast;
+use crate::ui::notifications::plain_markdown_text;
 use crate::ui::widgets::{
     ButtonKind, TextButton, Tone, confirm_dialog, muted, notice, segmented_control,
 };
@@ -75,10 +76,11 @@ pub(super) fn show_goal_clear_confirm_modal(ctx: &egui::Context, state: &mut App
                 p.status_warning,
                 "This goal is not met yet. Clearing it stops tracking this objective.",
             );
-            if !goal.objective.trim().is_empty() {
+            let objective = plain_markdown_text(goal.objective.trim());
+            if !objective.is_empty() {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(goal.objective.trim())
+                        RichText::new(objective)
                             .font(ui_font(Weight::Medium, 13.0))
                             .color(p.foreground),
                     )
@@ -86,6 +88,7 @@ pub(super) fn show_goal_clear_confirm_modal(ctx: &egui::Context, state: &mut App
                 );
             }
             if let Some(reason) = goal.blocked_reason() {
+                let reason = plain_markdown_text(reason);
                 ui.add(egui::Label::new(muted(&p, &format!("Blocked: {reason}"))).wrap());
             }
         },

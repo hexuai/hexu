@@ -1,7 +1,7 @@
 use super::quotes::AssistantQuote;
 use super::{FOOTER_HEIGHT, RowContext, TimelineAction};
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
-use crate::display::{format_duration_secs, home_relative, model_name};
+use crate::display::{as_sentence, format_duration_secs, home_relative, model_name};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::CachedMarkdown;
 use crate::protocol::{AgentMetric, ProviderSnapshotEntry};
@@ -10,6 +10,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::better_paseo::{format_cost, format_tokens};
 use crate::ui::find;
+use crate::ui::notifications::{note_galley, plain_markdown_text};
 use crate::ui::widgets::{
     IconButton, Tone, cached_no_wrap_galley, copy_button, hover_fill, menu_caption, menu_separator,
     muted, paint_disclosure, paint_file_icon, paint_icon, paint_truncated_text, pointer_in,
@@ -17,6 +18,7 @@ use crate::ui::widgets::{
 };
 use egui::{Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
@@ -413,7 +415,8 @@ fn summarize_tpui_context(payload: &str) -> String {
     }
     let mut parts = vec!["UI context".to_owned()];
     if let Some(view) = json_string_field(payload, "activeView").filter(|v| !v.is_empty()) {
-        parts.push(view.to_owned());
+        let view = if view == "processes" { "resources" } else { view };
+        parts.push(view.replace('_', " "));
     }
     if let Some(tabs) = json_section_item_count(payload, "openTabs").filter(|&n| n > 0) {
         parts.push(if tabs == 1 {
@@ -800,6 +803,16 @@ fn goal_card_visuals(kind: GoalCardKind) -> (Icon, Tone) {
     }
 }
 
+/// The objective of a goal or a reason with its inline markdown.
+fn show_goal_text(ui: &mut Ui, p: &Palette, text: &str, weight: Weight, size: f32, color: egui::Color32) {
+    let width = ui.available_width();
+    let Some(galley) = note_galley(ui, p, text, weight, size, color, width, usize::MAX) else { return };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
+    let slot = find::slot(ui);
+    ui.painter().galley(rect.min, galley.clone(), color);
+    find::mark(ui, slot, rect.min, &galley);
+}
+
 /// Renders a distinct goal lifecycle callout card in the chat timeline and preserves any
 /// trailing assistant reply below it as normal markdown. Returns active markdown selection
 /// from the trailing reply, if any.
@@ -811,6 +824,11 @@ pub(super) fn show_assistant_goal_card(
 ) -> Option<Arc<str>> {
     let p = ctx.p;
     let (icon, tone) = goal_card_visuals(card.kind);
+    // An objective stays as the user wrote it. A reason comes from the middle of a sentence.
+    let body = card.body.map(|body| match card.kind {
+        GoalCardKind::Set => Cow::Borrowed(body),
+        _ => Cow::Owned(as_sentence(body)),
+    });
     let accent = tone.fill(p);
     let fill = if p.win2k {
         crate::win2k::INFO
@@ -846,7 +864,8 @@ pub(super) fn show_assistant_goal_card(
         .corner_radius(radius)
         .inner_margin(Margin { left: 16, right: 12, top: 10, bottom: 10 })
         .show(ui, |ui| {
-            ui.set_width((width - 28.0).max(0.0));
+            // Without the margins and the border.
+            ui.set_width((width - 30.0).max(0.0));
             ui.spacing_mut().item_spacing.y = 0.0;
 
             // Header row: icon + tinted badge pill (Find-highlighted).
@@ -884,37 +903,21 @@ pub(super) fn show_assistant_goal_card(
             find::mark(ui, badge_slot, badge_pos, &badge_galley);
 
             // Body text (objective for Goal set, reason for Goal blocked, or summary).
-            if let Some(body) = card.body {
+            if let Some(body) = &body {
                 ui.add_space(6.0);
                 let weight = if card.kind == GoalCardKind::Set {
                     Weight::Medium
                 } else {
                     Weight::Regular
                 };
-                let body_font = ui_font(weight, ctx.opts.content_font_size);
-                let body_galley = wrapped_galley(ui, body, body_font, p.foreground, ui.available_width());
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), body_galley.size().y),
-                    Sense::hover(),
-                );
-                let slot = find::slot(ui);
-                ui.painter().galley(rect.min, body_galley.clone(), p.foreground);
-                find::mark(ui, slot, rect.min, &body_galley);
+                show_goal_text(ui, p, body, weight, ctx.opts.content_font_size, p.foreground);
             }
 
             // Optional secondary detail line (e.g. objective beneath blocked reason).
             if let Some(detail) = card.detail {
                 ui.add_space(4.0);
-                let detail_font = ui_font(Weight::Regular, (ctx.opts.content_font_size - 1.5).max(11.5));
-                let detail_galley =
-                    wrapped_galley(ui, detail, detail_font, p.foreground_muted, ui.available_width());
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), detail_galley.size().y),
-                    Sense::hover(),
-                );
-                let slot = find::slot(ui);
-                ui.painter().galley(rect.min, detail_galley.clone(), p.foreground_muted);
-                find::mark(ui, slot, rect.min, &detail_galley);
+                let size = (ctx.opts.content_font_size - 1.5).max(11.5);
+                show_goal_text(ui, p, detail, Weight::Regular, size, p.foreground_muted);
             }
         });
 
@@ -934,7 +937,8 @@ pub(super) fn show_assistant_goal_card(
     }
     let card_resp = ui.interact(card_rect, ui.scope_id().with(("goal_card", row_id)), Sense::hover());
     card_resp.widget_info(|| {
-        let label = match (card.body, card.detail) {
+        let (body, detail) = (body.as_deref().map(plain_markdown_text), card.detail.map(plain_markdown_text));
+        let label = match (body, detail) {
             (Some(body), Some(detail)) => format!("{}: {body} ({detail})", card.badge),
             (Some(body), None) => format!("{}: {body}", card.badge),
             (None, Some(detail)) => format!("{}: {detail}", card.badge),
@@ -1392,6 +1396,10 @@ mod tests {
             summarize_tpui_context(omitted),
             "UI context · vibe · 4 tabs"
         );
+        for (key, page) in [("agent_graph", "agent graph"), ("processes", "resources")] {
+            let context = format!(r#"{{"active":{{"activeView":"{key}"}}}}"#);
+            assert_eq!(summarize_tpui_context(&context), format!("UI context · {page}"));
+        }
         let selection_only = r#"{"selection":{"text":"hi"}}"#;
         assert_eq!(
             summarize_tpui_context(selection_only),
