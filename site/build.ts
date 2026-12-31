@@ -192,7 +192,7 @@ export function race(start: number): string {
 }
 
 /** Relative address of the bundled WebAssembly TPUI app, opened in simulated demo mode. */
-export const WEB_APP = "";
+export const WEB_APP = "app/?demo";
 
 export const WEB_APP_FILES = ["index.html", "tpui_web.js", "tpui_web_bg.wasm"] as const;
 
