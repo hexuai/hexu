@@ -63,7 +63,9 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, round: &Round) -> Option<Strin
         let label = ["answer A", "answer B"][side];
         heading(ui, p, title);
         let (tone, status) = answer_status(round, side, role.agent_id.as_deref().is_some_and(asks));
-        badge(ui, p, tone, status);
+        badge(ui, p, tone, status).widget_info(|| {
+            egui::WidgetInfo::labeled(Role::Label, ui.is_enabled(), format!("{title}, {status}"))
+        });
         if let Some(id) = details(ui, state, role, ROLES[side], now) {
             open = Some(id);
         }

@@ -1563,6 +1563,7 @@ mod tests {
     fn round_without_visualizations_shows_verdict_immediately_without_repaints() {
         let (ctx, mut state) = arena_with_a_question();
         state.config.arena_visualizations = false;
+        ctx.enable_accesskit();
         let mut clock = 0.0;
         let mut run = |state: &mut AppState, width: f32| {
             clock += 0.1;
@@ -1571,7 +1572,7 @@ mod tests {
                 time: Some(clock),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| show(ui, state));
+            let mut output = ctx.run_ui(input, |ui| show(ui, state));
             let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             let has_stage = output.shapes.iter().any(|item| match &item.shape {
                 egui::Shape::Rect(shape) => shape.fill == Color32::from_rgb(18, 12, 28),
@@ -1585,14 +1586,15 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            let accessibility = output.platform_output.accesskit_update.take().unwrap();
             output.drop_without_applying_deltas();
-            (has_stage, delay, texts)
+            (has_stage, delay, texts, accessibility)
         };
 
         // Populate default choices via setup frame, then start a round and supply answers + verdict.
         run(&mut state, 980.);
         arena::start(&mut state);
-        let (_, _, texts) = run(&mut state, 980.);
+        let (_, _, texts, _) = run(&mut state, 980.);
         assert!(texts.iter().any(|text| text == "Waiting for both answers"));
         assert_eq!(texts.iter().filter(|text| text.as_str() == "Starting").count(), 2);
         assert!(!texts.iter().any(|text| text.contains("tokens")));
@@ -1603,11 +1605,16 @@ mod tests {
             output_tokens: Some(34),
             ..Default::default()
         });
-        let (has_stage, _, texts) = run(&mut state, 980.);
+        let (has_stage, _, texts, accessibility) = run(&mut state, 980.);
         assert!(!has_stage, "stage must not paint when visualizations are off");
         assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
         for expected in ["Answer B wins", "It scales.", "Use shards.", "Complete", "Question"] {
             assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
+        }
+        for expected in ["Answer A, Complete", "Answer B, Complete"] {
+            assert!(accessibility.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label && node.value() == Some(expected)
+            }), "missing accessible answer status {expected}");
         }
         assert!(texts.iter().any(|text| text.ends_with("34 output tokens")));
         assert!(!texts.iter().any(|text| text.contains("input tokens") || text.contains("USD")));
@@ -1615,7 +1622,7 @@ mod tests {
         for _ in 0..5 {
             run(&mut state, 980.);
         }
-        let (has_stage, delay, _) = run(&mut state, 980.);
+        let (has_stage, delay, _, _) = run(&mut state, 980.);
         assert!(!has_stage, "stage must stay hidden");
         assert_eq!(delay, Duration::MAX, "no continuous fight repaints when visualizations are off");
 
@@ -1624,7 +1631,7 @@ mod tests {
             ("Each option fits a different workload.", "No clear verdict", "Each option fits a different workload."),
         ] {
             answer(&mut state, ["Use one writer.", "Use shards.", reply]);
-            let (_, _, texts) = run(&mut state, 400.);
+            let (_, _, texts, _) = run(&mut state, 400.);
             for expected in [verdict, explanation, "Answer A", "Answer B"] {
                 assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
             }
@@ -1633,7 +1640,7 @@ mod tests {
         let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
         round.roles[0].stage = Stage::Failed("Agent disconnected.".into());
         round.roles[2].stage = Stage::Failed("The judge needs both answers.".into());
-        let (_, _, texts) = run(&mut state, 400.);
+        let (_, _, texts, _) = run(&mut state, 400.);
         for expected in ["No verdict", "Failed", "Agent disconnected.", "Use shards."] {
             assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
         }
