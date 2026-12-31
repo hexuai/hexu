@@ -996,6 +996,9 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Bank(isize),
         Asking,
     }
+    if state.manager.dictation.open {
+        return;
+    }
     release_talk(ctx, state, now);
     if state.yolo_confirm_open || menu::hud_open(ctx) {
         return;
@@ -1150,10 +1153,13 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     let connected = matches!(state.connection, ConnectionState::Connected(_));
     // Loudspeakers must not pass for the user's voice.
     state.dictation.playback = state.vibe.band.level();
-    let actions = state.dictation.poll(dt, connected);
-    state.apply_dictation_actions(&ctx, actions);
+    if !state.manager.dictation.open {
+        let actions = state.dictation.poll(dt, connected);
+        state.apply_dictation_actions(&ctx, actions);
+    }
     state.vibe.band.hush(state.dictation.is_recording());
-    if state.vibe.speech.hear(&state.dictation, now, state.vibe.is_potato())
+    if !state.manager.dictation.open
+        && state.vibe.speech.hear(&state.dictation, now, state.vibe.is_potato())
         && let Some(echo) = &mut state.vibe.sent_echo
     {
         // It takes the place of the words once they have arrived.
@@ -1234,6 +1240,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                         !is_still
                             && stage.contains(*pos)
                             && !state.vibe.typing
+                            && !state.manager.dictation.open
                             && !state.yolo_confirm_open
                             && !egui::Popup::is_any_open(&ctx)
                     });
@@ -1797,7 +1804,10 @@ fn show_legend(ui: &Ui, state: &AppState, rect: Rect, c: &Colors) {
 /// What the user says, what the chosen agent said last, or what this is.
 fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64, connected: bool) {
     let is_record = state.vibe.layout == VibeLayout::Record;
-    if state.dictation.is_recording() || state.dictation.is_transcribing() || state.vibe.speech.has_words() {
+    if (!state.manager.dictation.open
+        && (state.dictation.is_recording() || state.dictation.is_transcribing()))
+        || state.vibe.speech.has_words()
+    {
         show_speech(ui, state, rect, c, now);
         return;
     }
@@ -3658,5 +3668,305 @@ mod tests {
         let subs = subscribed(&mut sent).expect("vibe mode should subscribe to active agents");
         assert!(subs.contains(&"asking".to_owned()));
         assert!(subs.contains(&"r18".to_owned()));
+    }
+
+    fn connected_vibe_with_manager() -> (
+        egui::Context,
+        AppState,
+        Sent,
+        crossbeam_channel::Sender<crate::client::DaemonEvent>,
+    ) {
+        let ctx = egui::Context::default();
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (ev_tx, event_rx) = crossbeam_channel::unbounded();
+        let client = DaemonClientHandle { cmd_tx, event_rx };
+        let url = "ws://127.0.0.1:1/ws".to_owned();
+        let mut state = AppState::new(
+            url,
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(client),
+            crate::config::AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        for (id, status) in [("a", "idle"), ("b", "running")] {
+            set_agent(&mut state, json!({"id": id, "title": format!("Agent {id}"), "status": status}));
+        }
+        state.open_tabs = vec!["a".to_owned()];
+        state.selected_agent_id = Some("a".to_owned());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.manager.agent_id = Some("mgr-1".into());
+        state.enter_vibe_mode(&ctx);
+        state.vibe.entered = -20.0;
+        (ctx, state, sent, ev_tx)
+    }
+
+    fn ctrl_space(ctx: &egui::Context, state: &mut AppState, time: f64, pressed: bool) -> Vec<ClippedShape> {
+        let mut events = vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }];
+        if pressed {
+            events.push(egui::Event::Text(" ".into()));
+        }
+        draw(ctx, state, time, events)
+    }
+
+    #[test]
+    fn ctrl_space_in_vibe_mode_opens_manager_dictation_polls_and_sends_respecting_review() {
+        use crate::client::DaemonEvent;
+
+        for review in [false, true] {
+            let (ctx, mut state, mut sent, ev_tx) = connected_vibe_with_manager();
+            state.config.review_manager_dictation_before_send = review;
+
+            // Pressing Ctrl+Space opens Manager dictation and starts recording without leaving Vibe Mode.
+            ctrl_space(&ctx, &mut state, 1.0, true);
+            assert!(state.vibe.active);
+            assert!(state.manager.dictation.open);
+            assert!(state.dictation.is_recording());
+            assert!(matches!(state.space_hold, Some(crate::ui::SpaceHold::ManagerHeld { .. })));
+            let active_ctx = state
+                .manager
+                .dictation
+                .context
+                .items()
+                .find(|(kind, _, _)| *kind == crate::manager::Attachment::Active)
+                .expect("Manager dictation captures active UI context")
+                .2;
+            assert_eq!(active_ctx["activeView"], "vibe");
+
+            // Holding Ctrl+Space keeps recording and emitting audio without sending yet.
+            let id = state.dictation.stream_id().unwrap().to_owned();
+            let _ = state.dictation.on_ack(&id, -1);
+            let speech = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+            let actions = state.dictation.ingest_frame(speech, true);
+            state.apply_dictation_actions(&ctx, actions);
+            let mut saw_start = false;
+            while let Ok(cmd) = sent.try_recv() {
+                if matches!(cmd, UiCommand::DictationStreamStart { .. }) {
+                    saw_start = true;
+                }
+                assert!(!matches!(cmd, UiCommand::SendMessage { .. }));
+            }
+            assert!(saw_start, "Ctrl+Space should start a dictation stream");
+
+            // Also verify `poll_dictation` runs while `state.vibe.active == true` even on idle frames:
+            // trigger a partial transcript and check Vibe's flying speech overlay ignores it.
+            state.dictation.partial_text = "status check".into();
+            let shapes = frame(&ctx, &mut state, 1.1, &[]);
+            assert!(state.vibe.active && state.manager.dictation.open);
+            assert!(!state.vibe.speech.has_words(), "Vibe speech overlay must not steal Manager dictation words");
+            assert!(
+                shapes.iter().all(|c| !matches!(&c.shape, Shape::Text(t) if t.galley.text() == "Let go of Space to send, Esc cancels")),
+                "Vibe dictation hint must not appear behind Manager dictation modal"
+            );
+
+            // Releasing after hold threshold finishes recording and respects `review_manager_dictation_before_send`.
+            ctrl_space(&ctx, &mut state, 1.35, false);
+            assert!(state.vibe.active);
+            assert!(state.dictation.is_transcribing());
+            assert_eq!(state.manager.dictation.auto_send_on_final, !review);
+
+            // Deliver final transcript from daemon and confirm it routes to Manager, never to Vibe's selected agent.
+            ev_tx.send(DaemonEvent::DictationFinal {
+                dictation_id: id,
+                text: "check build status".into(),
+            }).unwrap();
+            frame(&ctx, &mut state, 1.5, &[]);
+            assert!(state.vibe.active, "completing Manager dictation must keep Vibe Mode active");
+            assert!(state.vibe.sent_echo.is_none(), "Vibe sent echo must not show Manager dictation");
+
+            let messages: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+                .filter_map(|cmd| match cmd {
+                    UiCommand::SendMessage { agent_id, text, .. } => Some((agent_id, text)),
+                    _ => None,
+                })
+                .collect();
+            if review {
+                assert!(state.manager.dictation.open);
+                assert_eq!(state.manager.dictation.text, "check build status");
+                assert!(messages.is_empty(), "review mode must not auto-send: {messages:?}");
+                assert!(state.submit_manager_dictation(&ctx));
+                let sent_after: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+                    .filter_map(|cmd| match cmd {
+                        UiCommand::SendMessage { agent_id, text, .. } => Some((agent_id, text)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!state.manager.dictation.open);
+                assert_eq!(sent_after.len(), 1);
+                assert_eq!(sent_after[0].0, "mgr-1");
+                assert!(sent_after[0].1.starts_with("check build status\n\n<tpui-context>"));
+            } else {
+                assert!(!state.manager.dictation.open);
+                assert_eq!(messages.len(), 1, "expected one Manager SendMessage, got {messages:?}");
+                assert_eq!(messages[0].0, "mgr-1");
+                assert!(messages[0].1.starts_with("check build status\n\n<tpui-context>"));
+            }
+        }
+    }
+
+    #[test]
+    fn poll_dictation_runs_in_vibe_mode_and_handles_errors_for_manager_modal() {
+        let (ctx, mut state, mut sent, _ev_tx) = connected_vibe_with_manager();
+        ctrl_space(&ctx, &mut state, 1.0, true);
+        assert!(state.vibe.active && state.manager.dictation.open && state.dictation.is_recording());
+        let id = state.dictation.stream_id().unwrap().to_owned();
+        let _ = state.dictation.on_ack(&id, -1);
+
+        // Drive an audio error into the live dictation phase and confirm `poll_dictation` runs
+        // in Vibe Mode's `app_frame` branch to clear auto-send and reset the phase.
+        state.manager.dictation.auto_send_on_final = true;
+        state.dictation.phase = DictationPhase::Error("mic gone".into());
+        frame(&ctx, &mut state, 1.1, &[]);
+        assert!(state.vibe.active);
+        assert!(!state.manager.dictation.auto_send_on_final);
+        assert_eq!(state.dictation.phase, DictationPhase::Muted);
+        assert!(std::iter::from_fn(|| sent.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+    }
+
+    #[test]
+    fn ctrl_space_in_vibe_mode_works_when_hands_free_is_listening() {
+        let (ctx, mut state, _sent, _ev_tx) = connected_vibe_with_manager();
+        state.dictation.listen_mode = ListenMode::HandsFree;
+        state.dictation.start_mic(Some(ctx.clone()));
+        assert_eq!(state.dictation.phase, DictationPhase::Listening);
+
+        ctrl_space(&ctx, &mut state, 1.0, true);
+        assert!(state.vibe.active);
+        assert!(state.manager.dictation.open);
+        assert!(state.dictation.is_recording());
+        assert!(state.dictation.stream_id().is_some());
+    }
+
+    #[test]
+    fn esc_cancels_manager_dictation_in_vibe_mode_without_exiting_vibe_mode() {
+        let (ctx, mut state, mut sent, _ev_tx) = connected_vibe_with_manager();
+
+        // 1. Esc while holding Ctrl+Space and recording cancels dictation and keeps Vibe Mode active.
+        ctrl_space(&ctx, &mut state, 1.0, true);
+        assert!(state.vibe.active && state.manager.dictation.open && state.dictation.is_recording());
+        draw(
+            &ctx,
+            &mut state,
+            1.1,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(state.vibe.active, "Esc must cancel Manager dictation without exiting Vibe Mode");
+        assert!(!state.manager.dictation.open);
+        assert!(!state.dictation.is_active());
+        assert!(state.space_hold.is_none());
+        assert!(std::iter::from_fn(|| sent.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+
+        // 2. A second Esc after Manager dictation is closed exits Vibe Mode normally.
+        frame(&ctx, &mut state, 1.2, &[Key::Escape]);
+        assert!(!state.vibe.active);
+    }
+
+    #[test]
+    fn vibe_shortcuts_yield_while_manager_dictation_is_open_and_bare_space_still_works() {
+        let (ctx, mut state, _sent, _ev_tx) = connected_vibe_with_manager();
+        state.vibe.band.set_mood(Mood::Aurora);
+        state.vibe.band.set_style(SoundStyle::Orbit);
+        state.vibe.band.set_volume(5);
+        state.vibe.layout = VibeLayout::Record;
+        state.vibe.potato = false;
+        let sound_before = state.vibe.is_sound_on();
+
+        // Add a pending request to confirm Y/N/Enter do not answer it behind Manager dictation.
+        let request = json!({"id": "r1", "provider": "claude", "name": "Bash", "kind": "tool"});
+        set_agent(&mut state, json!({"id": "a", "status": "running", "pendingPermissions": [request]}));
+        frame(&ctx, &mut state, 1.0, &[]);
+
+        ctrl_space(&ctx, &mut state, 1.6, true);
+        ctrl_space(&ctx, &mut state, 1.65, false);
+        assert!(state.vibe.active && state.manager.dictation.open && state.dictation.is_recording());
+
+        // None of Vibe Mode's single-key or navigation shortcuts should fire while Manager dictation is open.
+        for (i, key) in [
+            Key::M,
+            Key::P,
+            Key::T,
+            Key::V,
+            Key::S,
+            Key::H,
+            Key::J,
+            Key::OpenBracket,
+            Key::CloseBracket,
+            Key::Minus,
+            Key::Slash,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Y,
+            Key::N,
+            Key::Space,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = 1.7 + f64::from(i as u32) * 0.05;
+            frame(&ctx, &mut state, t, &[key]);
+            draw(
+                &ctx,
+                &mut state,
+                t + 0.01,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(state.vibe.active);
+        assert!(state.manager.dictation.open);
+        assert!(state.dictation.is_recording(), "bare Space while Manager dictation is open must not trigger Vibe talk");
+        assert!(state.vibe.held.is_none());
+        // Enter goes to Manager dictation, not to Vibe's permission request behind the modal.
+        frame(&ctx, &mut state, 2.8, &[Key::Enter]);
+        assert!(state.vibe.active);
+        assert_eq!(state.vibe.is_sound_on(), sound_before);
+        assert!(!state.vibe.potato);
+        assert_eq!(state.vibe.layout, VibeLayout::Record);
+        assert_eq!(state.vibe.band.mood(), Mood::Aurora);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+        assert_eq!(state.vibe.band.volume(), 5);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+        assert!(!state.vibe.typing);
+        assert!(waiting_request(&state).is_some(), "Y/N/Enter must not answer Vibe permission request");
+
+        // Close Manager dictation with Esc, then verify bare Space still starts Vibe dictation.
+        frame(&ctx, &mut state, 3.0, &[Key::Escape]);
+        assert!(state.vibe.active && !state.manager.dictation.open && !state.dictation.is_active());
+        space(&ctx, &mut state, 3.1, true);
+        assert!(state.vibe.active && !state.manager.dictation.open);
+        assert!(state.dictation.is_recording(), "bare Space must still start Vibe dictation when Manager modal is closed");
+        assert!(state.vibe.held.is_some());
     }
 }

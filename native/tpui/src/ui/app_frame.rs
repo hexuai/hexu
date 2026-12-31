@@ -186,6 +186,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         // Below the controls and the YOLO badge.
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + 6.0);
+        // Regular Vibe dictation polls inside `render_vibe_mode`; Manager dictation polls here.
+        if state.manager.dictation.open && state.dictation.is_active() {
+            state.poll_dictation(&ctx);
+        }
         manager_dictation::show(&ctx, state);
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);

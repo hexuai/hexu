@@ -81,10 +81,14 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         return;
     }
 
-    let manager_shortcut_pressed = !state.vibe.active
-        && state.setup.is_none()
+    let manager_shortcut_idle = state.manager.dictation.open
+        || !state.dictation.is_active()
+        || (state.vibe.active
+            && state.dictation.phase == crate::dictation::DictationPhase::Listening
+            && state.dictation.stream_id().is_none());
+    let manager_shortcut_pressed = state.setup.is_none()
         && state.manager_available()
-        && (state.manager.dictation.open || !state.dictation.is_active())
+        && manager_shortcut_idle
         && ctx.input(|i| {
             i.focused
                 && i.events.iter().any(|event| {
