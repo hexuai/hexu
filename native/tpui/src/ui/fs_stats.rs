@@ -14,12 +14,12 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, format_memory, format_rate};
 use crate::ui::widgets::{
-    IconButton, Tone, badge, clicked_alone, copy_icon, empty_state, hairline, hover_fill, mark_copied,
-    neutral_fill, paint_cached_text, paint_icon, paint_meter, paint_spinner, paint_truncated_text,
-    text_tooltip, tooltip,
+    ButtonKind, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, confirm_removal, copy_icon, empty_state,
+    hairline, hover_fill, mark_copied, name_button, neutral_fill, paint_cached_text, paint_focus_ring, paint_icon, paint_meter,
+    paint_spinner, paint_truncated_text, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 use std::collections::HashSet;
 use std::path::Path;
@@ -46,9 +46,9 @@ impl WorktreeSort {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Count => "by count",
+            Self::Count => "by worktrees",
             Self::Files => "by files",
-            Self::Loose => "by loose",
+            Self::Loose => "by loose objects",
         }
     }
 }
@@ -111,7 +111,7 @@ impl WorktreeSlice {
         match self {
             Self::All => "All",
             Self::Stale => "Stale",
-            Self::Ghost => "Ghost",
+            Self::Ghost => "Missing",
             Self::Linked => "Linked",
         }
     }
@@ -256,6 +256,19 @@ fn origin_color(p: &Palette, origin: &str) -> Color32 {
         "scratch" => Color32::from_rgb(0xE8, 0x79, 0xB9),
         "projects" => meta_accent(p),
         _ => p.foreground_muted,
+    }
+}
+
+/// The name of an origin that [`classify_worktree_origin`](crate::fs_stats::classify_worktree_origin) gives.
+fn origin_title(origin: &str) -> &str {
+    match origin {
+        "paseo" => "Paseo",
+        "antigravity" => "Antigravity",
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "scratch" => "Temporary",
+        "projects" => "Projects",
+        _ => "Other",
     }
 }
 
@@ -525,7 +538,7 @@ fn show_kernel_card(
         if has_linux_kernel {
             hairline(ui, p);
 
-            // 4-column hairline-divided KPI row: IO PSI 10s | Dirty / WB | VFS Caches | Slab
+            // 4-column hairline-divided KPI row: I/O pressure | dirty pages | VFS Caches | Slab
             let psi_val = match kernel.psi_io {
                 Some(psi) if psi.full_avg10 >= 0.1 => {
                     format!("{:.1}% / {:.1}%", psi.some_avg10, psi.full_avg10)
@@ -541,7 +554,7 @@ fn show_kernel_card(
             };
             let psi_tip = kernel.psi_io.map(|psi| {
                 format!(
-                    "IO PSI some: {:.1}% / {:.1}% / {:.1}% (10s / 60s / 300s)\nIO PSI full: {:.1}% / {:.1}% / {:.1}%",
+                    "Time that some tasks waited for I/O: {:.1}% / {:.1}% / {:.1}% (10s / 60s / 300s)\nTime that all tasks waited: {:.1}% / {:.1}% / {:.1}%",
                     psi.some_avg10, psi.some_avg60, psi.some_avg300,
                     psi.full_avg10, psi.full_avg60, psi.full_avg300,
                 )
@@ -586,28 +599,28 @@ fn show_kernel_card(
                 p,
                 &[
                     KpiCell {
-                        label: "IO PSI 10s",
+                        label: "I/O pressure",
                         value: &psi_val,
                         color: psi_color,
                         tip: psi_tip.as_deref(),
                     },
                     KpiCell {
-                        label: "Dirty / Writeback",
+                        label: "Unwritten / writing",
                         value: &dirty_wb,
                         color: dirty_color,
-                        tip: Some("Linux page cache dirty and active writeback bytes"),
+                        tip: Some("Changed file data in memory that is not on the disk yet, and what is being written now"),
                     },
                     KpiCell {
-                        label: "Dentry · Inode",
+                        label: "Cached names · inodes",
                         value: &vfs_val,
                         color: caches_color,
                         tip: vfs_tip.as_deref(),
                     },
                     KpiCell {
-                        label: "Slab recl / unrecl",
+                        label: "Slab freeable / fixed",
                         value: &slab_val,
                         color: caches_color,
-                        tip: Some("Kernel slab cache: reclaimable / unreclaimable"),
+                        tip: Some("Memory of kernel objects that the kernel can free, and that it cannot"),
                     },
                 ],
             );
@@ -628,7 +641,7 @@ fn show_kernel_card(
                 p.foreground
             };
             let cpu_mem_tip = format!(
-                "CPU PSI 10/60/300s: {}\nMem PSI some 10/60/300s: {}",
+                "CPU pressure in 10 / 60 / 300s: {}\nMemory pressure in 10 / 60 / 300s: {}",
                 kernel.psi_cpu.map_or_else(
                     || "n/a".into(),
                     |c| format!("{:.1}% / {:.1}% / {:.1}%", c.some_avg10, c.some_avg60, c.some_avg300)
@@ -672,7 +685,7 @@ fn show_kernel_card(
                 p,
                 &[
                     KpiCell {
-                        label: "CPU · Mem PSI",
+                        label: "CPU · memory pressure",
                         value: &cpu_mem_psi,
                         color: cpu_mem_col,
                         tip: Some(&cpu_mem_tip),
@@ -704,7 +717,7 @@ fn show_kernel_card(
             let io_val = if kernel.is_partial() {
                 "n/a".to_owned()
             } else {
-                format!("R {} · W {}", format_rate(total_r), format_rate(total_w))
+                format!("{} / {}", format_rate(total_r), format_rate(total_w))
             };
             let io_tip = format!(
                 "Volume I/O across {}: {} read · {} written",
@@ -717,7 +730,7 @@ fn show_kernel_card(
                 p,
                 &[
                     KpiCell {
-                        label: "Disk I/O",
+                        label: "Disk read / written",
                         value: &io_val,
                         color: p.foreground,
                         tip: Some(&io_tip),
@@ -766,6 +779,7 @@ fn show_kernel_card(
                 Sense::click(),
             );
             crate::pane::zone(rect);
+            name_button(ui, p, &slot, "Disks");
             if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
                 let bottom = if page.devices_open { 0 } else { 7 };
                 ui.painter().rect_filled(
@@ -798,7 +812,7 @@ fn show_kernel_card(
             let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
             let summary = if kernel.vfs.max_files > 0 {
                 format!(
-                    "{} · R {} · W {} · {} of {} files open",
+                    "{} · {} read · {} written · {} of {} files open",
                     plural(kernel.devices.len(), "block device"),
                     format_rate(total_r),
                     format_rate(total_w),
@@ -807,7 +821,7 @@ fn show_kernel_card(
                 )
             } else {
                 format!(
-                    "{} · R {} · W {}",
+                    "{} · {} read · {} written",
                     plural(kernel.devices.len(), "disk"),
                     format_rate(total_r),
                     format_rate(total_w),
@@ -968,11 +982,12 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
             ui_mono(11.0),
             pct_color,
         );
-        let rw = format!(
-            "R {:>9}   W {:>9}",
-            format_rate(dev.read_bps),
-            format_rate(dev.write_bps),
-        );
+        let (read, written) = (format_rate(dev.read_bps), format_rate(dev.write_bps));
+        let rw = if rect.width() >= ui_row(560.0) {
+            format!("{read:>9} read   {written:>9} written")
+        } else {
+            format!("R {read:>9}   W {written:>9}")
+        };
         let mut right_edge = right;
         let q_color = if dev.queue_depth >= 8 {
             Tone::Danger.color(p)
@@ -985,7 +1000,7 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
             ui.painter(),
             Pos2::new(right_edge, cy),
             Align2::RIGHT_CENTER,
-            format!("q{}", dev.queue_depth),
+            format!("queue {}", dev.queue_depth),
             ui_mono(11.0),
             q_color,
         )
@@ -1276,7 +1291,7 @@ fn show_btrfs_body(ui: &mut Ui, p: &Palette, fs_id: &str, b: &BtrfsStats, page: 
     let rate_str = b
         .commits
         .rate_per_min
-        .map(|r| format!("{r:.1}/m"))
+        .map(|r| format!("{r:.1}/min"))
         .unwrap_or_default();
     let stats_right = format!(
         "avg {} · max {} · trim {} ({})",
@@ -1301,6 +1316,7 @@ fn show_btrfs_body(ui: &mut Ui, p: &Palette, fs_id: &str, b: &BtrfsStats, page: 
     let open = page.internals_open.contains(fs_id);
     let (rect, slot) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(30.0)), Sense::click());
+    name_button(ui, p, &slot, "Btrfs details");
     if slot.hovered() {
         let bottom = if open { 0 } else { 7 };
         ui.painter().rect_filled(
@@ -1318,10 +1334,10 @@ fn show_btrfs_body(ui: &mut Ui, p: &Palette, fs_id: &str, b: &BtrfsStats, page: 
     let cy = rect.center().y;
     let gen_rate = b
         .gen_rate_per_min
-        .map(|r| format!(" (+{r:.0}/m)"))
+        .map(|r| format!(" (+{r:.0}/min)"))
         .unwrap_or_default();
     let summary = format!(
-        "gen {}{gen_rate} · {} · pol:{} · trim saved {}",
+        "generation {}{gen_rate} · {} · read policy {} · trim saved {}",
         b.generation,
         if b.checksum.is_empty() { "crc32c" } else { &b.checksum },
         if b.read_policy.is_empty() { "pid" } else { &b.read_policy },
@@ -1397,7 +1413,7 @@ fn show_ext4_body(
         p,
         &[
             KpiCell {
-                label: "Writes (sess / life)",
+                label: "Written since mount / ever",
                 value: &writes,
                 color: p.foreground,
                 tip: None,
@@ -1409,7 +1425,7 @@ fn show_ext4_body(
                 tip: None,
             },
             KpiCell {
-                label: "Delayed alloc blks",
+                label: "Delayed blocks",
                 value: &delalloc,
                 color: p.foreground,
                 tip: None,
@@ -1425,9 +1441,9 @@ fn show_ext4_body(
     if let Some(j) = &e.jbd2 {
         hairline(ui, p);
         let headline = format_duration_ms(j.avg_commit_ms);
-        let rate = j.rate_per_min.map(|r| format!("{r:.1}/m")).unwrap_or_default();
+        let rate = j.rate_per_min.map(|r| format!("{r:.1}/min")).unwrap_or_default();
         let right = format!(
-            "max {} · {} handles/tx · {} blks/tx",
+            "max {} · {} handles, {} blocks per transaction",
             format_duration_ms(j.max_commit_ms),
             j.handles_per_tx,
             j.blocks_per_tx,
@@ -1470,7 +1486,7 @@ fn show_xfs_body(
         p,
         &[
             KpiCell { label: "Inode cache hit", value: &ihit, color: p.foreground, tip: None },
-            KpiCell { label: "Log writes (blks)", value: &log_w, color: p.foreground, tip: None },
+            KpiCell { label: "Log writes (blocks)", value: &log_w, color: p.foreground, tip: None },
             KpiCell { label: "Log force", value: &log_f, color: p.foreground, tip: None },
             KpiCell { label: "Dir lookups", value: &dirs, color: p.foreground, tip: None },
         ],
@@ -1511,7 +1527,7 @@ fn show_zfs_body(ui: &mut Ui, p: &Palette, space: Option<&FsSpace>, z: &ZfsStats
         format_memory(z.arc_meta_limit),
     );
     let arc_sub_r = format!(
-        "R {} · W {} · q{}/{}",
+        "{} read · {} written · queue {}/{}",
         format_rate(z.read_bps),
         format_rate(z.write_bps),
         z.wait_queue,
@@ -1574,9 +1590,9 @@ fn show_f2fs_body(
         p,
         &[
             KpiCell { label: "Segments", value: &segs, color: p.foreground, tip: None },
-            KpiCell { label: "GC moved blks", value: &gc, color: p.foreground, tip: None },
+            KpiCell { label: "Blocks moved by GC", value: &gc, color: p.foreground, tip: None },
             KpiCell { label: "Lifetime writes", value: &writes, color: p.foreground, tip: None },
-            KpiCell { label: "Discard util", value: &trim, color: p.foreground, tip: None },
+            KpiCell { label: "Discard use", value: &trim, color: p.foreground, tip: None },
         ],
     );
     if let Some(dev) = dev {
@@ -1615,11 +1631,7 @@ fn nfs_latency(n: &NfsStats) -> String {
 }
 
 fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
-    let rw = format!(
-        "R {} · W {}",
-        format_rate(n.read_bps),
-        format_rate(n.write_bps),
-    );
+    let rw = format!("{} / {}", format_rate(n.read_bps), format_rate(n.write_bps));
     let ops = format!("{:.1} ops/s", n.ops_per_sec);
     let rtt = nfs_latency(n);
     let errs = format!("{} retries · {} timeouts", n.retransmits, n.timeouts);
@@ -1634,9 +1646,9 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
         ui,
         p,
         &[
-            KpiCell { label: "Throughput", value: &rw, color: p.foreground, tip: None },
+            KpiCell { label: "Read / written", value: &rw, color: p.foreground, tip: None },
             KpiCell { label: "RPC rate", value: &ops, color: p.foreground, tip: None },
-            KpiCell { label: "Avg RTT", value: &rtt, color: p.foreground, tip: None },
+            KpiCell { label: "Average latency", value: &rtt, color: p.foreground, tip: None },
             KpiCell { label: "RPC health", value: &errs, color: err_color, tip: None },
         ],
     );
@@ -1765,9 +1777,29 @@ fn show_worktrees_card(
 ) -> Option<Action> {
     let mut action = None;
     list_card(ui, p, |ui| {
-        // Header row
-        let (rect, slot) =
+        let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(38.0)), Sense::hover());
+        let row = egui::UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center));
+        let mut end = ui.new_child(row);
+        if pruning {
+            TextButton::new(ButtonKind::Secondary, "Pruning").busy().enabled(false).show(&mut end, p);
+        } else if wt.prunable > 0 && page.prune_armed {
+            if let Some(prune) = confirm_removal(&mut end, p, "Prune") {
+                *want_prune = prune;
+                page.prune_armed = false;
+                page.bump();
+            }
+        } else if wt.prunable > 0 {
+            let label = format!("Prune {} missing", wt.prunable);
+            let button = TextButton::new(ButtonKind::Secondary, &label).show(&mut end, p);
+            let tip = "Remove what Git still notes about worktrees whose folder is gone";
+            if tooltip(button, p, tip, None).clicked() {
+                page.prune_armed = true;
+                page.bump();
+            }
+        }
         let cy = rect.center().y;
         let x = rect.left() + 16.0;
         let title_w = paint_truncated_text(
@@ -1779,72 +1811,22 @@ fn show_worktrees_card(
             ui_font(Weight::SemiBold, 13.0),
             p.foreground,
         );
-        let sub = format!(
-            "{} linked · {} · {} ms scan",
-            wt.linked,
-            plural(wt.repos_count, "repo"),
-            wt.duration_ms,
-        );
+        let sub_x = x + title_w + 8.0;
         paint_truncated_text(
             ui.painter(),
-            x + title_w + 8.0,
+            sub_x,
             cy,
-            (rect.width() - title_w - 180.0).max(0.0),
-            &sub,
-            ui_mono(11.0),
-            p.foreground_extra_muted,
+            (end.min_rect().left() - 12.0 - sub_x).max(0.0),
+            &match wt.linked {
+                0 => plural(wt.repos_count, "repository"),
+                linked => format!("{} · {linked} linked to agents", plural(wt.repos_count, "repository")),
+            },
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_muted,
         );
-        if wt.prunable > 0 {
-            let label = if pruning {
-                "Pruning".to_owned()
-            } else if page.prune_armed {
-                format!("Confirm prune ({})", wt.prunable)
-            } else {
-                format!("Prune {}", plural(wt.prunable, "ghost"))
-            };
-            let btn_rect = Rect::from_min_max(
-                Pos2::new(rect.right() - 150.0, rect.top() + 7.0),
-                Pos2::new(rect.right() - 16.0, rect.bottom() - 7.0),
-            );
-            let resp = ui
-                .interact(btn_rect, slot.id.with("prune_wt"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let tint = if page.prune_armed { Tone::Warning.color(p) } else { p.foreground };
-            let fill = if page.prune_armed {
-                Tone::Warning.fill(p).gamma_multiply(if resp.hovered() { 0.24 } else { 0.14 })
-            } else if resp.hovered() {
-                hover_fill(p)
-            } else {
-                neutral_fill(p)
-            };
-            ui.painter().rect(
-                btn_rect,
-                CornerRadius::same(5),
-                fill,
-                Stroke::new(1.0, p.border),
-                egui::StrokeKind::Inside,
-            );
-            paint_cached_text(
-                ui.painter(),
-                btn_rect.center(),
-                Align2::CENTER_CENTER,
-                label,
-                ui_font(Weight::Medium, 11.0),
-                tint,
-            );
-            if resp.clicked() && !pruning {
-                if page.prune_armed {
-                    *want_prune = clicked_alone(&resp);
-                } else {
-                    page.prune_armed = true;
-                    page.bump();
-                }
-            }
-        }
 
         hairline(ui, p);
 
-        // 4-column KPI bar: live | ghost | files | loose obj
         let live_s = wt.live.to_string();
         let ghost_s = wt.ghost.to_string();
         let files_s = format_compact_count(wt.tracked_files);
@@ -1855,16 +1837,16 @@ fn show_worktrees_card(
             &[
                 KpiCell { label: "Live", value: &live_s, color: p.foreground, tip: None },
                 KpiCell {
-                    label: "Ghost",
+                    label: "Missing",
                     value: &ghost_s,
                     color: if wt.ghost > 0 { Tone::Warning.color(p) } else { p.foreground_muted },
-                    tip: Some("Worktree metadata entries whose checkout directory is missing"),
+                    tip: Some("Worktrees that Git still lists though their folder is gone"),
                 },
                 KpiCell {
                     label: "Tracked files",
                     value: &files_s,
                     color: if wt.tracked_files >= 250_000 { Tone::Warning.color(p) } else { p.foreground },
-                    tip: Some("Sum of Git index entry counts read from 12-byte DIRC headers"),
+                    tip: Some("Files in the Git index of every worktree"),
                 },
                 KpiCell {
                     label: "Loose objects",
@@ -1876,22 +1858,28 @@ fn show_worktrees_card(
                     } else {
                         p.foreground
                     },
-                    tip: Some("Estimated loose Git objects across worktree repos (sampled)"),
+                    tip: Some("Git objects that are not packed yet, estimated from a sample"),
                 },
             ],
         );
 
         // Secondary Git internals strip
-        let left_meta = format!(
-            "24h {} · >7d {} · detached {} · locked {}",
-            wt.active_24h, wt.stale_7d, wt.detached, wt.locked,
-        );
-        let right_meta = format!(
-            "idx {} · {} packs ({})",
-            format_memory(wt.index_bytes),
-            wt.pack_count,
-            format_memory(wt.pack_bytes),
-        );
+        let left_meta = [
+            (wt.active_24h, "used in the last day"),
+            (wt.stale_7d, "unused for a week"),
+            (wt.detached, "without a branch"),
+            (wt.locked, "locked"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let packs = match wt.pack_count {
+            0 => "no packs".to_owned(),
+            count => format!("{}, {}", plural(count, "pack"), format_memory(wt.pack_bytes)),
+        };
+        let right_meta = format!("Index {} · {packs}", format_memory(wt.index_bytes));
         paint_split_detail_line(
             ui,
             &left_meta,
@@ -1927,7 +1915,8 @@ fn show_worktrees_card(
                 let active = page.origin_filter.as_deref() == Some(name.as_str());
                 let dimmed = page.origin_filter.is_some() && !active;
                 let sresp = ui
-                    .interact(seg, slot.id.with(("seg", name)), Sense::click())
+                    // The names below do the same and take the keyboard focus.
+                    .interact(seg, slot.id.with(("seg", name)), Sense::CLICK)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let col = origin_color(p, name).gamma_multiply(if dimmed { 0.3 } else { 1.0 });
                 ui.painter().rect_filled(seg, CornerRadius::same(2), col);
@@ -1936,18 +1925,19 @@ fn show_worktrees_card(
                     page.repos_open = true;
                     page.bump();
                 }
-                tooltip(sresp, p, &format!("{name}: {count} live · Click to filter"), None);
+                let tip = format!("{}: {}\nClick to filter", origin_title(name), plural(*count, "worktree"));
+                tooltip(sresp, p, &tip, None);
                 cur_x += seg_w;
             }
             let mut lx = bar_x;
             let ly = bar_rect.bottom() + 15.0;
             for (name, count) in &wt.origins {
-                let label = format!("{name} {count}");
+                let label = format!("{} {count}", origin_title(name));
                 let color = origin_color(p, name);
                 let active = page.origin_filter.as_deref() == Some(name.as_str());
                 let g = ui
                     .painter()
-                    .layout_no_wrap(label, ui_font(Weight::Medium, 10.5), p.foreground_muted);
+                    .layout_no_wrap(label.clone(), ui_font(Weight::Medium, 10.5), p.foreground_muted);
                 let pw = (g.size().x + 20.0).ceil();
                 if lx + pw > rect.right() - 16.0 {
                     break;
@@ -1983,6 +1973,8 @@ fn show_worktrees_card(
                     g,
                     if active { p.foreground } else { p.foreground_muted },
                 );
+                paint_focus_ring(ui, p, prect, &resp);
+                resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, &label));
                 if resp.clicked() {
                     page.origin_filter = if active { None } else { Some(name.clone()) };
                     page.repos_open = true;
@@ -2003,8 +1995,14 @@ fn show_worktrees_card(
                 Sense::click(),
             );
             let cy = rect.center().y;
+            let sort_font = ui_font(Weight::Medium, 10.5);
+            let sort_w = cached_no_wrap_galley(ui.painter(), page.sort_by.label(), sort_font.clone(), p.foreground_muted)
+                .size()
+                .x
+                .ceil()
+                + 16.0;
             let sort_rect = Rect::from_min_max(
-                Pos2::new(rect.right() - 110.0, rect.top() + 6.0),
+                Pos2::new(rect.right() - 36.0 - sort_w, rect.top() + 6.0),
                 Pos2::new(rect.right() - 36.0, rect.bottom() - 6.0),
             );
             let sort_resp = open.then(|| {
@@ -2013,15 +2011,27 @@ fn show_worktrees_card(
             });
             let sort_clicked = sort_resp.as_ref().is_some_and(|r| r.clicked());
 
-            let title_w = paint_truncated_text(
+            let mut title_w = paint_truncated_text(
                 ui.painter(),
                 rect.left() + 16.0,
                 cy,
                 160.0,
-                &format!("Repositories ({})", wt.repos_count),
+                "Repositories",
                 ui_font(Weight::Medium, 12.0),
                 p.foreground_muted,
             );
+            title_w += 6.0;
+            title_w += paint_truncated_text(
+                ui.painter(),
+                rect.left() + 16.0 + title_w,
+                cy,
+                60.0,
+                &wt.repos_count.to_string(),
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_extra_muted,
+            );
+            slot.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, "Repositories"));
+            paint_focus_ring(ui, p, rect, &slot);
 
             let mut slice_hovered = false;
             let mut slice_clicked = false;
@@ -2071,6 +2081,8 @@ fn show_worktrees_card(
                         g,
                         if active { p.foreground } else { p.foreground_muted },
                     );
+                    paint_focus_ring(ui, p, srect, &resp);
+                    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, slice.label()));
                     sx += sw + 4.0;
                 }
             }
@@ -2101,9 +2113,11 @@ fn show_worktrees_card(
                     sort_rect.center(),
                     Align2::CENTER_CENTER,
                     page.sort_by.label(),
-                    ui_font(Weight::Medium, 10.5),
+                    sort_font,
                     p.foreground_muted,
                 );
+                name_button(ui, p, &sr, &format!("Sort {}", page.sort_by.label()));
+                tooltip(sr, p, "Change the order", None);
             }
             let chev = if open { Icon::ChevronDown } else { Icon::ChevronRight };
             paint_icon(ui, chev, Pos2::new(rect.right() - 20.0, cy), 14.0, p.foreground_muted);
@@ -2162,6 +2176,8 @@ fn show_worktrees_card(
                     if rslot.hovered() {
                         ui.painter().rect_filled(rrect, CornerRadius::ZERO, hover_fill(p));
                     }
+                    paint_focus_ring(ui, p, rrect, &rslot);
+                    rslot.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, repo_open, &repo.name));
                     if rslot.clicked() {
                         if !page.expanded_repos.remove(&repo.path) {
                             page.expanded_repos.insert(repo.path.clone());
@@ -2171,21 +2187,13 @@ fn show_worktrees_card(
                     let rcy = rrect.center().y;
                     let rchev = if repo_open { Icon::ChevronDown } else { Icon::ChevronRight };
                     paint_icon(ui, rchev, Pos2::new(rrect.left() + 20.0, rcy), 13.0, p.foreground_muted);
-                    paint_truncated_text(
-                        ui.painter(),
-                        rrect.left() + 34.0,
-                        rcy,
-                        (rrect.width() - 250.0).max(80.0),
-                        &repo.name,
-                        ui_font(Weight::Medium, 12.5),
-                        p.foreground,
-                    );
                     let mut rx = rrect.right() - 16.0;
                     // One-click `git gc --auto` pill for repos with heavy loose objects (>= 5k).
                     if repo.loose_objects >= 5_000 {
                         let running_here = gc_repo == Some(repo.path.as_str());
-                        let gc_label = if running_here { "running" } else { "gc" };
-                        let gc_w = if running_here { 54.0 } else { 28.0 };
+                        let gc_label = if running_here { "Packing" } else { "Pack" };
+                        let gc_font = ui_font(Weight::Medium, 11.0);
+                        let gc_w = cached_no_wrap_galley(ui.painter(), gc_label, gc_font.clone(), p.foreground).size().x.ceil() + 14.0;
                         let gc_rect = Rect::from_min_max(
                             Pos2::new(rx - gc_w, rrect.top() + 6.0),
                             Pos2::new(rx, rrect.bottom() - 6.0),
@@ -2203,70 +2211,42 @@ fn show_worktrees_card(
                             gc_rect.center(),
                             Align2::CENTER_CENTER,
                             gc_label,
-                            ui_mono(10.5),
-                            Tone::Warning.color(p),
+                            gc_font,
+                            p.foreground,
                         );
+                        paint_focus_ring(ui, p, gc_rect, &gc_resp);
+                        gc_resp.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, gc_repo.is_none(), format!("{gc_label} {}", repo.name))
+                        });
                         if gc_resp.clicked() && gc_repo.is_none() {
                             *want_gc = Some((repo.name.clone(), repo.path.clone()));
                         }
-                        tooltip(gc_resp, p, "Run `git gc --auto` in this repository", None);
+                        tooltip(gc_resp, p, "Pack the loose objects with git gc --auto", None);
                         rx -= gc_w + 8.0;
                     }
-                    if repo.tracked_files > 0 {
-                        let txt = format!("{}f", format_compact_count(repo.tracked_files));
-                        let w = paint_cached_text(
-                            ui.painter(),
-                            Pos2::new(rx, rcy),
-                            Align2::RIGHT_CENTER,
-                            &txt,
-                            ui_mono(11.0),
-                            p.foreground_muted,
-                        )
-                        .width();
-                        rx -= w + 10.0;
+                    let loose_color = match repo.loose_objects {
+                        10_000.. => Tone::Danger.color(p),
+                        1_000.. => Tone::Warning.color(p),
+                        _ => p.foreground_muted,
+                    };
+                    let figures = [
+                        (repo.tracked_files, "files", p.foreground_muted),
+                        (if repo.loose_objects >= 1_000 { repo.loose_objects } else { 0 }, "loose objects", loose_color),
+                        (repo.ghost as u64, "missing", Tone::Warning.color(p)),
+                        (repo.live as u64, "live", p.foreground_muted),
+                    ];
+                    // Narrow rows keep the counts of worktrees and what needs a look.
+                    let skipped = usize::from(rrect.width() < ui_row(520.0));
+                    for (count, what, color) in figures.into_iter().skip(skipped).filter(|(count, ..)| *count > 0) {
+                        let text = format!("{} {what}", format_compact_count(count));
+                        let font = ui_font(Weight::Regular, 11.5);
+                        let at = Pos2::new(rx, rcy);
+                        rx -= paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, &text, font, color).width() + 12.0;
                     }
-                    if repo.loose_objects >= 1000 {
-                        let txt = format!("{}o", format_compact_count(repo.loose_objects));
-                        let col = if repo.loose_objects >= 10_000 {
-                            Tone::Danger.color(p)
-                        } else {
-                            Tone::Warning.color(p)
-                        };
-                        let w = paint_cached_text(
-                            ui.painter(),
-                            Pos2::new(rx, rcy),
-                            Align2::RIGHT_CENTER,
-                            &txt,
-                            ui_mono(11.0),
-                            col,
-                        )
-                        .width();
-                        rx -= w + 10.0;
-                    }
-                    if repo.ghost > 0 {
-                        let txt = format!("{}G", repo.ghost);
-                        let w = paint_cached_text(
-                            ui.painter(),
-                            Pos2::new(rx, rcy),
-                            Align2::RIGHT_CENTER,
-                            &txt,
-                            ui_mono(11.0),
-                            Tone::Warning.color(p),
-                        )
-                        .width();
-                        rx -= w + 10.0;
-                    }
-                    if repo.live > 0 {
-                        let txt = format!("{}L", repo.live);
-                        paint_cached_text(
-                            ui.painter(),
-                            Pos2::new(rx, rcy),
-                            Align2::RIGHT_CENTER,
-                            &txt,
-                            ui_mono(11.0),
-                            Tone::Success.color(p),
-                        );
-                    }
+                    let name_x = rrect.left() + 34.0;
+                    let name_font = ui_font(Weight::Medium, 12.5);
+                    let room = (rx - name_x).max(0.0);
+                    paint_truncated_text(ui.painter(), name_x, rcy, room, &repo.name, name_font, p.foreground);
 
                     if repo_open {
                         for item in repo
@@ -2351,9 +2331,13 @@ fn show_worktree_row(
     let is_stale = wt.exists && wt.mtime_secs > 0 && now_secs.saturating_sub(wt.mtime_secs) >= STALE_SECS;
     let is_archived = wt.link.as_ref().is_some_and(|l| !l.is_active());
     let age_text = if wt.exists {
-        if wt.mtime_secs > 0 { relative_time(wt.mtime_secs, now_secs) } else { String::new() }
+        match relative_time(wt.mtime_secs, now_secs) {
+            _ if wt.mtime_secs <= 0 => String::new(),
+            age if is_stale => format!("unused for {age}"),
+            age => age,
+        }
     } else {
-        "ghost".to_owned()
+        "missing".to_owned()
     };
     let age_color = if !wt.exists || is_stale {
         Tone::Warning.color(p)
@@ -2365,33 +2349,20 @@ fn show_worktree_row(
         Pos2::new(right, cy),
         Align2::RIGHT_CENTER,
         &age_text,
-        ui_mono(10.5),
+        ui_font(Weight::Regular, 11.0),
         age_color,
     )
     .width();
     right -= age_w + 10.0;
 
-    if is_stale {
-        let sw = paint_cached_text(
-            ui.painter(),
-            Pos2::new(right, cy),
-            Align2::RIGHT_CENTER,
-            "stale",
-            ui_mono(10.5),
-            Tone::Warning.color(p),
-        )
-        .width();
-        right -= sw + 10.0;
-    }
-
     if wt.exists && wt.files > 0 {
-        let ftxt = format_compact_count(wt.files);
+        let ftxt = format!("{} files", format_compact_count(wt.files));
         let fw = paint_cached_text(
             ui.painter(),
             Pos2::new(right, cy),
             Align2::RIGHT_CENTER,
             &ftxt,
-            ui_mono(10.5),
+            ui_font(Weight::Regular, 11.0),
             p.foreground_muted,
         )
         .width();
@@ -2403,8 +2374,8 @@ fn show_worktree_row(
             ui.painter(),
             Pos2::new(right, cy),
             Align2::RIGHT_CENTER,
-            "lock",
-            ui_mono(10.5),
+            "locked",
+            ui_font(Weight::Regular, 11.0),
             Tone::Warning.color(p),
         )
         .width();
@@ -2462,15 +2433,15 @@ fn show_worktree_row(
     );
 
     let mut tip_lines = vec![home_relative(Path::new(&wt.path))];
-    tip_lines.push(format!("Origin: {} · Branch: {}", wt.origin, label));
+    tip_lines.push(format!("Origin: {} · Branch: {label}", origin_title(&wt.origin)));
     if let Some(link) = &wt.link {
-        tip_lines.push(format!("Linked to {} `{}` ({})", link.kind_label(), link.badge_label(), link.reason()));
+        tip_lines.push(format!("Linked to {} “{}” ({})", link.kind_label(), link.badge_label(), link.reason()));
     }
     if is_stale {
-        tip_lines.push("Stale (>7d since last activity). Consider cleaning up if unused.".to_owned());
+        tip_lines.push("Unused for more than a week".to_owned());
     }
     if is_archived {
-        tip_lines.push("Linked workspace/agent is archived.".to_owned());
+        tip_lines.push("Its workspace or agent is archived".to_owned());
     }
     text_tooltip(resp.union(slot), p, &tip_lines.join("\n"), ui_font(Weight::Regular, 11.5));
 
@@ -3143,7 +3114,7 @@ fn show_kernel_perf_graphs(
         let resp = ui.interact(b, slot.id.with("io_graph"), Sense::hover());
         if resp.hovered() && hit.is_none() {
             let tip = format!(
-                "Block I/O ({}, {n} samples, {} stall markers)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%\nHover plot to scrub history",
+                "Block I/O ({}, {n} samples, {} stall markers)\nNow: {} read · {} written\nPeak: {} read · {} written\nBusiest disk: {:.0}%\nPoint at the graph to read earlier values",
                 g.window.label(),
                 g.stall_count,
                 format_rate(last.read_bps),
@@ -3197,11 +3168,11 @@ fn show_kernel_perf_graphs(
         } else {
             (format!("peak {peak_psi:.1}%"), p.foreground_extra_muted)
         };
-        paint_graph_heading(ui, p, x, r, hy, &graph_title("IO PSI", hit, g.window), &figures, color);
+        paint_graph_heading(ui, p, x, r, hy, &graph_title("I/O pressure", hit, g.window), &figures, color);
         let resp = ui.interact(b, slot.id.with("psi_graph"), Sense::hover());
         if resp.hovered() && hit.is_none() {
             let tip = format!(
-                "Kernel IO PSI ({}, {n} samples)\nCurrent: IO {:.1}%/{:.1}% · CPU {:.1}% · Mem {:.1}%\nPeak IO: {peak_psi:.1}% · Stalls: {}\nDirty / WB: {} · {}\nHover plot to scrub history",
+                "Time spent waiting for I/O ({}, {n} samples)\nNow: some tasks {:.1}%, all {:.1}% · CPU {:.1}% · memory {:.1}%\nPeak: {peak_psi:.1}% · Stalls: {}\nUnwritten / writing: {} / {}\nPoint at the graph to read earlier values",
                 g.window.label(),
                 last.psi_some10,
                 last.psi_full10,
@@ -3259,7 +3230,7 @@ fn show_kernel_perf_graphs(
                 .collect::<Vec<_>>()
                 .join("\n");
             let tip = format!(
-                "Network I/O ({}, {n} samples)\nCurrent: ↓{} · ↑{}\nPeak: ↓{} · ↑{}\n{iface_list}",
+                "Network I/O ({}, {n} samples)\nNow: ↓{} · ↑{}\nPeak: ↓{} · ↑{}\n{iface_list}",
                 g.window.label(),
                 format_rate(last.rx_bps),
                 format_rate(last.tx_bps),
@@ -3323,7 +3294,7 @@ mod tests {
         let mut kernel = KernelStorage { psi_io: Some(PsiIo::default()), ..Default::default() };
         let remote = texts(&kernel);
         assert_eq!(count(&remote, "Block I/O"), 0);
-        assert_eq!(count(&remote, "IO PSI") + count(&remote, "Network I/O"), 3, "both graphs and one figure");
+        assert_eq!(count(&remote, "I/O pressure") + count(&remote, "Network I/O"), 4, "both graphs and both figures");
         assert_eq!(count(&remote, "n/a"), 4, "caches, slab, pressure and watches");
         kernel.devices = vec![DeviceRate::default()];
         kernel.vfs.dentries = 5;
@@ -3342,7 +3313,7 @@ mod tests {
         let mut click = |clicks: usize, page: &mut FsPage| {
             let mut prune = false;
             for pressed in [false, true, false].into_iter().cycle().take(clicks * 3) {
-                let pos = Pos2::new(517.0, 19.0);
+                let pos = Pos2::new(560.0, 19.0);
                 let button = egui::PointerButton::Primary;
                 let modifiers = egui::Modifiers::NONE;
                 time += 0.03;
