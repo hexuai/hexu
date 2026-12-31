@@ -8,7 +8,7 @@
   const strips = [...slices.querySelectorAll(".slice")];
   const cuts = [...slices.querySelectorAll(".cut")];
   const names = strips.map(strip => strip.querySelector("button"));
-  const even = [27, 51, 75];
+  const even = [33, 67];
   const LEAST = 6;
   let places = [...even];
   let grabbed = false;

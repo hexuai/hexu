@@ -335,7 +335,7 @@ export function renderSlices(): string {
   const strips = slices.map(({ id, short }, i) => {
     const look = looks.find((look) => look.id === id);
     if (!look) throw new Error(`Unknown theme: ${id}`);
-    const alt = i ? " " : "The same checkout conversation and its diff in four TPUI themes";
+    const alt = i ? " " : "The same checkout conversation and its diff in three TPUI themes";
     return `<div class="slice ${id}">{{hero ${look.shot} |${alt}| (min-width: 62rem) 60vw, 150vw}}
       <div class="bar-of-system"><button type="button" aria-label="${look.name}" aria-pressed="false" disabled><span>${look.name}</span><span>${short}</span></button></div></div>`;
   });

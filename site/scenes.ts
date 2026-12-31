@@ -88,10 +88,9 @@ export const looks = [
 
 /** The strips of the hero from left to right. Their screenshots show the same conversation at the same size. */
 export const slices = [
-  { id: "winxp", short: "XP" },
   { id: "liquid-glass", short: "Glass" },
-  { id: "vista-aero", short: "Aero" },
-  { id: "win2k", short: "2000" },
+  { id: "dark", short: "Dark" },
+  { id: "light", short: "Light" },
 ];
 
 export const vibe = `<div class="vibe" data-mode="full" hidden>

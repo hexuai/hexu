@@ -294,9 +294,8 @@ main {
 .pitch .command { background: var(--raised); color: var(--ink) }
 .pitch pre { padding: .7rem .9rem; font-size: .8rem; white-space: nowrap; overflow: hidden; mask-image: linear-gradient(90deg, #000 80%, #0000) }
 
-@property --c1 { syntax: "<percentage>"; inherits: true; initial-value: 27% }
-@property --c2 { syntax: "<percentage>"; inherits: true; initial-value: 51% }
-@property --c3 { syntax: "<percentage>"; inherits: true; initial-value: 75% }
+@property --c1 { syntax: "<percentage>"; inherits: true; initial-value: 33% }
+@property --c2 { syntax: "<percentage>"; inherits: true; initial-value: 67% }
 
 .slices {
   position: relative;
@@ -318,8 +317,7 @@ main {
 }
 .slice:nth-of-type(1) { --half: calc(var(--gap) / 2); --from: calc(var(--gap) / -2); --to: var(--c1) }
 .slice:nth-of-type(2) { --from: var(--c1); --to: var(--c2) }
-.slice:nth-of-type(3) { --from: var(--c2); --to: var(--c3) }
-.slice:nth-of-type(4) { --from: var(--c3); --to: calc(100% + var(--gap) / 2) }
+.slice:nth-of-type(3) { --from: var(--c2); --to: calc(100% + var(--gap) / 2) }
 
 .slice img {
   position: absolute;
@@ -348,13 +346,26 @@ main {
 .slice button span:last-child { display: none }
 .slice button:focus-visible { outline: 3px solid var(--amber); outline-offset: 1px }
 
-.slice.winxp .bar-of-system { background: linear-gradient(#3168d5, #4993e6 5%, #2157d7 14%, #245ddb 88%, #1941a5); color: #fff }
-.slice.winxp button { background: linear-gradient(#5bb54a, #3c9a32 25%, #35892c 80%, #2a6f23); box-shadow: inset 1px 1px #ffffff59, inset -1px -1px #0004; font: italic 700 .95rem Tahoma, Verdana, sans-serif; border-radius: .3rem .8rem .8rem .3rem }
-.slice.liquid-glass button { bottom: .7rem; height: 2.1rem; border-radius: 2rem; background: #ffffff8c; box-shadow: inset 0 1px 1px #fff, inset 0 0 0 1px #ffffffa6, 0 6px 20px #324a7840; color: #121b2c }
-.slice.vista-aero .bar-of-system { background: linear-gradient(#5d7f96d9, #16303fd9 48%, #050f18e6 50%, #0b2431e6); box-shadow: inset 0 1px #d6f3ff80; color: #fff }
-.slice.vista-aero button { background: linear-gradient(#ffffff57, #ffffff1f 48%, #ffffff0a 50%, #ffffff26); box-shadow: inset 0 0 0 1px #ffffff52, 0 0 0 1px #000a }
-.slice.win2k .bar-of-system { background: #d4d0c8; box-shadow: inset 0 1px #fff; color: #000 }
-.slice.win2k button { border-radius: 0; background: #d4d0c8; box-shadow: inset 1px 1px #fff, inset -1px -1px #404040, inset -2px -2px #808080; font: .86rem Tahoma, "DejaVu Sans", Verdana, sans-serif }
+.slice.liquid-glass {
+  background:
+    radial-gradient(60% 55% at 8% 4%, #ffffffd9, transparent 70%),
+    radial-gradient(70% 70% at 30% 100%, #7f8cf5, transparent 72%),
+    #a9c6f7;
+}
+.slice.dark {
+  background:
+    radial-gradient(60% 50% at 38% 0%, #3b3fc4, transparent 72%),
+    radial-gradient(60% 55% at 62% 100%, #0f8f8c, transparent 72%),
+    #090d24;
+}
+.slice.light {
+  background:
+    radial-gradient(60% 60% at 100% 0%, #ffd84a, transparent 72%),
+    radial-gradient(70% 60% at 90% 100%, #ff6a1c, transparent 75%),
+    #ffa63d;
+}
+.slice button { bottom: .8rem; height: 2.1rem; border-radius: 2rem; background: #ffffff8c; box-shadow: inset 0 0 0 1px #ffffff8c, 0 6px 20px #0a112233; color: #121b2c }
+.slice.dark button { background: #0a112299; box-shadow: inset 0 0 0 1px #ffffff38; color: #fff }
 
 .cut {
   position: absolute;
@@ -366,9 +377,8 @@ main {
   touch-action: pan-y;
 }
 .cut[hidden] { display: none }
-.cut:nth-last-child(3) { left: var(--c1) }
-.cut:nth-last-child(2) { left: var(--c2) }
-.cut:nth-last-child(1) { left: var(--c3) }
+.cut:nth-last-child(2) { left: var(--c1) }
+.cut:nth-last-child(1) { left: var(--c2) }
 .cut::after {
   content: "";
   position: absolute;
@@ -387,10 +397,10 @@ main {
 .cut:focus-visible::after { background: var(--amber); box-shadow: 0 0 0 4px var(--navy) }
 
 @media (prefers-reduced-motion: no-preference) {
-  .slices:not(.dragging) { transition: --c1 .7s var(--ease), --c2 .7s var(--ease), --c3 .7s var(--ease) }
+  .slices:not(.dragging) { transition: --c1 .7s var(--ease), --c2 .7s var(--ease) }
   /* The one entrance: a single window is cut into its themes. */
   .slices { animation: slice 1.5s .35s cubic-bezier(.7, 0, .15, 1) backwards }
-  @keyframes slice { from { --c1: 100%; --c2: 100%; --c3: 100% } }
+  @keyframes slice { from { --c1: 100%; --c2: 100% } }
 }
 
 @media (max-width: 75rem) {
