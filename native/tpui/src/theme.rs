@@ -1500,7 +1500,21 @@ pub fn apply_theme_resolved(
 
 /// Selects the shared classic or standard interface fonts.
 pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
-    if is_classic { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
+    if is_classic {
+        win2k::fonts()
+    } else {
+        #[cfg(target_arch = "wasm32")]
+        {
+            fastframe_fonts::FontSetup::default()
+                .primary(fastframe_fonts::Primary::Inter)
+                .system_fallbacks(false)
+                .definitions()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fastframe_fonts::FontSetup::default().definitions()
+        }
+    }
 }
 
 /// Draws text as the desktop does, after a change of that.

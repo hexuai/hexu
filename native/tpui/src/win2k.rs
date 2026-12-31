@@ -901,158 +901,7 @@ pub enum Drawing {
     Tinted,
 }
 
-fastframe_icons::icons! {
-    /// The icons of win2kcss, painted in their own colours. Each holds a drawing of 32 pixels and
-    /// one of 16.
-    pub enum Win2kIcon {
-        prefix: "win2k-icon-",
-        directory: "../assets/icons/win2k/",
-        Add => "add",
-        AddRemove => "add-remove",
-        AdminTools => "admin-tools",
-        Back => "back",
-        Bell => "bell",
-        BellOff => "bell-off",
-        Book => "book",
-        Branch => "branch",
-        BrandAntigravity => "brand-antigravity",
-        BrandClaude => "brand-claude",
-        BrandCopilot => "brand-copilot",
-        BrandCursor => "brand-cursor",
-        BrandGemini => "brand-gemini",
-        BrandGrok => "brand-grok",
-        BrandMicroagent => "brand-microagent",
-        BrandMistral => "brand-mistral",
-        BrandMuse => "brand-muse",
-        BrandOpenAi => "brand-openai",
-        BrandOpenCode => "brand-opencode",
-        BrandPi => "brand-pi",
-        BrandQwen => "brand-qwen",
-        BrandZai => "brand-zai",
-        Bug => "bug",
-        Calendar => "calendar",
-        CdAudio => "cd-audio",
-        Chart => "chart",
-        Chat => "chat",
-        Check => "check",
-        Chip => "chip",
-        Clock => "clock",
-        Cloud => "cloud",
-        CollapseAll => "collapse-all",
-        Computer => "computer",
-        Copy => "copy",
-        CopyToFolder => "copy-to-folder",
-        CreditCard => "credit-card",
-        Cut => "cut",
-        Database => "database",
-        DateTime => "date-time",
-        DiskClean => "disk-clean",
-        Display => "display",
-        Down => "down",
-        Drive => "drive",
-        Edit => "edit",
-        Error => "error",
-        ExpandAll => "expand-all",
-        Favorites => "favorites",
-        File => "file",
-        FileArchive => "file-archive",
-        FileBatch => "file-batch",
-        FileChanges => "file-changes",
-        FileConfig => "file-config",
-        FileWeb => "file-web",
-        Filter => "filter",
-        Flag => "flag",
-        Folder => "folder",
-        FolderBranch => "folder-branch",
-        FolderOpen => "folder-open",
-        FolderTasks => "folder-tasks",
-        Fonts => "fonts",
-        Forward => "forward",
-        FullScreen => "full-screen",
-        Gamepad => "gamepad",
-        Gauge => "gauge",
-        Gear => "gear",
-        Globe => "globe",
-        Help => "help",
-        Hourglass => "hourglass",
-        Image => "image",
-        ImageMissing => "image-missing",
-        Info => "info",
-        Key => "key",
-        Keyboard => "keyboard",
-        Lightbulb => "lightbulb",
-        Lightning => "lightning",
-        Link => "link",
-        ListNumbers => "list-numbers",
-        Lock => "lock",
-        LogOff => "log-off",
-        LogOn => "log-on",
-        Mail => "mail",
-        MemoryCard => "memory-card",
-        Merge => "merge",
-        Microphone => "microphone",
-        MonitorGraph => "monitor-graph",
-        MoveToFolder => "move-to-folder",
-        Network => "network",
-        NetworkConnection => "network-connection",
-        NewChat => "new-chat",
-        NewFolder => "new-folder",
-        NewWindow => "new-window",
-        Package => "package",
-        Paint => "paint",
-        PaneLeft => "pane-left",
-        PaneRight => "pane-right",
-        Paragraph => "paragraph",
-        Paste => "paste",
-        Pause => "pause",
-        Pin => "pin",
-        Play => "play",
-        Plug => "plug",
-        PrintPreview => "print-preview",
-        Programs => "programs",
-        Properties => "properties",
-        PullRequest => "pull-request",
-        PullRequestClosed => "pull-request-closed",
-        PullRequestDraft => "pull-request-draft",
-        Question => "question",
-        Quote => "quote",
-        Refresh => "refresh",
-        Remove => "remove",
-        Rename => "rename",
-        Restart => "restart",
-        Robot => "robot",
-        Script => "script",
-        Search => "search",
-        Send => "send",
-        Server => "server",
-        Settings => "settings",
-        Shield => "shield",
-        Smartphone => "smartphone",
-        Speaker => "speaker",
-        SpeakerOff => "speaker-off",
-        SplitColumns => "split-columns",
-        SplitRows => "split-rows",
-        Stop => "stop",
-        Sunrise => "sunrise",
-        Swap => "swap",
-        Terminal => "terminal",
-        Text => "text",
-        Trash => "trash",
-        Tree => "tree",
-        Undo => "undo",
-        Unlink => "unlink",
-        Unpin => "unpin",
-        Update => "update",
-        User => "user",
-        Users => "users",
-        View => "view",
-        ViewIcons => "view-icons",
-        Warning => "warning",
-        Wizard => "wizard",
-        WordWrap => "word-wrap",
-        Workgroup => "workgroup",
-    }
-}
+include!(concat!(env!("OUT_DIR"), "/win2k_icons.rs"));
 
 impl Win2kIcon {
     /// The drawing for a square of `px` pixels. The file shows the one of 32 pixels.
@@ -1147,6 +996,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Gpu | Icon::Monitor => W::Display,
         Icon::Group => W::Programs,
         Icon::HardDrive => W::Drive,
+        Icon::Hive => W::Workgroup,
         Icon::Hourglass => W::Hourglass,
         Icon::Image => W::Image,
         Icon::ImageOff => W::ImageMissing,
@@ -1403,6 +1253,15 @@ fn split_ligatures(font: &mut [u8]) -> Option<()> {
 
 /// The interface fonts of this theme and of Windows XP: Tahoma in front of those of the other themes.
 pub fn fonts() -> FontDefinitions {
+    #[cfg(target_arch = "wasm32")]
+    {
+        fastframe_fonts::FontSetup::default()
+            .primary(fastframe_fonts::Primary::Inter)
+            .system_fallbacks(false)
+            .definitions()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     use fastframe_fonts::Weight;
     let mut fonts = fastframe_fonts::FontSetup::default().definitions();
     let read = |file: &PathBuf| {
@@ -1424,6 +1283,7 @@ pub fn fonts() -> FontDefinitions {
         }
     }
     fonts
+    }
 }
 
 /// How text is drawn in this theme: sharp along the lines of text and evenly spaced in them.

@@ -8,7 +8,7 @@ use crate::protocol::{DiffCompare, DiffScope, FileEntry, ParsedDiffFile};
 use crate::ui::explorer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExplorerTab {

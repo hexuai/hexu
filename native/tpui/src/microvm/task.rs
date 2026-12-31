@@ -1,10 +1,14 @@
 use super::*;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Stdio;
 use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncRead, AsyncReadExt};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::process::Command;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
 
 const MAX_TASKS: usize = 32;
@@ -57,6 +61,7 @@ struct Task {
     workspace: String,
     persistent: bool,
     progress: Arc<Mutex<Progress>>,
+    #[cfg(not(target_arch = "wasm32"))]
     cancel: watch::Sender<bool>,
 }
 
@@ -77,6 +82,19 @@ impl Tasks {
             .any(|task| task.progress.lock().unwrap().status.active())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn start(
+        &mut self,
+        _ctx: egui::Context,
+        _workspace: String,
+        _folder: String,
+        _cfg: Settings,
+        _prompt: String,
+    ) -> Result<Value, &'static str> {
+        Err("MicroVM tasks are unavailable in the browser.")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start(
         &mut self,
         ctx: egui::Context,
@@ -107,6 +125,7 @@ impl Tasks {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn spawn(
         &mut self,
         ctx: egui::Context,
@@ -187,6 +206,7 @@ impl Tasks {
         let mut progress = task.progress.lock().unwrap();
         if cancel && !preview && progress.status.active() {
             progress.status = Status::Cancelling;
+            #[cfg(not(target_arch = "wasm32"))]
             let _ = task.cancel.send(true);
         }
         let mut reply = task.summary(&progress);
@@ -208,6 +228,7 @@ impl Task {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn execute(
     mut command: Command,
     reporter: &Reporter,
@@ -240,6 +261,7 @@ pub(super) async fn execute(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn drain(mut pipe: impl AsyncRead + Unpin, reporter: &Reporter) -> std::io::Result<()> {
     let mut scrubber = Scrubber::default();
     let mut chunk = [0; 4096];

@@ -1,6 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
 const ICON_PNG: &[u8] = include_bytes!("../assets/icons/512x512/tpui.png");
 
 /// Decodes the embedded turbopaseo PNG icon for Wayland and X11 window chrome.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn app_icon() -> egui::IconData {
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => icon,
@@ -9,6 +11,11 @@ pub fn app_icon() -> egui::IconData {
             egui::IconData::default()
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn app_icon() -> egui::IconData {
+    egui::IconData::default()
 }
 
 #[cfg(test)]

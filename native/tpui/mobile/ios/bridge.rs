@@ -1,6 +1,6 @@
 #![cfg(target_os = "ios")]
 
-include!("../../src/main.rs");
+include!("../../src/lib.rs");
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tpui_run_ios() -> i32 {

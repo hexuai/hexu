@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::requests::{ScheduleRequest, is_subscriptions_usage_refresh};
 use super::{DaemonEvent, UploadSource, UploadTarget, next_req_id};
 use crate::alerts::Alert;
@@ -415,10 +416,12 @@ pub(crate) const CONNECTION_DROPPED: &str = "Connection dropped before the daemo
 
 /// The answer to a command that cannot be sent, because the daemon is not connected. The match has
 /// every command, so that a new one is not dropped by accident.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
     command_error(cmd, NOT_CONNECTED)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
     let error = || reason.to_owned();
     Some(match cmd {

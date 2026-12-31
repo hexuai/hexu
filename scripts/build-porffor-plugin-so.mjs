@@ -5,7 +5,7 @@
  * with zero embedded JS engine.
  *
  * Usage:
- *   node scripts/build-porffor-plugin-so.mjs <plugin/index.client.tsx> <output.so> [--portable]
+ *   node scripts/build-porffor-plugin-so.mjs <plugin entry> <output.so> [--portable]
  */
 
 import { execFileSync } from "node:child_process";
@@ -105,9 +105,21 @@ try {
     absInput = unwrappedPath;
   }
 
-  const manifest = path.join(path.dirname(path.resolve(inputPath)), "paseo-plugin.json");
+  // The browser half of a DSH plugin is in a folder of its own, such as `lib`.
+  const entryDir = path.dirname(path.resolve(inputPath));
+  const manifest = [entryDir, path.dirname(entryDir)]
+    .map((dir) => path.join(dir, "paseo-plugin.json"))
+    .find((file) => fs.existsSync(file)) ?? path.join(entryDir, "paseo-plugin.json");
   const manifestPath = fs.existsSync(manifest) ? manifest : path.join(tmpDir, "manifest.json");
   if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
+
+  // Which SDK the plugin was written for.
+  const kind = path.basename(inputPath).startsWith("index.tpui.")
+    ? "tpui"
+    : rawSrc.includes("window.__ModuleLoader__") ? "dsh" : "paseo";
+  const dsh = kind === "dsh"
+    ? [`--alias:dsh-client=${absInput}`, `--inject:${path.join(hostDir, "dsh-globals.js")}`]
+    : [];
 
   // 1. Bundle TSX -> plain JS with esbuild.
   const esbuild = findEsbuild();
@@ -120,9 +132,11 @@ try {
       "--format=esm",
       "--jsx=automatic",
       `--inject:${path.join(hostDir, "globals.js")}`,
-      `--alias:plugin-adapter=${sdkPath}`,
+      `--alias:plugin-adapter=${path.join(hostDir, kind + ".js")}`,
       `--alias:plugin-manifest=${manifestPath}`,
-      `--alias:plugin-entry=${absInput}`,
+      `--alias:plugin-entry=${kind === "dsh" ? path.join(hostDir, "dsh-entry.js") : absInput}`,
+      ...dsh,
+      `--alias:tpui/plugin=${path.join(hostDir, "tpui.js")}`,
       `--alias:react/jsx-runtime=${sdkPath}`,
       `--alias:react/jsx-dev-runtime=${sdkPath}`,
       `--alias:react=${sdkPath}`,

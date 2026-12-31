@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// More output than this is cut off.
 const MOST_OUTPUT: u64 = 8 * 1024 * 1024;

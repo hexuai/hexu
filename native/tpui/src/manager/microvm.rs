@@ -1,6 +1,6 @@
 use super::*;
 use crate::microvm::{self, Job, Settings, smol};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub(super) struct Pending {
     id: String,

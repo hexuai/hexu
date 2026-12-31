@@ -2784,7 +2784,7 @@ fn show_summary(
 fn disk_samples(
     history: &std::collections::VecDeque<PerfSample>,
     space: DiskSpace,
-) -> Vec<(std::time::Instant, DiskSpace)> {
+) -> Vec<(crate::time::Instant, DiskSpace)> {
     let mut samples: Vec<_> = history
         .iter()
         .rev()
@@ -2798,7 +2798,7 @@ fn disk_samples(
     samples
 }
 
-fn disk_growth(samples: &[(std::time::Instant, DiskSpace)]) -> Option<(f64, f64)> {
+fn disk_growth(samples: &[(crate::time::Instant, DiskSpace)]) -> Option<(f64, f64)> {
     let (start, initial) = samples.first()?;
     let elapsed = samples.last()?.0.duration_since(*start).as_secs_f64();
     if elapsed < 60.0 || samples.len() < 4 {
@@ -5586,7 +5586,7 @@ mod tests {
 
     #[test]
     fn disk_forecast_uses_elapsed_time_and_ignores_a_falling_trend() {
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         let samples = [0, 10, 25, 80].map(|seconds| {
             (
                 start + std::time::Duration::from_secs(seconds),

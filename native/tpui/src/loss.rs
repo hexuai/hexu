@@ -11,7 +11,7 @@ use crate::toast::Toast;
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
 use std::path::Path;
-use std::time::Instant;
+use crate::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {

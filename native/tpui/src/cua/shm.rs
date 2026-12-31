@@ -1046,7 +1046,7 @@ mod tests {
         use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
         use std::os::unix::net::UnixDatagram;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let dir = std::env::temp_dir().join(format!("tpui-shm-conn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1311,7 +1311,7 @@ mod tests {
         use eframe::wgpu;
         use std::os::unix::fs::PermissionsExt as _;
         use std::os::unix::net::UnixDatagram;
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let shm_path = std::env::var("TPUI_LIVE_SHM_PATH").expect("TPUI_LIVE_SHM_PATH");
         let wake_path = std::env::var("TPUI_LIVE_SHM_WAKE").expect("TPUI_LIVE_SHM_WAKE");
@@ -1435,7 +1435,7 @@ mod tests {
         use eframe::wgpu;
         use std::os::unix::fs::PermissionsExt as _;
         use std::os::unix::net::UnixDatagram;
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let sock_path = std::env::var("TPUI_LIVE_DMABUF_SOCK").expect("TPUI_LIVE_DMABUF_SOCK");
         let secs: u64 = std::env::var("TPUI_LIVE_DMABUF_SECS")

@@ -1434,8 +1434,8 @@ enum ToolMenuAction {
     OpenAot { plugin_id: String, screen_id: String },
     NewSchedule,
     RefreshSchedules,
-    SpydrNewRun,
-    SpydrSettings,
+    HiveNewRun,
+    HiveSettings,
     ArenaNewRound,
     SkillsRefresh { check_updates: bool },
     RefreshAliases,
@@ -1461,7 +1461,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Schedules => "tpui-schedules",
         Page::AgentGraph => "tpui-agent-graph",
         Page::Arena => "tpui-agent-arena",
-        Page::Spydr => "spydr",
+        Page::Spydr => "hive",
         Page::Processes => "tpui-resources",
         Page::Skills => "tpui-skills",
         Page::Subscriptions => "paseo-subscriptions",
@@ -1473,7 +1473,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Sweep => "tpui-sweep",
         Page::ImportSessions => "tpui-import-sessions",
         Page::BugReports => "tpui-bug-reports",
-        Page::VisualAsk => super::visual_ask::model::PLUGIN_ID,
+        Page::VisualAsk => "paseo-visual-ask",
     }
 }
 
@@ -1617,15 +1617,15 @@ fn show_nav_menu(
                             ..Default::default()
                         };
                         if menu_row(ui, p, new_row).clicked() {
-                            action = Some(ToolMenuAction::SpydrNewRun);
+                            action = Some(ToolMenuAction::HiveNewRun);
                         }
                         let settings_row = MenuRow {
                             icon: Some(Icon::Settings),
-                            label: "Spydr settings",
+                            label: "Hive settings",
                             ..Default::default()
                         };
                         if menu_row(ui, p, settings_row).clicked() {
-                            action = Some(ToolMenuAction::SpydrSettings);
+                            action = Some(ToolMenuAction::HiveSettings);
                         }
                     }
                     Page::Arena => {
@@ -1696,7 +1696,7 @@ fn show_nav_menu(
                             action = Some(ToolMenuAction::GraphSetFlat(!ms.graph_flat));
                         }
                     }
-                    Page::Map => {}
+                    Page::Map | Page::VisualAsk => {}
                     Page::Processes => {
                         let refresh_row = MenuRow {
                             icon: Some(Icon::RefreshCw),
@@ -1797,7 +1797,6 @@ fn show_nav_menu(
                             }
                         }
                     }
-                    Page::VisualAsk => {}
                     Page::BugReports => {
                         let report_row = MenuRow {
                             icon: Some(Icon::Bug),
@@ -1942,13 +1941,13 @@ fn apply_tool_menu_action(ctx: &egui::Context, state: &mut AppState, action: Too
             state.refresh_schedules();
             ctx.request_repaint();
         }
-        ToolMenuAction::SpydrNewRun => {
+        ToolMenuAction::HiveNewRun => {
             state.open_view(ActiveView::Spydr);
             state.spydr.view.open_new_screen();
             state.changes.everything();
             ctx.request_repaint();
         }
-        ToolMenuAction::SpydrSettings => {
+        ToolMenuAction::HiveSettings => {
             state.open_view(ActiveView::Spydr);
             state.spydr.view.open_settings_screen();
             state.changes.everything();
@@ -2314,9 +2313,9 @@ impl<'a> NavRow<'a> {
             if lower == "finished" {
                 super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
             }
-        } else if label == "Spydr" {
+        } else if label == "Hive" {
             let row_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-            super::ping::mark_viewport(ui, "sidebar.tool.spydr", row_rect);
+            super::ping::mark_viewport(ui, "sidebar.tool.hive", row_rect);
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
@@ -5871,48 +5870,6 @@ mod tests {
         ]
     }
 
-    fn sidebar_tool_row_position(
-        ctx: &egui::Context,
-        state: &mut AppState,
-        time: &mut f64,
-        height: f32,
-        row_label: &str,
-    ) -> Pos2 {
-        let mut texts = sidebar_menu_frame(ctx, state, time, height, Vec::new());
-        let mut pos = texts
-            .iter()
-            .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-            .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found"));
-        // Scroll the agent_navigation ScrollArea when the row sits past its 480px cap.
-        for _ in 0..8 {
-            if pos.y <= 640.0 {
-                break;
-            }
-            sidebar_menu_frame(
-                ctx,
-                state,
-                time,
-                height,
-                vec![
-                    egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: Vec2::new(0.0, -120.0),
-                        phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Wheel,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-            texts = sidebar_menu_frame(ctx, state, time, height, Vec::new());
-            pos = texts
-                .iter()
-                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-                .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found after scroll"));
-        }
-        pos
-    }
-
     fn enable_all_sidebar_tools(state: &mut AppState) {
         state.tools_open = true;
         state.plugins_listed = true;
@@ -5959,7 +5916,7 @@ mod tests {
         let cases: &[(&str, &str, &[&str])] = &[
             ("Tasks", "View the task board", &["Open Tasks", "Hide Tasks card", "Customize tools…", "Hide from sidebar"]),
             ("Schedules", "Schedule agent runs", &["Open Schedules", "New schedule", "Refresh", "Hide from sidebar"]),
-            ("Spydr", "Split work across agents", &["Open Spydr", "New run", "Spydr settings", "Hide from sidebar"]),
+            ("Hive", "Split work across agents", &["Open Hive", "New run", "Hive settings", "Hide from sidebar"]),
             ("Agent arena", "Compare two agents", &["Open Agent arena", "New round", "Hide from sidebar"]),
             ("Skills", "Manage installed skills", &["Open Skills", "Check for updates", "Rescan skill folders", "Hide from sidebar"]),
             ("Aliases", "Manage slash commands", &["Open Aliases", "Refresh", "Hide from sidebar"]),
@@ -5996,7 +5953,38 @@ mod tests {
             ]);
             sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
             assert!(!egui::Popup::is_any_open(&ctx), "previous popup stayed open before {row_label:?}");
-            let pos = sidebar_tool_row_position(&ctx, &mut state, &mut time, height, row_label);
+            let mut texts = sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
+            let mut pos = texts
+                .iter()
+                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+                .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found"));
+            // Scroll the agent_navigation ScrollArea when the row sits past its 480px cap.
+            for _ in 0..8 {
+                if pos.y <= 640.0 {
+                    break;
+                }
+                sidebar_menu_frame(
+                    &ctx,
+                    &mut state,
+                    &mut time,
+                    height,
+                    vec![
+                        egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: Vec2::new(0.0, -120.0),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+                texts = sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
+                pos = texts
+                    .iter()
+                    .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+                    .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found after scroll"));
+            }
 
             // Hover briefly so tooltip delay would trigger if unsuppressed.
             sidebar_menu_frame(&ctx, &mut state, &mut time, height, vec![egui::Event::PointerMoved(pos)]);
@@ -6039,7 +6027,42 @@ mod tests {
         let height = 1600.0;
 
         let click_menu_item = |state: &mut AppState, time: &mut f64, row_label: &str, item_label: &str| {
-            let row_pos = sidebar_tool_row_position(&ctx, state, time, height, row_label);
+            let mut texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
+            let mut row_pos = texts
+                .iter()
+                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+                .unwrap_or_else(|| panic!("row {row_label:?} missing"));
+            // Scroll the agent_navigation ScrollArea (capped at 480px) so the row isn't covered by Filter workspaces.
+            for _ in 0..8 {
+                let delta_y = if row_pos.y > 640.0 {
+                    -120.0
+                } else if row_pos.y < 230.0 {
+                    120.0
+                } else {
+                    break;
+                };
+                sidebar_menu_frame(
+                    &ctx,
+                    state,
+                    time,
+                    height,
+                    vec![
+                        egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: Vec2::new(0.0, delta_y),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+                texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
+                row_pos = texts
+                    .iter()
+                    .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+                    .unwrap_or_else(|| panic!("row {row_label:?} missing after scroll"));
+            }
             for event in pointer_click(row_pos, egui::PointerButton::Secondary) {
                 sidebar_menu_frame(&ctx, state, time, height, vec![event]);
             }
@@ -6068,8 +6091,8 @@ mod tests {
         click_menu_item(&mut state, &mut time, "Schedules", "Focus Schedules");
         assert_eq!(state.active_view, ActiveView::Schedules);
 
-        // 4. Spydr: New run opens Spydr on the new run screen.
-        click_menu_item(&mut state, &mut time, "Spydr", "New run");
+        // 4. Hive: New run opens Hive on the new run screen.
+        click_menu_item(&mut state, &mut time, "Hive", "New run");
         assert_eq!(state.active_view, ActiveView::Spydr);
         assert_eq!(state.spydr.view.screen_key(), "new");
 

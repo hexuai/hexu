@@ -5,7 +5,7 @@ use crate::state::test_support::{at, item, page, said, texts};
 use crate::state::{AgentTimeline, TimelineRow, TimelineRowKind, open_key, tool_label};
 use serde_json::json;
 use std::collections::HashSet;
-use std::time::Instant;
+use crate::time::Instant;
 
 #[test]
 fn tool_errors_read_as_text() {

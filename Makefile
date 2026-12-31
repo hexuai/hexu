@@ -471,6 +471,7 @@ PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
 # Needs the packages of paseo for esbuild, so it is not one of the smoke checks.
 porffor-plugin-error-check: porffor-compiler
 	$(NODE) "$(ROOT)/scripts/porffor-plugin-error-check.ts" "$(PORFFOR_DIR)"
+	$(NODE) "$(ROOT)/scripts/porffor-plugin-examples-check.ts" "$(PORFFOR_DIR)"
 
 .PHONY: porffor-parity-check porffor-standard-client-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-call-return-type-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler
@@ -645,7 +646,7 @@ tpui-web:
 	CARGO_TARGET_DIR="$(TPUI_TARGET)/web" bun "$(ROOT)/native/tpui/web/build.ts" --out "$(BUILD_DIR)/tpui-web"
 
 tpui-web-check:
-	cd "$(ROOT)/native/tpui/web" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked web::
 
 site: tpui-web
 	REQUIRE_WEB_APP=1 bun "$(ROOT)/site/build.ts"
