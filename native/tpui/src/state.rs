@@ -44,9 +44,9 @@ pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
 pub(crate) use composer::{ComposerDraft, StagedProviderSwitch};
 #[cfg(test)]
-pub(crate) use explorer::MAX_EXPLORER_CACHED_DIRS;
+pub(crate) use explorer::{MAX_EXPLORER_CACHED_DIRS, MAX_GITIGNORE_CACHED_DIRS};
 pub(crate) use explorer::{
-    ExplorerState, ExplorerTab, FileTreeStore, MAX_EXPLORER_WORKSPACE_CACHES,
+    ExplorerState, ExplorerTab, FileTreeStore, GitIgnoreCache, MAX_EXPLORER_WORKSPACE_CACHES,
     MAX_PREFETCH_DIRECTORY_ENTRIES, MAX_PREFETCH_FILE_BYTES, WorkspacePanel, normalize_explorer_dir_path,
     normalize_explorer_entry_path,
 };
@@ -490,6 +490,8 @@ pub struct AppState {
     local_diff: Option<crate::local_diff::LocalDiffWorker>,
     /// Last `(epoch, cwd, path)` requested via `local_diff` so loading frames deduplicate.
     local_diff_pending_file: Option<(u64, String, String)>,
+    /// Lazily spawned background worker for local-daemon Explorer `.gitignore` resolution.
+    git_ignore: Option<crate::local_diff::GitIgnoreWorker>,
     pub command_center: CommandCenterState,
     pub add_project: AddProjectState,
     /// The daemon is making what the New workspace page asked for.
@@ -880,6 +882,7 @@ impl AppState {
             workspace_panels: BTreeMap::new(),
             local_diff: None,
             local_diff_pending_file: None,
+            git_ignore: None,
             command_center: CommandCenterState::default(),
             add_project: AddProjectState::default(),
             creating: false,

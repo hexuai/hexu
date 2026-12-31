@@ -30,6 +30,8 @@ pub enum ExplorerTab {
 pub const MAX_EXPLORER_CACHED_DIRS: usize = 512;
 /// Maximum number of workspaces whose directory listings are retained in the Explorer LRU.
 pub const MAX_EXPLORER_WORKSPACE_CACHES: usize = 8;
+/// Maximum cached `.gitignore` directory results retained per workspace.
+pub const MAX_GITIGNORE_CACHED_DIRS: usize = 512;
 /// Maximum expanded directories re-fetched at once on a manual refresh.
 const MAX_REFRESH_EXPANDED_DIRS: usize = 64;
 
@@ -67,10 +69,202 @@ fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
     a.len().cmp(&b.len())
 }
 
+fn hash_dir_entries(entries: &[FileEntry]) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = FNV_OFFSET;
+    for entry in entries {
+        for &b in entry.path.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h ^= 0;
+        h = h.wrapping_mul(FNV_PRIME);
+        for &b in entry.kind.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedGitIgnore {
+    pub entries_key: u64,
+    pub ignored: HashSet<String>,
+    pub last_access: u64,
+}
+
+/// Bounded per-workspace cache of `.gitignore` results keyed by normalized directory path.
+#[derive(Clone, Debug, Default)]
+pub struct GitIgnoreCache {
+    pub dirs: HashMap<String, CachedGitIgnore>,
+    pending: HashMap<String, (u64, u64)>,
+    pub epoch: u64,
+    /// Monotonic counter bumped whenever resolved ignored entries change.
+    pub version: u64,
+    access_clock: u64,
+}
+
+impl GitIgnoreCache {
+    pub(super) fn with_epoch_and_version(epoch: u64, version: u64) -> Self {
+        Self {
+            epoch,
+            version,
+            ..Self::default()
+        }
+    }
+
+    fn next_access(&mut self) -> u64 {
+        self.access_clock = self.access_clock.wrapping_add(1);
+        self.access_clock
+    }
+
+    fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn next_epoch(&mut self) -> u64 {
+        let next = self.epoch.wrapping_add(1);
+        self.epoch = if next == 0 { 1 } else { next };
+        self.epoch
+    }
+
+    pub fn is_fresh(&self, dir: &str, entries_key: u64) -> bool {
+        self.dirs
+            .get(dir)
+            .is_some_and(|cached| cached.entries_key == entries_key)
+    }
+
+    pub fn is_pending(&self, dir: &str, entries_key: u64) -> bool {
+        self.pending
+            .get(dir)
+            .is_some_and(|&(epoch, key)| epoch == self.epoch && key == entries_key)
+    }
+
+    pub fn mark_pending(&mut self, dir: &str, entries_key: u64) {
+        self.pending.insert(dir.to_owned(), (self.epoch, entries_key));
+    }
+
+    pub fn clear_pending(&mut self, dir: &str, epoch: u64, entries_key: u64) {
+        if self
+            .pending
+            .get(dir)
+            .is_some_and(|&(e, k)| e == epoch && k == entries_key)
+        {
+            self.pending.remove(dir);
+        }
+    }
+
+    /// Returns `true` if `path` is directly recorded as ignored in its parent directory's entry.
+    pub fn is_direct_ignored(&self, parent_dir: &str, path: &str) -> bool {
+        self.dirs
+            .get(parent_dir)
+            .is_some_and(|cached| cached.ignored.contains(path))
+    }
+
+    /// Returns `true` if `dir` itself or any ancestor directory is recorded as ignored.
+    pub fn is_ancestor_ignored(&self, dir: &str) -> bool {
+        let normalized = normalize_explorer_dir_path(dir);
+        if normalized.is_empty() {
+            return false;
+        }
+        let mut parent = "";
+        for (idx, _) in normalized.match_indices('/') {
+            let ancestor = &normalized[..idx];
+            if self.is_direct_ignored(parent, ancestor) {
+                return true;
+            }
+            parent = ancestor;
+        }
+        self.is_direct_ignored(parent, &normalized)
+    }
+
+    /// Returns `true` if `entry_path` inside `parent_dir` is ignored directly or via an ancestor.
+    pub fn is_entry_ignored(&self, parent_dir: &str, entry_path: &str) -> bool {
+        self.is_direct_ignored(parent_dir, entry_path) || self.is_ancestor_ignored(parent_dir)
+    }
+
+    /// Stores a resolved git-ignore set, returning `true` when the stored set changed.
+    pub fn apply_dir(
+        &mut self,
+        dir: &str,
+        entries_key: u64,
+        ignored: HashSet<String>,
+    ) -> bool {
+        let changed = self
+            .dirs
+            .get(dir)
+            .is_none_or(|prev| prev.ignored != ignored || prev.entries_key != entries_key);
+        let semantic_change = self
+            .dirs
+            .get(dir)
+            .is_none_or(|prev| prev.ignored != ignored);
+        if !changed {
+            return false;
+        }
+        let stamp = self.next_access();
+        self.dirs.insert(
+            dir.to_owned(),
+            CachedGitIgnore {
+                entries_key,
+                ignored,
+                last_access: stamp,
+            },
+        );
+        self.evict_if_needed();
+        if semantic_change {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn invalidate_dir(&mut self, raw_dir: &str) {
+        let key = normalize_explorer_dir_path(raw_dir);
+        let removed = self.dirs.remove(&key).is_some();
+        self.pending.remove(&key);
+        if removed {
+            self.bump();
+        }
+    }
+
+    pub fn invalidate_all(&mut self) {
+        self.next_epoch();
+        self.pending.clear();
+        if !self.dirs.is_empty() {
+            self.dirs.clear();
+            self.bump();
+        }
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.dirs.len() > MAX_GITIGNORE_CACHED_DIRS {
+            let victim = self
+                .dirs
+                .iter()
+                .filter(|(k, _)| !k.is_empty())
+                .min_by_key(|(_, v)| v.last_access)
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(key) => {
+                    self.dirs.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CachedDirectory {
     /// Pre-sorted entries (directories first, then ASCII case-insensitive name).
     pub entries: Vec<FileEntry>,
+    /// Content hash over sorted `(path, kind)` pairs for `.gitignore` cache validation.
+    pub entries_key: u64,
     pub error: Option<String>,
     pub last_access: u64,
 }
@@ -138,11 +332,13 @@ impl FileTreeStore {
             let db = b.kind == "directory";
             db.cmp(&da).then_with(|| cmp_ascii_case_insensitive(&a.name, &b.name))
         });
+        let entries_key = hash_dir_entries(&entries);
         let stamp = self.next_access();
         self.dirs.insert(
             key,
             CachedDirectory {
                 entries,
+                entries_key,
                 error,
                 last_access: stamp,
             },
@@ -344,6 +540,8 @@ pub struct ExplorerState {
     pub files_loaded: bool,
     /// Per-workspace cached directory listings, expanded paths, and in-flight requests for Tree view.
     pub file_tree: FileTreeStore,
+    /// Per-workspace cached `.gitignore` status for local Explorer Files listings.
+    pub git_ignore: GitIgnoreCache,
     /// Bounded LRU of recent workspace file tree caches keyed by `cwd`.
     pub file_tree_lru: Vec<(String, FileTreeStore)>,
     pub file_listing_revision: u64,
@@ -695,6 +893,9 @@ impl AppState {
             }
             self.explorer.files_loaded = true;
         }
+        if self.explorer.active_tab == ExplorerTab::Files {
+            self.request_git_ignore_for_dir(&dir);
+        }
         self.changes.pane(crate::pane::Pane::Explorer);
     }
 
@@ -737,6 +938,8 @@ impl AppState {
                 cwd: self.explorer.current_cwd.clone(),
                 path: (!key.is_empty()).then_some(key),
             });
+        } else if now_expanded {
+            self.request_git_ignore_for_dir(&key);
         }
         self.changes.pane(crate::pane::Pane::Explorer);
         now_expanded
@@ -750,6 +953,8 @@ impl AppState {
                 cwd: self.explorer.current_cwd.clone(),
                 path: (!key.is_empty()).then_some(key),
             });
+        } else {
+            self.request_git_ignore_for_dir(&key);
         }
         self.changes.pane(crate::pane::Pane::Explorer);
     }
@@ -779,6 +984,7 @@ impl AppState {
     pub fn refresh_explorer_tree_dir(&mut self, dir: &str) {
         self.explorer.invalidate_prefetched_files();
         let key = normalize_explorer_dir_path(dir);
+        self.explorer.git_ignore.invalidate_dir(&key);
         if self.explorer.file_tree.invalidate_dir(&key) && !self.explorer.current_cwd.is_empty() {
             self.send_cmd(UiCommand::ListFiles {
                 cwd: self.explorer.current_cwd.clone(),
@@ -802,6 +1008,7 @@ impl AppState {
             self.explorer.files = cached.entries;
             self.explorer.file_error = cached.error;
             self.explorer.files_loaded = true;
+            self.request_git_ignore_for_dir(&key);
         } else {
             self.explorer.files.clear();
             self.explorer.file_error = None;
@@ -848,6 +1055,7 @@ impl AppState {
                         });
                     }
                 }
+                self.request_git_ignore_for_visible_dirs();
                 self.changes.pane(crate::pane::Pane::Explorer);
             }
         }
@@ -883,6 +1091,8 @@ impl AppState {
                 });
             }
             let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
+            let next_ignored_epoch = self.explorer.git_ignore.epoch.wrapping_add(1).max(1);
+            let next_ignored_version = self.explorer.git_ignore.version.wrapping_add(1);
             self.explorer.save_diff_lru(ignore_whitespace, std::mem::take);
             self.explorer.save_file_tree_lru();
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
@@ -921,6 +1131,10 @@ impl AppState {
                 active_tab: next_tab,
                 current_cwd: cwd.clone(),
                 file_tree: next_file_tree,
+                git_ignore: GitIgnoreCache::with_epoch_and_version(
+                    next_ignored_epoch,
+                    next_ignored_version,
+                ),
                 file_tree_lru,
                 diff_version,
                 diff_epoch,
@@ -963,6 +1177,7 @@ impl AppState {
                         *superseded = true;
                     }
                     self.explorer.invalidate_prefetched_files();
+                    self.explorer.git_ignore.invalidate_all();
                     self.explorer.files_loaded = false;
                     self.explorer.file_error = None;
                     let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();
@@ -1008,6 +1223,7 @@ impl AppState {
                             });
                         }
                     }
+                    self.request_git_ignore_for_visible_dirs();
                 }
             }
             ExplorerTab::Changes => {
@@ -1309,6 +1525,119 @@ impl AppState {
                     }
                 }
             }
+        }
+        changed
+    }
+
+    /// Requests off-UI-thread `.gitignore` resolution for a cached local directory listing.
+    pub(crate) fn request_git_ignore_for_dir(&mut self, dir: &str) {
+        if !crate::local_diff::is_local_daemon(&self.daemon_url)
+            || self.explorer.current_cwd.is_empty()
+        {
+            return;
+        }
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.git_ignore.is_ancestor_ignored(&key) {
+            return;
+        }
+        let Some(cached_dir) = self.explorer.file_tree.get_dir(&key) else {
+            return;
+        };
+        if cached_dir.error.is_some() || cached_dir.entries.is_empty() {
+            return;
+        }
+        let entries_key = cached_dir.entries_key;
+        if self.explorer.git_ignore.is_fresh(&key, entries_key)
+            || self.explorer.git_ignore.is_pending(&key, entries_key)
+        {
+            return;
+        }
+        let paths: Vec<String> = cached_dir
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        let epoch = if self.explorer.git_ignore.epoch == 0 {
+            self.explorer.git_ignore.next_epoch()
+        } else {
+            self.explorer.git_ignore.epoch
+        };
+        self.explorer.git_ignore.mark_pending(&key, entries_key);
+        let cwd = self.explorer.current_cwd.clone();
+        self.git_ignore
+            .get_or_insert_with(crate::local_diff::GitIgnoreWorker::new)
+            .request_dir(epoch, cwd, key, entries_key, paths, None);
+    }
+
+    /// Queues `.gitignore` checks for the currently visible cached directories in Files view.
+    pub(super) fn request_git_ignore_for_visible_dirs(&mut self) {
+        if !crate::local_diff::is_local_daemon(&self.daemon_url)
+            || self.explorer.current_cwd.is_empty()
+        {
+            return;
+        }
+        match self.config.explorer_files_view {
+            crate::config::FilesViewMode::Tree => {
+                self.request_git_ignore_for_dir("");
+                let expanded: Vec<String> = self
+                    .explorer
+                    .file_tree
+                    .expanded
+                    .iter()
+                    .take(MAX_REFRESH_EXPANDED_DIRS)
+                    .cloned()
+                    .collect();
+                for dir in expanded {
+                    self.request_git_ignore_for_dir(&dir);
+                }
+            }
+            crate::config::FilesViewMode::Folder => {
+                let active = normalize_explorer_dir_path(&self.explorer.current_path);
+                self.request_git_ignore_for_dir(&active);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_git_ignore_worker(&self) -> bool {
+        self.git_ignore.is_some()
+    }
+
+    /// Applies completed background `.gitignore` results for the active workspace and returns
+    /// whether the Explorer pane should repaint.
+    pub(crate) fn poll_git_ignore_events(&mut self, ctx: &egui::Context) -> bool {
+        let Some(worker) = self.git_ignore.as_ref() else {
+            return false;
+        };
+        worker.bind_ctx(ctx);
+        let mut changed = false;
+        while let Some(res) = worker.try_recv() {
+            self.explorer
+                .git_ignore
+                .clear_pending(&res.dir, res.epoch, res.entries_key);
+            if res.epoch != self.explorer.git_ignore.epoch
+                || res.cwd != self.explorer.current_cwd
+            {
+                continue;
+            }
+            if !self
+                .explorer
+                .file_tree
+                .get_dir(&res.dir)
+                .is_some_and(|d| d.entries_key == res.entries_key)
+            {
+                continue;
+            }
+            if self
+                .explorer
+                .git_ignore
+                .apply_dir(&res.dir, res.entries_key, res.ignored)
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            ctx.request_repaint();
         }
         changed
     }

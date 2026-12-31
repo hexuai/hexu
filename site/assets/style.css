@@ -493,7 +493,9 @@ main {
 .highlights a:hover { background: var(--line) }
 
 /* Pinned Manager */
-.spotlight { display: grid; gap: clamp(2rem, 4vw, 3.5rem); overflow: hidden }
+.spotlight, .mirror { display: grid; gap: clamp(2rem, 4vw, 3.5rem) }
+.spotlight { overflow: hidden }
+.mirror h3 { font-size: clamp(1.6rem, 2.1vw, 2.1rem); font-stretch: 110%; font-weight: 560; letter-spacing: -.03em; line-height: 1.1 }
 .spotlight .say > p:not(.ask), .details p { color: var(--quiet) }
 .ask { margin-block: 1rem 1.25rem; font-size: 1.45rem; line-height: 1.25; text-wrap: balance; color: #8ff0dd }
 .details { display: grid; gap: 1.75rem 3rem }
@@ -503,6 +505,9 @@ main {
 @media (min-width: 62rem) {
   .spotlight { grid-template-columns: minmax(19rem, 1fr) 2.6fr; align-items: center }
   .spotlight > .demo { margin-right: calc(-1 * var(--pad)); border-radius: .9rem 0 0 .9rem }
+  .mirror { grid-column: 1 / -1; grid-template-columns: 2.6fr minmax(19rem, 1fr); align-items: center }
+  .mirror .say { order: 1 }
+  .mirror .demo { margin-left: calc(-1 * var(--pad)); border-radius: 0 .9rem .9rem 0 }
   .details { grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr) }
 }
 

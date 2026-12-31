@@ -1,5 +1,6 @@
 export const demos = {
   manager: "Ask Manager by voice, follow the radar ping to Terminal font size and edit a saved preference in Memory",
+  "organize-tabs": "Ask Manager by voice to organize the open tabs, watch ten chats move into the groups Checkout, Docs and Storefront and read the reply",
   dictation: "Open Voice settings, lower the hold-Space delay from 50 ms to zero and reset it to the default",
   hosts: "Watch a saved host go from Offline through Connecting to Online in the sidebar host picker",
   "past-chat": "Ask Manager to find the checkout chat and open it in a pane alongside Manager",
