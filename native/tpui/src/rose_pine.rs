@@ -188,7 +188,8 @@ pub const fn dawn(base: Palette) -> Palette {
         surface4: rgb(HIGHLIGHT_HIGH),
         surface_hover: rgb(HIGHLIGHT_LOW),
         surface_selected: rgb(OVERLAY),
-        surface_sidebar_hover: rgb(HIGHLIGHT_LOW),
+        // Between highlight low and overlay: the former is too faint under a window button.
+        surface_sidebar_hover: rgb(0xF3_EB_E4),
         surface_sidebar_selected: rgb(OVERLAY),
         border: see_through(main::MUTED, 0x26),
         border_accent: see_through(main::MUTED, 0x4D),

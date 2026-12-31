@@ -452,7 +452,10 @@ pub fn show(
                 if selected {
                     painter.circle_stroke(center, 14.0, Stroke::new(2.0, p.foreground));
                 }
-                painter.circle_filled(center, 11.0, c);
+                // White on the brighter inks is too faint for a High Contrast theme.
+                let fill = if p.high_contrast { Color32::BLACK } else { c };
+                let ring = if p.high_contrast { Stroke::new(2.0, c) } else { Stroke::NONE };
+                painter.circle(center, 11.0, fill, ring);
                 painter.text(
                     center,
                     Align2::CENTER_CENTER,

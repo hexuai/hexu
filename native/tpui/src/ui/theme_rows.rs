@@ -71,7 +71,8 @@ pub(super) fn theme_menu<'a>(
                 };
                 let resp = ui.push_id(theme.key(), |ui| theme_row(ui, p, theme, selected, paint)).inner;
                 if filter.opened && selected {
-                    resp.scroll_to_me(Some(Align::Center));
+                    // At once: a scroll still under way drops the one a key press asks for.
+                    resp.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
                 }
                 if std::mem::take(&mut is_next) {
                     focus(&resp);

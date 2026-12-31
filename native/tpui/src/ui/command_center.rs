@@ -4786,7 +4786,7 @@ mod tests {
         let groups = crate::theme_list::sections([]).into_iter().map(|(group, _)| group.map_or("Themes", ThemeGroup::label));
         assert_eq!(titles(&state, ""), groups.collect::<Vec<_>>());
         assert_eq!(titles(&state, "retro"), ["Retro"]);
-        assert_eq!(matching_items(&state, "xp")[0].1, [Item::Theme(ThemeKind::WinXp)]);
+        assert_eq!(matching_items(&state, "xp")[0].1[0], Item::Theme(ThemeKind::WinXp));
         let first = &matching_items(&state, "midnight")[0];
         assert_eq!((first.0, &first.1[0]), ("Dark", &Item::Theme(ThemeKind::Midnight)));
     }

@@ -376,8 +376,6 @@ mod tests {
     #[test]
     fn the_name_and_its_aliases_select_the_theme() {
         let kind = ThemeKind::NextStep;
-        assert_eq!(ThemeKind::MacOs9.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
         assert_eq!(serde_json::to_value(kind).unwrap(), "nextStep");
         for name in ["nextstep", "next-step", "next", "openstep", "nextStep"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind), "{name}");

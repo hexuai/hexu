@@ -2559,12 +2559,12 @@ mod tests {
         // The own look of a built-in theme, where a plugin's theme has the same surfaces
         let plain = state.palette;
         for own_look in [
-            Palette { tokyo_night: true, ..plain },
-            Palette { catppuccin: true, ..plain },
-            Palette { gruvbox: true, ..plain },
-            Palette { rose_pine: true, ..plain },
-            Palette { high_contrast: true, ..plain },
-            Palette { nextstep: true, ..plain },
+            crate::theme::Palette { tokyo_night: true, ..plain },
+            crate::theme::Palette { catppuccin: true, ..plain },
+            crate::theme::Palette { gruvbox: true, ..plain },
+            crate::theme::Palette { rose_pine: true, ..plain },
+            crate::theme::Palette { high_contrast: true, ..plain },
+            crate::theme::Palette { nextstep: true, ..plain },
         ] {
             state.palette = own_look;
             assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state));
