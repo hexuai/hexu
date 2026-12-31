@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const builder = fileURLToPath(new URL("./build-porffor-plugin-so.mjs", import.meta.url));
-const entries = ["index.client.tsx", "index.client.ts", "index.client.jsx", "index.client.js"];
+const entries = ["index.tpui.tsx", "index.tpui.ts", "index.client.tsx", "index.client.ts", "index.client.jsx", "index.client.js"];
 
 function sha256(path: string) {
   return createHash("sha256").update(readFileSync(path)).digest();

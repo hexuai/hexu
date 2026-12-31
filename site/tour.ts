@@ -9,6 +9,7 @@ type Step = {
   | { shot: string; alt: string; gallery?: true }
   | { demo: Demo }
   | { vibe: "full" | "dock" | "menu" | "restore" | "end" }
+  | { visualAsk: true }
   | { chart: true }
 );
 
@@ -35,6 +36,16 @@ export const tour: Chapter[] = [
       { label: "Organize tabs by voice", slug: "organize-tabs-by-voice", seconds: 14, demo: "organize-tabs" },
       { label: "Find a past chat", slug: "find-a-past-chat", seconds: 12, demo: "past-chat" },
       { label: "Installed plugins", slug: "installed-plugins", seconds: 5, shot: "tpui-plugins", gallery: true, alt: "User asks pinned Manager to show installed plugins, and Manager lists four enabled plugins with descriptions" },
+    ],
+  },
+  {
+    label: "Visual Ask",
+    slug: "visual-ask",
+    title: "Visual Ask widgets",
+    summary: "Coding agents can ask questions visually with seven native TPUI widgets: Circle & Point annotation, Layout Nudger, 2D Tradeoff Pad, Swipe Diff & Variants, Flow Sketchpad, Priority Board, and Motion Curve.",
+    guide: "plugins/paseo-visual-ask/README.md#supported-widgets",
+    steps: [
+      { label: "All 7 native widgets", slug: "visual-ask-widgets", seconds: 10, visualAsk: true },
     ],
   },
   {
@@ -76,14 +87,14 @@ export const tour: Chapter[] = [
     ],
   },
   {
-    label: "Spydr",
-    slug: "spydr",
-    title: "Trace a Spydr run",
+    label: "Hive",
+    slug: "hive",
+    title: "Trace a Hive run",
     summary: "Open the workspace tab and switch from Activity to Execution Timeline. Compare nested tasks and the time spent on each worker and review attempt. Right-click a task to inspect the result or open its chat.",
-    guide: "tpui.md#spydr",
+    guide: "tpui.md#hive",
     steps: [
       { label: "Timeline and task menus", slug: "execution-timeline", seconds: 16, demo: "spydr-timeline" },
-      { label: "Run options and vertical tabs", slug: "run-options", seconds: 5, shot: "tpui-spydr-launch", alt: "The compact Spydr form beside the vertical tabs, with split depth, worker counts and task limits expanded" },
+      { label: "Run options and vertical tabs", slug: "run-options", seconds: 5, shot: "tpui-spydr-launch", alt: "The compact Hive form beside the vertical tabs, with split depth, worker counts and task limits expanded" },
     ],
   },
   {
@@ -130,7 +141,7 @@ export const tour: Chapter[] = [
     steps: [
       { label: "Agent Graph", slug: "agent-graph", seconds: 5, demo: "graph" },
       { label: "Agent Arena", slug: "agent-arena", seconds: 10, demo: "arena" },
-      { label: "Spydr", slug: "spydr", seconds: 18, demo: "spydr" },
+      { label: "Hive", slug: "hive", seconds: 18, demo: "spydr" },
       { label: "Workspace Board", slug: "workspace-board", seconds: 9, demo: "board" },
       { label: "Stroll", slug: "stroll", seconds: 7, demo: "stroll" },
     ],

@@ -471,6 +471,7 @@ PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
 # Needs the packages of paseo for esbuild, so it is not one of the smoke checks.
 porffor-plugin-error-check: porffor-compiler
 	$(NODE) "$(ROOT)/scripts/porffor-plugin-error-check.ts" "$(PORFFOR_DIR)"
+	$(NODE) "$(ROOT)/scripts/porffor-plugin-examples-check.ts" "$(PORFFOR_DIR)"
 
 .PHONY: porffor-parity-check porffor-standard-client-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-call-return-type-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler

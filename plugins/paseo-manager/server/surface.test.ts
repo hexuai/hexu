@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   browserAction,
   layoutAction,
+  pluginActions,
   resourceAction,
   scheduleAction,
   subscriptionsAction,
@@ -14,6 +15,7 @@ import {
 } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { dispatchUi } from "./guards";
+import { runPluginActions } from "./plugin-actions";
 import { resources } from "./resources";
 import { compressPrompt, scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
@@ -213,13 +215,13 @@ describe("Manager live requests", () => {
       "close_tab",
       "schedule_action",
       "inbox_action",
-      "spydr_action",
+      "hive_action",
       "cua_action",
     ] as const) {
       const action =
         kind === "inbox_action"
           ? "archive_finished"
-          : kind === "spydr_action"
+          : kind === "hive_action"
             ? "stop_run"
             : "delete";
       expect(await dispatchUi(bridge, { kind, payload: { action } })).toMatchObject({
@@ -249,6 +251,65 @@ describe("Manager live requests", () => {
       expect(tool.input).toBe(contract.input);
       expect(z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }).type).toBe("object");
     }
+  });
+});
+
+describe("actions of plugins", () => {
+  const answering = (reply: Record<string, unknown>) => {
+    const bridge = new UiBridge();
+    const sent: Array<Record<string, unknown>> = [];
+    bridge.subscribe({
+      signal: new AbortController().signal,
+      replies: true,
+      push: async (event) => {
+        if (event.type !== "action") return;
+        sent.push(event.action.payload);
+        bridge.requests.reply(event.action.id, { ok: true, message: "ok", ...reply });
+      },
+    });
+    return { bridge, sent };
+  };
+  const { api } = setup();
+
+  test("the tool shares its input with the RPC and forwards the request", async () => {
+    const { bridge, sent } = answering({ data: { actions: [] } });
+    const tool = surfaceTools(bridge).find((t) => t.name === "manager_plugin_actions")!;
+    expect(tool.input).toBe(pluginActions.input);
+    const input = pluginActions.input.parse({ action: "run", pluginId: "p", actionId: "a", input: { x: 1 }, confirm: true });
+    expect((await runPluginActions(api, bridge, input)).ok).toBe(true);
+    expect(sent).toEqual([{ ...input, domain: "plugins" }]);
+  });
+
+  test("a schema keeps fields that name secrets, and output loses them", async () => {
+    const schema = { type: "object", properties: { token: { type: "string" } } };
+    const described = answering({ data: { pluginId: "p", action: { id: "a", input: schema } } });
+    expect(await runPluginActions(api, described.bridge, { action: "describe", pluginId: "p", actionId: "a" }))
+      .toMatchObject({ data: { action: { input: schema }, untrusted: true } });
+    const ran = answering({ data: { pluginId: "p", output: { token: "abc", names: ["x"] } } });
+    expect((await runPluginActions(api, ran.bridge, { action: "run", pluginId: "p", actionId: "a" })).data)
+      .toEqual({ pluginId: "p", output: { names: ["x"] }, untrusted: true });
+  });
+
+  test("a large output still says that the action ran", async () => {
+    const { bridge } = answering({ data: { output: Array.from({ length: 100 }, () => "word ".repeat(200)) } });
+    const result = await runPluginActions(api, bridge, { action: "run", pluginId: "p", actionId: "a" });
+    expect(result).toMatchObject({ ok: true, data: { pluginId: "p", actionId: "a", truncated: true } });
+    expect(result.data).not.toHaveProperty("output");
+  });
+
+  test("a request without its plugin or action does not reach TPUI", async () => {
+    const { bridge, sent } = answering({});
+    for (const input of [
+      { action: "run", pluginId: "p" }, { action: "describe", actionId: "a" }, { action: "list", input: {} },
+    ] as const) expect((await runPluginActions(api, bridge, input)).ok).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  test("a confirmation that TPUI asks for reaches the Manager", async () => {
+    const { bridge } = answering({ ok: false, dryRun: false, requiresConfirmation: true, data: { effect: "change" } });
+    const tool = surfaceTools(bridge).find((t) => t.name === "manager_plugin_actions")!;
+    const result = await tool.execute({ action: "run", pluginId: "p", actionId: "a" }, { paseo: api } as never);
+    expect(result).toMatchObject({ isError: false, structuredContent: { ok: false, requiresConfirmation: true } });
   });
 });
 
