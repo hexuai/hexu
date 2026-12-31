@@ -66,7 +66,7 @@ Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
 2. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
 3. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
 4. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
-5. Preview layout, send shortcut, alerts. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
+5. Preview layout, **Feel**, send shortcut, alerts. [Playful or Calm](#playful-or-calm) sets the playful extras. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
 6. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
 
 Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
@@ -75,6 +75,19 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 - Systemd user service: writes `~/.config/systemd/user/<service>.d/zz-turbopaseo.conf`, restarts; attempts restore on failure or 45 s timeout. **Go back** reverts.
 - No service: `tp restart --force`.
+
+### Playful or Calm
+
+**Feel** in the layout step sets the defaults of the settings that only entertain. **Calm** turns off:
+
+| Setting | Turn it on again |
+| --- | --- |
+| Agent arena duel and its sounds | **Show visualizations** on the Agent arena page |
+| Home animation | **Settings → Appearance → Home animation** |
+
+**Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.
+
+![The Feel choice with Calm selected, beside a preview of the home page](../images/screenshots/tpui-setup-feel.webp)
 
 ## Find a setting
 
