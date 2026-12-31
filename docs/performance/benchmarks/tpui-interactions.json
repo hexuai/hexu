@@ -1,0 +1,2072 @@
+{
+  "source": "docs/performance/performance.md#ui-interaction-benchmark",
+  "tables": [
+    {
+      "id": "linux_release_baseline_1",
+      "heading": "Linux release baseline",
+      "label": "Linux release baseline",
+      "columns": [
+        "Transition",
+        "Frames",
+        "CPU µs",
+        "CPU max µs",
+        "GPU µs",
+        "Instructions",
+        "Cycles",
+        "Allocations"
+      ],
+      "rowCount": 44,
+      "rows": [
+        {
+          "Transition": "`explorer.board`",
+          "Frames": "360",
+          "CPU µs": "1153/3335/4099",
+          "CPU max µs": "48381",
+          "GPU µs": "18/20/21",
+          "Instructions": "3802223",
+          "Cycles": "5775590",
+          "Allocations": "1955"
+        },
+        {
+          "Transition": "`explorer.changes`",
+          "Frames": "360",
+          "CPU µs": "1043/2787/5427",
+          "CPU max µs": "38041",
+          "GPU µs": "18/33/33",
+          "Instructions": "4693904",
+          "Cycles": "5118256",
+          "Allocations": "1843"
+        },
+        {
+          "Transition": "`explorer.diff`",
+          "Frames": "360",
+          "CPU µs": "1299/3389/6095",
+          "CPU max µs": "44141",
+          "GPU µs": "18/33/34",
+          "Instructions": "7043949",
+          "Cycles": "6444298",
+          "Allocations": "2353"
+        },
+        {
+          "Transition": "`explorer.diff_close`",
+          "Frames": "240",
+          "CPU µs": "893/2258/3376",
+          "CPU max µs": "38586",
+          "GPU µs": "16/46/46",
+          "Instructions": "4242960",
+          "Cycles": "4428878",
+          "Allocations": "1854"
+        },
+        {
+          "Transition": "`explorer.expand`",
+          "Frames": "360",
+          "CPU µs": "1106/2901/4637",
+          "CPU max µs": "31339",
+          "GPU µs": "18/18/19",
+          "Instructions": "2830129",
+          "Cycles": "5466766",
+          "Allocations": "1491"
+        },
+        {
+          "Transition": "`explorer.file`",
+          "Frames": "360",
+          "CPU µs": "941/2246/5319",
+          "CPU max µs": "102294",
+          "GPU µs": "18/18/19",
+          "Instructions": "3411034",
+          "Cycles": "4636189",
+          "Allocations": "1764"
+        },
+        {
+          "Transition": "`explorer.file_content`",
+          "Frames": "120",
+          "CPU µs": "2138/4450/7772",
+          "CPU max µs": "33899",
+          "GPU µs": "15/17/17",
+          "Instructions": "12533671",
+          "Cycles": "10537352",
+          "Allocations": "5478"
+        },
+        {
+          "Transition": "`explorer.files`",
+          "Frames": "360",
+          "CPU µs": "864/2286/5596",
+          "CPU max µs": "22995",
+          "GPU µs": "19/33/33",
+          "Instructions": "3530793",
+          "Cycles": "4267267",
+          "Allocations": "1994"
+        },
+        {
+          "Transition": "`explorer.post`",
+          "Frames": "360",
+          "CPU µs": "1067/3230/5239",
+          "CPU max µs": "32065",
+          "GPU µs": "21/21/22",
+          "Instructions": "4213018",
+          "Cycles": "5306389",
+          "Allocations": "2038"
+        },
+        {
+          "Transition": "`lightbox.close`",
+          "Frames": "120",
+          "CPU µs": "750/2118/3226",
+          "CPU max µs": "10803",
+          "GPU µs": "25/26/26",
+          "Instructions": "2695123",
+          "Cycles": "3585556",
+          "Allocations": "1442"
+        },
+        {
+          "Transition": "`lightbox.open`",
+          "Frames": "360",
+          "CPU µs": "1188/3259/6938",
+          "CPU max µs": "31879",
+          "GPU µs": "20/21/22",
+          "Instructions": "3741905",
+          "Cycles": "5758387",
+          "Allocations": "1875"
+        },
+        {
+          "Transition": "`palette.clear`",
+          "Frames": "120",
+          "CPU µs": "1035/2832/7389",
+          "CPU max µs": "15423",
+          "GPU µs": "28/28/29",
+          "Instructions": "3569368",
+          "Cycles": "5119946",
+          "Allocations": "1867"
+        },
+        {
+          "Transition": "`palette.destination`",
+          "Frames": "120",
+          "CPU µs": "1443/3353/8359",
+          "CPU max µs": "23346",
+          "GPU µs": "18/19/19",
+          "Instructions": "6831075",
+          "Cycles": "7370812",
+          "Allocations": "4313"
+        },
+        {
+          "Transition": "`palette.filter`",
+          "Frames": "120",
+          "CPU µs": "1298/3276/5552",
+          "CPU max µs": "19173",
+          "GPU µs": "26/26/26",
+          "Instructions": "5037705",
+          "Cycles": "6711804",
+          "Allocations": "3129"
+        },
+        {
+          "Transition": "`palette.filter_target`",
+          "Frames": "120",
+          "CPU µs": "960/2462/4779",
+          "CPU max µs": "46430",
+          "GPU µs": "26/27/27",
+          "Instructions": "3319279",
+          "Cycles": "4918717",
+          "Allocations": "2010"
+        },
+        {
+          "Transition": "`palette.highlight`",
+          "Frames": "120",
+          "CPU µs": "1967/4183/9129",
+          "CPU max µs": "37167",
+          "GPU µs": "28/28/28",
+          "Instructions": "9778385",
+          "Cycles": "10022815",
+          "Allocations": "5501"
+        },
+        {
+          "Transition": "`palette.jump`",
+          "Frames": "120",
+          "CPU µs": "2455/5643/11901",
+          "CPU max µs": "34597",
+          "GPU µs": "18/18/19",
+          "Instructions": "10557546",
+          "Cycles": "11712337",
+          "Allocations": "6681"
+        },
+        {
+          "Transition": "`palette.open`",
+          "Frames": "120",
+          "CPU µs": "1882/4352/6103",
+          "CPU max µs": "28563",
+          "GPU µs": "20/20/20",
+          "Instructions": "8796674",
+          "Cycles": "9513664",
+          "Allocations": "4847"
+        },
+        {
+          "Transition": "`sidebar.agent`",
+          "Frames": "360",
+          "CPU µs": "770/2554/3680",
+          "CPU max µs": "48754",
+          "GPU µs": "17/20/21",
+          "Instructions": "2815969",
+          "Cycles": "3830084",
+          "Allocations": "1400"
+        },
+        {
+          "Transition": "`sidebar.inbox`",
+          "Frames": "360",
+          "CPU µs": "925/3477/4800",
+          "CPU max µs": "62639",
+          "GPU µs": "17/20/20",
+          "Instructions": "2933915",
+          "Cycles": "4509727",
+          "Allocations": "1460"
+        },
+        {
+          "Transition": "`sidebar.workspace`",
+          "Frames": "360",
+          "CPU µs": "1227/4435/6239",
+          "CPU max µs": "33200",
+          "GPU µs": "17/20/20",
+          "Instructions": "3063954",
+          "Cycles": "6159936",
+          "Allocations": "1512"
+        },
+        {
+          "Transition": "`tab.cold.first_paint`",
+          "Frames": "120",
+          "CPU µs": "2857/5447/9247",
+          "CPU max µs": "43671",
+          "GPU µs": "17/17/17",
+          "Instructions": "6988182",
+          "Cycles": "12269137",
+          "Allocations": "4542"
+        },
+        {
+          "Transition": "`tab.cold.follow_up`",
+          "Frames": "600",
+          "CPU µs": "363/1820/2835",
+          "CPU max µs": "60547",
+          "GPU µs": "19/19/20",
+          "Instructions": "1232004",
+          "Cycles": "1765173",
+          "Allocations": "356"
+        },
+        {
+          "Transition": "`tab.cold.press`",
+          "Frames": "120",
+          "CPU µs": "2857/5447/9247",
+          "CPU max µs": "43671",
+          "GPU µs": "17/17/17",
+          "Instructions": "6988182",
+          "Cycles": "12269137",
+          "Allocations": "4542"
+        },
+        {
+          "Transition": "`tab.cold.release`",
+          "Frames": "120",
+          "CPU µs": "1389/3926/6457",
+          "CPU max µs": "34717",
+          "GPU µs": "20/20/20",
+          "Instructions": "3068151",
+          "Cycles": "5799479",
+          "Allocations": "1778"
+        },
+        {
+          "Transition": "`tab.hover.deadline`",
+          "Frames": "120",
+          "CPU µs": "587/2022/3832",
+          "CPU max µs": "9965",
+          "GPU µs": "16/17/17",
+          "Instructions": "2089917",
+          "Cycles": "2739158",
+          "Allocations": "569"
+        },
+        {
+          "Transition": "`tab.hover.enter`",
+          "Frames": "120",
+          "CPU µs": "400/864/3637",
+          "CPU max µs": "58631",
+          "GPU µs": "18/18/19",
+          "Instructions": "916254",
+          "Cycles": "1906931",
+          "Allocations": "485"
+        },
+        {
+          "Transition": "`tab.hover.first_paint`",
+          "Frames": "120",
+          "CPU µs": "2696/5396/11049",
+          "CPU max µs": "95740",
+          "GPU µs": "20/20/21",
+          "Instructions": "7714118",
+          "Cycles": "13225733",
+          "Allocations": "4979"
+        },
+        {
+          "Transition": "`tab.hover.follow_up`",
+          "Frames": "600",
+          "CPU µs": "306/1460/2668",
+          "CPU max µs": "19000",
+          "GPU µs": "18/19/19",
+          "Instructions": "543365",
+          "Cycles": "1405802",
+          "Allocations": "213"
+        },
+        {
+          "Transition": "`tab.hover.prepare`",
+          "Frames": "120",
+          "CPU µs": "1282/3353/4542",
+          "CPU max µs": "94496",
+          "GPU µs": "16/18/19",
+          "Instructions": "2823935",
+          "Cycles": "5652306",
+          "Allocations": "2006"
+        },
+        {
+          "Transition": "`tab.hover.press`",
+          "Frames": "120",
+          "CPU µs": "2696/5396/11049",
+          "CPU max µs": "95740",
+          "GPU µs": "20/20/21",
+          "Instructions": "7714118",
+          "Cycles": "13225733",
+          "Allocations": "4979"
+        },
+        {
+          "Transition": "`tab.hover.release`",
+          "Frames": "120",
+          "CPU µs": "871/2128/4428",
+          "CPU max µs": "51433",
+          "GPU µs": "20/21/21",
+          "Instructions": "2577541",
+          "Cycles": "4372042",
+          "Allocations": "1377"
+        },
+        {
+          "Transition": "`tab.hover.request`",
+          "Frames": "120",
+          "CPU µs": "391/1157/1820",
+          "CPU max µs": "42152",
+          "GPU µs": "16/17/17",
+          "Instructions": "634350",
+          "Cycles": "1776883",
+          "Allocations": "400"
+        },
+        {
+          "Transition": "`tools.expand`",
+          "Frames": "360",
+          "CPU µs": "909/2598/4816",
+          "CPU max µs": "29578",
+          "GPU µs": "19/20/20",
+          "Instructions": "3071012",
+          "Cycles": "4418811",
+          "Allocations": "2549"
+        },
+        {
+          "Transition": "`tools.schedules`",
+          "Frames": "360",
+          "CPU µs": "663/2344/3652",
+          "CPU max µs": "87659",
+          "GPU µs": "14/20/20",
+          "Instructions": "2604385",
+          "Cycles": "3196042",
+          "Allocations": "1395"
+        },
+        {
+          "Transition": "`tools.schedules_content`",
+          "Frames": "120",
+          "CPU µs": "1933/4039/7104",
+          "CPU max µs": "63188",
+          "GPU µs": "15/15/16",
+          "Instructions": "9578475",
+          "Cycles": "9268718",
+          "Allocations": "5125"
+        },
+        {
+          "Transition": "`tour.conversation_to_split`",
+          "Frames": "360",
+          "CPU µs": "1038/7222/11030",
+          "CPU max µs": "111566",
+          "GPU µs": "19/20/21",
+          "Instructions": "2661031",
+          "Cycles": "4707569",
+          "Allocations": "1422"
+        },
+        {
+          "Transition": "`tour.conversation_to_spydr`",
+          "Frames": "360",
+          "CPU µs": "905/5087/12473",
+          "CPU max µs": "71856",
+          "GPU µs": "17/20/20",
+          "Instructions": "2669786",
+          "Cycles": "4294964",
+          "Allocations": "1404"
+        },
+        {
+          "Transition": "`tour.graph_to_settings`",
+          "Frames": "360",
+          "CPU µs": "889/14452/30258",
+          "CPU max µs": "103903",
+          "GPU µs": "21/21/22",
+          "Instructions": "1823963",
+          "Cycles": "4198200",
+          "Allocations": "989"
+        },
+        {
+          "Transition": "`tour.overall`",
+          "Frames": "2520",
+          "CPU µs": "1031/8114/15645",
+          "CPU max µs": "530741",
+          "GPU µs": "18/21/21",
+          "Instructions": "2671473",
+          "Cycles": "4781114",
+          "Allocations": "1430"
+        },
+        {
+          "Transition": "`tour.resources_to_graph`",
+          "Frames": "360",
+          "CPU µs": "1016/5035/10082",
+          "CPU max µs": "530741",
+          "GPU µs": "17/18/18",
+          "Instructions": "3657260",
+          "Cycles": "4712456",
+          "Allocations": "1667"
+        },
+        {
+          "Transition": "`tour.settings_to_conversation`",
+          "Frames": "360",
+          "CPU µs": "1409/4321/9399",
+          "CPU max µs": "52776",
+          "GPU µs": "20/20/21",
+          "Instructions": "3790256",
+          "Cycles": "6631186",
+          "Allocations": "2475"
+        },
+        {
+          "Transition": "`tour.split_to_conversation`",
+          "Frames": "360",
+          "CPU µs": "1056/3571/5658",
+          "CPU max µs": "164142",
+          "GPU µs": "17/18/18",
+          "Instructions": "3001117",
+          "Cycles": "5066088",
+          "Allocations": "1641"
+        },
+        {
+          "Transition": "`tour.spydr_to_resources`",
+          "Frames": "360",
+          "CPU µs": "732/10645/16760",
+          "CPU max µs": "110151",
+          "GPU µs": "15/18/18",
+          "Instructions": "1938392",
+          "Cycles": "3568780",
+          "Allocations": "1074"
+        }
+      ]
+    },
+    {
+      "id": "interaction_costs_with_targeted_invalidation_2",
+      "heading": "Interaction costs with targeted invalidation",
+      "label": "Interaction costs with targeted invalidation",
+      "columns": [
+        "Transition",
+        "CPU µs A",
+        "CPU µs B",
+        "p50 Δ",
+        "Max µs",
+        "GPU µs",
+        "Instructions",
+        "Cycles",
+        "Allocations"
+      ],
+      "rowCount": 44,
+      "rows": [
+        {
+          "Transition": "`explorer.board`",
+          "CPU µs A": "1637/4095/6026",
+          "CPU µs B": "1659/4500/6039",
+          "p50 Δ": "1.3%",
+          "Max µs": "8097 → 9641",
+          "GPU µs": "18/20/21 → 18/20/21",
+          "Instructions": "3808597 → 3816958",
+          "Cycles": "8262069 → 8183797",
+          "Allocations": "1968 → 1966"
+        },
+        {
+          "Transition": "`explorer.changes`",
+          "CPU µs A": "1486/3366/4834",
+          "CPU µs B": "1604/3736/4866",
+          "p50 Δ": "7.9%",
+          "Max µs": "7544 → 8917",
+          "GPU µs": "18/33/33 → 18/30/32",
+          "Instructions": "4704729 → 4713194",
+          "Cycles": "7425350 → 7809463",
+          "Allocations": "1841 → 1839"
+        },
+        {
+          "Transition": "`explorer.diff`",
+          "CPU µs A": "1670/3900/5449",
+          "CPU µs B": "1866/4447/5254",
+          "p50 Δ": "11.7%",
+          "Max µs": "9456 → 16726",
+          "GPU µs": "18/34/34 → 18/34/34",
+          "Instructions": "7056120 → 7063253",
+          "Cycles": "8392383 → 8503542",
+          "Allocations": "2351 → 2349"
+        },
+        {
+          "Transition": "`explorer.diff_close`",
+          "CPU µs A": "1309/3082/3588",
+          "CPU µs B": "1608/3425/4797",
+          "p50 Δ": "22.9%",
+          "Max µs": "7698 → 6882",
+          "GPU µs": "16/46/46 → 16/46/46",
+          "Instructions": "4205118 → 4200900",
+          "Cycles": "6689861 → 7839462",
+          "Allocations": "1850 → 1843"
+        },
+        {
+          "Transition": "`explorer.expand`",
+          "CPU µs A": "1789/4572/6560",
+          "CPU µs B": "1703/5082/6472",
+          "p50 Δ": "-4.8%",
+          "Max µs": "14635 → 13856",
+          "GPU µs": "17/19/19 → 17/18/19",
+          "Instructions": "6934678 → 5780477",
+          "Cycles": "9159917 → 8548266",
+          "Allocations": "2260 → 2139"
+        },
+        {
+          "Transition": "`explorer.file`",
+          "CPU µs A": "1194/2586/3347",
+          "CPU µs B": "1354/2906/3898",
+          "p50 Δ": "13.4%",
+          "Max µs": "9531 → 6576",
+          "GPU µs": "18/18/19 → 16/18/19",
+          "Instructions": "3379465 → 3382808",
+          "Cycles": "6001370 → 6455794",
+          "Allocations": "1761 → 1768"
+        },
+        {
+          "Transition": "`explorer.file_content`",
+          "CPU µs A": "2755/5661/9087",
+          "CPU µs B": "3220/5948/7912",
+          "p50 Δ": "16.9%",
+          "Max µs": "19247 → 11223",
+          "GPU µs": "15/17/18 → 15/16/16",
+          "Instructions": "12548841 → 12550010",
+          "Cycles": "13933120 → 15300396",
+          "Allocations": "5478 → 5475"
+        },
+        {
+          "Transition": "`explorer.files`",
+          "CPU µs A": "1304/2694/3919",
+          "CPU µs B": "1377/3243/4514",
+          "p50 Δ": "5.6%",
+          "Max µs": "5750 → 8524",
+          "GPU µs": "19/33/33 → 16/33/33",
+          "Instructions": "3558057 → 3555955",
+          "Cycles": "6651817 → 6675358",
+          "Allocations": "1992 → 1990"
+        },
+        {
+          "Transition": "`explorer.post`",
+          "CPU µs A": "1366/4219/5812",
+          "CPU µs B": "1390/4559/6681",
+          "p50 Δ": "1.7%",
+          "Max µs": "7999 → 16416",
+          "GPU µs": "16/21/21 → 16/19/20",
+          "Instructions": "4107556 → 3130237",
+          "Cycles": "6898342 → 6865247",
+          "Allocations": "2014 → 1433"
+        },
+        {
+          "Transition": "`lightbox.close`",
+          "CPU µs A": "1039/2217/3174",
+          "CPU µs B": "1293/2554/3693",
+          "p50 Δ": "24.4%",
+          "Max µs": "4553 → 5953",
+          "GPU µs": "25/26/26 → 25/26/26",
+          "Instructions": "2703290 → 2700921",
+          "Cycles": "5184430 → 6096180",
+          "Allocations": "1434 → 1432"
+        },
+        {
+          "Transition": "`lightbox.open`",
+          "CPU µs A": "1660/3971/4903",
+          "CPU µs B": "1680/4396/5231",
+          "p50 Δ": "1.2%",
+          "Max µs": "7906 → 10659",
+          "GPU µs": "21/25/26 → 21/25/25",
+          "Instructions": "3255807 → 3257588",
+          "Cycles": "8117022 → 8207483",
+          "Allocations": "2164 → 2162"
+        },
+        {
+          "Transition": "`palette.clear`",
+          "CPU µs A": "1515/3132/4046",
+          "CPU µs B": "1793/3817/4902",
+          "p50 Δ": "18.3%",
+          "Max µs": "10820 → 5940",
+          "GPU µs": "28/29/29 → 28/29/29",
+          "Instructions": "3598133 → 3593066",
+          "Cycles": "7568069 → 8784098",
+          "Allocations": "1875 → 1873"
+        },
+        {
+          "Transition": "`palette.destination`",
+          "CPU µs A": "2025/4283/5017",
+          "CPU µs B": "2449/4589/5268",
+          "p50 Δ": "21.0%",
+          "Max µs": "8159 → 7981",
+          "GPU µs": "18/19/19 → 18/19/19",
+          "Instructions": "6859825 → 6856560",
+          "Cycles": "10382914 → 11284276",
+          "Allocations": "4309 → 4305"
+        },
+        {
+          "Transition": "`palette.filter`",
+          "CPU µs A": "1977/5400/6288",
+          "CPU µs B": "2465/5193/5841",
+          "p50 Δ": "24.7%",
+          "Max µs": "12192 → 8860",
+          "GPU µs": "26/26/26 → 26/26/26",
+          "Instructions": "5061516 → 5062930",
+          "Cycles": "9909687 → 11293447",
+          "Allocations": "3130 → 3128"
+        },
+        {
+          "Transition": "`palette.filter_target`",
+          "CPU µs A": "1421/3307/4126",
+          "CPU µs B": "1730/3351/5179",
+          "p50 Δ": "21.7%",
+          "Max µs": "7072 → 6421",
+          "GPU µs": "26/27/27 → 26/27/27",
+          "Instructions": "3334197 → 3338720",
+          "Cycles": "7302688 → 8462940",
+          "Allocations": "2008 → 2006"
+        },
+        {
+          "Transition": "`palette.highlight`",
+          "CPU µs A": "2580/4849/5499",
+          "CPU µs B": "3296/5789/7301",
+          "p50 Δ": "27.7%",
+          "Max µs": "11705 → 9207",
+          "GPU µs": "28/28/28 → 28/28/28",
+          "Instructions": "9757164 → 9759892",
+          "Cycles": "13008589 → 15610794",
+          "Allocations": "5479 → 5477"
+        },
+        {
+          "Transition": "`palette.jump`",
+          "CPU µs A": "3014/6826/9813",
+          "CPU µs B": "4002/7068/8546",
+          "p50 Δ": "32.8%",
+          "Max µs": "12618 → 10100",
+          "GPU µs": "18/18/19 → 18/18/18",
+          "Instructions": "10569918 → 10569444",
+          "Cycles": "15411600 → 18900821",
+          "Allocations": "6671 → 6667"
+        },
+        {
+          "Transition": "`palette.open`",
+          "CPU µs A": "2639/4541/5694",
+          "CPU µs B": "3344/5081/6046",
+          "p50 Δ": "26.7%",
+          "Max µs": "14585 → 11901",
+          "GPU µs": "20/20/20 → 20/20/20",
+          "Instructions": "8807461 → 8806492",
+          "Cycles": "13850501 → 16104272",
+          "Allocations": "4837 → 4835"
+        },
+        {
+          "Transition": "`sidebar.agent`",
+          "CPU µs A": "831/2909/4517",
+          "CPU µs B": "1041/2950/4976",
+          "p50 Δ": "25.2%",
+          "Max µs": "10140 → 8412",
+          "GPU µs": "17/20/20 → 17/20/20",
+          "Instructions": "2825050 → 2824887",
+          "Cycles": "4151955 → 4879916",
+          "Allocations": "1395 → 1393"
+        },
+        {
+          "Transition": "`sidebar.inbox`",
+          "CPU µs A": "1229/4212/6144",
+          "CPU µs B": "1382/4545/5981",
+          "p50 Δ": "12.5%",
+          "Max µs": "12337 → 11197",
+          "GPU µs": "17/20/20 → 18/20/20",
+          "Instructions": "2943818 → 2944166",
+          "Cycles": "6313790 → 6570291",
+          "Allocations": "1455 → 1453"
+        },
+        {
+          "Transition": "`sidebar.workspace`",
+          "CPU µs A": "1535/5356/6728",
+          "CPU µs B": "1781/5903/7611",
+          "p50 Δ": "16.0%",
+          "Max µs": "13108 → 12777",
+          "GPU µs": "17/20/20 → 17/20/20",
+          "Instructions": "3072118 → 3073268",
+          "Cycles": "7796283 → 8137430",
+          "Allocations": "1507 → 1505"
+        },
+        {
+          "Transition": "`tab.cold.first_paint`",
+          "CPU µs A": "3337/5913/7716",
+          "CPU µs B": "3797/6572/7419",
+          "p50 Δ": "13.8%",
+          "Max µs": "9989 → 12048",
+          "GPU µs": "17/17/17 → 17/17/17",
+          "Instructions": "6977324 → 6434166",
+          "Cycles": "15115965 → 15511718",
+          "Allocations": "4536 → 4071"
+        },
+        {
+          "Transition": "`tab.cold.follow_up`",
+          "CPU µs A": "466/2974/3903",
+          "CPU µs B": "491/2987/4517",
+          "p50 Δ": "5.3%",
+          "Max µs": "7036 → 8253",
+          "GPU µs": "18/19/19 → 18/19/19",
+          "Instructions": "839826 → 838598",
+          "Cycles": "2219862 → 2356700",
+          "Allocations": "352 → 350"
+        },
+        {
+          "Transition": "`tab.cold.press`",
+          "CPU µs A": "3337/5913/7716",
+          "CPU µs B": "3797/6572/7419",
+          "p50 Δ": "13.8%",
+          "Max µs": "9989 → 12048",
+          "GPU µs": "17/17/17 → 17/17/17",
+          "Instructions": "6977324 → 6434166",
+          "Cycles": "15115965 → 15511718",
+          "Allocations": "4536 → 4071"
+        },
+        {
+          "Transition": "`tab.cold.release`",
+          "CPU µs A": "1451/3389/4857",
+          "CPU µs B": "1790/4239/6644",
+          "p50 Δ": "23.4%",
+          "Max µs": "5636 → 7977",
+          "GPU µs": "20/20/20 → 20/20/20",
+          "Instructions": "3075736 → 3079177",
+          "Cycles": "6961003 → 8337027",
+          "Allocations": "1775 → 1768"
+        },
+        {
+          "Transition": "`tab.hover.deadline`",
+          "CPU µs A": "755/1477/2439",
+          "CPU µs B": "781/1397/2483",
+          "p50 Δ": "3.4%",
+          "Max µs": "3558 → 2971",
+          "GPU µs": "16/17/18 → 16/17/17",
+          "Instructions": "2075710 → 2079067",
+          "Cycles": "3245418 → 3662402",
+          "Allocations": "550 → 548"
+        },
+        {
+          "Transition": "`tab.hover.enter`",
+          "CPU µs A": "490/960/1466",
+          "CPU µs B": "566/1056/1364",
+          "p50 Δ": "15.5%",
+          "Max µs": "3432 → 3006",
+          "GPU µs": "18/18/19 → 18/19/19",
+          "Instructions": "916748 → 917691",
+          "Cycles": "2386152 → 2574524",
+          "Allocations": "480 → 478"
+        },
+        {
+          "Transition": "`tab.hover.first_paint`",
+          "CPU µs A": "3158/5805/6652",
+          "CPU µs B": "3541/5808/7616",
+          "p50 Δ": "12.1%",
+          "Max µs": "10861 → 13718",
+          "GPU µs": "20/20/20 → 20/20/21",
+          "Instructions": "7751134 → 7206204",
+          "Cycles": "15837095 → 16643232",
+          "Allocations": "4971 → 4516"
+        },
+        {
+          "Transition": "`tab.hover.follow_up`",
+          "CPU µs A": "415/1987/3029",
+          "CPU µs B": "415/2085/3518",
+          "p50 Δ": "0.1%",
+          "Max µs": "7825 → 5634",
+          "GPU µs": "18/19/19 → 18/19/19",
+          "Instructions": "546438 → 544353",
+          "Cycles": "1978025 → 2024475",
+          "Allocations": "209 → 207"
+        },
+        {
+          "Transition": "`tab.hover.prepare`",
+          "CPU µs A": "1421/3131/3684",
+          "CPU µs B": "614/1309/2052",
+          "p50 Δ": "-56.8%",
+          "Max µs": "5512 → 2589",
+          "GPU µs": "16/18/18 → 16/18/18",
+          "Instructions": "2826519 → 817241",
+          "Cycles": "6913726 → 2887898",
+          "Allocations": "1996 → 543"
+        },
+        {
+          "Transition": "`tab.hover.press`",
+          "CPU µs A": "3158/5805/6652",
+          "CPU µs B": "3541/5808/7616",
+          "p50 Δ": "12.1%",
+          "Max µs": "10861 → 13718",
+          "GPU µs": "20/20/20 → 20/20/21",
+          "Instructions": "7751134 → 7206204",
+          "Cycles": "15837095 → 16643232",
+          "Allocations": "4971 → 4516"
+        },
+        {
+          "Transition": "`tab.hover.release`",
+          "CPU µs A": "1092/2038/2620",
+          "CPU µs B": "1331/3107/3491",
+          "p50 Δ": "21.9%",
+          "Max µs": "5452 → 5775",
+          "GPU µs": "20/21/21 → 20/21/21",
+          "Instructions": "2589531 → 2583004",
+          "Cycles": "5250584 → 6441949",
+          "Allocations": "1372 → 1366"
+        },
+        {
+          "Transition": "`tab.hover.request`",
+          "CPU µs A": "964/2420/3202",
+          "CPU µs B": "1068/2316/3531",
+          "p50 Δ": "10.8%",
+          "Max µs": "4814 → 3952",
+          "GPU µs": "16/18/18 → 16/18/18",
+          "Instructions": "1279770 → 1282027",
+          "Cycles": "4799629 → 5159921",
+          "Allocations": "970 → 968"
+        },
+        {
+          "Transition": "`tools.expand`",
+          "CPU µs A": "1153/2876/4386",
+          "CPU µs B": "1349/3395/4573",
+          "p50 Δ": "17.0%",
+          "Max µs": "8333 → 7388",
+          "GPU µs": "19/20/20 → 19/20/20",
+          "Instructions": "3041613 → 3029511",
+          "Cycles": "5829258 → 6472901",
+          "Allocations": "2494 → 2492"
+        },
+        {
+          "Transition": "`tools.schedules`",
+          "CPU µs A": "836/2882/3485",
+          "CPU µs B": "939/3454/4364",
+          "p50 Δ": "12.4%",
+          "Max µs": "10532 → 9293",
+          "GPU µs": "14/20/20 → 14/20/20",
+          "Instructions": "2613245 → 2611831",
+          "Cycles": "4093064 → 4506443",
+          "Allocations": "1390 → 1388"
+        },
+        {
+          "Transition": "`tools.schedules_content`",
+          "CPU µs A": "2201/4974/7286",
+          "CPU µs B": "2573/5635/6904",
+          "p50 Δ": "16.9%",
+          "Max µs": "13302 → 11940",
+          "GPU µs": "15/16/16 → 15/16/16",
+          "Instructions": "9582854 → 9411328",
+          "Cycles": "10926788 → 12517957",
+          "Allocations": "5121 → 4981"
+        },
+        {
+          "Transition": "`tour.conversation_to_split`",
+          "CPU µs A": "1323/6550/8448",
+          "CPU µs B": "1146/8129/12752",
+          "p50 Δ": "-13.4%",
+          "Max µs": "14550 → 27165",
+          "GPU µs": "19/20/20 → 18/19/19",
+          "Instructions": "2670107 → 1800813",
+          "Cycles": "6039266 → 5642472",
+          "Allocations": "1417 → 862"
+        },
+        {
+          "Transition": "`tour.conversation_to_spydr`",
+          "CPU µs A": "1219/6728/11202",
+          "CPU µs B": "1354/9062/13219",
+          "p50 Δ": "11.0%",
+          "Max µs": "19878 → 20827",
+          "GPU µs": "17/20/20 → 17/20/20",
+          "Instructions": "2679471 → 2673150",
+          "Cycles": "5830298 → 6410352",
+          "Allocations": "1399 → 1397"
+        },
+        {
+          "Transition": "`tour.graph_to_settings`",
+          "CPU µs A": "1093/12674/17777",
+          "CPU µs B": "1099/13584/19695",
+          "p50 Δ": "0.6%",
+          "Max µs": "31991 → 27911",
+          "GPU µs": "21/21/22 → 21/21/22",
+          "Instructions": "1831844 → 1832472",
+          "Cycles": "5297791 → 5319301",
+          "Allocations": "984 → 983"
+        },
+        {
+          "Transition": "`tour.overall`",
+          "CPU µs A": "1293/8021/12651",
+          "CPU µs B": "1360/8685/16079",
+          "p50 Δ": "5.2%",
+          "Max µs": "31991 → 29421",
+          "GPU µs": "18/21/21 → 18/21/21",
+          "Instructions": "2679471 → 2656482",
+          "Cycles": "6312660 → 6476875",
+          "Allocations": "1425 → 1397"
+        },
+        {
+          "Transition": "`tour.resources_to_graph`",
+          "CPU µs A": "1392/5042/8675",
+          "CPU µs B": "1368/5347/10558",
+          "p50 Δ": "-1.7%",
+          "Max µs": "17263 → 15388",
+          "GPU µs": "17/18/18 → 17/18/18",
+          "Instructions": "3691858 → 3690725",
+          "Cycles": "6648655 → 6618071",
+          "Allocations": "1666 → 1664"
+        },
+        {
+          "Transition": "`tour.settings_to_conversation`",
+          "CPU µs A": "1833/4086/5911",
+          "CPU µs B": "1948/4690/6549",
+          "p50 Δ": "6.2%",
+          "Max µs": "9979 → 11521",
+          "GPU µs": "20/20/21 → 20/20/21",
+          "Instructions": "3807872 → 3801932",
+          "Cycles": "8391745 → 9076598",
+          "Allocations": "2466 → 2418"
+        },
+        {
+          "Transition": "`tour.split_to_conversation`",
+          "CPU µs A": "1065/3694/4487",
+          "CPU µs B": "1086/4309/6630",
+          "p50 Δ": "1.9%",
+          "Max µs": "7687 → 15006",
+          "GPU µs": "17/18/18 → 18/19/19",
+          "Instructions": "3005837 → 2116360",
+          "Cycles": "5347922 → 5185791",
+          "Allocations": "1633 → 1052"
+        },
+        {
+          "Transition": "`tour.spydr_to_resources`",
+          "CPU µs A": "1112/9300/12634",
+          "CPU µs B": "1225/11701/20743",
+          "p50 Δ": "10.2%",
+          "Max µs": "25414 → 29421",
+          "GPU µs": "15/18/18 → 15/18/18",
+          "Instructions": "1969406 → 1966289",
+          "Cycles": "5320995 → 5984184",
+          "Allocations": "1069 → 1067"
+        }
+      ]
+    },
+    {
+      "id": "interaction_costs_with_targeted_invalidation_run_spread_and_calling_thread_cpu_time_3",
+      "heading": "Interaction costs with targeted invalidation",
+      "label": "Interaction costs with targeted invalidation — Run spread and calling-thread CPU time",
+      "columns": [
+        "Transition",
+        "A p50 µs",
+        "B p50 µs",
+        "p95 Δ",
+        "p99 Δ",
+        "Thread µs",
+        "Instructions Δ",
+        "Cycles Δ",
+        "Allocations Δ"
+      ],
+      "rowCount": 44,
+      "rows": [
+        {
+          "Transition": "`explorer.board`",
+          "A p50 µs": "2863/1043/1637",
+          "B p50 µs": "1683/1659/1427",
+          "p95 Δ": "9.9%",
+          "p99 Δ": "0.2%",
+          "Thread µs": "1620/4069/5942 → 1621/4235/5221",
+          "Instructions Δ": "0.2%",
+          "Cycles Δ": "-0.9%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`explorer.changes`",
+          "A p50 µs": "2697/1032/1486",
+          "B p50 µs": "1763/1604/1196",
+          "p95 Δ": "11.0%",
+          "p99 Δ": "0.7%",
+          "Thread µs": "1458/3340/4781 → 1569/3316/4321",
+          "Instructions Δ": "0.2%",
+          "Cycles Δ": "5.2%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`explorer.diff`",
+          "A p50 µs": "3087/1249/1670",
+          "B p50 µs": "2061/1866/1385",
+          "p95 Δ": "14.0%",
+          "p99 Δ": "-3.6%",
+          "Thread µs": "1614/3794/5407 → 1765/4038/5173",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "1.3%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`explorer.diff_close`",
+          "A p50 µs": "2423/911/1309",
+          "B p50 µs": "1608/1609/1003",
+          "p95 Δ": "11.1%",
+          "p99 Δ": "33.7%",
+          "Thread µs": "1298/2927/3400 → 1580/2754/3537",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "17.2%",
+          "Allocations Δ": "-0.4%"
+        },
+        {
+          "Transition": "`explorer.expand`",
+          "A p50 µs": "3037/1283/1789",
+          "B p50 µs": "1903/1703/1656",
+          "p95 Δ": "11.2%",
+          "p99 Δ": "-1.3%",
+          "Thread µs": "1769/4507/6028 → 1683/4994/6127",
+          "Instructions Δ": "-16.6%",
+          "Cycles Δ": "-6.7%",
+          "Allocations Δ": "-5.4%"
+        },
+        {
+          "Transition": "`explorer.file`",
+          "A p50 µs": "2148/821/1194",
+          "B p50 µs": "1357/1354/924",
+          "p95 Δ": "12.4%",
+          "p99 Δ": "16.4%",
+          "Thread µs": "1173/2400/3009 → 1339/2390/2796",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "7.6%",
+          "Allocations Δ": "0.4%"
+        },
+        {
+          "Transition": "`explorer.file_content`",
+          "A p50 µs": "4349/1982/2755",
+          "B p50 µs": "3220/3260/2220",
+          "p95 Δ": "5.1%",
+          "p99 Δ": "-12.9%",
+          "Thread µs": "2646/5130/8608 → 3017/5517/7502",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "9.8%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`explorer.files`",
+          "A p50 µs": "2346/839/1304",
+          "B p50 µs": "1405/1377/980",
+          "p95 Δ": "20.4%",
+          "p99 Δ": "15.2%",
+          "Thread µs": "1277/2630/3438 → 1358/2832/3512",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "0.4%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`explorer.post`",
+          "A p50 µs": "2838/1103/1366",
+          "B p50 µs": "1547/1390/1267",
+          "p95 Δ": "8.1%",
+          "p99 Δ": "15.0%",
+          "Thread µs": "1349/4117/5399 → 1382/4531/6290",
+          "Instructions Δ": "-23.8%",
+          "Cycles Δ": "-0.5%",
+          "Allocations Δ": "-28.8%"
+        },
+        {
+          "Transition": "`lightbox.close`",
+          "A p50 µs": "1937/765/1039",
+          "B p50 µs": "1343/1293/886",
+          "p95 Δ": "15.2%",
+          "p99 Δ": "16.4%",
+          "Thread µs": "1035/2174/3142 → 1286/2361/2687",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "17.6%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`lightbox.open`",
+          "A p50 µs": "2873/1175/1660",
+          "B p50 µs": "1872/1680/1445",
+          "p95 Δ": "10.7%",
+          "p99 Δ": "6.7%",
+          "Thread µs": "1622/3565/4726 → 1665/3987/5120",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "1.1%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.clear`",
+          "A p50 µs": "2694/1049/1515",
+          "B p50 µs": "1937/1793/1276",
+          "p95 Δ": "21.9%",
+          "p99 Δ": "21.1%",
+          "Thread µs": "1472/2985/4002 → 1786/3199/4798",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "16.1%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.destination`",
+          "A p50 µs": "3291/1411/2025",
+          "B p50 µs": "2449/2469/1749",
+          "p95 Δ": "7.1%",
+          "p99 Δ": "5.0%",
+          "Thread µs": "1988/4004/4883 → 2295/3811/4492",
+          "Instructions Δ": "-0.0%",
+          "Cycles Δ": "8.7%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.filter`",
+          "A p50 µs": "3372/1430/1977",
+          "B p50 µs": "2549/2465/1947",
+          "p95 Δ": "-3.8%",
+          "p99 Δ": "-7.1%",
+          "Thread µs": "1946/4873/6055 → 2276/5146/5770",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "14.0%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.filter_target`",
+          "A p50 µs": "2619/993/1421",
+          "B p50 µs": "1950/1730/1218",
+          "p95 Δ": "1.3%",
+          "p99 Δ": "25.5%",
+          "Thread µs": "1416/3247/3726 → 1699/3044/3906",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "15.9%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.highlight`",
+          "A p50 µs": "4474/2021/2580",
+          "B p50 µs": "3457/3296/2428",
+          "p95 Δ": "19.4%",
+          "p99 Δ": "32.8%",
+          "Thread µs": "2519/4822/5466 → 3079/5070/5886",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "20.0%",
+          "Allocations Δ": "-0.0%"
+        },
+        {
+          "Transition": "`palette.jump`",
+          "A p50 µs": "5375/2403/3014",
+          "B p50 µs": "4002/4241/2732",
+          "p95 Δ": "3.5%",
+          "p99 Δ": "-12.9%",
+          "Thread µs": "2945/6784/7847 → 3801/6512/7797",
+          "Instructions Δ": "-0.0%",
+          "Cycles Δ": "22.6%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`palette.open`",
+          "A p50 µs": "4548/2070/2639",
+          "B p50 µs": "3344/3502/2343",
+          "p95 Δ": "11.9%",
+          "p99 Δ": "6.2%",
+          "Thread µs": "2623/4492/5663 → 3197/5039/5589",
+          "Instructions Δ": "-0.0%",
+          "Cycles Δ": "16.3%",
+          "Allocations Δ": "-0.0%"
+        },
+        {
+          "Transition": "`sidebar.agent`",
+          "A p50 µs": "1923/681/831",
+          "B p50 µs": "1153/1041/844",
+          "p95 Δ": "1.4%",
+          "p99 Δ": "10.2%",
+          "Thread µs": "825/2636/3405 → 1036/2832/4024",
+          "Instructions Δ": "-0.0%",
+          "Cycles Δ": "17.5%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`sidebar.inbox`",
+          "A p50 µs": "2325/802/1229",
+          "B p50 µs": "1546/1382/1100",
+          "p95 Δ": "7.9%",
+          "p99 Δ": "-2.6%",
+          "Thread µs": "1222/4109/5856 → 1351/4345/5758",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "4.1%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`sidebar.workspace`",
+          "A p50 µs": "3001/1125/1535",
+          "B p50 µs": "1999/1781/1347",
+          "p95 Δ": "10.2%",
+          "p99 Δ": "13.1%",
+          "Thread µs": "1523/5213/6673 → 1742/5223/6586",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "4.4%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tab.cold.first_paint`",
+          "A p50 µs": "5309/2523/3337",
+          "B p50 µs": "3797/3826/2498",
+          "p95 Δ": "11.1%",
+          "p99 Δ": "-3.9%",
+          "Thread µs": "3015/5478/6197 → 3166/5330/5756",
+          "Instructions Δ": "-7.8%",
+          "Cycles Δ": "2.6%",
+          "Allocations Δ": "-10.3%"
+        },
+        {
+          "Transition": "`tab.cold.follow_up`",
+          "A p50 µs": "729/315/466",
+          "B p50 µs": "491/510/406",
+          "p95 Δ": "0.5%",
+          "p99 Δ": "15.7%",
+          "Thread µs": "459/2884/3759 → 484/2922/3794",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "6.2%",
+          "Allocations Δ": "-0.6%"
+        },
+        {
+          "Transition": "`tab.cold.press`",
+          "A p50 µs": "5309/2523/3337",
+          "B p50 µs": "3797/3826/2498",
+          "p95 Δ": "11.1%",
+          "p99 Δ": "-3.9%",
+          "Thread µs": "3015/5478/6197 → 3166/5330/5756",
+          "Instructions Δ": "-7.8%",
+          "Cycles Δ": "2.6%",
+          "Allocations Δ": "-10.3%"
+        },
+        {
+          "Transition": "`tab.cold.release`",
+          "A p50 µs": "2541/1153/1451",
+          "B p50 µs": "1888/1790/1555",
+          "p95 Δ": "25.1%",
+          "p99 Δ": "36.8%",
+          "Thread µs": "1399/2683/3076 → 1759/3181/4617",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "19.8%",
+          "Allocations Δ": "-0.4%"
+        },
+        {
+          "Transition": "`tab.hover.deadline`",
+          "A p50 µs": "1099/490/755",
+          "B p50 µs": "781/796/615",
+          "p95 Δ": "-5.4%",
+          "p99 Δ": "1.8%",
+          "Thread µs": "660/1275/1470 → 769/1285/1540",
+          "Instructions Δ": "0.2%",
+          "Cycles Δ": "12.8%",
+          "Allocations Δ": "-0.4%"
+        },
+        {
+          "Transition": "`tab.hover.enter`",
+          "A p50 µs": "800/342/490",
+          "B p50 µs": "590/566/463",
+          "p95 Δ": "10.1%",
+          "p99 Δ": "-6.9%",
+          "Thread µs": "487/954/1454 → 556/1006/1288",
+          "Instructions Δ": "0.1%",
+          "Cycles Δ": "7.9%",
+          "Allocations Δ": "-0.4%"
+        },
+        {
+          "Transition": "`tab.hover.first_paint`",
+          "A p50 µs": "5155/2262/3158",
+          "B p50 µs": "3720/3541/2720",
+          "p95 Δ": "0.1%",
+          "p99 Δ": "14.5%",
+          "Thread µs": "3030/5676/6416 → 3399/5693/6289",
+          "Instructions Δ": "-7.0%",
+          "Cycles Δ": "5.1%",
+          "Allocations Δ": "-9.2%"
+        },
+        {
+          "Transition": "`tab.hover.follow_up`",
+          "A p50 µs": "649/300/415",
+          "B p50 µs": "415/468/401",
+          "p95 Δ": "4.9%",
+          "p99 Δ": "16.1%",
+          "Thread µs": "409/1937/2658 → 407/2056/2803",
+          "Instructions Δ": "-0.4%",
+          "Cycles Δ": "2.3%",
+          "Allocations Δ": "-1.0%"
+        },
+        {
+          "Transition": "`tab.hover.prepare`",
+          "A p50 µs": "2209/926/1421",
+          "B p50 µs": "614/624/447",
+          "p95 Δ": "-58.2%",
+          "p99 Δ": "-44.3%",
+          "Thread µs": "1383/2565/3190 → 612/1151/1466",
+          "Instructions Δ": "-71.1%",
+          "Cycles Δ": "-58.2%",
+          "Allocations Δ": "-72.8%"
+        },
+        {
+          "Transition": "`tab.hover.press`",
+          "A p50 µs": "5155/2262/3158",
+          "B p50 µs": "3720/3541/2720",
+          "p95 Δ": "0.1%",
+          "p99 Δ": "14.5%",
+          "Thread µs": "3030/5676/6416 → 3399/5693/6289",
+          "Instructions Δ": "-7.0%",
+          "Cycles Δ": "5.1%",
+          "Allocations Δ": "-9.2%"
+        },
+        {
+          "Transition": "`tab.hover.release`",
+          "A p50 µs": "1869/741/1092",
+          "B p50 µs": "1399/1331/968",
+          "p95 Δ": "52.5%",
+          "p99 Δ": "33.2%",
+          "Thread µs": "1076/2025/2605 → 1319/2379/3086",
+          "Instructions Δ": "-0.3%",
+          "Cycles Δ": "22.7%",
+          "Allocations Δ": "-0.4%"
+        },
+        {
+          "Transition": "`tab.hover.request`",
+          "A p50 µs": "1483/615/964",
+          "B p50 µs": "1106/1068/827",
+          "p95 Δ": "-4.3%",
+          "p99 Δ": "10.3%",
+          "Thread µs": "940/1806/2626 → 1055/1907/2301",
+          "Instructions Δ": "0.2%",
+          "Cycles Δ": "7.5%",
+          "Allocations Δ": "-0.2%"
+        },
+        {
+          "Transition": "`tools.expand`",
+          "A p50 µs": "2161/808/1153",
+          "B p50 µs": "1440/1349/1029",
+          "p95 Δ": "18.0%",
+          "p99 Δ": "4.3%",
+          "Thread µs": "1141/2766/3758 → 1337/2913/3847",
+          "Instructions Δ": "-0.4%",
+          "Cycles Δ": "11.0%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tools.schedules`",
+          "A p50 µs": "1600/602/836",
+          "B p50 µs": "1004/939/771",
+          "p95 Δ": "19.8%",
+          "p99 Δ": "25.2%",
+          "Thread µs": "825/2729/3428 → 931/2878/3944",
+          "Instructions Δ": "-0.1%",
+          "Cycles Δ": "10.1%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tools.schedules_content`",
+          "A p50 µs": "3954/1647/2201",
+          "B p50 µs": "2573/2763/1813",
+          "p95 Δ": "13.3%",
+          "p99 Δ": "-5.2%",
+          "Thread µs": "2148/4940/7226 → 2512/4914/6609",
+          "Instructions Δ": "-1.8%",
+          "Cycles Δ": "14.6%",
+          "Allocations Δ": "-2.7%"
+        },
+        {
+          "Transition": "`tour.conversation_to_split`",
+          "A p50 µs": "1918/886/1323",
+          "B p50 µs": "1127/1146/1305",
+          "p95 Δ": "24.1%",
+          "p99 Δ": "50.9%",
+          "Thread µs": "1198/6271/7852 → 1124/6646/8447",
+          "Instructions Δ": "-32.6%",
+          "Cycles Δ": "-6.6%",
+          "Allocations Δ": "-39.2%"
+        },
+        {
+          "Transition": "`tour.conversation_to_spydr`",
+          "A p50 µs": "2055/828/1219",
+          "B p50 µs": "1422/1354/1341",
+          "p95 Δ": "34.7%",
+          "p99 Δ": "18.0%",
+          "Thread µs": "1180/5253/6715 → 1309/5868/7263",
+          "Instructions Δ": "-0.2%",
+          "Cycles Δ": "9.9%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tour.graph_to_settings`",
+          "A p50 µs": "1567/639/1093",
+          "B p50 µs": "1094/1169/1099",
+          "p95 Δ": "7.2%",
+          "p99 Δ": "10.8%",
+          "Thread µs": "1075/10033/12671 → 1063/10404/13239",
+          "Instructions Δ": "0.0%",
+          "Cycles Δ": "0.4%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tour.overall`",
+          "A p50 µs": "2147/893/1293",
+          "B p50 µs": "1370/1360/1261",
+          "p95 Δ": "8.3%",
+          "p99 Δ": "27.1%",
+          "Thread µs": "1245/6351/9816 → 1331/7139/10119",
+          "Instructions Δ": "-0.9%",
+          "Cycles Δ": "2.6%",
+          "Allocations Δ": "-2.0%"
+        },
+        {
+          "Transition": "`tour.resources_to_graph`",
+          "A p50 µs": "2463/890/1392",
+          "B p50 µs": "1462/1368/1272",
+          "p95 Δ": "6.1%",
+          "p99 Δ": "21.7%",
+          "Thread µs": "1288/4549/5988 → 1352/4437/5659",
+          "Instructions Δ": "-0.0%",
+          "Cycles Δ": "-0.5%",
+          "Allocations Δ": "-0.1%"
+        },
+        {
+          "Transition": "`tour.settings_to_conversation`",
+          "A p50 µs": "2594/1251/1833",
+          "B p50 µs": "1948/2024/1478",
+          "p95 Δ": "14.8%",
+          "p99 Δ": "10.8%",
+          "Thread µs": "1640/3744/4990 → 1860/3827/4382",
+          "Instructions Δ": "-0.2%",
+          "Cycles Δ": "8.2%",
+          "Allocations Δ": "-1.9%"
+        },
+        {
+          "Transition": "`tour.split_to_conversation`",
+          "A p50 µs": "2083/885/1065",
+          "B p50 µs": "1086/1086/1020",
+          "p95 Δ": "16.6%",
+          "p99 Δ": "47.7%",
+          "Thread µs": "1051/3284/4091 → 1067/3803/4791",
+          "Instructions Δ": "-29.6%",
+          "Cycles Δ": "-3.0%",
+          "Allocations Δ": "-35.6%"
+        },
+        {
+          "Transition": "`tour.spydr_to_resources`",
+          "A p50 µs": "1977/650/1112",
+          "B p50 µs": "1225/1333/1006",
+          "p95 Δ": "25.8%",
+          "p99 Δ": "64.2%",
+          "Thread µs": "1085/8093/10156 → 1190/7909/9672",
+          "Instructions Δ": "-0.2%",
+          "Cycles Δ": "12.5%",
+          "Allocations Δ": "-0.2%"
+        }
+      ]
+    },
+    {
+      "id": "interaction_costs_with_targeted_invalidation_run_spread_and_calling_thread_cpu_time_4",
+      "heading": "Interaction costs with targeted invalidation",
+      "label": "Interaction costs with targeted invalidation — Run spread and calling-thread CPU time (Run, User s, System s; 6 rows)",
+      "columns": [
+        "Run",
+        "User s",
+        "System s",
+        "Peak RSS"
+      ],
+      "rowCount": 6,
+      "rows": [
+        {
+          "Run": "A7",
+          "User s": "138.05",
+          "System s": "6.91",
+          "Peak RSS": "380148"
+        },
+        {
+          "Run": "B7",
+          "User s": "60.15",
+          "System s": "4.55",
+          "Peak RSS": "335196"
+        },
+        {
+          "Run": "A8",
+          "User s": "82.80",
+          "System s": "2.20",
+          "Peak RSS": "374444"
+        },
+        {
+          "Run": "B8",
+          "User s": "53.55",
+          "System s": "2.64",
+          "Peak RSS": "333348"
+        },
+        {
+          "Run": "A9",
+          "User s": "99.57",
+          "System s": "2.73",
+          "Peak RSS": "421812"
+        },
+        {
+          "Run": "B9",
+          "User s": "54.47",
+          "System s": "3.02",
+          "Peak RSS": "333496"
+        }
+      ]
+    },
+    {
+      "id": "interaction_costs_with_targeted_invalidation_excluded_comparison_under_shifting_host_load_5",
+      "heading": "Interaction costs with targeted invalidation",
+      "label": "Interaction costs with targeted invalidation — Excluded comparison under shifting host load",
+      "columns": [
+        "Transition",
+        "CPU µs A",
+        "CPU µs B",
+        "p50 Δ",
+        "Max µs",
+        "GPU µs",
+        "Instructions",
+        "Cycles",
+        "Allocations"
+      ],
+      "rowCount": 44,
+      "rows": [
+        {
+          "Transition": "`explorer.board`",
+          "CPU µs A": "3243/6342/7198",
+          "CPU µs B": "1478/5497/7113",
+          "p50 Δ": "-54.4%",
+          "Max µs": "8743 → 8954",
+          "GPU µs": "19/20/21 → 18/20/21",
+          "Instructions": "3806483 → 3814608",
+          "Cycles": "13516764 → 7399778",
+          "Allocations": "1968 → 1966"
+        },
+        {
+          "Transition": "`explorer.changes`",
+          "CPU µs A": "3046/5314/6246",
+          "CPU µs B": "1271/3874/5147",
+          "p50 Δ": "-58.3%",
+          "Max µs": "6919 → 10716",
+          "GPU µs": "18/33/33 → 18/30/31",
+          "Instructions": "4700272 → 4715533",
+          "Cycles": "13251953 → 6493659",
+          "Allocations": "1841 → 1839"
+        },
+        {
+          "Transition": "`explorer.diff`",
+          "CPU µs A": "3576/5896/7119",
+          "CPU µs B": "1521/4992/5946",
+          "p50 Δ": "-57.5%",
+          "Max µs": "10649 → 12169",
+          "GPU µs": "18/34/34 → 18/34/34",
+          "Instructions": "7039986 → 7050524",
+          "Cycles": "15759297 → 7630135",
+          "Allocations": "2351 → 2349"
+        },
+        {
+          "Transition": "`explorer.diff_close`",
+          "CPU µs A": "2859/4725/5080",
+          "CPU µs B": "1143/3507/4360",
+          "p50 Δ": "-60.0%",
+          "Max µs": "6226 → 9454",
+          "GPU µs": "16/46/46 → 16/46/46",
+          "Instructions": "4202662 → 4203058",
+          "Cycles": "12877316 → 5836936",
+          "Allocations": "1852 → 1843"
+        },
+        {
+          "Transition": "`explorer.expand`",
+          "CPU µs A": "3328/6269/7382",
+          "CPU µs B": "1578/5679/7776",
+          "p50 Δ": "-52.6%",
+          "Max µs": "11542 → 8912",
+          "GPU µs": "18/19/19 → 17/18/19",
+          "Instructions": "6934064 → 5778768",
+          "Cycles": "14408750 → 7984249",
+          "Allocations": "2260 → 2139"
+        },
+        {
+          "Transition": "`explorer.file`",
+          "CPU µs A": "2497/4413/5064",
+          "CPU µs B": "958/2967/3550",
+          "p50 Δ": "-61.7%",
+          "Max µs": "6271 → 5546",
+          "GPU µs": "18/19/19 → 16/18/19",
+          "Instructions": "3378101 → 3381054",
+          "Cycles": "11121188 → 4823680",
+          "Allocations": "1761 → 1768"
+        },
+        {
+          "Transition": "`explorer.file_content`",
+          "CPU µs A": "4771/7738/8837",
+          "CPU µs B": "2536/6288/8649",
+          "p50 Δ": "-46.8%",
+          "Max µs": "10522 → 11941",
+          "GPU µs": "15/17/18 → 15/16/16",
+          "Instructions": "12548623 → 12552949",
+          "Cycles": "21793777 → 12847117",
+          "Allocations": "5478 → 5475"
+        },
+        {
+          "Transition": "`explorer.files`",
+          "CPU µs A": "2654/4690/5201",
+          "CPU µs B": "1072/3381/4171",
+          "p50 Δ": "-59.6%",
+          "Max µs": "9744 → 6807",
+          "GPU µs": "19/33/33 → 16/33/33",
+          "Instructions": "3557295 → 3554122",
+          "Cycles": "12278122 → 5481379",
+          "Allocations": "1992 → 1990"
+        },
+        {
+          "Transition": "`explorer.post`",
+          "CPU µs A": "3523/6315/7314",
+          "CPU µs B": "1151/5439/7284",
+          "p50 Δ": "-67.3%",
+          "Max µs": "12985 → 9672",
+          "GPU µs": "16/21/21 → 16/18/20",
+          "Instructions": "4104882 → 3130436",
+          "Cycles": "16206595 → 5774757",
+          "Allocations": "2014 → 1433"
+        },
+        {
+          "Transition": "`lightbox.close`",
+          "CPU µs A": "2275/4065/4536",
+          "CPU µs B": "953/2959/3775",
+          "p50 Δ": "-58.1%",
+          "Max µs": "5634 → 5118",
+          "GPU µs": "25/26/26 → 25/26/26",
+          "Instructions": "2699944 → 2699287",
+          "Cycles": "9912733 → 4797382",
+          "Allocations": "1434 → 1432"
+        },
+        {
+          "Transition": "`lightbox.open`",
+          "CPU µs A": "3380/6108/6923",
+          "CPU µs B": "1383/4726/6795",
+          "p50 Δ": "-59.1%",
+          "Max µs": "10374 → 9045",
+          "GPU µs": "21/25/26 → 21/25/25",
+          "Instructions": "3254583 → 3254775",
+          "Cycles": "14980124 → 7009607",
+          "Allocations": "2164 → 2162"
+        },
+        {
+          "Transition": "`palette.clear`",
+          "CPU µs A": "3034/4972/6042",
+          "CPU µs B": "1289/4268/4747",
+          "p50 Δ": "-57.5%",
+          "Max µs": "7210 → 6504",
+          "GPU µs": "28/29/29 → 28/29/29",
+          "Instructions": "3591958 → 3593540",
+          "Cycles": "13818721 → 6429666",
+          "Allocations": "1875 → 1873"
+        },
+        {
+          "Transition": "`palette.destination`",
+          "CPU µs A": "3924/5921/7266",
+          "CPU µs B": "1752/5089/5577",
+          "p50 Δ": "-55.3%",
+          "Max µs": "10927 → 8106",
+          "GPU µs": "19/19/19 → 18/19/19",
+          "Instructions": "6854009 → 6854175",
+          "Cycles": "17904037 → 9030522",
+          "Allocations": "4309 → 4305"
+        },
+        {
+          "Transition": "`palette.filter`",
+          "CPU µs A": "3847/6849/8132",
+          "CPU µs B": "1822/5814/7271",
+          "p50 Δ": "-52.6%",
+          "Max µs": "9690 → 8301",
+          "GPU µs": "26/26/26 → 26/26/26",
+          "Instructions": "5058672 → 5060947",
+          "Cycles": "16541722 → 9342384",
+          "Allocations": "3130 → 3128"
+        },
+        {
+          "Transition": "`palette.filter_target`",
+          "CPU µs A": "3172/5245/5695",
+          "CPU µs B": "1286/3904/4614",
+          "p50 Δ": "-59.5%",
+          "Max µs": "7684 → 7560",
+          "GPU µs": "26/27/27 → 26/27/27",
+          "Instructions": "3332700 → 3333154",
+          "Cycles": "13658897 → 6308698",
+          "Allocations": "2008 → 2006"
+        },
+        {
+          "Transition": "`palette.highlight`",
+          "CPU µs A": "4885/7037/7815",
+          "CPU µs B": "2424/6388/8377",
+          "p50 Δ": "-50.4%",
+          "Max µs": "9073 → 9147",
+          "GPU µs": "28/28/28 → 28/28/28",
+          "Instructions": "9755039 → 9756606",
+          "Cycles": "22422030 → 12137750",
+          "Allocations": "5479 → 5477"
+        },
+        {
+          "Transition": "`palette.jump`",
+          "CPU µs A": "6449/8919/9639",
+          "CPU µs B": "2953/8353/9210",
+          "p50 Δ": "-54.2%",
+          "Max µs": "18807 → 11127",
+          "GPU µs": "18/18/19 → 18/18/19",
+          "Instructions": "10559515 → 10565725",
+          "Cycles": "30190040 → 14981216",
+          "Allocations": "6671 → 6667"
+        },
+        {
+          "Transition": "`palette.open`",
+          "CPU µs A": "4596/6323/7309",
+          "CPU µs B": "2407/5800/6384",
+          "p50 Δ": "-47.6%",
+          "Max µs": "13514 → 8902",
+          "GPU µs": "20/20/20 → 20/20/20",
+          "Instructions": "8807591 → 8808645",
+          "Cycles": "21779612 → 12125922",
+          "Allocations": "4837 → 4835"
+        },
+        {
+          "Transition": "`sidebar.agent`",
+          "CPU µs A": "2208/4977/6176",
+          "CPU µs B": "781/3134/5099",
+          "p50 Δ": "-64.6%",
+          "Max µs": "11397 → 7296",
+          "GPU µs": "18/20/21 → 18/20/20",
+          "Instructions": "2821939 → 2821713",
+          "Cycles": "9938660 → 3892852",
+          "Allocations": "1395 → 1393"
+        },
+        {
+          "Transition": "`sidebar.inbox`",
+          "CPU µs A": "2500/6585/7734",
+          "CPU µs B": "1078/5508/6570",
+          "p50 Δ": "-56.9%",
+          "Max µs": "12889 → 8716",
+          "GPU µs": "18/20/20 → 18/20/20",
+          "Instructions": "2940725 → 2941849",
+          "Cycles": "11120412 → 5414824",
+          "Allocations": "1455 → 1453"
+        },
+        {
+          "Transition": "`sidebar.workspace`",
+          "CPU µs A": "2892/7571/8985",
+          "CPU µs B": "1305/6637/8304",
+          "p50 Δ": "-54.9%",
+          "Max µs": "16659 → 11929",
+          "GPU µs": "17/20/20 → 17/20/20",
+          "Instructions": "3069181 → 3069927",
+          "Cycles": "13153589 → 6611091",
+          "Allocations": "1507 → 1505"
+        },
+        {
+          "Transition": "`tab.cold.first_paint`",
+          "CPU µs A": "5637/7752/10600",
+          "CPU µs B": "2972/6830/9377",
+          "p50 Δ": "-47.3%",
+          "Max µs": "15326 → 10653",
+          "GPU µs": "17/17/17 → 17/17/17",
+          "Instructions": "6970562 → 6436490",
+          "Cycles": "24847996 → 13695510",
+          "Allocations": "4537 → 4071"
+        },
+        {
+          "Transition": "`tab.cold.follow_up`",
+          "CPU µs A": "828/4606/5903",
+          "CPU µs B": "429/3383/4991",
+          "p50 Δ": "-48.2%",
+          "Max µs": "10071 → 8987",
+          "GPU µs": "18/19/19 → 18/19/19",
+          "Instructions": "839735 → 838617",
+          "Cycles": "3851983 → 2086706",
+          "Allocations": "352 → 350"
+        },
+        {
+          "Transition": "`tab.cold.press`",
+          "CPU µs A": "5637/7752/10600",
+          "CPU µs B": "2972/6830/9377",
+          "p50 Δ": "-47.3%",
+          "Max µs": "15326 → 10653",
+          "GPU µs": "17/17/17 → 17/17/17",
+          "Instructions": "6970562 → 6436490",
+          "Cycles": "24847996 → 13695510",
+          "Allocations": "4537 → 4071"
+        },
+        {
+          "Transition": "`tab.cold.release`",
+          "CPU µs A": "2786/4823/6778",
+          "CPU µs B": "1482/3516/4223",
+          "p50 Δ": "-46.8%",
+          "Max µs": "12121 → 6881",
+          "GPU µs": "20/20/20 → 20/20/20",
+          "Instructions": "3067560 → 3086787",
+          "Cycles": "12328869 → 7377320",
+          "Allocations": "1772 → 1769"
+        },
+        {
+          "Transition": "`tab.hover.deadline`",
+          "CPU µs A": "1086/1992/2899",
+          "CPU µs B": "607/1617/2099",
+          "p50 Δ": "-44.1%",
+          "Max µs": "4077 → 4966",
+          "GPU µs": "16/17/17 → 16/17/17",
+          "Instructions": "2077516 → 2079080",
+          "Cycles": "4984776 → 2953373",
+          "Allocations": "550 → 548"
+        },
+        {
+          "Transition": "`tab.hover.enter`",
+          "CPU µs A": "789/1332/2540",
+          "CPU µs B": "439/1204/1409",
+          "p50 Δ": "-44.3%",
+          "Max µs": "4169 → 4567",
+          "GPU µs": "18/18/19 → 18/18/19",
+          "Instructions": "916937 → 917668",
+          "Cycles": "3749335 → 2028799",
+          "Allocations": "480 → 478"
+        },
+        {
+          "Transition": "`tab.hover.first_paint`",
+          "CPU µs A": "5365/7766/8818",
+          "CPU µs B": "2836/6740/8023",
+          "p50 Δ": "-47.1%",
+          "Max µs": "15349 → 12171",
+          "GPU µs": "20/20/21 → 20/20/20",
+          "Instructions": "7728579 → 7207989",
+          "Cycles": "25489691 → 14257872",
+          "Allocations": "4970 → 4516"
+        },
+        {
+          "Transition": "`tab.hover.follow_up`",
+          "CPU µs A": "780/3599/4708",
+          "CPU µs B": "383/2185/3470",
+          "p50 Δ": "-50.9%",
+          "Max µs": "8768 → 6671",
+          "GPU µs": "18/19/19 → 18/19/19",
+          "Instructions": "546583 → 544083",
+          "Cycles": "3592981 → 1872264",
+          "Allocations": "209 → 207"
+        },
+        {
+          "Transition": "`tab.hover.prepare`",
+          "CPU µs A": "2502/4015/5257",
+          "CPU µs B": "450/1412/3215",
+          "p50 Δ": "-82.0%",
+          "Max µs": "8038 → 4634",
+          "GPU µs": "16/18/19 → 16/18/19",
+          "Instructions": "2822794 → 817869",
+          "Cycles": "10788503 → 2197917",
+          "Allocations": "1990 → 541"
+        },
+        {
+          "Transition": "`tab.hover.press`",
+          "CPU µs A": "5365/7766/8818",
+          "CPU µs B": "2836/6740/8023",
+          "p50 Δ": "-47.1%",
+          "Max µs": "15349 → 12171",
+          "GPU µs": "20/20/21 → 20/20/20",
+          "Instructions": "7728579 → 7207989",
+          "Cycles": "25489691 → 14257872",
+          "Allocations": "4970 → 4516"
+        },
+        {
+          "Transition": "`tab.hover.release`",
+          "CPU µs A": "2066/3844/4544",
+          "CPU µs B": "1057/2644/2988",
+          "p50 Δ": "-48.8%",
+          "Max µs": "5181 → 6452",
+          "GPU µs": "20/21/21 → 20/21/21",
+          "Instructions": "2584644 → 2584845",
+          "Cycles": "9216727 → 5196939",
+          "Allocations": "1372 → 1366"
+        },
+        {
+          "Transition": "`tab.hover.request`",
+          "CPU µs A": "1563/3609/4380",
+          "CPU µs B": "780/2233/3125",
+          "p50 Δ": "-50.1%",
+          "Max µs": "9285 → 5253",
+          "GPU µs": "16/18/19 → 16/18/19",
+          "Instructions": "1280447 → 1282864",
+          "Cycles": "7440412 → 3876951",
+          "Allocations": "972 → 968"
+        },
+        {
+          "Transition": "`tools.expand`",
+          "CPU µs A": "2536/4969/6147",
+          "CPU µs B": "1042/3336/5131",
+          "p50 Δ": "-58.9%",
+          "Max µs": "10822 → 8493",
+          "GPU µs": "19/20/21 → 19/20/20",
+          "Instructions": "3030885 → 3032822",
+          "Cycles": "11482370 → 5285643",
+          "Allocations": "2494 → 2492"
+        },
+        {
+          "Transition": "`tools.schedules`",
+          "CPU µs A": "1945/4948/5776",
+          "CPU µs B": "706/3421/4892",
+          "p50 Δ": "-63.7%",
+          "Max µs": "7731 → 8678",
+          "GPU µs": "14/20/20 → 14/20/20",
+          "Instructions": "2610105 → 2608993",
+          "Cycles": "8864161 → 3592241",
+          "Allocations": "1390 → 1388"
+        },
+        {
+          "Transition": "`tools.schedules_content`",
+          "CPU µs A": "4245/6788/8792",
+          "CPU µs B": "2096/5558/7695",
+          "p50 Δ": "-50.6%",
+          "Max µs": "10464 → 9910",
+          "GPU µs": "15/16/16 → 15/16/16",
+          "Instructions": "9581893 → 9407472",
+          "Cycles": "19616622 → 10689250",
+          "Allocations": "5121 → 4981"
+        },
+        {
+          "Transition": "`tour.conversation_to_split`",
+          "CPU µs A": "2530/9662/14707",
+          "CPU µs B": "1061/7490/9611",
+          "p50 Δ": "-58.1%",
+          "Max µs": "20376 → 25465",
+          "GPU µs": "19/20/21 → 18/19/20",
+          "Instructions": "2666893 → 1801024",
+          "Cycles": "10536430 → 5072084",
+          "Allocations": "1417 → 862"
+        },
+        {
+          "Transition": "`tour.conversation_to_spydr`",
+          "CPU µs A": "2215/12607/15915",
+          "CPU µs B": "1211/6839/10715",
+          "p50 Δ": "-45.3%",
+          "Max µs": "19574 → 20607",
+          "GPU µs": "17/20/21 → 17/20/20",
+          "Instructions": "2676413 → 2674561",
+          "Cycles": "9707491 → 6109362",
+          "Allocations": "1399 → 1397"
+        },
+        {
+          "Transition": "`tour.graph_to_settings`",
+          "CPU µs A": "2258/19432/28750",
+          "CPU µs B": "873/12054/16203",
+          "p50 Δ": "-61.3%",
+          "Max µs": "46675 → 35901",
+          "GPU µs": "21/21/22 → 21/21/22",
+          "Instructions": "1831007 → 1830166",
+          "Cycles": "8817885 → 4341247",
+          "Allocations": "984 → 983"
+        },
+        {
+          "Transition": "`tour.overall`",
+          "CPU µs A": "2918/13363/21989",
+          "CPU µs B": "1094/7380/12054",
+          "p50 Δ": "-62.5%",
+          "Max µs": "46675 → 35901",
+          "GPU µs": "18/21/21 → 18/21/21",
+          "Instructions": "2677616 → 2654009",
+          "Cycles": "11252249 → 5502821",
+          "Allocations": "1425 → 1397"
+        },
+        {
+          "Transition": "`tour.resources_to_graph`",
+          "CPU µs A": "3211/10320/12953",
+          "CPU µs B": "1094/5061/6972",
+          "p50 Δ": "-65.9%",
+          "Max µs": "16550 → 17832",
+          "GPU µs": "17/18/18 → 17/18/18",
+          "Instructions": "3688949 → 3689221",
+          "Cycles": "12854751 → 5605234",
+          "Allocations": "1666 → 1664"
+        },
+        {
+          "Transition": "`tour.settings_to_conversation`",
+          "CPU µs A": "3521/7452/9807",
+          "CPU µs B": "1432/4136/5043",
+          "p50 Δ": "-59.3%",
+          "Max µs": "13533 → 11979",
+          "GPU µs": "20/20/21 → 20/20/21",
+          "Instructions": "3801709 → 3803241",
+          "Cycles": "14614894 → 7159681",
+          "Allocations": "2466 → 2418"
+        },
+        {
+          "Transition": "`tour.split_to_conversation`",
+          "CPU µs A": "2516/6055/8321",
+          "CPU µs B": "867/3986/6146",
+          "p50 Δ": "-65.6%",
+          "Max µs": "14301 → 28597",
+          "GPU µs": "17/18/18 → 17/19/19",
+          "Instructions": "3002825 → 2116169",
+          "Cycles": "11443525 → 4338044",
+          "Allocations": "1633 → 1052"
+        },
+        {
+          "Transition": "`tour.spydr_to_resources`",
+          "CPU µs A": "3159/19801/24879",
+          "CPU µs B": "1017/9130/12683",
+          "p50 Δ": "-67.8%",
+          "Max µs": "31838 → 29209",
+          "GPU µs": "15/18/18 → 15/18/18",
+          "Instructions": "1969857 → 1967529",
+          "Cycles": "9738742 → 5108103",
+          "Allocations": "1069 → 1067"
+        }
+      ]
+    },
+    {
+      "id": "interaction_costs_with_targeted_invalidation_excluded_comparison_under_shifting_host_load_6",
+      "heading": "Interaction costs with targeted invalidation",
+      "label": "Interaction costs with targeted invalidation — Excluded comparison under shifting host load (Run, User s, System s; 6 rows)",
+      "columns": [
+        "Run",
+        "User s",
+        "System s",
+        "Peak RSS"
+      ],
+      "rowCount": 6,
+      "rows": [
+        {
+          "Run": "A4",
+          "User s": "139.29",
+          "System s": "5.45",
+          "Peak RSS": "374728"
+        },
+        {
+          "Run": "B4",
+          "User s": "75.76",
+          "System s": "4.37",
+          "Peak RSS": "334164"
+        },
+        {
+          "Run": "A5",
+          "User s": "137.61",
+          "System s": "4.97",
+          "Peak RSS": "379232"
+        },
+        {
+          "Run": "B5",
+          "User s": "34.55",
+          "System s": "1.70",
+          "Peak RSS": "333184"
+        },
+        {
+          "Run": "A6",
+          "User s": "73.35",
+          "System s": "1.72",
+          "Peak RSS": "421676"
+        },
+        {
+          "Run": "B6",
+          "User s": "53.39",
+          "System s": "4.17",
+          "Peak RSS": "334276"
+        }
+      ]
+    }
+  ]
+}

@@ -1,15 +1,11 @@
 # TPUI backends
 
-A backend connects TPUI to an agent server. Paseo is the only backend in this build. This reference covers what a second one has to implement, which features it can leave out, and which parts of the window still expect Paseo.
+Backends connect TPUI to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
 
 ## Choose a route
 
-| Route | What you write | What works with it |
-| --- | --- | --- |
-| Speak the Paseo protocol | A server that answers Paseo's WebSocket messages at `ws://` or `wss://` | TPUI without changes, and the Paseo apps and CLI |
-| Add a backend to TPUI | A Rust type that implements `Backend`, for a server with its own protocol | TPUI builds that include it |
-
-Prefer the first route when the server is yours to design and phones or the web app should reach it too. The rest of this page is about the second.
+- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with TPUI unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
+- **Add TPUI backend:** implement Rust `Backend` for a custom protocol → works in TPUI builds including it. Covered below.
 
 ## Parts
 
@@ -22,69 +18,66 @@ flowchart LR
   Pick --> Other[Your backend]
 ```
 
-| Part | File in `native/tpui/src` |
-| --- | --- |
-| `Backend`, `Link`, list of backends | [client/backend.rs](../../native/tpui/src/client/backend.rs) |
-| Commands, and the answer to one that failed | [client/commands.rs](../../native/tpui/src/client/commands.rs) |
-| Events | [client/events.rs](../../native/tpui/src/client/events.rs) |
-| Requests with an answer in JSON | [ask.rs](../../native/tpui/src/ask.rs) |
-| Agents, workspaces, timeline items, features | [protocol.rs](../../native/tpui/src/protocol.rs) |
-| Paseo as a backend | [client/paseo.rs](../../native/tpui/src/client/paseo.rs), [client/connection.rs](../../native/tpui/src/client/connection.rs) |
-| A complete small backend, used as a test | [client/backend/tests.rs](../../native/tpui/src/client/backend/tests.rs) |
+Files in `native/tpui/src`:
+- [client/backend.rs](../../native/tpui/src/client/backend.rs): `Backend`, `Link`, backend registry
+- [client/commands.rs](../../native/tpui/src/client/commands.rs): commands, failure answers
+- [client/events.rs](../../native/tpui/src/client/events.rs): events
+- [ask.rs](../../native/tpui/src/ask.rs): JSON-answered requests
+- [protocol.rs](../../native/tpui/src/protocol.rs): agents, workspaces, timeline items, features
+- [client/paseo.rs](../../native/tpui/src/client/paseo.rs), [client/connection.rs](../../native/tpui/src/client/connection.rs): Paseo backend
+- [client/backend/tests.rs](../../native/tpui/src/client/backend/tests.rs): complete minimal test backend
 
-The window never builds or parses a message of the server. A test in `client/backend/tests.rs` fails when code outside `client/` builds a Paseo message.
+UI never builds/parses wire messages; a test in `client/backend/tests.rs` fails if code outside `client/` builds a Paseo message.
 
 ## Add a backend
 
-1. Implement `Backend` in a new file in `client/`.
-2. Put it in `BACKENDS` before `Paseo`, which takes every address that is left.
-3. Use an address scheme of its own, such as `mine://host:port`. Addresses with `ws://`, `wss://` and `relay://` belong to Paseo.
-4. Return `Address::Secret` from `check` for an address that may hold a password or key. TPUI does not write those to disk as the default host.
-5. Override `shown` if an address may hold a secret.
+1. Implement `Backend` in a new `client/` file.
+2. Register in `BACKENDS` before `Paseo` (catch-all).
+3. Use a dedicated scheme (e.g. `mine://host:port`); `ws://`, `wss://`, `relay://` belong to Paseo.
+4. Return `Address::Secret` from `check` if address may carry passwords/keys (never persisted as default host).
+5. Override `shown` if address may contain secrets.
 
 ## Rules for `run`
 
-- For each connection attempt, first send `Connecting` with the address from `shown`. After a host switch the window drops every event before it.
-- Then send the events in `Link::owed`.
-- Treat the commands in `Link::waiting` as given without a connection: keep the settings, and answer the rest with `command_error`.
-- Send `Connected(ServerInfo)`, `WorkspacesSnapshot` and `AgentsSnapshot`. Give `server_id` a value that stays the same across restarts.
-- Send `Disconnected` with a reason when the connection breaks, then try again. Take commands while waiting.
-- On `Reconnect`, stop using the old host. If `Link::is_own` is false for the new address, store the address and password in the link and return `Exit::HostSwitched`. Put the settings of the window into `Link::waiting`, as `Requests::window_state` does.
-- Return `Exit::WindowClosed` when the command channel ends.
-- Do not send a message or change again after a reconnect unless the server recognizes repeats by ID.
+- Per attempt: emit `Connecting` with `shown` address first (host switch drops prior events).
+- Emit `Link::owed` events next.
+- Handle `Link::waiting` as offline: keep settings, answer rest via `command_error`.
+- Emit `Connected(ServerInfo)`, `WorkspacesSnapshot`, `AgentsSnapshot`; keep `server_id` stable across restarts.
+- On drop: emit `Disconnected` with reason, retry, keep accepting commands while waiting.
+- On `Reconnect`: drop old host. If `!Link::is_own` for new address, store address/password in `Link` and return `Exit::HostSwitched`. Put window settings into `Link::waiting` (as `Requests::window_state` does).
+- Return `Exit::WindowClosed` when command channel closes.
+- Never resend messages/mutations after reconnect unless server deduplicates by ID.
 
-These commands belong to the window and need no server: `ShowAlert`, `DismissAlert`, `PickFiles`, `PickBoardAvatar`, `ReadDroppedLocalImages`, `PlayFor`. `handle_offline_command` in `client/connection.rs` shows how each is served.
+Local-only commands (no server; see `handle_offline_command` in `client/connection.rs`): `ShowAlert`, `DismissAlert`, `PickFiles`, `PickBoardAvatar`, `ReadDroppedLocalImages`, `PlayFor`.
 
 ## Leave features out
 
-Every field of `ServerFeatures` is off unless the server sets it, and the window hides or disables what depends on it. Leave `turbopaseo` at 0, since it is the version of Paseo's binary protocol.
+`ServerFeatures` fields default off (window hides/disables dependents). Keep `turbopaseo` at `0` (Paseo binary protocol version).
 
-Other features have no such field: files, diffs, terminals, schedules, plugins, model lists and daemon settings. Answer their commands with `command_error(cmd, reason)`. It returns nothing for the commands below, because Paseo's next connection asks for them again. A backend that stays connected must answer these itself, or the window goes on waiting:
+Ungated features (files, diffs, terminals, schedules, plugins, model lists, daemon settings): answer via `command_error(cmd, reason)`. It returns nothing for the commands below (Paseo re-requests on reconnect); connected backends MUST answer them directly or UI hangs waiting:
 
-| Command | Answer |
-| --- | --- |
-| `FetchTimeline` | `TimelineLoaded` or `TimelineFailed` |
-| `ReadHistory` | `HistoryRead` with `read: None` |
-| `ListArchivedAgents` | `ArchivedAgentsListed` with `is_last: true` |
-| `FetchHostResources` | `HostResourcesUnsupported` |
-| `ListProviderSubagents` | `ProviderSubagentsListed` with an empty list and no error. An error makes the window ask again in each frame. |
-| `FetchProviderSubagentTimeline` | `ProviderSubagentTimelineFailed` |
-| `ListFiles` | `FileListLoaded` with an error |
-| `FetchDiff` | `DiffLoaded` with an error |
-| `ListTerminals`, `WatchTerminals` | `TerminalsRefused` for the folder |
-| `ObserveTerminal` | `TerminalEnded` |
-| `PluginList`, `PluginCatalogGet` | `PluginsListed`, `PluginCatalogLoaded` with an empty list |
-| `PluginRpcSubscribe` | `PluginSubscription` with `PluginNews::Refused` |
-| `ListSchedules` | `SchedulesFailed` |
-| `SearchGithubRepos`, `DirectorySuggestions`, `BranchSuggestions` | The matching `Loaded` event with `Err` |
+- `FetchTimeline` → `TimelineLoaded` / `TimelineFailed`
+- `ReadHistory` → `HistoryRead` (`read: None`)
+- `ListArchivedAgents` → `ArchivedAgentsListed` (`is_last: true`)
+- `FetchHostResources` → `HostResourcesUnsupported`
+- `ListProviderSubagents` → `ProviderSubagentsListed` (empty, no error; errors cause per-frame retries)
+- `FetchProviderSubagentTimeline` → `ProviderSubagentTimelineFailed`
+- `ListFiles` → `FileListLoaded` (error)
+- `FetchDiff` → `DiffLoaded` (error)
+- `ListTerminals`, `WatchTerminals` → `TerminalsRefused` (for folder)
+- `ObserveTerminal` → `TerminalEnded`
+- `PluginList`, `PluginCatalogGet` → `PluginsListed`, `PluginCatalogLoaded` (empty)
+- `PluginRpcSubscribe` → `PluginSubscription` (`PluginNews::Refused`)
+- `ListSchedules` → `SchedulesFailed`
+- `SearchGithubRepos`, `DirectorySuggestions`, `BranchSuggestions` → matching `Loaded` (`Err`)
 
 ## What still expects Paseo
 
-- **JSON answers.** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent` and plugin answers carry JSON with Paseo's field names. A backend translates its own data into those fields. The readers are in [answers.rs](../../native/tpui/src/answers.rs).
-- **Data types.** `AgentSnapshot`, `TimelineItem` and the other types in `protocol.rs` are named after Paseo's data and are also used to read it. A backend can fill them directly.
-- **Plugins.** The Manager, subscriptions, aliases, Computer Use and the Board are Paseo plugins or features. Without them their pages stay empty or off.
-- **Parquet recorder.** The plugin runs in the Paseo daemon. Another server can [send its events to the same writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
-- **Port forwarding.** [port_forward.rs](../../native/tpui/src/port_forward.rs) opens its own Paseo connection. Leave `network_tunnel` and `reverse_network_tunnel` off.
-- **Local files.** Transcript cache, storage, session import and process pages read `PASEO_HOME` for a Paseo daemon on the same machine. TPUI treats an address with an unknown scheme as another machine.
-- **Setup, updates and daemon control.** These manage the local Paseo or TurboPaseo installation, whatever host the window shows.
-- **Mobile client.** [native/tpui/mobile](../../native/tpui/mobile/README.md) has a connection of its own and does not use `Backend`.
+- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/tpui/src/answers.rs)).
+- **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo names; populate directly.
+- **Plugins:** Manager, subscriptions, aliases, Computer Use, Board are Paseo plugins/features (otherwise empty/off).
+- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
+- **Port forwarding:** [port_forward.rs](../../native/tpui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
+- **Local files:** transcript cache, storage, session import, process pages read local `PASEO_HOME`; unknown schemes count as remote.
+- **Setup, updates, daemon control:** manage local Paseo/TurboPaseo regardless of shown host.
+- **Mobile client:** [native/tpui/mobile](../../native/tpui/mobile/README.md) uses its own connection, not `Backend`.

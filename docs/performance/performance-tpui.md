@@ -1,15 +1,12 @@
 # TPUI Performance: Frame Budgets, Scaling, and Flamegraphs
 
-Desktop startup, memory, frame costs, and scaling bottlenecks.
+Desktop startup, memory, frame costs, scaling.
 
 [Docs](../README.md) · [Measurement log](performance.md#measurement-log) · [Method](#methodology-and-invariants) · [Frames](#1-whole-frame-latency-retained-gpu-panels-paners) · [Scaling](#2-algorithmic-scaling-n--1-to-100000) · [Flamegraphs](#interactive-flamegraph-and-regression-index) · [Reproduction](#reproduction)
 
 ## Full-Stack Comparison: Electron UI vs TPUI (`sortie` VM)
 
-2026-12-29, quiet 4-core Xeon `sortie` VM (Linux `6.12`, Xvfb `1280×800`, 1200×800 window, isolated `PASEO_HOME`), Paseo `v0.23.0`, medians of 3 alternating A/B/C rounds:
-- **Plain + Electron:** `@getpaseo/cli@0.23.0` (Node `v24.22.3`) + `Paseo-0.23.0-x64.tar.gz` (Electron 44)
-- **Node + TPUI:** same daemon + `tpui` (`v0.23.0-tp-6`)
-- **Native + TPUI:** Porffor daemon + `tpui` (`v0.23.0-tp-6`)
+2026-12-29, quiet 4-core Xeon `sortie` VM (Linux `6.12`, Xvfb `1280×800`, 1200×800 window, isolated `PASEO_HOME`), Paseo `v0.23.0`, med 3 alternating A/B/C rounds: **Plain+Electron** (`@getpaseo/cli@0.23.0` Node `v24.22.3` + `Paseo-0.23.0-x64.tar.gz` Electron 44), **Node+TPUI** (same daemon + `tpui` `v0.23.0-tp-6`), **Native+TPUI** (Porffor daemon + `tpui` `v0.23.0-tp-6`).
 
 | Metric | Plain + Electron | Node + TPUI | Native + TPUI |
 | --- | ---: | ---: | ---: |
@@ -17,17 +14,17 @@ Desktop startup, memory, frame costs, and scaling bottlenecks.
 | UI startup CPU | 2,370 ms | 150 ms | **130 ms** |
 | Daemon cold start (wall / CPU) | 2,204.8 / 2,640 ms | 2,106.4 / 2,500 ms | **627.5 / 820 ms** |
 | Combined cold start | 3,717.6 ms | 2,244.3 ms | **765.1 ms** |
-| UI steady-state RAM (RSS / PSS) | 679.5 / 373.4 MB | 161.2 / 121.9 MB | **161.6 / 122.5 MB** |
-| Daemon steady-state RAM (RSS / PSS) | 495.5 / 347.7 MB | 493.3 / 345.6 MB | **193.9 / 177.0 MB** |
+| UI steady RAM (RSS / PSS) | 679.5 / 373.4 MB | 161.2 / 121.9 MB | **161.6 / 122.5 MB** |
+| Daemon steady RAM (RSS / PSS) | 495.5 / 347.7 MB | 493.3 / 345.6 MB | **193.9 / 177.0 MB** |
 | **Combined RAM (RSS / PSS)** | **1,175.1 / 721.2 MB** | **655.2 / 468.3 MB** | **355.5 / 299.5 MB** |
 | Procs (UI / threads) | 10 (6 / 61) | 5 (1 / 22) | **4 (1 / 22)** |
 | Unpacked (UI / stack) | 503.7 / 1,132.3 MB | 98.2 / 726.8 MB | **98.2 / 379.7 MB** |
 
-No GPU → Mesa `llvmpipe` OpenGL (adds software RSS/CPU). Real-GPU figures follow.
+No GPU → Mesa `llvmpipe` OpenGL (adds SW RSS/CPU). Real-GPU figures follow.
 
 ## Cold start
 
-2026-12-31, PGO release builds on the default host. The first frame is drawn 23.9 ms after launch with the files in memory (51.2 ms before), and after 41.3 ms with the binary and the fonts read from disk (300.4 ms before). [Method, changes and limits](performance.md#tpui-cold-start).
+2026-12-31, PGO release, default host: The first frame is drawn 23.9 ms after launch with the files in memory (51.2 ms before), and after 41.3 ms with the binary and the fonts read from disk (300.4 ms before). [Details](performance.md#tpui-cold-start).
 
 ## Methodology and Invariants
 
@@ -35,11 +32,11 @@ No GPU → Mesa `llvmpipe` OpenGL (adds software RSS/CPU). Real-GPU figures foll
 
 ## 1. Whole-Frame Latency: Retained GPU Panels (`pane.rs`)
 
-Linux offloads upload/submit/present to a render thread. PGO @ load 9-13: UI CPU med p50 `0.37-0.63`, p95 `0.68-0.89 ms` (`1.01` typing); load 8-10: all p95 <=0.91 ms (3 runs); load >=27: p95 `1.1-2.2 ms` ([details/rejections](performance.md#tpui-frame-time-with-a-thread-that-draws)).
+Linux offloads upload/submit/present to render thread. PGO @ load 9-13: UI CPU med p50 `0.37-0.63`, p95 `0.68-0.89 ms` (`1.01` typing); load 8-10: all p95 <=0.91 ms (3 runs); load >=27: p95 `1.1-2.2 ms` ([details](performance.md#tpui-frame-time-with-a-thread-that-draws)).
 
 ### Before the thread that draws
 
-[Details](performance.md#tpui-frame-time-after-64fff24) (excl. acquire/submit/present). Idle/hover/scroll/sidebar/typing p50 `1.15-2.06 → 0.47-1.44 ms`, 2.2-4.1× fewer ins.
+[Details](performance.md#tpui-frame-time-after-64fff24) (excl. acquire/submit/present): idle/hover/scroll/sidebar/typing p50 `1.15-2.06 → 0.47-1.44 ms`, 2.2-4.1× fewer ins.
 
 ![TPUI whole-frame cost before and after retained GPU panels](../images/charts/perf-tpui-frametime.svg)
 
@@ -49,11 +46,11 @@ Linux offloads upload/submit/present to a render thread. PGO @ load 9-13: UI CPU
 
 ![TPUI log-log algorithmic scaling curves](../images/charts/perf-tpui-scaling.svg)
 
-**Import page (`0e0081b`, visible rows, re-sorts on filter):** `10 / 1K / 10K` (ins, CPU): `frame.import` `1.37M (0.16ms) / 1.42M (0.16) / 1.48M (0.22)`; `import.type` `1.80M (0.27) / 2.05M (0.36) / 3.96M (0.87)`. Whole frames (600 sessions, 2419×1623, 320 agents, 1×6-8 s @ load 67-118; missed 1 ms; calm unmeasured; repaints every frame unlike `pane.rs`, 2.4× idle ins vs chat; p50/p95 ms, import vs conversation): spinners `1.46/2.61` (3.35M) vs `0.93/1.71` (1.41M); hover `1.99/2.97` (3.43M) vs `1.55/2.67` (1.79M); scroll `1.78/2.62` (3.60M) vs `1.76/2.59` (2.70M).
+**Import page (`0e0081b`, visible rows, re-sorts on filter):** `10/1K/10K` (ins, CPU): `frame.import` `1.37M(0.16ms)/1.42M(0.16)/1.48M(0.22)`; `import.type` `1.80M(0.27)/2.05M(0.36)/3.96M(0.87)`. Whole frames (600 sessions, 2419×1623, 320 agents, 1×6-8 s @ load 67-118; >1 ms; calm unmeasured; repaints/f unlike `pane.rs`, 2.4× idle ins vs chat; p50/p95 ms, import vs chat): spinners `1.46/2.61`(3.35M) vs `0.93/1.71`(1.41M); hover `1.99/2.97`(3.43M) vs `1.55/2.67`(1.79M); scroll `1.78/2.62`(3.60M) vs `1.76/2.59`(2.70M).
 
-Separate [scaling report](benchmarks/tpui-scale.html) ([JSON](benchmarks/tpui-scale.json)): text layout cache, streaming Markdown, workspace index rebuilds (`M` measured vs `P` projected).
+[Scaling report](benchmarks/tpui-scale.html) ([JSON](benchmarks/tpui-scale.json)): text layout cache, streaming Markdown, workspace index rebuilds (`M` measured, `P` projected).
 
-**Pickers, streaming & skills:** [Pickers/web timing](../research/picker-performance.md) ([report](benchmarks/tpui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`native/tpui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
+**Pickers/streaming/skills:** [Pickers/web timing](../research/picker-performance.md) ([report](benchmarks/tpui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`native/tpui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
 
 ![Measured speedups across TPUI, pickers, Find, streaming, and skills](../images/charts/perf-tpui-speedups.svg)
 
@@ -72,7 +69,7 @@ Base → candidate samples (10K unless noted):
 
 ## Reproduction
 
-Repo root; substitute `bench`-feature binaries (`tpui-profile.sh` needs Linux `perf`):
+Repo root, `bench`-feature binaries (`tpui-profile.sh` needs Linux `perf`):
 
 ```sh
 bun scripts/perf-charts.ts
