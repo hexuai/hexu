@@ -16,11 +16,10 @@ PORFFOR_KEY := $(shell cat "$(ROOT)/porffor-revision" "$(PATCH_DIR)"/porffor/*.p
 PORFFOR_DIR ?= $(ROOT)/.scratch/porffor/$(PORFFOR_KEY)
 PORF ?= $(PORF_ENV) $(NODE) --max-old-space-size=8192 $(if $(EXE),,--stack-size=4096) --experimental-import-text $(PORFFOR_DIR)/runtime/index.js
 PORFFOR_JOBS ?= 4
-# CLI and helper workers use uncompressed -Oz for small binaries and demand-paged startup.
+# CLI and supervisor stay uncompressed for demand-paged startup (~4 ms --version).
 PORFFOR_OPT ?= -Oz -s -j=$(PORFFOR_JOBS)
-# Supervisor uses uncompressed -Os to keep startup runtime init fast without LZ4 overhead.
 PORFFOR_SUPERVISOR_OPT ?= -Os -s -j=$(PORFFOR_JOBS)
-# Main worker keeps -O2 on hot units and compressed static data (direct-MEM LZ4 + cold-unit -Oz in patch 21).
+# Main worker keeps -O2 on hot units and -Oz on cold third-party/generated units (patch 39) with compressed static data.
 PORFFOR_WORKER_OPT ?= -O2 -s -j=$(PORFFOR_JOBS) --compress-data
 NPM ?= npm
 NODE ?= node
@@ -84,7 +83,7 @@ $(MUSL_LIBS)/.ready:
 $(LINKED_LIB): $(ROOT)/native/static/programs.c $(ROOT)/native/static/sqlite-checkpoint.c $(ROOT)/native/pty/pty.c $(MUSL_LIBS)/.ready
 	rm -rf "$@" "$(@D)/linked"
 	mkdir -p "$(@D)/linked"
-	cd "$(@D)/linked" && $(MUSL_CC) -std=c11 -O2 -Wall -Wextra -I"$(MUSL_LIBS)/include" -c "$(ROOT)/native/static/programs.c" "$(ROOT)/native/static/sqlite-checkpoint.c" "$(ROOT)/native/pty/pty.c"
+	cd "$(@D)/linked" && $(MUSL_CC) -std=c11 -Os -Wall -Wextra -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -I"$(MUSL_LIBS)/include" -c "$(ROOT)/native/static/programs.c" "$(ROOT)/native/static/sqlite-checkpoint.c" "$(ROOT)/native/pty/pty.c"
 	ar rcs "$@" "$(@D)"/linked/*.o
 endif
 
@@ -316,7 +315,7 @@ porffor-event-loop-delay-check: porffor-compiler
 	"$(BUILD_DIR)/porffor/event-loop-delay-smoke$(EXE)"
 
 porffor-terminal-worker: porffor-build porffor-xterm $(PORFFOR_PTY_FILE)
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/terminal/terminal-worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-terminal-worker$(EXE)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data $(PORFFOR_TERMINAL_ALIASES) packages/server/src/terminal/terminal-worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-terminal-worker$(EXE)"
 	cp -R "$(PASEO)/packages/server/src/terminal/shell-integration" "$(BUILD_DIR)/porffor/"
 
 porffor-terminal-check: porffor-terminal-worker
@@ -345,13 +344,13 @@ SHERPA_HEADER_SHA256 := 584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57
 ifeq ($(UNAME_S),Darwin)
   SHERPA_PLATFORM_PKG := $(PASEO)/node_modules/sherpa-onnx-$(HOST_NAME)
   PORFFOR_SPEECH_LIB := libpaseo-sherpa.dylib
-  PORFFOR_SPEECH_LINK := -fPIC -dynamiclib -Wl,-rpath,@loader_path -pthread
+  PORFFOR_SPEECH_LINK := -fPIC -dynamiclib -Wl,-rpath,@loader_path -Wl,-dead_strip -Wl,-x -pthread
   PORFFOR_SPEECH_LINK_LIBS := -L"$(SHERPA_PLATFORM_PKG)" -lsherpa-onnx-c-api
   PORFFOR_SPEECH_GLOBS := libsherpa-onnx-c-api.dylib libonnxruntime*.dylib
 else ifneq ($(EXE),)
   SHERPA_PLATFORM_PKG := $(PASEO)/node_modules/sherpa-onnx-win-x64
   PORFFOR_SPEECH_LIB := libpaseo-sherpa.dll
-  PORFFOR_SPEECH_LINK := -shared -Wl,--export-all-symbols
+  PORFFOR_SPEECH_LINK := -shared -Wl,--export-all-symbols -Wl,--gc-sections -s
   PORFFOR_SPEECH_LINK_LIBS := "$(SHERPA_PLATFORM_PKG)/sherpa-onnx-c-api.dll"
   PORFFOR_SPEECH_GLOBS := sherpa-onnx-c-api.dll onnxruntime.dll onnxruntime_providers_shared.dll
 endif
@@ -361,10 +360,13 @@ PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFO
 ifeq ($(UNAME_S),Linux)
   # A graphics driver needs the system's C library, so this one is dynamic, for glibc 2.28 or newer.
   TRANSCRIBE_CXX := ZIG="$(ZIG)" ZIG_TARGET="$(HOST_TARGET).2.28" "$(ROOT)/scripts/zig-cc.sh" c++
-  TRANSCRIBE_LINK := -ldl
+  TRANSCRIBE_LINK := -Wl,--gc-sections -Wl,--as-needed -s -ldl
+else ifeq ($(UNAME_S),Darwin)
+  TRANSCRIBE_CXX := $(CXX)
+  TRANSCRIBE_LINK := -Wl,-dead_strip -Wl,-x
 else
   TRANSCRIBE_CXX := $(CXX)
-  TRANSCRIBE_LINK := $(if $(EXE),-static)
+  TRANSCRIBE_LINK := $(if $(EXE),-static -Wl,--gc-sections -s)
 endif
 PORFFOR_SPEECH_ALIAS := "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts" \
   "--alias:transcribe-cpp=$(ROOT_NATIVE)/native/transcribe/porffor.ts"
@@ -386,7 +388,7 @@ porffor-transcribe:
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(NODE) "$(ROOT)/scripts/transcribe-release.ts" $(HOST_NAME) "$(PORFFOR_TRANSCRIBE_DIR)"
 	cp "$(PORFFOR_TRANSCRIBE_DIR)/transcribe.json" "$(BUILD_DIR)/porffor/"
-	$(TRANSCRIBE_CXX) -std=c++17 -O2 -I"$(PORFFOR_TRANSCRIBE_DIR)/include" "$(ROOT)/native/transcribe/main.cc" \
+	$(TRANSCRIBE_CXX) -std=c++17 -Oz -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -ffunction-sections -fdata-sections -fvisibility=hidden -g0 -I"$(PORFFOR_TRANSCRIBE_DIR)/include" "$(ROOT)/native/transcribe/main.cc" \
 	  $(TRANSCRIBE_LINK) -o "$(BUILD_DIR)/porffor/paseo-transcribe$(EXE)"
 
 porffor-speech-worker: porffor-transcribe
@@ -402,16 +404,16 @@ porffor-speech-worker: PORF_ENV = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$(GLIBC_LI
   HOST_CC="$(CC)" HOST_CXX="$(CXX)" CC="$(ROOT)/scripts/zig-cc.sh" CXX="$(ROOT)/scripts/zig-cc.sh c++" CC_FLAGS=-DPORF_FFI_LINKED \
   CC_LIBS="-static -Wl,--start-group $(GLIBC_LIBS)/speech.o $(GLIBC_LIBS)/sherpa_shim.o $(GLIBC_LIBS)/lib/*.a -Wl,--end-group -lstdc++ -lm"
 porffor-speech-worker: porffor-build $(SHERPA_HEADER) $(GLIBC_LIBS)/.ready
-	$(CC) -O2 -c "$(ROOT)/native/static/speech.c" -o "$(GLIBC_LIBS)/speech.o"
-	$(CXX) -std=c++17 -O2 -I"$(SHERPA_INCLUDE)" -c "$(ROOT)/native/sherpa/sherpa_shim.cc" -o "$(GLIBC_LIBS)/sherpa_shim.o"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker"
+	$(CC) -Os -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -fvisibility=hidden -c "$(ROOT)/native/static/speech.c" -o "$(GLIBC_LIBS)/speech.o"
+	$(CXX) -std=c++17 -Os -ffunction-sections -fdata-sections -fno-ident -fvisibility=hidden -I"$(SHERPA_INCLUDE)" -c "$(ROOT)/native/sherpa/sherpa_shim.cc" -o "$(GLIBC_LIBS)/sherpa_shim.o"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker"
 	$(copy_speech_assets)
 else
 porffor-speech-worker: porffor-build $(SHERPA_HEADER)
-	$(CXX) -std=c++17 -O2 $(PORFFOR_SPEECH_LINK) -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
+	$(CXX) -std=c++17 -Os -ffunction-sections -fdata-sections -fno-ident $(PORFFOR_SPEECH_LINK) -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
 	  $(PORFFOR_SPEECH_LINK_LIBS) -o "$(BUILD_DIR)/porffor/$(PORFFOR_SPEECH_LIB)"
 	cp -P $(addprefix "$(SHERPA_PLATFORM_PKG)"/,$(PORFFOR_SPEECH_GLOBS)) "$(BUILD_DIR)/porffor/"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
 	$(copy_speech_assets)
 endif
 
@@ -454,8 +456,8 @@ porffor-plugin-runtime: PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$
 porffor-plugin-runtime: porffor-build
 	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(PLUGIN_RUNTIME_NATIVE)" \
 	  --porffor-deps "$(PORFFOR_DEPS_NATIVE)" --revision "$(PORFFOR_KEY)"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) packages/server/src/server/plugins/compiler-worker-native.ts -o "$(PLUGIN_RUNTIME)/paseo-plugin-compiler$(EXE)"
-	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) runtime/index.js -o "$(PLUGIN_RUNTIME)/porf$(EXE)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) --compress-data packages/server/src/server/plugins/compiler-worker-native.ts -o "$(PLUGIN_RUNTIME)/paseo-plugin-compiler$(EXE)"
+	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) --compress-data runtime/index.js -o "$(PLUGIN_RUNTIME)/porf$(EXE)"
 
 porffor-worker-c: porffor-build porffor-xterm
 	mkdir -p "$(BUILD_DIR)/porffor"

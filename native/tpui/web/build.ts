@@ -194,11 +194,11 @@ function buildBundle(opts: CliOptions): void {
 
   const wasmOut = path.join(opts.outDir, "tpui_web_bg.wasm");
   if (opts.release && opts.optimize && Bun.which("wasm-opt")) {
-    console.log("[tpui-web] Running wasm-opt -O3...");
+    console.log("[tpui-web] Running wasm-opt -Oz...");
     runOrThrow(
       [
         "wasm-opt",
-        "-O3",
+        "-Oz",
         "--strip-debug",
         "--strip-producers",
         "--enable-bulk-memory",

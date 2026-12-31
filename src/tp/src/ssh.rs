@@ -43,13 +43,7 @@ fn tokens(line: &str) -> Vec<String> {
     words
 }
 fn glob(pattern: &str, value: &str) -> bool {
-    Regex::new(&format!(
-        "(?i)^{}$",
-        regex::escape(pattern)
-            .replace(r"\*", ".*")
-            .replace(r"\?", ".")
-    ))
-    .is_ok_and(|re| re.is_match(value))
+    glob_match(pattern, value, true, true)
 }
 fn include(p: &str) -> Vec<PathBuf> {
     let path = home().join(".ssh").join(expand(p));

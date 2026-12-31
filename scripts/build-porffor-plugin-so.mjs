@@ -167,7 +167,7 @@ try {
   try {
     execFileSync(
       process.execPath,
-      ["--experimental-import-text", porfEntry, "c", bundleJs],
+      ["--experimental-import-text", porfEntry, "c", "--compress-data", bundleJs],
       { stdio: ["ignore", rawFd, "inherit"] },
     );
   } finally {
@@ -418,14 +418,28 @@ void paseo_plugin_free(char* ptr) {
 `;
   fs.writeFileSync(wrappedC, cHeader + porfC + cFooter);
 
-  // 4. Compile C -> shared library (.so). Use -O0 for very large generated C files to keep builds snappy.
+  // 4. Compile C -> shared library (.so). Optimize for size with dead-section GC and stripped symbols.
   // Porffor uses wrapping integer arithmetic. Zig checks signed overflow by default at -O0.
   const portable = process.argv[4] === "--portable";
   const cc = portable ? "zig" : process.env.CC || "cc";
-  const opt = portable ? "-O0" : process.env.PORFFOR_PLUGIN_OPT || (porfC.length > 2_000_000 ? "-O0" : "-O1");
+  const opt = process.env.PORFFOR_PLUGIN_OPT || "-Oz";
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
-  const linkArgs = ["-Wl,--gc-sections", "-Wl,--no-undefined", "-Wl,--as-needed", "-lm"];
+  const linkArgs = [
+    "-Wl,--gc-sections",
+    "-Wl,--hash-style=gnu",
+    "-Wl,--no-undefined",
+    "-Wl,--as-needed",
+    "-lm",
+  ];
+  if (!portable) {
+    try {
+      execFileSync(cc, ["-fuse-ld=lld", "-Wl,--icf=safe", "-Wl,--version", "-o", "/dev/null"], {
+        stdio: "ignore",
+      });
+      linkArgs.unshift("-fuse-ld=lld", "-Wl,--icf=safe");
+    } catch {}
+  }
   if (/\b(?:X509_|SSL_|EVP_|CRYPTO_|RAND_|BIO_)/.test(porfC)) {
     linkArgs.push("-lssl", "-lcrypto");
   }
@@ -435,7 +449,23 @@ void paseo_plugin_free(char* ptr) {
   execFileSync(
     cc,
     [
-      ...(portable ? ["cc", "-target", "x86_64-linux-gnu.2.28", "-mcpu=baseline", "-fwrapv", "-fno-sanitize=all", "-g0", "-s"] : []),
+      ...(portable
+        ? [
+            "cc",
+            "-target",
+            "x86_64-linux-gnu.2.28",
+            "-mcpu=baseline",
+            "-fno-sanitize=all",
+            ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
+          ]
+        : []),
+      "-fwrapv",
+      "-fno-exceptions",
+      "-fno-unwind-tables",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-ident",
+      "-g0",
+      "-s",
       "-shared",
       "-fPIC",
       "-fvisibility=hidden",

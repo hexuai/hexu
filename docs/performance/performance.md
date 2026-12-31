@@ -1833,3 +1833,49 @@ Linux x86-64 plain `release` builds (Rust 1.101.0, LLVM 23.1.7, `panic = "unwind
   - Non-alternating `tpui --bench` (`µs/frame`, default eframe / 120-agent / Kanban / slide moving / theme moving): Stage 1 `75.74 / 104.64 / 90.75 / 146.51 / 179.11`, Stage 2 `61.35 / 78.37 / 70.75 / 91.97 / 127.04`, Stage 3 `57.44 / 76.05 / 66.36 / 82.35 / 116.69`, Stage 4 (`egui = "z"`) `103.09 / 145.69 / 122.10 / 180.19 / 218.53` (noisy shared host), PR packed (`egui = 3`, `panic = "unwind"`, `aws-lc-rs`) `57.55 / 74.42 / 83.27 / 101.35 / 140.41` (`egui empty floor: 1.86 µs/f`). Alternating quiet-host `release` p50/p95/p99 runs comparing `tpui = "z"` vs `3` were not run here.
   - **Rejected:** `panic = "abort"` (breaks worker-thread panic isolation and `early.rs` fallback); switching `rustls` from `aws-lc-rs` to `ring` (drops post-quantum key exchange); `-Csymbol-mangling-version=legacy` (requires `-Z unstable-options`); disabling `merman` `native-compact` (`tpui` uses `NativeCompact` by default); `--icf=all` (only `0.07 MB` byte-duplicate `.text` remained after `--icf=safe`); `hybrid512` LPC audio (only `-0.22 MB` vs `rice128`); stripping symbols without `.tpui_sym` / dropping `.eh_frame` (breaks `crash.rs` / `addr2line`); `pie = false` / `relro = false` (weakens security).
 - **Checks:** `77 passed, 0 failed` (`win2k`, `mono_font`, `statistics::prices`, `manager::bundle`, `icon_atlas`, `sound`, `arena::fight::audio`, `crash::signals::tests::the_lines_of_a_signal_become_a_log`, debug on `c73befb6`); `27 passed, 0 failed` (`crash::`, release on `c73befb6`, including `a_panic_leaves_a_log_and_the_app_goes_on` and `crash::symbols::*`); `.tpui_sym` binary-search round-trip matched `10/10` sampled `tpui::` symbols from unpacked `nm`; `X11+Vulkan`, `X11+Glow`, `Wayland+Vulkan`, and `Wayland+Glow` launches exited `0` on the `80,880,520` B packed binary; Windows and macOS not tested.
+
+## Non-UI binaries, AOT plugins, and WebAssembly size reduction
+
+Linux x86-64 release builds measured against `origin/main` (`a4c338fe`, post-#373; Rust 1.101.0, Clang 23.1.7, LLD 23.1.7, Zig 0.17.1, Binaryen `wasm-opt` 134, `wasm-bindgen` 0.2.130). Portable builds keep baseline target CPUs (`-mcpu=baseline` / no `-march=native`).
+
+| Target | Baseline bytes (MiB) | After bytes (MiB) | Delta |
+| --- | ---: | ---: | ---: |
+| `tp-linux-x64` (`src/tp`) | 7,039,008 (6.71) | 3,449,472 (3.29) | -51.0% |
+| `paseo-tp` single launcher stub (`native/single`) | 586,952 (0.56) | 494,296 (0.47) | -15.8% |
+| `paseo-tp` (Porffor CLI) | 49,780,264 (47.47) | 43,238,392 (41.24) | -13.1% |
+| `paseo-daemon` (Porffor supervisor) | 11,209,816 (10.69) | 10,741,976 (10.24) | -4.2% |
+| `paseo-worker` (Porffor daemon worker) | 103,114,072 (98.34) | 90,011,768 (85.84) | -12.7% |
+| `paseo-terminal-worker` | 13,437,784 (12.82) | 10,932,072 (10.43) | -18.6% |
+| `paseo-speech-worker` | 46,376,912 (44.23) | 45,221,200 (43.13) | -2.5% |
+| `paseo-transcribe` | 2,119,472 (2.02) | 142,040 (0.14) | -93.3% |
+| `plugin-runtime/paseo-plugin-compiler` | 41,530,488 (39.61) | 31,284,280 (29.84) | -24.7% |
+| `plugin-runtime/porf` | 10,207,848 (9.74) | 7,351,544 (7.01) | -28.0% |
+| 8 bundled AOT plugin `.so`s (total) | 35,386,792 (33.75) | 10,531,264 (10.04) | -70.2% |
+| `tp3_native.node` (portable, non-PGO) | 50,104 (0.05) | 36,672 (0.03) | -26.8% |
+| `tp3_native.node` (portable, PGO+ThinLTO) | 54,408 (0.05) | 37,888 (0.04) | -30.4% |
+| **Native binaries + AOT plugins total** (non-PGO `tp3`) | **320,839,512 (305.97)** | **253,434,976 (241.69)** | **-21.0%** |
+| `tpui_web_bg.wasm` (raw) | 55,532,069 (52.96) | 38,635,420 (36.85) | -30.4% |
+| `tpui_web_bg.wasm` (gzip-9) | 24,295,426 (23.17) | 19,175,159 (18.29) | -21.1% |
+
+Per-plugin AOT `.so` breakdown (`scripts/precompile-bundled-plugins.ts` portable x86-64 `glibc 2.28`): `cua-driver` `3,861,952 → 1,155,008` B (-70.1%), `paseo-alias` `4,133,408 → 1,227,680` B (-70.3%), `paseo-cleanup` `3,965,976 → 1,181,784` B (-70.2%), `paseo-daybreak` `3,696,856 → 1,104,776` B (-70.1%), `paseo-manager` `3,540,664 → 1,057,112` B (-70.1%), `paseo-subscriptions` `7,631,672 → 2,255,336` B (-70.4%), `paseo-yolo` `4,221,680 → 1,250,360` B (-70.4%), `sortie` `4,334,584 → 1,299,208` B (-70.0%).
+
+- **`tp` CLI (`src/tp/`) and `native/single`:** `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = "debuginfo"` (keeps symbol names for `crash.rs` backtraces), deduplicated `base64` (`0.22` → `0.23`), deflate-compressed `commands.json` (`92,776` B) via existing `flate2`, and replaced 15 ASCII regex checks with small direct helpers to drop `regex`, `regex-automata`, `regex-syntax`, and `aho-corasick`. `native/single` adds `opt-level = "z"` and `lto = "fat"`.
+- **Porffor binaries, static libs, `paseo-speech-worker`, and `paseo-transcribe`:**
+  - `scripts/zig-cc.sh` forwards `-Xclang -Oz` whenever Zig 0.17.1 compiles C/C++ with `-Oz` (Zig's C driver otherwise downgrades `-Oz` to `-cc1 -Os`), and preserves `-fuse-ld=*` when `ZIG_TARGET` is unset so `paseo-speech-worker` links with LLD + `--icf=safe`.
+  - `patches/porffor/39-compiler-size-flags.patch` enables `-fvisibility=hidden` on non-debug Linux builds, adds `-Wl,--icf=safe` when linking with host LLD, and compiles cold units (`porf_thunks`, `ws-outbound`, `messages.ts`, `packages/protocol`, `highlight`, `acp-internal`, `xterm`, `agent_providers`, `plugins`, and `node_modules` except `zod/v4/{core,classic}`) at `-Oz` while keeping hot runtime/server/`zod/v4/{core,classic}` units at `-O2`.
+  - `scripts/static-libs.sh` and `Makefile` compile static C libraries and `libporf-linked.a` with `-fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident` (including OpenSSL `./Configure`), strip `paseo-transcribe` with `-Oz -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fvisibility=hidden -g0 -s -Wl,--gc-sections`, and enable `--compress-data` on `paseo-terminal-worker`, `paseo-speech-worker`, `paseo-plugin-compiler`, and `porf`. About `35 MiB` of `paseo-speech-worker` remains in prebuilt upstream `sherpa-onnx`/`onnxruntime` static archives built without `-ffunction-sections` or `SHT_LLVM_ADDRSIG`.
+- **Bundled AOT plugin `.so`s (`scripts/build-porffor-plugin-so.mjs`):** compile at `-Oz` (`-Xclang -Oz` on portable Zig builds) instead of `-O0`, enable Porffor `--compress-data`, strip unwind tables/ident/symbols, and use `-Wl,--hash-style=gnu` (plus host LLD `--icf=safe` on non-portable builds).
+- **`tp3_native.node` (`scripts/build-tp3-native.mjs`):** keeps `-O3` and PGO+ThinLTO, adding `-fvisibility=hidden`, `-ffunction-sections`, `-fdata-sections`, `-fno-ident`, `-fno-unwind-tables`, `-fno-asynchronous-unwind-tables`, `-Wl,--gc-sections`, `-Wl,--as-needed`, `-s` (`-Wl,-dead_strip -Wl,-x` on macOS), and auto-detected LLD `-Wl,--icf=safe -Wl,--hash-style=gnu` on final Linux links.
+- **`tpui-web` WASM (`native/tpui/Cargo.toml`, `native/tpui/web/build.ts`, `native/tpui/src/manager/bundle.rs`):** switches `[profile.wasm-release]` to `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1` (inheriting `opt-level = 3` on frame-hot UI crates), switches `wasm-opt` from `-O3` to `-Oz`, gates `egui/default_fonts` dev-dependency to `not(target_arch = "wasm32")` so `[[example]] tpui_web` drops `epaint_default_fonts`, and omits desktop-only `manager.zlib` on `wasm32`.
+- **Rejected variants:**
+  - `--compress-data` on `paseo-tp` CLI: saved `4.28 MB` on disk (`49.78 → 45.50 MB` before `-Xclang -Oz`) but raised median `paseo-tp --version` wall time from `4.02 ms` to `11.25 ms` (upfront LZ4 decode vs demand-paged startup). Kept uncompressed (`43.24 MB` with `-Xclang -Oz`, `4.81 ms` median).
+  - `-fomit-frame-pointer` on Zig x86-64 `-Oz`: increased `ws-outbound.aot-0` `.text` from `349,981` B to `353,987` B (`+4.0 KiB`) due to `rsp` SIB-byte encoding overhead.
+  - `wasm-opt -Oz --converge` on `tpui_web_bg.wasm`: saved only `25,924` B (`38,635,420 → 38,609,496` B) for `+49 s` of build time.
+  - `-Wl,--icf=safe` on `zig cc` links: Zig 0.17.1 rejects `--icf` in its linker argument parser.
+- **Checks (Linux x86-64; Windows and macOS unchecked):**
+  - `cargo test --manifest-path src/tp/Cargo.toml --locked -- --test-threads=1`: `92 passed, 0 failed` (`37` unit, `29` `cli`, `9` `rollback`, `17` `transport`); `make tp-check`: passed.
+  - `cargo test --manifest-path native/single/Cargo.toml --locked`: `7 passed, 0 failed`.
+  - `make porffor-plugin-error-check`: passed (`errors`, `actions`, `tpui-notes`, `dsh-notes`, `paseo-notes`); all 8 portable `.so`s passed `ldd -r` (zero undefined symbols) and `objdump -T` `GLIBC <= 2.28`; `bun test scripts/precompile-bundled-plugins.test.ts scripts/bundled-plugins.test.ts`: `10 passed, 0 failed`.
+  - `make porffor-smoke` subset (13 checks: `regexp`, `event-loop-delay`, `signal`, `async-return`, `call-return-type`, `sqlite`, `web-stream`, `stdio`, `fs-watch`, `readline`, `child-process`, `generator-gc`, `node-parity`) and `porffor-pty-check`: passed.
+  - `node scripts/build-tp3-native.mjs --portable`: PGO training workload (LZ4 block/stream, memfd SHM ring, eventfd/watcher, terminal frame encoder, zstd dict) passed.
+  - `cargo check --manifest-path native/tpui/Cargo.toml --locked` and `make tpui-web-check` (`15 passed, 0 failed, 1 ignored`): passed.

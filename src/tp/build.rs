@@ -1,4 +1,18 @@
+use flate2::{Compression, write::DeflateEncoder};
+use std::{env, io::Write as _, path::PathBuf};
+
+fn pack_commands() {
+    println!("cargo:rerun-if-changed=src/commands.json");
+    let raw = std::fs::read("src/commands.json").expect("src/commands.json is readable");
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(&raw).expect("commands.json deflate succeeds");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    std::fs::write(out.join("commands.json.deflate"), enc.finish().expect("deflate finish"))
+        .expect("OUT_DIR commands.json.deflate is writable");
+}
+
 fn main() {
+    pack_commands();
     println!("cargo:rerun-if-env-changed=TP_DARWIN_STUBS_SHA256");
     println!("cargo:rerun-if-changed=../../tp/VERSION");
     println!("cargo:rerun-if-env-changed=TP_RELEASE_TAG");
