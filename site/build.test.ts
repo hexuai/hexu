@@ -118,10 +118,10 @@ test("every featured recording opens its chapter on a video", () => {
   ]);
 });
 
-test("the tour has 61 stops on one stage and no recording loads by itself", () => {
+test("the tour has 62 stops on one stage and no recording loads by itself", () => {
   const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
   const steps = tour.flatMap(chapter => chapter.steps);
-  expect(steps.length).toBe(61);
+  expect(steps.length).toBe(62);
   expect(html).toContain(`Stop <b>1</b> of ${steps.length}`);
   expect(html.match(/data-seconds="/g)?.length).toBe(steps.length);
   expect(html.match(/class="stage"/g)?.length).toBe(1);
