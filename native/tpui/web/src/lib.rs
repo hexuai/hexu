@@ -5,6 +5,7 @@
 //! daemon.
 
 pub mod app;
+pub mod demo;
 pub mod protocol;
 pub mod session;
 pub mod theme;
@@ -61,7 +62,7 @@ mod web_boot {
     use crate::app::TpuiWebApp;
     use crate::url_util::{
         RendererPreference, derive_same_origin_ws_url, resolve_initial_ws_url,
-        resolve_renderer_preference,
+        resolve_renderer_preference, wants_demo,
     };
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
@@ -159,6 +160,7 @@ mod web_boot {
         let same_origin_url = derive_same_origin_ws_url(&protocol, &host);
         let initial_url = resolve_initial_ws_url(&protocol, &host, &search);
         let preference = resolve_renderer_preference(&search);
+        let demo = wants_demo(&search);
         let has_webgpu = browser_has_webgpu(&window);
 
         let mut fallback_reason: Option<String> = None;
@@ -181,12 +183,15 @@ mod web_boot {
                                 .map(|rs| rs.adapter.get_info().name)
                                 .filter(|name| !name.trim().is_empty());
                             let backend = GraphicsBackend::WebGpu { adapter };
-                            Ok(Box::new(TpuiWebApp::new(
-                                cc.egui_ctx.clone(),
-                                backend,
-                                url_for_app,
-                                same_origin_for_app,
-                            )))
+                            Ok(Box::new(
+                                TpuiWebApp::new(
+                                    cc.egui_ctx.clone(),
+                                    backend,
+                                    url_for_app,
+                                    same_origin_for_app,
+                                )
+                                .with_demo(demo),
+                            ))
                         }),
                     )
                     .await;
@@ -237,12 +242,15 @@ mod web_boot {
                 canvas,
                 make_webgl2_options(),
                 Box::new(move |cc| {
-                    Ok(Box::new(TpuiWebApp::new(
-                        cc.egui_ctx.clone(),
-                        backend,
-                        initial_url,
-                        same_origin_url,
-                    )))
+                    Ok(Box::new(
+                        TpuiWebApp::new(
+                            cc.egui_ctx.clone(),
+                            backend,
+                            initial_url,
+                            same_origin_url,
+                        )
+                        .with_demo(demo),
+                    ))
                 }),
             )
             .await?;

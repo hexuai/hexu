@@ -59,6 +59,13 @@ pub fn resolve_initial_ws_url(protocol: &str, host: &str, search: &str) -> Strin
     derive_same_origin_ws_url(protocol, host).unwrap_or_else(|| "ws://127.0.0.1:6767/ws".to_owned())
 }
 
+/// Tells whether `?demo` or `?demo=1` asks for the simulated server. `?demo=0` does not.
+pub fn wants_demo(search: &str) -> bool {
+    let query = search.strip_prefix('?').unwrap_or(search);
+    url::form_urlencoded::parse(query.as_bytes())
+        .any(|(key, value)| key == "demo" && !matches!(value.as_ref(), "0" | "false"))
+}
+
 /// Parses an optional `?renderer=auto|webgpu|webgl|webgl2` query parameter.
 pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
     match query_param(search, "renderer")
@@ -173,6 +180,16 @@ mod tests {
         );
         assert!(normalize_ws_url("").is_err());
         assert!(normalize_ws_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn demo_needs_its_query_parameter() {
+        for on in ["?demo", "?demo=1", "?renderer=webgl2&demo"] {
+            assert!(wants_demo(on), "{on}");
+        }
+        for off in ["", "?demo=0", "?demo=false", "?url=ws://demo/ws", "?demos"] {
+            assert!(!wants_demo(off), "{off}");
+        }
     }
 
     #[test]

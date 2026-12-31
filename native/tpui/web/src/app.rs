@@ -1,6 +1,7 @@
 //! TPUI Web `egui` application shell, sidebar, timeline view, composer, and dialogs.
 
 use crate::GraphicsBackend;
+use crate::demo::{self, DemoServer};
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AgentStatus, CreateAgentParams, PermissionAnswer,
     WorkspaceDescriptor, build_hello,
@@ -44,6 +45,8 @@ pub struct TpuiWebApp {
     password: String,
     pub session: Session,
     pub transport: WebSocketTransport,
+    /// Answers in place of `transport` when the page was opened as a demo.
+    demo: Option<DemoServer>,
     client_id: String,
     sidebar_filter: String,
     connection_dialog: ConnectionDialog,
@@ -76,6 +79,7 @@ impl TpuiWebApp {
             password: String::new(),
             session: Session::default(),
             transport: WebSocketTransport::default(),
+            demo: None,
             client_id,
             sidebar_filter: String::new(),
             connection_dialog,
@@ -86,9 +90,19 @@ impl TpuiWebApp {
         }
     }
 
+    /// Uses the simulated server, so that the app never opens a connection.
+    pub fn with_demo(mut self, demo: bool) -> Self {
+        self.demo = demo.then(DemoServer::default);
+        self
+    }
+
     /// Initiates a WebSocket connection to `self.daemon_url`.
     pub fn connect_now(&mut self) {
         self.session.begin_connecting();
+        if let Some(demo) = &mut self.demo {
+            demo.connect();
+            return;
+        }
         if let Err(err) = self.transport.connect(&self.daemon_url, &self.ctx) {
             self.session.handle_disconnect(None, &err);
         }
@@ -101,6 +115,13 @@ impl TpuiWebApp {
     }
 
     fn send_frames(&mut self, frames: Vec<String>) {
+        if let Some(demo) = &mut self.demo {
+            for frame in &frames {
+                demo.receive(frame);
+            }
+            self.ctx.request_repaint();
+            return;
+        }
         for frame in frames {
             if let Err(err) = self.transport.send_text(&frame) {
                 self.session.handle_disconnect(None, &err);
@@ -113,7 +134,10 @@ impl TpuiWebApp {
     /// Drains pending WebSocket events and runs periodic keepalive pings.
     pub fn poll_transport(&mut self, now_sec: f64) {
         let was_creating = self.session.pending_create.is_some();
-        let events = self.transport.drain_events();
+        let events = match &mut self.demo {
+            Some(demo) => demo.poll(now_sec),
+            None => self.transport.drain_events(),
+        };
         for event in events {
             match event {
                 TransportEvent::Open => {
@@ -136,6 +160,15 @@ impl TpuiWebApp {
                         self.session.handle_disconnect(None, &err);
                     }
                 }
+            }
+        }
+        if let Some(demo) = &self.demo {
+            if self.session.selected_agent_id.is_none() && !self.session.agents.is_empty() {
+                let frames = self.session.select_agent(demo::FIRST_AGENT);
+                self.send_frames(frames);
+            } else if let Some(secs) = demo.next_in(now_sec) {
+                self.ctx
+                    .request_repaint_after(std::time::Duration::from_secs_f64(secs));
             }
         }
         if was_creating
@@ -199,14 +232,24 @@ impl TpuiWebApp {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // Experimental badge
+                    let (badge, tooltip) = if self.demo.is_some() {
+                        (
+                            "Demo with sample data",
+                            "The agents follow a script. Nothing you type leaves this page.",
+                        )
+                    } else {
+                        (
+                            "Experimental: TPUI Web (WASM)",
+                            "Experimental WebAssembly browser target for TPUI",
+                        )
+                    };
                     pill_badge(
                         ui,
-                        "Experimental: TPUI Web (WASM)",
+                        badge,
                         palette.accent,
                         palette.accent_foreground,
                         palette.accent,
-                        "Experimental WebAssembly browser target for TPUI",
+                        tooltip,
                     );
 
                     // Active graphics backend indicator (WebGPU or WebGL2)
@@ -274,6 +317,11 @@ impl TpuiWebApp {
                         });
                         if theme_btn.clicked() {
                             self.theme = next_theme;
+                        }
+
+                        // The demo has no server to choose.
+                        if self.demo.is_some() {
+                            return;
                         }
 
                         let reconnect_btn = ui
@@ -600,12 +648,14 @@ impl TpuiWebApp {
             };
             ui.label(RichText::new(subtitle).color(palette.foreground_muted));
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("Target server: {}", self.daemon_url))
-                    .color(palette.foreground_extra_muted)
-                    .small()
-                    .monospace(),
-            );
+            if self.demo.is_none() {
+                ui.label(
+                    RichText::new(format!("Target server: {}", self.daemon_url))
+                        .color(palette.foreground_extra_muted)
+                        .small()
+                        .monospace(),
+                );
+            }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 260.0).max(0.0) * 0.5);
@@ -616,7 +666,7 @@ impl TpuiWebApp {
                 } else if ui.button("Connect").clicked() {
                     self.connect_now();
                 }
-                if ui.button("Connection settings").clicked() {
+                if self.demo.is_none() && ui.button("Connection settings").clicked() {
                     self.connection_dialog.open = true;
                     self.connection_dialog.url_input = self.daemon_url.clone();
                     self.connection_dialog.password_input = self.password.clone();
@@ -1791,5 +1841,29 @@ mod tests {
         assert!(app.new_agent_dialog.title.is_empty());
         assert!(app.new_agent_dialog.initial_prompt.is_empty());
         assert_eq!(app.session.selected_agent_id.as_deref(), Some("ag-created"));
+    }
+
+    #[test]
+    fn the_demo_opens_its_first_agent_and_never_uses_the_socket() {
+        let ctx = egui::Context::default();
+        let mut app = TpuiWebApp::new(
+            ctx.clone(),
+            GraphicsBackend::WebGpu { adapter: None },
+            "ws://127.0.0.1:19999/ws".into(),
+            None,
+        )
+        .with_demo(true);
+        for frame in 0..8 {
+            let input = egui::RawInput {
+                time: Some(f64::from(frame) * 0.1),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.render(ui)).textures_delta.clear();
+        }
+        assert!(app.session.connection.is_connected());
+        assert_eq!(app.session.selected_agent_id.as_deref(), Some(demo::FIRST_AGENT));
+        assert!(!app.session.timeline_rows.is_empty());
+        assert!(app.transport.connected_url.is_none());
+        assert!(app.transport.sent_frames.is_empty());
     }
 }

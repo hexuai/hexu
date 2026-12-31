@@ -33,6 +33,13 @@ Query parameters:
 - `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL.
 - `?renderer=webgpu` requires WebGPU without falling back to WebGL2.
 - `?renderer=webgl2` skips WebGPU and starts directly on WebGL2.
+- `?demo` starts the [demo](#demo) and ignores `?url`.
+
+## Demo
+
+`?demo` runs the client without a Paseo server. [src/demo.rs](src/demo.rs) answers the client's frames inside the page with two sample workspaces and four agents, and no WebSocket is opened. The agents follow fixed scripts: they stream replies, call tools, ask for permission, and react to **Stop** and to new messages. They don't read what the visitor types, and the first reply says so. Reloading the page starts the demo again.
+
+The top bar shows **Demo with sample data** and hides the connection controls.
 
 ## Same-origin deployment
 
@@ -43,7 +50,7 @@ Serve the files in `builds/tpui-web/` (`index.html`, `tpui_web.js`, `tpui_web_bg
 
 ## Verification
 
-Run host unit tests (URL derivation, Paseo JSON protocol framing, timeline streaming, permission state, draft preservation on send failure/disconnect, and `egui` frame rendering):
+Run host unit tests (URL derivation, Paseo JSON protocol framing, timeline streaming, permission state, draft preservation on send failure/disconnect, the demo, and `egui` frame rendering):
 
 ```sh
 make tpui-web-check
