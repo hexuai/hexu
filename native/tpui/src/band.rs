@@ -217,6 +217,12 @@ impl Key {
         (secs.max(0.0) / self.chord_secs()) as u64
     }
 
+    /// Seconds until the next chord/phrase boundary from `secs`.
+    pub fn next_chord_wait(&self, secs: f64) -> f64 {
+        let len = self.chord_secs();
+        (self.chord_index(secs) + 1) as f64 * len - secs.max(0.0)
+    }
+
     pub fn chord_at(&self, secs: f64) -> [u8; 4] {
         self.chords[(self.chord_index(secs) % 4) as usize]
     }
@@ -352,10 +358,24 @@ pub struct Score {
 struct Stage {
     mood: Mood,
     style: SoundStyle,
+    pending_style: Option<(SoundStyle, f64)>,
     load: Load,
     seats: Vec<Seat>,
     unplayed: VecDeque<Note>,
     tally: Tally,
+}
+
+impl Stage {
+    fn apply_pending_style(&mut self, at: f64) -> bool {
+        if let Some((target, switch_at)) = self.pending_style
+            && at >= switch_at
+        {
+            self.style = target;
+            self.pending_style = None;
+            return true;
+        }
+        false
+    }
 }
 
 impl Stage {
@@ -619,11 +639,35 @@ impl Band {
     }
 
     pub fn style(&self) -> SoundStyle {
-        self.stage().style
+        let mut stage = self.stage();
+        stage.apply_pending_style(self.now());
+        stage.style
     }
 
     pub fn set_style(&self, style: SoundStyle) {
-        self.stage().style = style;
+        let mut stage = self.stage();
+        stage.style = style;
+        stage.pending_style = None;
+    }
+
+    /// Queues `style` to take effect on the next chord/phrase boundary of the current key.
+    /// Returns seconds until that boundary on the band clock.
+    pub fn schedule_style(&self, style: SoundStyle) -> f64 {
+        let mut stage = self.stage();
+        let now = self.now();
+        stage.apply_pending_style(now);
+        let wait = stage.mood.key_for(stage.style).next_chord_wait(now);
+        stage.pending_style = Some((style, now + wait));
+        wait
+    }
+
+    pub fn clear_pending_style(&self) {
+        self.stage().pending_style = None;
+    }
+
+    #[cfg(test)]
+    pub fn pending_style(&self) -> Option<(SoundStyle, f64)> {
+        self.stage().pending_style
     }
 
     pub fn set_load(&self, load: Load) {
@@ -660,7 +704,13 @@ impl Band {
 
     /// What to play next. Each note comes once.
     pub fn score(&self) -> Score {
+        self.score_at(self.now())
+    }
+
+    /// Like [`Self::score`], applying any queued musical-boundary style switch at `clock`.
+    pub(crate) fn score_at(&self, clock: f64) -> Score {
         let mut stage = self.stage();
+        stage.apply_pending_style(clock);
         stage.tick(self.now());
         let count = |status| stage.seats.iter().filter(|seat| seat.status == status).count();
         let loudness = f32::from(self.volume()) / f32::from(MAX_VOLUME);
@@ -828,5 +878,37 @@ mod tests {
         assert_eq!(stage.tally.finished, 1);
         stage.tick(6.0 + TURN + 2.0);
         assert!(stage.seats.is_empty());
+    }
+
+    #[test]
+    fn scheduled_style_switches_at_chord_boundary_and_can_be_cancelled() {
+        let key = Mood::Aurora.key_for(SoundStyle::Orbit);
+        let len = key.chord_secs();
+        assert!((key.next_chord_wait(0.0) - len).abs() < 1e-6);
+        assert!((key.next_chord_wait(1.25) - (len - 1.25)).abs() < 1e-6);
+        assert!((key.next_chord_wait(len + 0.5) - (len - 0.5)).abs() < 1e-6);
+
+        let band = Band::default();
+        band.set_style(SoundStyle::Orbit);
+        let wait = band.schedule_style(SoundStyle::Jazz);
+        assert!(wait > 0.0 && wait <= len);
+        let (target, at) = band.pending_style().expect("pending style queued");
+        assert_eq!(target, SoundStyle::Jazz);
+        assert_eq!(band.score_at(at - 0.01).style, SoundStyle::Orbit);
+        assert_eq!(band.score_at(at).style, SoundStyle::Jazz);
+        assert!(band.pending_style().is_none());
+
+        // Manual style selection cancels any queued boundary switch immediately.
+        band.schedule_style(SoundStyle::Drive);
+        assert!(band.pending_style().is_some());
+        band.set_style(SoundStyle::Focus);
+        assert!(band.pending_style().is_none());
+        assert_eq!(band.style(), SoundStyle::Focus);
+
+        // Explicit cancellation drops the queued switch without changing style.
+        band.schedule_style(SoundStyle::Erhu);
+        band.clear_pending_style();
+        assert!(band.pending_style().is_none());
+        assert_eq!(band.style(), SoundStyle::Focus);
     }
 }
