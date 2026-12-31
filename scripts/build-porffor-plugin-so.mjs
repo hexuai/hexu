@@ -3089,7 +3089,7 @@ static jsval paseo_utf8_to_jsval(const char* src, size_t byte_len) {
 // Porffor ends the process on an error that nothing catches, and the process is the whole app.
 #define PASEO_TRY(ok, statement) do { \
   porf_try_depth++; \
-  if (PORF_SETJMP(porf_try_ensure()[porf_try_depth - 1]) == 0) { \
+  if (_setjmp(porf_try_ensure()[porf_try_depth - 1]) == 0) { \
     statement; \
     porf_try_depth--; \
     (ok) = 1; \
