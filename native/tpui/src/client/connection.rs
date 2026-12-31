@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::backend::{Exit, Link};
 use super::bootstrap::{AUX_DAEMON_CONFIG, AUX_PROVIDERS};
 use super::commands::{command_error, encode_command, refuse};
 use super::events::emit;
@@ -109,25 +110,26 @@ fn detect_connection_stall(
     None
 }
 
-pub(super) async fn run_client_loop(
-    mut url: String,
-    mut password: Option<String>,
-    mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
-    event_tx: Sender<DaemonEvent>,
-    egui_ctx: egui::Context,
-    browser_host: Option<crate::browser::BrowserHandle>,
-) {
+/// Serves Paseo daemons until the window closes or moves to an address of another backend.
+pub(super) async fn run_connection(link: &mut Link) -> Exit {
+    let mut url = std::mem::take(&mut link.url);
+    let mut password = link.password.take();
+    let event_tx = link.event_tx.clone();
+    let egui_ctx = link.egui_ctx.clone();
     let client_id = format!("tpui-{}", now_millis());
     let mut backoff = Duration::from_millis(250);
     let (browser_reply_tx, mut browser_reply_rx) = mpsc::unbounded_channel::<String>();
     let (cua_wire_tx, mut cua_wire_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (upload_ready_tx, mut upload_ready_rx) = mpsc::unbounded_channel::<PreparedUploadOutcome>();
     let mut requests = Requests {
-        browser_host,
+        browser_host: link.browser_host.clone(),
         browser_reply_tx: Some(browser_reply_tx),
         ..Requests::default()
     };
-    if let Some((epoch, seq, agents, workspaces)) = load_sqlite_snapshot(&url) {
+    // As with a switch between two Paseo hosts, only the first host starts from its snapshot.
+    if !link.is_handover
+        && let Some((epoch, seq, agents, workspaces)) = load_sqlite_snapshot(&url)
+    {
         requests.resume_epoch = Some(epoch);
         requests.resume_seq = seq;
         if !agents.is_empty() || !workspaces.is_empty() {
@@ -156,8 +158,8 @@ pub(super) async fn run_client_loop(
         }
     }
 
-    let mut offline = Vec::new();
-    let mut reconnect_errors = Vec::new();
+    let mut offline = std::mem::take(&mut link.waiting);
+    let mut reconnect_errors = std::mem::take(&mut link.owed);
     loop {
         for cmd in &offline {
             if let UiCommand::Reconnect {
@@ -169,6 +171,15 @@ pub(super) async fn run_client_loop(
                 url.clone_from(new_url);
                 password.clone_from(new_pw);
             }
+        }
+        if !link.is_own(&url) {
+            offline.retain(|cmd| !matches!(cmd, UiCommand::Reconnect { .. }));
+            offline.splice(0..0, requests.window_state());
+            link.url = url;
+            link.password = password;
+            link.waiting = offline;
+            link.owed = reconnect_errors;
+            return Exit::HostSwitched;
         }
         emit(
             &event_tx,
@@ -259,14 +270,14 @@ pub(super) async fn run_client_loop(
                 loop {
                     tokio::select! {
                         biased;
-                        maybe_cmd = cmd_rx.recv() => {
+                        maybe_cmd = link.cmd_rx.recv() => {
                             let Some(cmd) = maybe_cmd else {
-                                return; // UI dropped
+                                return Exit::WindowClosed;
                             };
                             // Drain all immediately queued commands and coalesce bursts into one batch frame.
                             cmd_burst.clear();
                             cmd_burst.push(cmd);
-                            while let Ok(mut next) = cmd_rx.try_recv() {
+                            while let Ok(mut next) = link.cmd_rx.try_recv() {
                                 if let (
                                     Some(UiCommand::SendTerminalInput { terminal_id: prev_tid, data: prev_data }),
                                     UiCommand::SendTerminalInput { terminal_id: next_tid, data: next_data },
@@ -1697,8 +1708,8 @@ pub(super) async fn run_client_loop(
                     backoff = (backoff * 2).min(Duration::from_secs(5));
                     break;
                 }
-                maybe_cmd = cmd_rx.recv() => {
-                    let Some(cmd) = maybe_cmd else { return; };
+                maybe_cmd = link.cmd_rx.recv() => {
+                    let Some(cmd) = maybe_cmd else { return Exit::WindowClosed; };
                     match cmd {
                         UiCommand::Reconnect { url: new_url, password: new_pw } => {
                             let host_changed = new_url != url;

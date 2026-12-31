@@ -2,7 +2,7 @@
 
 use super::speech::{Computer, language_of};
 use crate::config::DEFAULT_DAEMON_URL;
-use crate::connection::Connection;
+use crate::client::check_address;
 use crate::state::{AppState, ConnectionState};
 use crate::icons::Icon;
 use crate::theme::Palette;
@@ -328,7 +328,7 @@ impl Daemon {
             }
             Some(Action::Remote) => {
                 let url = self.address.trim().to_owned();
-                if Connection::parse(&url).is_err() {
+                if check_address(&url).is_err() {
                     self.error = Some("Paste a pairing link or an address starting with ws:// or wss://.");
                     return;
                 }

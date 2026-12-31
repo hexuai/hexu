@@ -34,6 +34,7 @@ Leave generated files, third-party files, and submodules alone.
 - Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME` and port.
 - Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted, and new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
 - TP wire format: `native/tpui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, `paseo/packages/protocol/src/turbopaseo*.ts`. Update all three together, version-negotiated. After changes, regenerate `native/tpui/testdata` via `bun scripts/tp-wire-fixture.ts write native/tpui/testdata` and run `make tpui-wire-check` (compares both directions with the current submodule).
+- UI code reaches a server only through `UiCommand`/`DaemonEvent`; build wire messages in `native/tpui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
 - After reconnect, resend only daemon-deduplicated commands (messages by ID); other waiting commands MUST error when disconnected/dropped.
 - Write state atomically via `session::write_private` (`0600`); pre-create private SQLite files `0600`. Open daemon/other-agent DBs and transcripts read-only.
 - Bump store version on layout/semantics changes; rebuild other-version caches; leave newer non-cache data untouched.
