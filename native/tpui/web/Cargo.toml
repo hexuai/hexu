@@ -1,0 +1,49 @@
+[package]
+name = "tpui-web"
+version = "0.23.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Experimental WebAssembly (WebGPU/WebGL2) browser client for Paseo"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts", "bytemuck"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wgpu_no_default_features", "web_screen_reader"] }
+egui-wgpu = { version = "0.38.1", default-features = false, features = ["fragile-send-sync-non-atomic-wasm"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "BinaryType",
+    "CloseEvent",
+    "Document",
+    "Element",
+    "ErrorEvent",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Location",
+    "MessageEvent",
+    "Navigator",
+    "Node",
+    "Storage",
+    "WebGl2RenderingContext",
+    "WebSocket",
+    "WebglDebugRendererInfo",
+    "Window",
+    "console",
+] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "web", "webgpu", "fragile-send-sync-non-atomic-wasm"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
