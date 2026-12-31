@@ -27,6 +27,7 @@ pub enum AccountTask {
     Rename,
     Remove,
     Redeem,
+    ResetBrowserProfile,
     /// Of a new account, or again.
     SignIn,
 }
@@ -38,6 +39,7 @@ impl AccountTask {
             Self::Rename => "subscriptions.accounts.rename",
             Self::Remove => "subscriptions.accounts.remove",
             Self::Redeem => "subscriptions.accounts.redeem",
+            Self::ResetBrowserProfile => "subscriptions.accounts.browser_profile.reset",
             Self::SignIn => "subscriptions.login.start",
         }
     }
@@ -56,6 +58,10 @@ pub struct AccountDialog {
     pub busy: bool,
     pub error: Option<String>,
     pub login: Option<LoginView>,
+    /// True while the user is completing this sign-in inside the isolated in-app browser.
+    pub in_browser: bool,
+    /// True once an isolated in-app browser tab has been auto-opened for the current login.
+    pub opened_in_browser: bool,
     pub(crate) opening: Option<std::sync::mpsc::Receiver<bool>>,
     polled: Option<Instant>,
 }
@@ -77,11 +83,193 @@ pub struct AccountChanges {
     pub(crate) in_flight_mutations: u32,
     /// Agents currently awaiting a `subscriptions.agents.account` switch reply.
     pub(crate) switching_agents: std::collections::HashSet<String>,
+    /// Active isolated in-app browser logins keyed by login ID (covers built-in and compiled UIs).
+    pub(crate) isolated_logins: std::collections::HashMap<String, LoginView>,
+}
+
+/// Resolves the sign-in URL for `login` and whether the flow asks the user to paste a code.
+pub(crate) fn login_sign_in_link(login: &LoginView) -> (Option<&str>, bool) {
+    let (url, code_url) = (login.url.as_deref(), login.code_url.as_deref());
+    let pastes = matches!(login.family.as_str(), "claude" | "antigravity")
+        && (login.method == "code" || url.is_none())
+        && code_url.is_some();
+    (if pastes { code_url } else { url.or(code_url) }, pastes)
 }
 
 impl AppState {
     pub(crate) fn ask_accounts(&self, method: &str, input: Value) {
         self.send_cmd(UiCommand::PluginRpc { plugin_id: PLUGIN.into(), method: method.into(), input });
+    }
+
+    /// Asks `paseo-subscriptions` for an account's isolated browser profile metadata so TPUI can
+    /// open it directly in the in-app browser.
+    pub fn open_account_browser_profile(&mut self, account_id: &str) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast(Toast::warning(crate::client::NOT_CONNECTED));
+            return;
+        }
+        self.ask_accounts(
+            "subscriptions.accounts.browser_profile.open",
+            json!({ "accountId": account_id }),
+        );
+    }
+
+    /// Resolves a user-friendly label for an isolated browser profile belonging to `account_id`
+    /// or `family`.
+    pub(crate) fn isolated_profile_label(&self, account_id: Option<&str>, family: &str) -> String {
+        if let Some(id) = account_id
+            && let Some(account) = self.subscriptions.accounts.iter().find(|a| a.id == id)
+            && !account.label.trim().is_empty()
+        {
+            return account.label.clone();
+        }
+        if let Some(id) = account_id.filter(|id| !id.trim().is_empty()) {
+            return id.to_owned();
+        }
+        provider_label(family).to_string()
+    }
+
+    /// Records or removes `login` from the isolated-login registry and builds a validated open
+    /// request if it is a waiting in-app-browser login with a URL and `browserProfileDir`.
+    pub(crate) fn record_isolated_login(&mut self, login: &LoginView) {
+        if login.id.is_empty() {
+            return;
+        }
+        if login.is_open()
+            && login.use_in_app_browser
+            && login.browser_profile_dir.as_deref().is_some_and(|d| !d.trim().is_empty())
+        {
+            self.account_changes
+                .isolated_logins
+                .insert(login.id.clone(), login.clone());
+        } else {
+            self.account_changes.isolated_logins.remove(&login.id);
+        }
+    }
+
+    /// Looks up a waiting isolated in-app browser login matching `url`.
+    pub(crate) fn isolated_login_for_url(&self, url: &str) -> Option<(String, String, Option<String>)> {
+        let trimmed = url.trim();
+        let matches_login = |login: &LoginView| -> Option<(String, String, Option<String>)> {
+            if !login.is_open() || !login.use_in_app_browser {
+                return None;
+            }
+            let dir = login
+                .browser_profile_dir
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())?;
+            let url_hit = login.url.as_deref() == Some(trimmed)
+                || login.code_url.as_deref() == Some(trimmed);
+            if !url_hit {
+                return None;
+            }
+            let family = login.provider.as_deref().unwrap_or(&login.family);
+            let label = self.isolated_profile_label(login.account_id.as_deref(), family);
+            Some((dir.to_owned(), label, login.account_id.clone()))
+        };
+        if let Some(dialog_login) = self.account_dialog.as_ref().and_then(|d| d.login.as_ref())
+            && let Some(hit) = matches_login(dialog_login)
+        {
+            return Some(hit);
+        }
+        self.subscriptions
+            .logins
+            .iter()
+            .chain(self.account_changes.isolated_logins.values())
+            .find_map(matches_login)
+    }
+
+    /// Validates and queues an isolated browser profile open for a `LoginView` if it has
+    /// `useInAppBrowser: true`, `browserProfileDir`, and a sign-in link.
+    pub(crate) fn maybe_queue_isolated_login_open(&mut self, login: &LoginView, fallback_label: &str) -> Result<bool, String> {
+        if login.step != "waiting" || !login.use_in_app_browser {
+            return Ok(false);
+        }
+        let Some(profile_dir) = login
+            .browser_profile_dir
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        else {
+            return Ok(false);
+        };
+        let Some(link) = login_sign_in_link(login).0 else {
+            return Ok(false);
+        };
+        let url = crate::browser::safe_isolated_profile_url(link)?;
+        let validated_dir = crate::browser::validate_isolated_profile_dir(std::path::Path::new(profile_dir))?;
+        let family = login.provider.as_deref().unwrap_or(&login.family);
+        let label = if !fallback_label.trim().is_empty() {
+            fallback_label.trim().to_owned()
+        } else {
+            self.isolated_profile_label(login.account_id.as_deref(), family)
+        };
+        self.queue_isolated_browser_open(crate::browser::IsolatedProfileOpenRequest {
+            url,
+            profile_dir: validated_dir,
+            label,
+            account_id: login.account_id.clone(),
+        });
+        Ok(true)
+    }
+
+    /// Handles `subscriptions.accounts.browser_profile.open` replies from both built-in and
+    /// compiled Subscriptions UIs, routing directly into the isolated in-app browser.
+    pub(crate) fn handle_browser_profile_open_response(&mut self, output: &Value) {
+        let exists = output.get("exists").and_then(Value::as_bool).unwrap_or(false);
+        let profile_dir = output
+            .get("profileDir")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let account_id = output
+            .get("accountId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let provider = output
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("claude");
+        if !exists || profile_dir.is_empty() {
+            self.show_toast(
+                Toast::warning("Browser profile missing on disk")
+                    .detail("Sign in again to recreate it"),
+            );
+            return;
+        }
+        let label = self.isolated_profile_label(account_id.as_deref(), provider);
+        let home_url = crate::browser::provider_browser_home_url(provider);
+        match (
+            crate::browser::safe_isolated_profile_url(home_url),
+            crate::browser::validate_isolated_profile_dir(std::path::Path::new(profile_dir)),
+        ) {
+            (Ok(url), Ok(validated_dir)) => {
+                self.queue_isolated_browser_open(crate::browser::IsolatedProfileOpenRequest {
+                    url,
+                    profile_dir: validated_dir,
+                    label,
+                    account_id,
+                });
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                self.show_toast(
+                    Toast::failed("Could not open isolated browser profile").detail(err),
+                );
+            }
+        }
+    }
+
+    /// Shuts down any active isolated browser profile for `account_id` before profile reset or
+    /// account removal.
+    pub(crate) fn shutdown_account_browser_profile(&mut self, account_id: &str) {
+        let profile_dir = self
+            .subscriptions
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .and_then(|a| a.browser_profile.as_ref())
+            .map(|bp| std::path::PathBuf::from(&bp.profile_dir));
+        self.shutdown_isolated_profile(profile_dir.as_deref(), Some(account_id));
     }
 
     pub(crate) fn import_sign_in(&self, ticket: &str) -> u64 {
@@ -190,21 +378,54 @@ impl AppState {
     /// The plugin sent the accounts, so nothing is left to take back.
     pub fn accounts_read(&mut self) {
         self.account_changes.before = None;
-        let Some(dialog) = &mut self.account_dialog else { return };
-        let Some(login) = dialog.login.as_mut().filter(|login| login.is_open()) else { return };
-        match self.subscriptions.logins.iter().find(|known| known.id == login.id) {
-            Some(known) => *login = known.clone(),
-            None => {
-                login.step = "failed".into();
-                login.message = Some("The daemon ended this sign-in. Start it again.".into());
+        let logins = self.subscriptions.logins.clone();
+        self.account_changes.isolated_logins.retain(|id, _| {
+            logins
+                .iter()
+                .any(|l| l.id == *id && l.is_open() && l.use_in_app_browser)
+        });
+        for login in &logins {
+            self.record_isolated_login(login);
+        }
+        let mut auto_open: Option<(LoginView, String)> = None;
+        {
+            let Some(dialog) = &mut self.account_dialog else { return };
+            let Some(login) = dialog.login.as_mut().filter(|login| login.is_open()) else { return };
+            match self.subscriptions.logins.iter().find(|known| known.id == login.id) {
+                Some(known) => *login = known.clone(),
+                None => {
+                    login.step = "failed".into();
+                    login.message = Some("The daemon ended this sign-in. Start it again.".into());
+                }
+            }
+            if login.step == "done" {
+                let name = provider_label(&dialog.family);
+                let is_new = dialog.account_id.is_none();
+                self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
+                self.account_dialog = None;
+                self.show_toast(Toast::done(if is_new { format!("{name} account added") } else { "Signed in".to_owned() }));
+                return;
+            }
+            if !dialog.opened_in_browser && login.step == "waiting" && login.use_in_app_browser {
+                auto_open = Some((login.clone(), dialog.label.clone()));
             }
         }
-        if login.step == "done" {
-            let name = provider_label(&dialog.family);
-            let is_new = dialog.account_id.is_none();
-            self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
-            self.account_dialog = None;
-            self.show_toast(Toast::done(if is_new { format!("{name} account added") } else { "Signed in".to_owned() }));
+        if let Some((login, label)) = auto_open {
+            match self.maybe_queue_isolated_login_open(&login, &label) {
+                Ok(true) => {
+                    if let Some(dialog) = &mut self.account_dialog {
+                        dialog.opened_in_browser = true;
+                        dialog.in_browser = true;
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    if let Some(dialog) = &mut self.account_dialog {
+                        dialog.opened_in_browser = true;
+                        dialog.error = Some(err);
+                    }
+                }
+            }
         }
     }
 
@@ -236,6 +457,9 @@ impl AppState {
         if task == AccountTask::Edit(Editor::HideCli) {
             form.values = json!({ "hidden": !self.subscriptions.hide_cli_logins });
         }
+        if task == AccountTask::Edit(Editor::Add) && self.subscriptions.isolated_browser_profiles {
+            form.values["useInAppBrowser"] = json!(true);
+        }
         if !options.is_null() {
             form.values = options;
         }
@@ -254,6 +478,8 @@ impl AppState {
             busy: false,
             error: None,
             login: None,
+            in_browser: false,
+            opened_in_browser: false,
             opening: None,
             polled: None,
         });
@@ -302,6 +528,7 @@ impl AppState {
         if !self.is_dialog_ready() {
             return;
         }
+        let isolated_enabled = self.subscriptions.isolated_browser_profiles;
         let Some(dialog) = &mut self.account_dialog else { return };
         let mut input = json!({ "family": dialog.family, "method": method });
         if let Some(id) = &dialog.account_id {
@@ -312,7 +539,18 @@ impl AppState {
                 input[key] = value.clone();
             }
         }
+        if isolated_enabled {
+            let use_in_app = dialog
+                .form
+                .values
+                .get("useInAppBrowser")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            input["useInAppBrowser"] = json!(use_in_app);
+        }
         dialog.text.clear();
+        dialog.in_browser = false;
+        dialog.opened_in_browser = false;
         if let Some(login) = dialog.login.take().filter(LoginView::is_open) {
             self.ask_accounts("subscriptions.login.cancel", json!({ "loginId": login.id }));
         }
@@ -321,18 +559,22 @@ impl AppState {
 
     /// Does what the open dialog asks about.
     pub fn confirm_account_dialog(&mut self) {
-        let Some((method, input)) = self.account_dialog.as_ref().and_then(|dialog| {
+        let Some((method, input, shutdown_account)) = self.account_dialog.as_ref().and_then(|dialog| {
             let text = dialog.text.trim();
             match (dialog.task, &dialog.login, &dialog.account_id) {
                 (AccountTask::SignIn, Some(login), _) => {
-                    Some(("subscriptions.login.code", json!({ "loginId": login.id, "code": text })))
+                    Some(("subscriptions.login.code", json!({ "loginId": login.id, "code": text }), None))
                 }
                 (AccountTask::Rename, _, Some(id)) => {
-                    Some((dialog.task.method(), json!({ "accountId": id, "label": text })))
+                    Some((dialog.task.method(), json!({ "accountId": id, "label": text }), None))
                 }
-                (AccountTask::Edit(editor), _, _) => dialog.editor_request(editor),
+                (AccountTask::Edit(editor), _, _) => dialog.editor_request(editor).map(|(m, i)| (m, i, None)),
+                (AccountTask::ResetBrowserProfile, _, Some(id)) => {
+                    Some((dialog.task.method(), json!({ "accountId": id }), Some(id.clone())))
+                }
                 (AccountTask::Remove | AccountTask::Redeem, _, Some(id)) => {
                     let mut input = json!({ "accountId": id });
+                    let mut shutdown = None;
                     if dialog.task == AccountTask::Remove {
                         if dialog.preload().is_some() && !dialog.form.loaded {
                             return None;
@@ -346,16 +588,20 @@ impl AppState {
                             }
                             input["archive"] = held.iter().map(|a| a["agentId"].clone()).collect();
                         }
+                        shutdown = Some(id.clone());
                     } else if let Some(agent) = &dialog.form.agent {
                         input["agentId"] = json!(agent);
                     }
-                    Some((dialog.task.method(), input))
+                    Some((dialog.task.method(), input, shutdown))
                 }
                 _ => None,
             }
         }) else {
             return;
         };
+        if let Some(account_id) = shutdown_account {
+            self.shutdown_account_browser_profile(&account_id);
+        }
         self.submit_account_request(method, input);
     }
 
@@ -492,14 +738,35 @@ impl AppState {
                     } else {
                         "Signed in".to_owned()
                     };
+                    self.account_changes.isolated_logins.remove(&login.id);
                     self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
                     self.account_dialog = None;
                     self.show_toast(Toast::done(message));
                 }
                 Ok(login) => {
-                    dialog.login = Some(login);
+                    let label = dialog.label.clone();
+                    let should_auto_open = is_start && !dialog.opened_in_browser;
+                    dialog.login = Some(login.clone());
                     dialog.text.clear();
                     dialog.polled = None;
+                    self.record_isolated_login(&login);
+                    if should_auto_open {
+                        match self.maybe_queue_isolated_login_open(&login, &label) {
+                            Ok(true) => {
+                                if let Some(dialog) = &mut self.account_dialog {
+                                    dialog.opened_in_browser = true;
+                                    dialog.in_browser = true;
+                                }
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                if let Some(dialog) = &mut self.account_dialog {
+                                    dialog.opened_in_browser = true;
+                                    dialog.error = Some(err);
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(_) => {
                     dialog.error = Some("We couldn’t read the sign-in response. Try again.".into())
@@ -524,6 +791,14 @@ impl AppState {
                 }
             }
             AccountTask::Remove => Toast::done(format!("Removed {}", dialog.label)),
+            AccountTask::ResetBrowserProfile => {
+                let id = dialog.account_id.clone();
+                let label = dialog.label.clone();
+                if let Some(account_id) = id {
+                    self.shutdown_account_browser_profile(&account_id);
+                }
+                Toast::done(format!("Cleared browser profile for {label}"))
+            }
             _ => match output.get("message").and_then(Value::as_str) {
                 Some(message) => Toast::note(message),
                 None => Toast::warning("The plugin did not say whether it used the reset").detail("Refresh the usage to check"),
@@ -818,5 +1093,204 @@ mod tests {
         page.state.subscriptions.accounts[1].disabled = true;
         page.state.accounts_disconnected();
         assert!(!page.state.subscriptions.accounts[1].disabled);
+    }
+
+    #[test]
+    fn isolated_login_start_routes_directly_into_isolated_in_app_browser() {
+        let root = std::env::temp_dir().join(format!(
+            "tpui-subs-login-{}",
+            crate::browser::new_uuid_v4()
+        ));
+        let profile = root.join("browser-profiles").join("claude-new");
+        std::fs::create_dir_all(&profile).expect("create profile dir");
+
+        let mut page = Page::new();
+        let (default_handle, mut default_cmds) = crate::browser::BrowserHandle::for_tests();
+        page.state.browser.handle = Some(default_handle);
+
+        // When experimental isolatedBrowserProfiles is off, login.start omits useInAppBrowser.
+        page.open(AccountTask::SignIn, None);
+        let sent_off = page.sent();
+        assert_eq!(sent_off.len(), 1);
+        assert_eq!(sent_off[0].0, "subscriptions.login.start");
+        assert!(sent_off[0].1.get("useInAppBrowser").is_none());
+        page.state.close_account_dialog();
+        page.answer("subscriptions.login.start", Ok(login("waiting")));
+        page.sent();
+
+        // Enable isolatedBrowserProfiles on subscriptions.state.
+        page.answer(
+            "subscriptions.state",
+            Ok(json!({
+                "isolatedBrowserProfiles": true,
+                "accounts": [
+                    { "id": "work", "family": "claude", "label": "Work", "kind": "added" }
+                ],
+                "logins": []
+            })),
+        );
+        assert!(page.state.subscriptions.isolated_browser_profiles);
+
+        // Starting sign-in sends useInAppBrowser: true and routes reply straight into isolated browser.
+        page.open(AccountTask::SignIn, Some("work"));
+        let sent_on = page.sent();
+        assert_eq!(sent_on[0].0, "subscriptions.login.start");
+        assert_eq!(sent_on[0].1["useInAppBrowser"], json!(true));
+
+        let _ = crate::browser::take_test_opened_external();
+        page.answer(
+            "subscriptions.login.start",
+            Ok(json!({
+                "id": "l-iso",
+                "family": "claude",
+                "provider": "claude",
+                "method": "browser",
+                "accountId": "work",
+                "step": "waiting",
+                "url": "https://claude.ai/oauth/authorize?state=1",
+                "browserProfileDir": profile.to_string_lossy(),
+                "useInAppBrowser": true
+            })),
+        );
+
+        let canon = std::fs::canonicalize(&profile).unwrap();
+        assert_eq!(page.state.active_view, crate::state::ActiveView::Browser);
+        assert_eq!(
+            page.state.browser.active_isolated_profile.as_ref(),
+            Some(&canon)
+        );
+        assert!(page.state.account_dialog.as_ref().unwrap().in_browser);
+        assert!(
+            crate::browser::take_test_opened_external().is_empty(),
+            "isolated login must not open external system browser"
+        );
+        assert!(
+            default_cmds.try_recv().is_err(),
+            "isolated login must not touch default browser profile"
+        );
+        let mut opened = Vec::new();
+        while let Ok(cmd) = page
+            .state
+            .browser
+            .isolated_profiles
+            .get_mut(&canon)
+            .unwrap()
+            .test_commands
+            .as_mut()
+            .unwrap()
+            .try_recv()
+        {
+            if let crate::browser::BrowserCommand::OpenTab { url, .. } = cmd {
+                opened.push(url);
+            }
+        }
+        assert_eq!(opened, ["https://claude.ai/oauth/authorize?state=1"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_and_reset_browser_profile_route_and_shutdown_cleanly() {
+        let root = std::env::temp_dir().join(format!(
+            "tpui-subs-profile-{}",
+            crate::browser::new_uuid_v4()
+        ));
+        let profile = root.join("browser-profiles").join("claude-work");
+        std::fs::create_dir_all(&profile).expect("create profile dir");
+
+        let mut page = Page::new();
+        page.answer(
+            "subscriptions.state",
+            Ok(json!({
+                "isolatedBrowserProfiles": true,
+                "accounts": [{
+                    "id": "work",
+                    "family": "claude",
+                    "label": "Work",
+                    "kind": "added",
+                    "browserProfile": {
+                        "enabled": true,
+                        "profileDir": profile.to_string_lossy(),
+                        "createdAt": "2026-12-31T00:00:00Z",
+                        "lastUsedAt": null
+                    }
+                }],
+                "logins": []
+            })),
+        );
+
+        page.state.open_account_browser_profile("work");
+        assert_eq!(
+            page.sent(),
+            [(
+                "subscriptions.accounts.browser_profile.open".into(),
+                json!({ "accountId": "work" })
+            )]
+        );
+
+        page.answer(
+            "subscriptions.accounts.browser_profile.open",
+            Ok(json!({
+                "accountId": "work",
+                "provider": "claude",
+                "profileDir": profile.to_string_lossy(),
+                "exists": true,
+                "enabled": true,
+                "createdAt": "2026-12-31T00:00:00Z",
+                "lastUsedAt": "2026-12-31T00:05:00Z"
+            })),
+        );
+
+        let canon = std::fs::canonicalize(&profile).unwrap();
+        assert_eq!(page.state.active_view, crate::state::ActiveView::Browser);
+        assert_eq!(
+            page.state.browser.active_isolated_profile.as_ref(),
+            Some(&canon)
+        );
+        let mut iso_cmds = page
+            .state
+            .browser
+            .isolated_profiles
+            .get_mut(&canon)
+            .unwrap()
+            .test_commands
+            .take()
+            .unwrap();
+        let mut opened = Vec::new();
+        while let Ok(cmd) = iso_cmds.try_recv() {
+            if let crate::browser::BrowserCommand::OpenTab { url, .. } = cmd {
+                opened.push(url);
+            }
+        }
+        assert_eq!(opened, ["https://claude.ai/"]);
+
+        // Resetting the browser profile shuts down the isolated browser before calling RPC.
+        page.open(AccountTask::ResetBrowserProfile, Some("work"));
+        page.state.confirm_account_dialog();
+        assert_eq!(
+            page.sent(),
+            [(
+                "subscriptions.accounts.browser_profile.reset".into(),
+                json!({ "accountId": "work" })
+            )]
+        );
+        assert_eq!(page.state.browser.active_isolated_profile, None);
+        assert!(page.state.browser.isolated_profiles.is_empty());
+        let mut got_shutdown = false;
+        while let Ok(cmd) = iso_cmds.try_recv() {
+            if matches!(cmd, crate::browser::BrowserCommand::Shutdown) {
+                got_shutdown = true;
+            }
+        }
+        assert!(got_shutdown, "reset must shut down active isolated engine");
+
+        page.answer(
+            "subscriptions.accounts.browser_profile.reset",
+            Ok(json!({ "ok": true, "accountId": "work", "removed": true })),
+        );
+        assert!(page.state.account_dialog.is_none());
+        assert_eq!(page.toast(), "Cleared browser profile for Work");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

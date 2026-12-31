@@ -220,6 +220,27 @@ fn settings(ui: &mut Ui, p: &Palette, v: &mut Value, subs: &SubscriptionsStateVi
     }
     checks(ui, p, v, &rows);
 
+    if v.get("experimental").is_some_and(Value::is_object) || subs.isolated_browser_profiles {
+        part(ui, p, "Experimental");
+        if !v["experimental"].is_object() {
+            v["experimental"] = json!({});
+        }
+        checks(
+            ui,
+            p,
+            &mut v["experimental"],
+            &[(
+                "isolatedBrowserProfiles",
+                "Isolated in-app browser profiles (Experimental)",
+            )],
+        );
+        note(
+            ui,
+            p,
+            "Save an isolated in-app browser profile per account during sign-in so browser logins and cookies stay separate.",
+        );
+    }
+
     part(ui, p, "Alerts");
     checks(ui, p, v, &[("reminderAlerts", "Notify before renewals and before banked resets expire")]);
     number(ui, p, &mut v["usageAlert"], "Notify when a window is used to", 0, 100, percent_or_off);
@@ -326,21 +347,36 @@ pub(super) fn first_step(family: &str) -> AccountTask {
     if other_ways(family).is_empty() { AccountTask::SignIn } else { AccountTask::Edit(Editor::Add) }
 }
 
-fn add(ui: &mut Ui, p: &Palette, v: &mut Value, family: &str) -> Option<AccountTask> {
+fn add(ui: &mut Ui, p: &Palette, v: &mut Value, family: &str, isolated_browser_profiles: bool) -> Option<AccountTask> {
     let mut picked = None;
+    if isolated_browser_profiles && v["useInAppBrowser"].is_null() {
+        v["useInAppBrowser"] = json!(true);
+    }
     if family == "claude" {
         heading(ui, p, "Subscription");
         let hint = "http://proxy.example.com:8080";
         hinted_field(ui, p, v, "proxy", "Proxy for the sign-in and agents (optional)", hint);
-        checks(ui, p, v, &[SHARE_SESSIONS]);
+        let mut rows = vec![SHARE_SESSIONS];
+        if isolated_browser_profiles {
+            rows.push(("useInAppBrowser", "Use isolated in-app browser profile (Experimental)"));
+        }
+        checks(ui, p, v, &rows);
         if TextButton::new(ButtonKind::Secondary, "Sign in").icon(Icon::LogIn).show(ui, p).clicked() {
             picked = Some(AccountTask::SignIn);
         }
         part(ui, p, "Other accounts");
-    } else if family != "pi"
-        && way(ui, p, Icon::LogIn, "Subscription", &format!("Sign in to {}.", provider_label(family)))
-    {
-        picked = Some(AccountTask::SignIn);
+    } else if family != "pi" {
+        if isolated_browser_profiles {
+            checks(
+                ui,
+                p,
+                v,
+                &[("useInAppBrowser", "Use isolated in-app browser profile (Experimental)")],
+            );
+        }
+        if way(ui, p, Icon::LogIn, "Subscription", &format!("Sign in to {}.", provider_label(family))) {
+            picked = Some(AccountTask::SignIn);
+        }
     }
     for (editor, icon, title, detail) in other_ways(family) {
         if way(ui, p, icon, title, detail) {
@@ -376,7 +412,7 @@ pub(super) fn editor(
     }
     match kind {
         Add => {
-            if let Some(task) = add(ui, p, v, family) {
+            if let Some(task) = add(ui, p, v, family, subs.isolated_browser_profiles) {
                 open(task);
             }
         }
@@ -736,6 +772,13 @@ fn detail_facts(a: &SubscriptionAccount, subs: &SubscriptionsStateView) -> Vec<(
         ("Used", used),
         ("Folder", text("home")),
         ("Folder moves to", moving),
+        (
+            "Browser profile",
+            a.browser_profile
+                .as_ref()
+                .filter(|bp| bp.enabled && !bp.profile_dir.is_empty())
+                .map(|bp| bp.profile_dir.clone()),
+        ),
         ("Terminal launcher", text("launcher")),
         ("Sessions", sessions.map(str::to_owned)),
         ("Skipped models", Some(a.excluded_models.join(", "))),

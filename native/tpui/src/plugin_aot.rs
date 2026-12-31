@@ -107,6 +107,10 @@ pub enum PluginEffect {
     OpenBrowser {
         #[serde(default)]
         url: String,
+        #[serde(default, rename = "profileDir")]
+        profile_dir: Option<String>,
+        #[serde(default, rename = "profileLabel")]
+        profile_label: Option<String>,
     },
     OpenScreen {
         #[serde(default, rename = "screenId")]

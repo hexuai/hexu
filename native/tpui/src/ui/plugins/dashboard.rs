@@ -571,7 +571,7 @@ enum Look {
 }
 
 /// The state of an account, and with `all` also its plan and its place in the rotation.
-fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool) {
+fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool, isolated_browser_profiles: bool) {
     if a.is_default {
         badge(ui, p, Tone::Accent, "Default");
     }
@@ -606,6 +606,9 @@ fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool) {
     } else if let Some(plan) = a.plan_name() {
         badge(ui, p, Tone::Neutral, &plan);
     }
+    if isolated_browser_profiles && a.browser_profile.as_ref().is_some_and(|bp| bp.enabled) {
+        badge(ui, p, Tone::Info, "Browser profile");
+    }
     if let Some(rank) = a.priority {
         let mut text = format!("Priority {rank}");
         if let Some(weight) = a.weight.filter(|&n| n > 1) {
@@ -625,7 +628,14 @@ fn usage_line(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount) {
     line(ui, p, usage.unwrap_or(&text), p.foreground_muted, 12.0, false);
 }
 
-fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, look: Look, now: i64) -> Option<AccountAction> {
+fn card(
+    ui: &mut Ui,
+    p: &Palette,
+    a: &SubscriptionAccount,
+    look: Look,
+    now: i64,
+    isolated_browser_profiles: bool,
+) -> Option<AccountAction> {
     let rect = ui.max_rect();
     ui.set_clip_rect(ui.clip_rect().intersect(rect));
     ui.painter().rect(
@@ -667,8 +677,21 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, look: Look, now: i64)
         ui.painter().circle(avatar.right_bottom() - Vec2::splat(2.0), 4.5, dot, Stroke::new(2.0, p.surface1));
         ui.add_space(5.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let Some(task) = account_menu(ui, p, a, tight) {
+            if let Some(task) = account_menu(ui, p, a, tight, isolated_browser_profiles) {
                 action = Some(task);
+            }
+            if !tight
+                && isolated_browser_profiles
+                && a.browser_profile.as_ref().is_some_and(|bp| bp.enabled)
+                && IconButton::new(
+                    Icon::ExternalLink,
+                    &format!("Open browser profile · {}", a.label),
+                )
+                .small()
+                .show(ui, p)
+                .clicked()
+            {
+                action = Some(AccountAction::OpenBrowserProfile);
             }
             if !tight
                 && !a.is_api()
@@ -706,7 +729,7 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, look: Look, now: i64)
                 let size = Vec2::new(ui.available_rect_before_wrap().right() - start, avatar.height());
                 ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                     ui.set_width(size.x);
-                    badges(ui, p, a, false);
+                    badges(ui, p, a, false, isolated_browser_profiles);
                     usage_line(ui, p, a);
                 });
                 ui.add_space(8.0);
@@ -756,7 +779,7 @@ fn card(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, look: Look, now: i64)
     ui.horizontal(|ui| {
         // The meters of two cards beside each other start at one height, with badges or without.
         ui.set_min_height(ui_row(18.0));
-        badges(ui, p, a, look == Look::Card);
+        badges(ui, p, a, look == Look::Card, isolated_browser_profiles);
         if look == Look::TallRow {
             usage_line(ui, p, a);
         }
@@ -1040,7 +1063,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                             Vec2::new(w, row.height - row.gap),
                         );
                         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&a.id).max_rect(rect));
-                        if let Some(task) = card(&mut child, &p, a, look, now) {
+                        if let Some(task) = card(&mut child, &p, a, look, now, subs.isolated_browser_profiles) {
                             action = Some((a.id.clone(), task));
                         }
                     }
@@ -1130,7 +1153,7 @@ mod tests {
         let run = || {
             ctx.run_ui(Default::default(), |ui| {
                 let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(420.0, height));
-                card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &view.accounts[0], Look::Card, now);
+                card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &view.accounts[0], Look::Card, now, false);
             })
         };
         run().drop_without_applying_deltas();
@@ -1171,7 +1194,7 @@ mod tests {
             for look in [Look::Row, Look::TallRow] {
                 let output = ctx.run_ui(Default::default(), |ui| {
                     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 80.0));
-                    card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &account, look, 0);
+                    card(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)), &p, &account, look, 0, false);
                 });
                 let texts: Vec<_> = output
                     .shapes

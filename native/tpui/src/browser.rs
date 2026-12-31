@@ -274,7 +274,8 @@ pub fn spawn_browser_engine(egui_ctx: egui::Context) -> (BrowserHandle, Receiver
     spawn_browser_engine_with_profile(egui_ctx, None)
 }
 
-fn spawn_browser_engine_with_profile(
+/// Spawns a background browser engine bound to an explicit `--user-data-dir` profile override.
+pub fn spawn_browser_engine_with_profile(
     egui_ctx: egui::Context,
     profile_override: Option<PathBuf>,
 ) -> (BrowserHandle, Receiver<BrowserEvent>) {
@@ -309,8 +310,285 @@ fn spawn_browser_engine_with_profile(
 // ---------------------------------------------------------------------------
 
 const PENDING_OPEN_IN_BROWSER_KEY: &str = "tpui_pending_open_in_paseo_browser";
+const PENDING_ISOLATED_PROFILE_OPEN_KEY: &str = "tpui_pending_isolated_profile_open";
 const LINK_OPEN_TARGET_KEY: &str = "tpui_link_open_target";
 const PENDING_LINK_TOAST_KEY: &str = "tpui_pending_link_toast";
+
+/// Validated request to open an `http://` or `https://` URL inside a dedicated isolated browser profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsolatedProfileOpenRequest {
+    pub url: String,
+    pub profile_dir: PathBuf,
+    pub label: String,
+    pub account_id: Option<String>,
+}
+
+/// Default root directory where `paseo-subscriptions` stores isolated browser profiles.
+pub fn subscriptions_browser_profiles_dir() -> PathBuf {
+    if let Ok(paseo_home) = std::env::var("PASEO_HOME")
+        && !paseo_home.trim().is_empty()
+    {
+        return PathBuf::from(paseo_home)
+            .join("paseo-subscriptions")
+            .join("data")
+            .join("browser-profiles");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".paseo")
+            .join("paseo-subscriptions")
+            .join("data")
+            .join("browser-profiles");
+    }
+    #[cfg(windows)]
+    if let Ok(profile) = std::env::var("USERPROFILE")
+        && !profile.trim().is_empty()
+    {
+        return PathBuf::from(profile)
+            .join(".paseo")
+            .join("paseo-subscriptions")
+            .join("data")
+            .join("browser-profiles");
+    }
+    std::env::temp_dir()
+        .join("paseo-subscriptions")
+        .join("data")
+        .join("browser-profiles")
+}
+
+/// Returns the default web home URL for opening an account's isolated browser profile.
+pub fn provider_browser_home_url(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" => "https://claude.ai/",
+        "codex" => "https://chatgpt.com/",
+        "grok" => "https://grok.com/",
+        "antigravity" => "https://accounts.google.com/",
+        "muse" => "https://meta.ai/",
+        _ => "https://claude.ai/",
+    }
+}
+
+/// Strictly validates that `raw` is an `http://` or `https://` web URL with a non-empty host.
+pub fn safe_isolated_profile_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("URL must be a valid http:// or https:// address".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(format!("Unsupported URL scheme for isolated browser profile: {trimmed}"));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| format!("Invalid URL for isolated browser profile: {trimmed}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+        return Err(format!("Unsupported URL for isolated browser profile: {trimmed}"));
+    }
+    safe_web_url(trimmed)
+        .ok_or_else(|| format!("Unsupported URL scheme for isolated browser profile: {trimmed}"))
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn is_safe_profile_segment(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Validates and canonicalizes an isolated browser profile directory.
+///
+/// Rejects relative paths, `..` traversal, symlinks, non-directories, paths overlapping the
+/// default TPUI browser profile or CLI credential homes, and paths outside a local
+/// `browser-profiles/<account>` directory.
+pub fn validate_isolated_profile_dir(raw: &Path) -> Result<PathBuf, String> {
+    let raw_str = raw
+        .to_str()
+        .ok_or_else(|| "Isolated browser profile path must be valid UTF-8".to_owned())?;
+    if raw_str.trim().is_empty()
+        || raw_str.trim() != raw_str
+        || raw_str.chars().any(char::is_control)
+    {
+        return Err("Invalid isolated browser profile path".to_owned());
+    }
+    if !raw.is_absolute() {
+        return Err("Isolated browser profile path must be absolute".to_owned());
+    }
+    if raw
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    {
+        return Err("Isolated browser profile path must not contain relative segments".to_owned());
+    }
+    let leaf = raw
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Isolated browser profile path is missing a directory name".to_owned())?;
+    if leaf.starts_with('.') || !is_safe_profile_segment(leaf) {
+        return Err(format!("Invalid isolated browser profile directory name: {leaf}"));
+    }
+    let parent = raw
+        .parent()
+        .ok_or_else(|| "Isolated browser profile path cannot be a filesystem root".to_owned())?;
+    let parent_meta = std::fs::symlink_metadata(parent).map_err(|err| {
+        format!(
+            "Isolated browser profiles directory is unavailable ({}): {err}",
+            parent.display()
+        )
+    })?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err("Isolated browser profiles parent must be a local directory".to_owned());
+    }
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|err| {
+        format!(
+            "Cannot resolve isolated browser profiles directory ({}): {err}",
+            parent.display()
+        )
+    })?;
+    let canonical = match std::fs::symlink_metadata(raw) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Isolated browser profile path must be a real local directory".to_owned());
+            }
+            std::fs::canonicalize(raw).map_err(|err| {
+                format!("Cannot resolve isolated browser profile ({}): {err}", raw.display())
+            })?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => canonical_parent.join(leaf),
+        Err(err) => {
+            return Err(format!(
+                "Cannot inspect isolated browser profile ({}): {err}",
+                raw.display()
+            ));
+        }
+    };
+    if canonical.parent() != Some(canonical_parent.as_path()) {
+        return Err("Isolated browser profile resolved outside its parent directory".to_owned());
+    }
+
+    // Never allow overlapping the default TPUI browser profile directory.
+    let default_profile = browser_profile_dir();
+    let default_canonical =
+        std::fs::canonicalize(&default_profile).unwrap_or_else(|_| default_profile.clone());
+    if paths_overlap(&canonical, &default_profile) || paths_overlap(&canonical, &default_canonical) {
+        return Err("Isolated browser profile cannot share the default browser profile".to_owned());
+    }
+
+    // Refuse CLI credential homes and Paseo root folders.
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        let home_path = PathBuf::from(home);
+        let home_canonical = std::fs::canonicalize(&home_path).unwrap_or(home_path);
+        if canonical == home_canonical {
+            return Err("Isolated browser profile cannot be the home directory".to_owned());
+        }
+        for cli in [".claude", ".codex", ".grok", ".cursor"] {
+            let cli_dir = home_canonical.join(cli);
+            if paths_overlap(&canonical, &cli_dir) {
+                return Err("Isolated browser profile cannot overlap a CLI home directory".to_owned());
+            }
+        }
+    }
+    if canonical
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("homes"))
+        && canonical
+            .components()
+            .any(|c| c.as_os_str() == std::ffi::OsStr::new("paseo-subscriptions"))
+    {
+        return Err("Isolated browser profile cannot live inside subscription CLI homes".to_owned());
+    }
+
+    // Must be directly inside Paseo's subscriptions browser-profiles directory (or a local
+    // `browser-profiles` directory for custom PASEO_HOME / isolated test roots).
+    let expected_root = subscriptions_browser_profiles_dir();
+    let expected_canonical =
+        std::fs::canonicalize(&expected_root).unwrap_or_else(|_| expected_root.clone());
+    let in_expected_root = canonical.parent() == Some(expected_canonical.as_path());
+    let in_browser_profiles_dir = canonical_parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        == Some("browser-profiles");
+    if !in_expected_root && !in_browser_profiles_dir {
+        return Err(
+            "Isolated browser profile must be inside a local browser-profiles directory".to_owned(),
+        );
+    }
+
+    Ok(canonical)
+}
+
+/// Validates and queues a URL to open inside a named isolated in-app browser profile.
+#[allow(dead_code)]
+pub fn open_in_isolated_profile(
+    ctx: &egui::Context,
+    url: &str,
+    profile_dir: &Path,
+    label: impl Into<String>,
+) -> Result<IsolatedProfileOpenRequest, String> {
+    open_in_isolated_profile_for_account(ctx, url, profile_dir, label, None)
+}
+
+/// Validates and queues a URL to open inside a named isolated in-app browser profile for an account.
+#[allow(dead_code)]
+pub fn open_in_isolated_profile_for_account(
+    ctx: &egui::Context,
+    url: &str,
+    profile_dir: &Path,
+    label: impl Into<String>,
+    account_id: Option<String>,
+) -> Result<IsolatedProfileOpenRequest, String> {
+    let url = safe_isolated_profile_url(url)?;
+    let profile_dir = validate_isolated_profile_dir(profile_dir)?;
+    let raw_label = label.into();
+    let label = if raw_label.trim().is_empty() {
+        profile_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Account")
+            .to_owned()
+    } else {
+        raw_label.trim().to_owned()
+    };
+    let request = IsolatedProfileOpenRequest {
+        url,
+        profile_dir,
+        label,
+        account_id,
+    };
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(PENDING_ISOLATED_PROFILE_OPEN_KEY),
+            request.clone(),
+        );
+    });
+    ctx.request_repaint();
+    Ok(request)
+}
+
+/// Consumes any isolated browser profile request queued via [`open_in_isolated_profile`].
+pub fn take_pending_isolated_profile_open(
+    ctx: &egui::Context,
+) -> Option<IsolatedProfileOpenRequest> {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(PENDING_ISOLATED_PROFILE_OPEN_KEY);
+        let req = d.get_temp::<IsolatedProfileOpenRequest>(id);
+        if req.is_some() {
+            d.remove::<IsolatedProfileOpenRequest>(id);
+        }
+        req
+    })
+}
 
 /// Queues a URL or `file://` URI to be opened inside tpui's embedded Browser tab on the next pass.
 pub fn request_open_in_paseo_browser(ctx: &egui::Context, url: String) {
@@ -914,8 +1192,34 @@ struct CdpClient {
 
 fn prepare_profile_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = override_dir {
-        std::fs::create_dir_all(dir)
-            .map_err(|err| format!("Cannot create browser profile {}: {err}", dir.display()))?;
+        if let Ok(meta) = std::fs::symlink_metadata(dir)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err(format!(
+                "Browser profile path must be a local directory: {}",
+                dir.display()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|err| format!("Cannot create browser profile {}: {err}", dir.display()))?;
+            let lock_path = dir.join("SingletonLock");
+            if lock_path.symlink_metadata().is_ok() && !is_singleton_lock_live(&lock_path) {
+                for stale in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+                    let _ = std::fs::remove_file(dir.join(stale));
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(dir)
+                .map_err(|err| format!("Cannot create browser profile {}: {err}", dir.display()))?;
+        }
         return Ok(dir.to_path_buf());
     }
     let primary = browser_profile_dir();
@@ -4927,5 +5231,126 @@ mod tests {
             })
             .collect();
         assert_eq!(activated, [first.as_str().unwrap(), tabs[1]["browserId"].as_str().unwrap()]);
+    }
+
+    #[test]
+    fn isolated_profile_url_allows_only_http_and_https_with_host() {
+        assert_eq!(
+            safe_isolated_profile_url("https://claude.ai/login").as_deref(),
+            Ok("https://claude.ai/login")
+        );
+        assert_eq!(
+            safe_isolated_profile_url("http://127.0.0.1:4123/callback?code=1").as_deref(),
+            Ok("http://127.0.0.1:4123/callback?code=1")
+        );
+        for bad in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "chrome://settings",
+            "mailto:user@example.com",
+            "about:blank",
+            "https://",
+            "https://claude.ai/a b",
+            "https://claude.ai/\nfoo",
+            "claude.ai/login",
+        ] {
+            assert!(
+                safe_isolated_profile_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn isolated_profile_dir_validation_enforces_local_browser_profiles_and_isolation() {
+        let root = std::env::temp_dir().join(format!("tpui-iso-val-{}", new_uuid_v4()));
+        let profiles_root = root.join("browser-profiles");
+        let valid_dir = profiles_root.join("claude-work_1");
+        std::fs::create_dir_all(&valid_dir).expect("create valid isolated profile dir");
+
+        // Existing valid isolated profile directory canonicalizes cleanly.
+        let validated = validate_isolated_profile_dir(&valid_dir).expect("valid existing dir");
+        assert_eq!(validated, std::fs::canonicalize(&valid_dir).unwrap());
+
+        // Not-yet-created child inside existing browser-profiles dir is also accepted.
+        let pending_dir = profiles_root.join("codex-new");
+        let validated_pending =
+            validate_isolated_profile_dir(&pending_dir).expect("valid pending dir");
+        assert_eq!(
+            validated_pending,
+            std::fs::canonicalize(&profiles_root).unwrap().join("codex-new")
+        );
+
+        // Reject relative paths, traversal, hidden/invalid leaf names, files, and paths outside browser-profiles.
+        assert!(validate_isolated_profile_dir(Path::new("")).is_err());
+        assert!(validate_isolated_profile_dir(Path::new("browser-profiles/claude-work")).is_err());
+        assert!(validate_isolated_profile_dir(&profiles_root.join("../claude-work")).is_err());
+        assert!(validate_isolated_profile_dir(&profiles_root.join(".hidden")).is_err());
+        assert!(validate_isolated_profile_dir(&profiles_root.join("bad name!")).is_err());
+
+        let file_path = profiles_root.join("not-a-dir");
+        std::fs::write(&file_path, b"x").expect("write file");
+        assert!(validate_isolated_profile_dir(&file_path).is_err());
+
+        let outside_dir = root.join("other-dir").join("claude-work");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+        assert!(validate_isolated_profile_dir(&outside_dir).is_err());
+
+        // Reject overlap with the default TPUI browser profile directory.
+        let default_dir = browser_profile_dir();
+        assert!(validate_isolated_profile_dir(&default_dir).is_err());
+
+        // Reject CLI homes path under paseo-subscriptions/data/homes.
+        let cli_home = root
+            .join("paseo-subscriptions")
+            .join("data")
+            .join("homes")
+            .join("browser-profiles")
+            .join("claude-1");
+        std::fs::create_dir_all(&cli_home).expect("create fake cli home");
+        assert!(validate_isolated_profile_dir(&cli_home).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_profile = profiles_root.join("symlink-profile");
+            symlink(&valid_dir, &link_profile).expect("create symlink profile");
+            assert!(validate_isolated_profile_dir(&link_profile).is_err());
+
+            let link_parent_host = root.join("symlink-parent");
+            std::fs::create_dir_all(&link_parent_host).expect("create host");
+            let link_parent = link_parent_host.join("browser-profiles");
+            symlink(&profiles_root, &link_parent).expect("create symlink parent");
+            assert!(validate_isolated_profile_dir(&link_parent.join("claude-work_1")).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_in_isolated_profile_queues_validated_request_on_ctx() {
+        let root = std::env::temp_dir().join(format!("tpui-iso-queue-{}", new_uuid_v4()));
+        let profile = root.join("browser-profiles").join("claude-acct");
+        std::fs::create_dir_all(&profile).expect("create profile");
+
+        let ctx = egui::Context::default();
+        assert_eq!(take_pending_isolated_profile_open(&ctx), None);
+
+        assert!(open_in_isolated_profile(&ctx, "javascript:alert(1)", &profile, "Work").is_err());
+        assert_eq!(take_pending_isolated_profile_open(&ctx), None);
+
+        let req = open_in_isolated_profile(&ctx, "https://claude.ai/login", &profile, "Work")
+            .expect("queue isolated open");
+        assert_eq!(req.url, "https://claude.ai/login");
+        assert_eq!(req.profile_dir, std::fs::canonicalize(&profile).unwrap());
+        assert_eq!(req.label, "Work");
+        assert_eq!(take_pending_isolated_profile_open(&ctx), Some(req));
+        assert_eq!(take_pending_isolated_profile_open(&ctx), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

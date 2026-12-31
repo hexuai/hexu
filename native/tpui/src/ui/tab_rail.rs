@@ -50,6 +50,7 @@ pub(super) fn chrome_rail_key(
     state.config.zen_mode.hash(&mut h);
     state.command_center.open.hash(&mut h);
     state.browser.handle.is_some().hash(&mut h);
+    state.browser.active_isolated_profile.is_some().hash(&mut h);
     state.browser.tabs.len().hash(&mut h);
     state.browser.selected_tab_id.hash(&mut h);
     for tab in &state.browser.tabs {

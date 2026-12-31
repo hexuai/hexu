@@ -499,7 +499,12 @@ export function surfaceProps(parsedInput) {
       if (settings) __hostEffects.push({ kind: "openScreen", screenId: "" + settings.id });
     },
     // Not part of the Paseo SDK, whose navigation prop also promises actions that the app lacks.
-    openBrowser(url) { __hostEffects.push({ kind: "openBrowser", url: "" + (url || "") }); },
+    openBrowser(url, options) {
+      const effect = { kind: "openBrowser", url: "" + (url || "") };
+      if (options && options.profileDir) effect.profileDir = "" + options.profileDir;
+      if (options && options.profileLabel) effect.profileLabel = "" + options.profileLabel;
+      __hostEffects.push(effect);
+    },
     close() {},
   };
 }

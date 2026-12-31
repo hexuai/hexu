@@ -642,10 +642,30 @@ impl AppState {
                         }
                         continue;
                     }
+                    if plugin_id == "paseo-subscriptions"
+                        && matches!(
+                            method.as_str(),
+                            "subscriptions.accounts.browser_profile.reset"
+                                | "subscriptions.accounts.remove"
+                        )
+                        && let Some(account_id) = input.get("accountId").and_then(serde_json::Value::as_str)
+                    {
+                        self.shutdown_account_browser_profile(account_id);
+                    }
                     let request = UiCommand::PluginCall { plugin_id: plugin_id.clone(), method, input, call };
                     self.ask_for_plugin(&plugin_id, call, request);
                 }
                 crate::plugin_aot::PluginEffect::Rpc { method, input, .. } => {
+                    if plugin_id == "paseo-subscriptions"
+                        && matches!(
+                            method.as_str(),
+                            "subscriptions.accounts.browser_profile.reset"
+                                | "subscriptions.accounts.remove"
+                        )
+                        && let Some(account_id) = input.get("accountId").and_then(serde_json::Value::as_str)
+                    {
+                        self.shutdown_account_browser_profile(account_id);
+                    }
                     self.send_cmd(UiCommand::PluginRpc {
                         plugin_id: plugin_id.to_owned(),
                         method,
@@ -653,16 +673,50 @@ impl AppState {
                     });
                 }
                 crate::plugin_aot::PluginEffect::OpenUrl { url } => {
-                    if !url.is_empty()
-                        && let Err(err) = crate::browser::open_external_url(&url)
-                    {
-                        self.show_toast(Toast::failed("Could not open the link").detail(err));
+                    if !url.is_empty() {
+                        if plugin_id == "paseo-subscriptions"
+                            && let Some((profile_dir, label, account_id)) =
+                                self.isolated_login_for_url(&url)
+                        {
+                            if let Err(err) = self.open_in_isolated_browser_profile(
+                                ctx,
+                                &url,
+                                std::path::Path::new(&profile_dir),
+                                &label,
+                                account_id,
+                            ) {
+                                self.show_toast(
+                                    Toast::failed("Could not open isolated browser profile")
+                                        .detail(err),
+                                );
+                            }
+                        } else if let Err(err) = crate::browser::open_external_url(&url) {
+                            self.show_toast(Toast::failed("Could not open the link").detail(err));
+                        }
                     }
                 }
-                crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
+                crate::plugin_aot::PluginEffect::OpenBrowser {
+                    url,
+                    profile_dir,
+                    profile_label,
+                } => {
                     // The address can hold a sign-in token, so the message leaves it out.
                     if plugin_id == "sortie" && !sortie_manager_link(&url) {
                         self.show_toast(Toast::failed("Sortie gave a sign-in address that is not valid"));
+                    } else if let Some(dir) = profile_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+                        let label = profile_label.as_deref().unwrap_or("");
+                        if let Err(err) = self.open_in_isolated_browser_profile(
+                            ctx,
+                            &url,
+                            std::path::Path::new(dir),
+                            label,
+                            None,
+                        ) {
+                            self.show_toast(
+                                Toast::failed("Could not open isolated browser profile")
+                                    .detail(err),
+                            );
+                        }
                     } else if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
                         self.show_toast(Toast::failed("The plugin gave an address that is not a web page"));
                     }
@@ -1098,7 +1152,37 @@ impl AppState {
                     input: json!({ "refreshUsage": false }),
                 });
             }
+            ("paseo-subscriptions", "subscriptions.accounts.browser_profile.open") => {
+                self.handle_browser_profile_open_response(&output);
+                self.send_cmd(UiCommand::PluginRpc {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: "subscriptions.state".into(),
+                    input: json!({ "refreshUsage": false }),
+                });
+            }
+            ("paseo-subscriptions", "subscriptions.accounts.browser_profile.reset") => {
+                if let Some(account_id) = output.get("accountId").and_then(serde_json::Value::as_str) {
+                    self.shutdown_account_browser_profile(account_id);
+                }
+                self.account_answered(method, Ok(&output));
+                self.send_cmd(UiCommand::PluginRpc {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: "subscriptions.state".into(),
+                    input: json!({ "refreshUsage": false }),
+                });
+            }
             ("paseo-subscriptions", _) => {
+                if method == "subscriptions.login.start"
+                    && self.account_dialog.is_none()
+                    && let Ok(login) = serde_json::from_value::<crate::plugins::LoginView>(output.clone())
+                {
+                    self.record_isolated_login(&login);
+                    if let Err(err) = self.maybe_queue_isolated_login_open(&login, "") {
+                        self.show_toast(
+                            Toast::failed("Could not open isolated browser profile").detail(err),
+                        );
+                    }
+                }
                 self.account_answered(method, Ok(&output));
                 // After any mutation RPC, refresh subscriptions state so UI stays exact.
                 self.send_cmd(UiCommand::PluginRpc {

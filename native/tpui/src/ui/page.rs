@@ -286,6 +286,14 @@ fn page_key(state: &AppState) -> u64 {
     state.explorer.diff_version.hash(&mut h);
     state.browser.selected_tab_id.hash(&mut h);
     state.browser.tabs.len().hash(&mut h);
+    state.browser.active_isolated_profile.hash(&mut h);
+    if let Some(iso) = state.browser.active_isolated() {
+        iso.selected_tab_id.hash(&mut h);
+        iso.tabs.len().hash(&mut h);
+        iso.label.hash(&mut h);
+        iso.error.hash(&mut h);
+        iso.engine_running.hash(&mut h);
+    }
     state.terminal_tabs.selected.hash(&mut h);
     state.terminal_tabs.entries.len().hash(&mut h);
     std::mem::discriminant(&state.connection).hash(&mut h);
