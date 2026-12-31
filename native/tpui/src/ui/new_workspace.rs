@@ -986,20 +986,17 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         .map(|m| m.id.as_str())
         .or(draft.model.as_deref())
         .unwrap_or("");
-    let option_entries: Vec<(usize, &crate::protocol::AgentOptionControl)> = option_controls
-        .iter()
-        .filter_map(|control| {
-            let pill = super::composer::option_control_pill(
-                p,
-                &draft.provider,
-                resolved_model_id,
-                control,
-                &effective_options,
-            )?;
-            pills.push(pill);
-            Some((pills.len() - 1, control))
-        })
-        .collect();
+    let options_at = super::composer::options_menu_pill(
+        p,
+        &draft.provider,
+        resolved_model_id,
+        &option_controls,
+        &effective_options,
+    )
+    .map(|pill| {
+        pills.push(pill);
+        pills.len() - 1
+    });
     let chosen_account = match draft.subscription_account_id.as_deref() {
         Some(id) => accounts.iter().find(|a| a.id == id),
         None => route_family
@@ -1124,21 +1121,21 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
         });
     }
-    for (i, control) in option_entries {
-        if let Some(change) = super::composer::show_option_control(
+    if let Some(i) = options_at
+        && let Some(change) = super::composer::show_options_menu(
             ui,
             p,
-            "new_ws_opt",
+            "new_ws_options",
             &draft.provider,
             resolved_model_id,
-            control,
+            &option_controls,
             &effective_options,
             &pills[i],
             widths[i],
             may_open_menu,
-        ) {
-            picked_option = Some(change);
-        }
+        )
+    {
+        picked_option = Some(change);
     }
     if let Some(i) = account_at {
         let details: Vec<_> = accounts.iter().map(|a| account_detail(a)).collect();
@@ -1391,5 +1388,151 @@ mod tests {
             .expect("NewWorkspace mode menu should list Plan");
         let _ = click(&ctx, &mut state, plan_pos);
         assert_eq!(state.new_workspace.mode_id.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn new_workspace_folds_provider_options_into_single_menu_and_updates_draft() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.provider_option_controls = true;
+        state.connection = crate::state::ConnectionState::Connected(info);
+        state.providers = vec![
+            ProviderSnapshotEntry {
+                provider: "claude".into(),
+                label: Some("Claude".into()),
+                enabled: Some(true),
+                models: Some(vec![serde_json::from_value(serde_json::json!({
+                    "provider": "claude",
+                    "id": "claude-opus-5-5",
+                    "label": "Claude Opus 5.5"
+                }))
+                .unwrap()]),
+                ..Default::default()
+            },
+            ProviderSnapshotEntry {
+                provider: "pi".into(),
+                label: Some("Pi".into()),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        ];
+        state.new_workspace.provider = "claude".into();
+        state.new_workspace.model = Some("claude-opus-5-5".into());
+        let controls: Vec<crate::protocol::AgentOptionControl> = serde_json::from_value(serde_json::json!([
+            { "type": "toggle", "key": "fast_mode", "label": "Fast", "icon": "zap" },
+            { "type": "toggle", "key": "ultracode", "label": "Ultracode", "description": "Plan workflows", "icon": "Workflow" }
+        ]))
+        .unwrap();
+        let key = state.new_workspace_controls_key();
+        event_tx
+            .send(crate::client::DaemonEvent::ProviderControlsLoaded {
+                key,
+                controls,
+                options: serde_json::json!({ "fast_mode": false, "ultracode": false })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(960.0, 400.0));
+        let run = |ctx: &egui::Context, state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::show_pills(ui, &state.palette.clone(), state);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |ctx: &egui::Context, state: &mut crate::state::AppState, pos: egui::Pos2| {
+            let _ = run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+        };
+        let find_text = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+
+        let _ = run(&ctx, &mut state, Vec::new());
+        let out = run(&ctx, &mut state, Vec::new());
+        let options_pos = find_text(&out, "Options").expect("NewWorkspace should show Options pill");
+        assert!(find_text(&out, "Fast").is_none());
+        assert!(find_text(&out, "Ultracode").is_none());
+
+        // Open Options menu and toggle Ultracode then Fast without closing between toggles.
+        let _ = click(&ctx, &mut state, options_pos);
+        let menu = run(&ctx, &mut state, Vec::new());
+        let ultra_pos = find_text(&menu, "Ultracode").expect("Ultracode toggle row");
+        let _ = click(&ctx, &mut state, ultra_pos);
+        assert_eq!(state.new_workspace.provider_options.get("ultracode"), Some(&serde_json::json!(true)));
+        let menu2 = run(&ctx, &mut state, Vec::new());
+        assert!(find_text(&menu2, "Options · 1").is_some());
+        let fast_pos = find_text(&menu2, "Fast").expect("Fast toggle row stays visible");
+        let _ = click(&ctx, &mut state, fast_pos);
+        assert_eq!(state.new_workspace.provider_options.get("fast_mode"), Some(&serde_json::json!(true)));
+        let menu3 = run(&ctx, &mut state, Vec::new());
+        assert!(find_text(&menu3, "Options · 2").is_some());
+
+        // Switching to a provider with no controls hides the Options pill.
+        state.new_workspace.provider = "pi".into();
+        state.new_workspace.model = None;
+        state.new_workspace.provider_options.clear();
+        let pi_key = state.new_workspace_controls_key();
+        event_tx
+            .send(crate::client::DaemonEvent::ProviderControlsLoaded {
+                key: pi_key,
+                controls: Vec::new(),
+                options: serde_json::Map::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let pi_out = run(&ctx, &mut state, Vec::new());
+        assert!(
+            pi_out.shapes.iter().all(|item| match &item.shape {
+                egui::Shape::Text(t) => !t.galley.text().starts_with("Options"),
+                _ => true,
+            }),
+            "NewWorkspace must hide Options pill when provider has no extra options"
+        );
     }
 }
