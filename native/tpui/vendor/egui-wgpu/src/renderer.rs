@@ -514,7 +514,13 @@ struct MeshJob {
 
 /// Renderer for a egui based GUI.
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    output_color_format: wgpu::TextureFormat,
+
+    /// General/greyscale/predictable pipeline. Created lazily when `fast_pipeline` or
+    /// `sw_pipeline` covers the default path.
+    pipeline: Option<wgpu::RenderPipeline>,
 
     /// Fast branchless gamma-space pipeline for hardware GPUs (`!greyscale && !predictable`).
     fast_pipeline: Option<wgpu::RenderPipeline>,
@@ -529,8 +535,8 @@ pub struct Renderer {
     software_rasterizer: bool,
 
     /// Draws [`Primitive::Clear`]: overwrites the pixels inside the scissor rect with transparent
-    /// black, without blending.
-    clear_pipeline: wgpu::RenderPipeline,
+    /// black, without blending. Created lazily on first `Primitive::Clear`.
+    clear_pipeline: Option<wgpu::RenderPipeline>,
 
     /// Overwrites what is drawn again with the color behind everything. Made when it is needed first.
     fill: Option<Fill>,
@@ -583,6 +589,207 @@ pub struct Renderer {
     pub callback_resources: CallbackResources,
 }
 
+fn build_textured_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    output_color_format: wgpu::TextureFormat,
+    options: RendererOptions,
+    fragment_entry: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            entry_point: Some("vs_main"),
+            module,
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 5 * 4,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                // 0: vec2 position
+                // 1: vec2 texture coordinates
+                // 2: uint color
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            unclipped_depth: false,
+            conservative: false,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::default(),
+            polygon_mode: wgpu::PolygonMode::default(),
+            strip_index_format: None,
+        },
+        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            alpha_to_coverage_enabled: false,
+            count: options.msaa_samples.max(1),
+            mask: !0,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: output_color_format,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn build_sw_solid_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    output_color_format: wgpu::TextureFormat,
+    options: RendererOptions,
+) -> wgpu::RenderPipeline {
+    const SOLID_ATTRS: [wgpu::VertexAttribute; 2] = [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: 16,
+            shader_location: 2,
+        },
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("egui_sw_solid_pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            entry_point: Some("vs_solid"),
+            module,
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 5 * 4,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &SOLID_ATTRS,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            unclipped_depth: false,
+            conservative: false,
+            cull_mode: None,
+            front_face: wgpu::FrontFace::default(),
+            polygon_mode: wgpu::PolygonMode::default(),
+            strip_index_format: None,
+        },
+        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            alpha_to_coverage_enabled: false,
+            count: options.msaa_samples.max(1),
+            mask: !0,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_solid_gamma"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: output_color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn build_clear_pipeline(
+    device: &wgpu::Device,
+    output_color_format: wgpu::TextureFormat,
+    options: RendererOptions,
+) -> wgpu::RenderPipeline {
+    profiling::scope!("create_clear_pipeline");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("egui_clear"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("clear.wgsl"))),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("egui_clear_pipeline_layout"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("egui_clear_pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            entry_point: Some("vs_main"),
+            module: &module,
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            alpha_to_coverage_enabled: false,
+            count: options.msaa_samples.max(1),
+            mask: !0,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: output_color_format,
+                blend: None, // Overwrite the target instead of blending with it.
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn general_fragment_entry(output_color_format: wgpu::TextureFormat) -> &'static str {
+    if output_color_format.is_srgb() {
+        log::warn!("Detected a linear (sRGBA aware) framebuffer {output_color_format:?}. egui prefers Rgba8Unorm or Bgra8Unorm");
+        "fs_main_linear_framebuffer"
+    } else {
+        "fs_main_gamma_framebuffer" // this is what we prefer
+    }
+}
+
 impl Renderer {
     /// Creates a renderer for a egui UI.
     ///
@@ -592,6 +799,16 @@ impl Renderer {
         device: &wgpu::Device,
         output_color_format: wgpu::TextureFormat,
         options: RendererOptions,
+    ) -> Self {
+        Self::new_with_software(device, output_color_format, options, false)
+    }
+
+    /// Like [`Self::new`], compiling only the pipelines needed for the adapter kind up front.
+    pub fn new_with_software(
+        device: &wgpu::Device,
+        output_color_format: wgpu::TextureFormat,
+        options: RendererOptions,
+        software_rasterizer: bool,
     ) -> Self {
         profiling::function_scope!();
 
@@ -706,332 +923,62 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let depth_stencil = options
-            .depth_stencil_format
-            .map(|format| wgpu::DepthStencilState {
-                format,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            });
-
-        let pipeline = {
+        let can_specialize = !output_color_format.is_srgb() && !options.predictable_texture_filtering;
+        let need_general = !can_specialize || greyscale() > 0.0;
+        let pipeline = need_general.then(|| {
             profiling::scope!("create_render_pipeline");
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("egui_pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    entry_point: Some("vs_main"),
-                    module: &module,
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 5 * 4,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        // 0: vec2 position
-                        // 1: vec2 texture coordinates
-                        // 2: uint color
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default()
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    unclipped_depth: false,
-                    conservative: false,
-                    cull_mode: None,
-                    front_face: wgpu::FrontFace::default(),
-                    polygon_mode: wgpu::PolygonMode::default(),
-                    strip_index_format: None,
-                },
-                depth_stencil,
-                multisample: wgpu::MultisampleState {
-                    alpha_to_coverage_enabled: false,
-                    count: options.msaa_samples.max(1),
-                    mask: !0,
-                },
-
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(if output_color_format.is_srgb() {
-                        log::warn!("Detected a linear (sRGBA aware) framebuffer {output_color_format:?}. egui prefers Rgba8Unorm or Bgra8Unorm");
-                        "fs_main_linear_framebuffer"
-                    } else {
-                        "fs_main_gamma_framebuffer" // this is what we prefer
-                    }),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: output_color_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default()
-                }),
-                multiview_mask: None,
-                cache: None,
-            }
-        )
-        };
-
-        let fast_pipeline = (!output_color_format.is_srgb() && !options.predictable_texture_filtering).then(|| {
+            build_textured_pipeline(
+                device,
+                "egui_pipeline",
+                &pipeline_layout,
+                &module,
+                output_color_format,
+                options,
+                general_fragment_entry(output_color_format),
+            )
+        });
+        let fast_pipeline = (can_specialize && !software_rasterizer).then(|| {
             profiling::scope!("create_fast_render_pipeline");
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("egui_fast_pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    entry_point: Some("vs_main"),
-                    module: &module,
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 5 * 4,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    unclipped_depth: false,
-                    conservative: false,
-                    cull_mode: None,
-                    front_face: wgpu::FrontFace::default(),
-                    polygon_mode: wgpu::PolygonMode::default(),
-                    strip_index_format: None,
-                },
-                depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    alpha_to_coverage_enabled: false,
-                    count: options.msaa_samples.max(1),
-                    mask: !0,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_main_gamma_fast"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: output_color_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            build_textured_pipeline(
+                device,
+                "egui_fast_pipeline",
+                &pipeline_layout,
+                &module,
+                output_color_format,
+                options,
+                "fs_main_gamma_fast",
+            )
         });
-
-        let sw_pipeline = (!output_color_format.is_srgb() && !options.predictable_texture_filtering).then(|| {
+        let sw_pipeline = (can_specialize && software_rasterizer).then(|| {
             profiling::scope!("create_sw_render_pipeline");
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("egui_sw_pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    entry_point: Some("vs_main"),
-                    module: &module,
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 5 * 4,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    unclipped_depth: false,
-                    conservative: false,
-                    cull_mode: None,
-                    front_face: wgpu::FrontFace::default(),
-                    polygon_mode: wgpu::PolygonMode::default(),
-                    strip_index_format: None,
-                },
-                depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    alpha_to_coverage_enabled: false,
-                    count: options.msaa_samples.max(1),
-                    mask: !0,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_main_gamma_sw"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: output_color_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            build_textured_pipeline(
+                device,
+                "egui_sw_pipeline",
+                &pipeline_layout,
+                &module,
+                output_color_format,
+                options,
+                "fs_main_gamma_sw",
+            )
         });
-
-        let sw_solid_pipeline = (!output_color_format.is_srgb()
-            && !options.predictable_texture_filtering)
-            .then(|| {
-                profiling::scope!("create_sw_solid_render_pipeline");
-                const SOLID_ATTRS: [wgpu::VertexAttribute; 2] = [
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 0,
-                        shader_location: 0,
-                    },
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Uint32,
-                        offset: 16,
-                        shader_location: 2,
-                    },
-                ];
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("egui_sw_solid_pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        entry_point: Some("vs_solid"),
-                        module: &module,
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: 5 * 4,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &SOLID_ATTRS,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        unclipped_depth: false,
-                        conservative: false,
-                        cull_mode: None,
-                        front_face: wgpu::FrontFace::default(),
-                        polygon_mode: wgpu::PolygonMode::default(),
-                        strip_index_format: None,
-                    },
-                    depth_stencil: options.depth_stencil_format.map(|format| {
-                        wgpu::DepthStencilState {
-                            format,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(wgpu::CompareFunction::Always),
-                            stencil: wgpu::StencilState::default(),
-                            bias: wgpu::DepthBiasState::default(),
-                        }
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        alpha_to_coverage_enabled: false,
-                        count: options.msaa_samples.max(1),
-                        mask: !0,
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("fs_solid_gamma"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: output_color_format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            });
-
-        let clear_pipeline = {
-            profiling::scope!("create_clear_pipeline");
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("egui_clear"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("clear.wgsl"))),
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("egui_clear_pipeline_layout"),
-                bind_group_layouts: &[],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("egui_clear_pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    entry_point: Some("vs_main"),
-                    module: &module,
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: options
-                    .depth_stencil_format
-                    .map(|format| wgpu::DepthStencilState {
-                        format,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::Always),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                multisample: wgpu::MultisampleState {
-                    alpha_to_coverage_enabled: false,
-                    count: options.msaa_samples.max(1),
-                    mask: !0,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: output_color_format,
-                        blend: None, // Overwrite the target instead of blending with it.
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let sw_solid_pipeline = (can_specialize && software_rasterizer).then(|| {
+            profiling::scope!("create_sw_solid_render_pipeline");
+            build_sw_solid_pipeline(device, &pipeline_layout, &module, output_color_format, options)
+        });
+        let clear_pipeline = None;
 
         const DYNAMIC_BUFFER_START_CAPACITY: wgpu::BufferAddress =
             ((core::mem::size_of::<Vertex>() + core::mem::size_of::<u32>() * 3) * 1024) as _;
 
         Self {
+            module,
+            pipeline_layout,
+            output_color_format,
             pipeline,
             fast_pipeline,
             sw_pipeline,
             sw_solid_pipeline,
-            software_rasterizer: false,
+            software_rasterizer,
             clear_pipeline,
             fill: None,
             dynamic_buffer: create_dynamic_buffer(device, DYNAMIC_BUFFER_START_CAPACITY),
@@ -1183,14 +1130,23 @@ impl Renderer {
         let size_in_pixels = screen_descriptor.size_in_pixels;
         let greyscale = self.previous_uniform_buffer_content.greyscale > 0.0;
         let textured_pipeline = if greyscale {
-            &self.pipeline
+            self.pipeline
+                .as_ref()
+                .or(self.fast_pipeline.as_ref())
+                .or(self.sw_pipeline.as_ref())
+                .expect("at least one egui pipeline initialized")
         } else if self.software_rasterizer {
             self.sw_pipeline
                 .as_ref()
                 .or(self.fast_pipeline.as_ref())
-                .unwrap_or(&self.pipeline)
+                .or(self.pipeline.as_ref())
+                .expect("at least one egui pipeline initialized")
         } else {
-            self.fast_pipeline.as_ref().unwrap_or(&self.pipeline)
+            self.fast_pipeline
+                .as_ref()
+                .or(self.pipeline.as_ref())
+                .or(self.sw_pipeline.as_ref())
+                .expect("at least one egui pipeline initialized")
         };
 
         let limit = within.map(|(_, limit)| limit);
@@ -1461,10 +1417,14 @@ impl Renderer {
                         )
                         .within(limit);
                         if rect.width > 0 && rect.height > 0 {
+                            let clear_pipeline = self
+                                .clear_pipeline
+                                .as_ref()
+                                .expect("clear pipeline initialized in update_buffers");
                             state.set_viewport(render_pass, 0.0, 0.0);
                             state.set_scissor(render_pass, [rect.x, rect.y, rect.width, rect.height]);
                             if state.pipeline != ActivePipeline::Clear {
-                                render_pass.set_pipeline(&self.clear_pipeline);
+                                render_pass.set_pipeline(clear_pipeline);
                                 state.pipeline = ActivePipeline::Clear;
                             }
                             render_pass.draw(0..3, 0..1);
@@ -1839,6 +1799,45 @@ impl Renderer {
             48
         };
 
+        if uniform_buffer_content.greyscale > 0.0 && self.pipeline.is_none() {
+            profiling::scope!("create_render_pipeline");
+            self.pipeline = Some(build_textured_pipeline(
+                device,
+                "egui_pipeline",
+                &self.pipeline_layout,
+                &self.module,
+                self.output_color_format,
+                self.options,
+                general_fragment_entry(self.output_color_format),
+            ));
+        }
+        if self.software_rasterizer
+            && !self.output_color_format.is_srgb()
+            && !self.options.predictable_texture_filtering
+        {
+            if self.sw_pipeline.is_none() {
+                profiling::scope!("create_sw_render_pipeline");
+                self.sw_pipeline = Some(build_textured_pipeline(
+                    device,
+                    "egui_sw_pipeline",
+                    &self.pipeline_layout,
+                    &self.module,
+                    self.output_color_format,
+                    self.options,
+                    "fs_main_gamma_sw",
+                ));
+            }
+            if self.sw_solid_pipeline.is_none() {
+                profiling::scope!("create_sw_solid_render_pipeline");
+                self.sw_solid_pipeline = Some(build_sw_solid_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.module,
+                    self.output_color_format,
+                    self.options,
+                ));
+            }
+        }
         let mut callbacks = Vec::new();
         let mut mesh_count = 0usize;
         for clipped_primitive in paint_jobs {
@@ -1851,7 +1850,15 @@ impl Renderer {
                         log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
                     }
                 }
-                Primitive::Clear(_) => {}
+                Primitive::Clear(_) => {
+                    if self.clear_pipeline.is_none() {
+                        self.clear_pipeline = Some(build_clear_pipeline(
+                            device,
+                            self.output_color_format,
+                            self.options,
+                        ));
+                    }
+                }
             }
         }
 

@@ -202,14 +202,12 @@ fn load_fonts(
         input.max_texture_side = MAX_TEXTURE_SIDE;
     });
     let letters: String = (' '..='~').collect();
-    let (interface, content) = (config.ui_font_size, config.content_font_size);
+    let interface = config.ui_font_size;
     ctx.fonts_mut(|fonts| {
         for font in [
             Weight::Regular.font_id(interface),
             Weight::Medium.font_id(interface),
             Weight::SemiBold.font_id(interface),
-            Weight::Regular.font_id(content),
-            egui::FontId::monospace(interface),
         ] {
             fonts.layout_no_wrap(letters.clone(), font, egui::Color32::WHITE);
         }
@@ -272,7 +270,7 @@ impl StartupPreload {
                 });
                 perf::lower_worker_thread_priority();
                 // Reuse this worker to pre-rasterize initial shell icons while GPU init finishes.
-                icon_atlas::preload_startup_icons(ui_font_size);
+                icon_atlas::preload_startup_icons(ui_font_size, pixels_per_point);
             });
 
         Self { fonts_rx, meta_rx }
