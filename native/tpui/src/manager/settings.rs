@@ -871,7 +871,7 @@ mod tests {
     fn the_quick_settings_of_the_plugin_exist() {
         let source = include_str!("../../../../plugins/paseo-manager/shared/quick-tools.ts");
         let (_, list) = source.split_once("QUICK_SETTINGS").expect("the list");
-        let rows = local_rows(&encode(AppConfig::default()), &[], "");
+        let rows = local_rows(&local_document(&AppConfig::default(), false), &[], "");
         let mut seen = 0;
         for line in list.lines().filter(|line| line.starts_with("  \"")) {
             let [_, key, _, values, _] = line.split('"').collect::<Vec<_>>()[..] else { panic!("{line}") };
