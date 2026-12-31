@@ -3793,7 +3793,7 @@ pub fn line_height(font_size: f32, factor: f32) -> f32 {
 }
 
 /// Shift rows beginning with inline code right so their fill aligns with other rows.
-fn align_filled_rows(galley: &mut Arc<Galley>) {
+pub(crate) fn align_filled_rows(galley: &mut Arc<Galley>) {
     if !galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT) {
         return;
     }
