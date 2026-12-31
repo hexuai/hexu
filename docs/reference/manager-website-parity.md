@@ -15,7 +15,7 @@ operator or UI reason for each entry.
 | --- | --- | --- |
 | Run your coding agents in one native window | c993cdae11b4 | Use `manager_agents_search`, `manager_layout_action {"action":"split_right"}` and `manager_terminal_action {"action":"list"}`. Installation and native performance claims describe the product and its distribution. |
 | Starts in {{first-frame}} | 7bb5d07bbdcf | Excluded. The start times are published measurements. |
-| Buttery smooth | ed3eaa0bdbf2 | Excluded. The frame time is a published measurement. See **Signature themes** for theme control. |
+| Buttery smooth | 2a9fc7cd0619 | Excluded. The frame time is a published measurement. See **Signature themes** for theme control. |
 | Pinned Manager | aa51e5b0bcc2 | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
 | Tidy your tabs by asking | 0c3e5b056efd | Use `manager_layout_action {"action":"list"}` for the open tabs, then `manager_layout_action {"action":"group","agentIds":["agent-id"],"name":"Docs"}` for each group. TPUI picks the color. Correct a result with rename_group or ungroup. |
 | Always in reach | 77814788e583 | Use `manager_active_ui`, `manager_system_action {"action":"plugins"}`, `manager_resource_action {"action":"summary"}` and `manager_hive_list`. |
@@ -61,7 +61,7 @@ operator or UI reason for each entry.
 | See where disk space goes | 2426ec05de02 | Use `manager_resource_action {"action":"inspect"}` for disks, database and scratch, and its CPU and disk limit actions. Use `manager_list_settings {"scope":"daemon","query":"workspace"}` and `manager_set_setting {"scope":"daemon","key":"workspace-memory","value":"4G","dryRun":true}` for supported containment settings. TPUI has no per-workspace disk cap. |
 | Track usage and spending | 2cb73627f137 | Use `manager_statistics {"range":"7d","groupBy":"model"}` for read-only local `statistics.db` breakdowns without an open TPUI window, `manager_ui_action {"kind":"open_view","payload":{"view":"statistics"}}` to open the page, and `manager_views_action {"action":"usage_summary","days":7}` for the live window summary. Set budgets via `manager_set_setting {"key":"budgets.tokens","value":10000}` or budgets.usd. The plotted breakdown stays in Statistics. |
 | Reload the daemon | 303bc9384fbe | Excluded. Replacing or stopping a live worker can affect running agents. Service installation and daemon lifecycle commands stay with the operator. See the diagnostics actions below. |
-| Signature themes | 7f3fa630904c | Use `manager_set_setting {"key":"theme","value":"auto"}`. The website swatches are demonstrations. |
+| Signature themes | fc1a7e7531e0 | Use `manager_set_setting {"key":"theme","value":"auto"}`. The website swatches are demonstrations. |
 | Try one before you switch | e058c35f4aed | Use `manager_set_setting {"key":"theme","value":"windows2000"}` to apply a theme. Hover previews are a local visual interaction. |
 | Zen Mode | 358f38170875 | Use `manager_views_action {"action":"zen","enabled":true}` and the same action with enabled set to false. |
 | Frame time with 500 tabs | 9dc77caf5e2e | Excluded. Benchmark figures are published measurements. |

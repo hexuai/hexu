@@ -1806,16 +1806,16 @@ fn edge_gain(text: Color32, behind: Color32) -> f32 {
 /// The colour of text on a background. Programs choose it for a dark or a light terminal, so it can
 /// be hard to read on the other. On the terminal's own background it keeps as much of its hue as it can.
 #[cfg(tpui_ghostty)]
-fn legible(text: Color32, behind: Color32, term: &TerminalPalette) -> Color32 {
-    const LEAST: f32 = 4.5;
+pub(crate) fn legible(text: Color32, behind: Color32, term: &TerminalPalette) -> Color32 {
+    let least = if crate::high_contrast::is_active() { crate::high_contrast::TEXT } else { 4.5 };
     // Text of the same colour is hidden on purpose.
-    if text == behind || contrast(text, behind) >= LEAST {
+    if text == behind || contrast(text, behind) >= least {
         return text;
     }
     let of = |color: Color32| contrast(color, behind);
     let [a, b] = [term.foreground, term.background];
     let mut clearest = if of(a) > of(b) { a } else { b };
-    if of(clearest) < LEAST {
+    if of(clearest) < least {
         for extreme in [Color32::WHITE, Color32::BLACK] {
             if of(extreme) > of(clearest) {
                 clearest = extreme;
@@ -1823,7 +1823,7 @@ fn legible(text: Color32, behind: Color32, term: &TerminalPalette) -> Color32 {
         }
     }
     let mut steps = (1..10).map(|tenths| text.lerp_to_gamma(clearest, tenths as f32 / 10.0));
-    steps.find(|step| behind == term.background && of(*step) >= LEAST).unwrap_or(clearest)
+    steps.find(|step| behind == term.background && of(*step) >= least).unwrap_or(clearest)
 }
 
 #[cfg(tpui_ghostty)]
@@ -2400,6 +2400,7 @@ fn paint_terminal(
     if let Some((x, y, _)) = block {
         painter.rect_filled(rect_at(x, y), 0.0, term.cursor);
     }
+    let is_high_contrast = crate::high_contrast::is_active();
     // What the lines and the letters of a cell are painted with, and how much of the letters twice.
     let colors_of = |cell: &crate::terminal::Cell, is_under_cursor: bool| {
         let is_selected = cell.flags & 32 != 0;
@@ -2409,7 +2410,7 @@ fn paint_terminal(
         } else if is_selected {
             behind = color(frame.background).blend(selection);
         }
-        let dimmed = |text: Color32| if cell.flags & 16 != 0 { text.gamma_multiply(0.65) } else { text };
+        let dimmed = |text: Color32| if cell.flags & 16 != 0 && !is_high_contrast { text.gamma_multiply(0.65) } else { text };
         // Parts of a line that lie over each other would show in a see-through colour.
         let lines = behind.blend(dimmed(foreground));
         let letters = dimmed(legible(foreground, behind, term));

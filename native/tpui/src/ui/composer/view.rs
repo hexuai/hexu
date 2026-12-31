@@ -265,6 +265,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             } else {
                 composer_frame(&p, is_focused, pad_v)
             };
+            let mut text_field = Rect::NOTHING;
             let frame = base_frame
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -273,6 +274,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd, broadcast_count)
                     });
                     trigger_send = trigger_send.or(keys);
+                    text_field = ui.min_rect();
                     ui.add_space(8.0);
 
                     let bar_size =
@@ -427,7 +429,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     if is_focused { 1.0 } else { 0.72 },
                 );
             }
-            composer_light::show(ui, &p, &agent_id, status, edge, box_radius(&p), state.anim_time());
+            // Only the text field has an edge in NeXTSTEP.
+            let lit = if p.nextstep { text_field } else { edge };
+            composer_light::show(ui, &p, &agent_id, status, lit, box_radius(&p), state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();

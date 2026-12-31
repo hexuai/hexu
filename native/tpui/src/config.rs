@@ -1,6 +1,7 @@
 use crate::host_layout::host_key;
 use crate::local_diff::is_local_daemon;
 use crate::theme::ThemeKind;
+use crate::theme_list::{ThemeChoice, read_auto_theme};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -281,13 +282,23 @@ pub enum TerminalTheme {
     #[serde(alias = "solarized-dark", alias = "solarized")]
     SolarizedDark,
     Nord,
+    #[serde(alias = "catppuccin-mocha")]
+    CatppuccinMocha,
+    #[serde(alias = "catppuccin-latte")]
+    CatppuccinLatte,
+    #[serde(alias = "gruvbox-light")]
+    GruvboxLight,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
     #[default]
     #[serde(other)]
     Dark,
 }
 
 impl TerminalTheme {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 13] = [
         Self::Dark,
         Self::ClassicConsole,
         Self::MatchApp,
@@ -296,6 +307,11 @@ impl TerminalTheme {
         Self::GruvboxDark,
         Self::SolarizedDark,
         Self::Nord,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
+        Self::GruvboxLight,
+        Self::RosePine,
+        Self::RosePineDawn,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -308,6 +324,11 @@ impl TerminalTheme {
             Self::GruvboxDark => "Gruvbox Dark",
             Self::SolarizedDark => "Solarized Dark",
             Self::Nord => "Nord",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
         }
     }
 
@@ -321,6 +342,11 @@ impl TerminalTheme {
             Self::GruvboxDark => "Warm retro dark canvas with earthy Gruvbox hues.",
             Self::SolarizedDark => "Precision low-glare teal canvas with Solarized accents.",
             Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
+            Self::CatppuccinMocha => "Pastel Catppuccin colors on a dark blue canvas.",
+            Self::CatppuccinLatte => "Catppuccin colors on a pale gray canvas.",
+            Self::GruvboxLight => "Warm paper canvas with earthy Gruvbox hues.",
+            Self::RosePine => "Muted violet canvas with rose, gold and pine.",
+            Self::RosePineDawn => "Warm cream canvas with rose, gold and pine.",
         }
     }
 }
@@ -1285,6 +1311,12 @@ pub struct AppConfig {
     /// The notices about updates that the user closed, by the names that `ui::update_toast` gives them.
     pub dismissed_updates: Vec<String>,
     pub theme: ThemeKind,
+    /// What Auto shows on a light system.
+    #[serde(deserialize_with = "read_auto_theme::<false, _>")]
+    pub auto_light_theme: ThemeChoice,
+    /// What Auto shows on a dark system.
+    #[serde(deserialize_with = "read_auto_theme::<true, _>")]
+    pub auto_dark_theme: ThemeChoice,
     #[serde(default)]
     pub agent_graph_mode: GraphMode,
     /// Window titlebar and frame decoration style.
@@ -1418,7 +1450,8 @@ pub struct AppConfig {
     /// Shows the overview card beside the conversation where there is room.
     #[serde(default = "default_true")]
     pub show_overview: bool,
-    /// Shows the app in shades of grey, without animations and effects.
+    /// Shows the app in the E-ink theme and in shades of grey, without animations and effects. The
+    /// chosen theme stays saved.
     #[serde(default)]
     pub zen_mode: bool,
     /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].
@@ -1540,6 +1573,8 @@ impl Default for AppConfig {
             dismiss_self_install: false,
             dismissed_updates: Vec::new(),
             theme: ThemeKind::PaseoDark,
+            auto_light_theme: ThemeChoice::auto_default(false),
+            auto_dark_theme: ThemeChoice::auto_default(true),
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
             terminal_theme: TerminalTheme::Dark,
@@ -3146,6 +3181,9 @@ mod tests {
             ("gruvbox-dark", TerminalTheme::GruvboxDark),
             ("solarized-dark", TerminalTheme::SolarizedDark),
             ("nord", TerminalTheme::Nord),
+            ("catppuccin-mocha", TerminalTheme::CatppuccinMocha),
+            ("catppuccin-latte", TerminalTheme::CatppuccinLatte),
+            ("gruvbox-light", TerminalTheme::GruvboxLight),
             ("black-on-white", TerminalTheme::Light),
         ] {
             let cfg: AppConfig =

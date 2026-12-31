@@ -50,6 +50,7 @@ const RASTER_TIERS: [u32; 7] = [512, 768, 1024, 1536, 2048, 3072, MAX_RASTER_DIM
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ThemeKey {
     dark: bool,
+    high_contrast: bool,
     canvas: [u8; 3],
     surface0: [u8; 3],
     surface2: [u8; 3],
@@ -70,6 +71,7 @@ impl ThemeKey {
         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
         Self {
             dark: p.dark,
+            high_contrast: p.high_contrast,
             canvas: rgb(p.block_fill()),
             surface0: rgb(p.surface0),
             surface2: rgb(p.surface2),
@@ -418,10 +420,21 @@ const DARK_FILLS: [&str; 10] = [
     "#9A5126",
 ];
 
-/// Darkens `rgb` until a chart labels it in white. At a contrast of 4.67 and below, black passes too
-/// and is tried first.
-fn under_white(mut rgb: [u8; 3]) -> [u8; 3] {
-    while contrast(Color32::from_rgb(rgb[0], rgb[1], rgb[2]), Color32::WHITE) < 4.8 {
+/// The fills of a chart with light labels in a dark theme.
+fn dark_fills(high_contrast: bool) -> [String; DARK_FILLS.len()] {
+    DARK_FILLS.map(|fill| {
+        let Ok(color) = Color32::from_hex(fill) else {
+            return fill.to_owned();
+        };
+        // The labels are a little darker than white.
+        if high_contrast { hex_rgb(under_white([color.r(), color.g(), color.b()], 8.0)) } else { fill.to_owned() }
+    })
+}
+
+/// Darkens `rgb` until a chart labels it in white with at least this contrast. At a contrast of 4.67 and
+/// below, black passes too and is tried first.
+fn under_white(mut rgb: [u8; 3], least: f32) -> [u8; 3] {
+    while contrast(Color32::from_rgb(rgb[0], rgb[1], rgb[2]), Color32::WHITE) < least {
         rgb = rgb.map(|channel| (f32::from(channel) * 0.96) as u8);
     }
     rgb
@@ -451,8 +464,8 @@ fn compile_theme_selection(key: ThemeKey) -> ThemeSelection {
     };
     let surface = if key.dark { key.surface2 } else { key.surface0 };
     let container = if key.dark { key.surface0 } else { key.surface2 };
-    let border = key.surface4;
-    let info = if key.dark { key.info } else { under_white(key.info) };
+    let border = if key.high_contrast { key.foreground_muted } else { key.surface4 };
+    let info = if key.dark { key.info } else { under_white(key.info, 4.8) };
 
     let mut doc = serde_json::json!({
         "schema_version": 2,
@@ -484,7 +497,7 @@ fn compile_theme_selection(key: ThemeKey) -> ThemeSelection {
         }
     });
     if key.dark {
-        doc["appearances"] = serde_json::json!({ "dark": { "data": { "fill": DARK_FILLS } } });
+        doc["appearances"] = serde_json::json!({ "dark": { "data": { "fill": dark_fills(key.high_contrast) } } });
     }
     let bytes = serde_json::to_vec(&doc).unwrap_or_default();
     match ThemeCompiler::new().compile_json(&bytes, Some(appearance)) {
@@ -843,7 +856,9 @@ pub fn show_mermaid_viewer(
                 return;
             }
 
-            if let Some((_, ref diagram)) = active_diagram {
+            if let Some((drawn, ref diagram)) = active_diagram {
+                // Zen mode has no curtain over a switch of themes, so the old picture must not show.
+                let outdated = crate::motion::is_calm() && drawn.theme != key.theme;
                 render_inline_canvas(
                     ui,
                     view_id,
@@ -852,6 +867,7 @@ pub fn show_mermaid_viewer(
                     title_hint,
                     p,
                     is_updating,
+                    outdated,
                 );
                 return;
             }
@@ -887,6 +903,7 @@ fn render_inline_canvas(
     title_hint: Option<&str>,
     p: &Palette,
     is_updating: bool,
+    outdated: bool,
 ) {
     let avail_w = ui.available_width().max(120.0);
     let size = Fit::inline(avail_w).size(diagram.natural_size);
@@ -938,7 +955,9 @@ fn render_inline_canvas(
     clamp_pan(&mut view, size, inner_rect.size());
 
     let painter = ui.painter_at(rect);
-    diagram.paint(&painter, p, rect.center() + view.pan, size, &view);
+    if !outdated {
+        diagram.paint(&painter, p, rect.center() + view.pan, size, &view);
+    }
 
     if is_updating {
         let now = ui.input(|i| i.time);
@@ -1435,6 +1454,34 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_of_another_theme_is_not_shown_in_zen_mode() {
+        let (ctx, _state) = crate::ui::tests::test_ctx_and_state();
+        let frame = |p: &Palette| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_mermaid_viewer(ui, "zen", "flowchart LR\n  Zen[Zen] --> Ink[Ink]", None, p, 13.0);
+            });
+            out.textures_delta.clear();
+            let mut large = out.shapes.iter().filter(|s| s.shape.visual_bounding_rect().area() > 5000.0);
+            large.find_map(|s| Some(s.shape.texture_id()).filter(|&id| id != egui::TextureId::default()))
+        };
+        let shown = |p: &Palette| {
+            let start = Instant::now();
+            loop {
+                if let Some(id) = frame(p) {
+                    return id;
+                }
+                assert!(start.elapsed().as_secs() < 60, "the diagram never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let old = shown(&Palette::for_theme(ThemeKind::Midnight));
+        crate::motion::set_calm(true);
+        let new = shown(&Palette::for_theme(ThemeKind::EInk));
+        crate::motion::set_calm(false);
+        assert_ne!(new, old, "the first picture on paper is the one drawn for it");
+    }
+
+    #[test]
     fn renders_major_diagram_families_fast() {
         let p = Palette::for_theme(ThemeKind::PaseoDark);
         let cases = [
@@ -1604,12 +1651,13 @@ mod tests {
                 continue;
             }
             let (svg, _, _) = render_sync_for_test(source, &p).unwrap();
-            for fill in &DARK_FILLS[..2] {
-                assert!(svg.to_uppercase().contains(fill), "{kind:?} {fill}");
+            let fills = dark_fills(p.high_contrast);
+            for fill in &fills[..2] {
+                assert!(svg.to_uppercase().contains(&fill.to_uppercase()), "{kind:?} {fill}");
             }
-            for fill in DARK_FILLS {
+            for fill in &fills {
                 assert!(contrast(color(fill), p.surface1) >= 2.0, "{kind:?} {fill}");
-                assert!(contrast(color(fill), color("#F1F5F9")) >= 4.5, "{fill}");
+                assert!(contrast(color(fill), color("#F1F5F9")) >= p.least_contrast(), "{kind:?} {fill}");
             }
         }
     }

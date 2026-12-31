@@ -3040,7 +3040,7 @@ diff -ruN orig/egui_glow/src/shader/fragment.glsl new/egui_glow/src/shader/fragm
  #endif
  
  uniform sampler2D u_sampler;
-+// The share of the colour that is gone: 1.0 draws in shades of grey.
++// The share of the colour that is gone: 1.0 draws in shades from ink to paper.
 +uniform float u_greyscale;
 +#if FAST_WHITE_ZERO
 +// 1.0 when the bound texture has an opaque white pixel at (0, 0) (font atlas).
@@ -3049,9 +3049,21 @@ diff -ruN orig/egui_glow/src/shader/fragment.glsl new/egui_glow/src/shader/fragm
  
  #if NEW_SHADER_INTERFACE
      in vec4 v_rgba_in_gamma;
-@@ -44,11 +50,24 @@
+@@ -43,12 +49,35 @@
+     return rgb + noise / (levels - 1.0);
  }
  
++// See shown_color in egui.wgsl of egui-wgpu.
++vec3 shown_color(vec4 color) {
++    vec3 ink = vec3(20.0, 20.0, 19.0) / 255.0;
++    vec3 paper = vec3(247.0, 245.0, 239.0) / 255.0;
++    vec3 weights = vec3(0.299, 0.587, 0.114);
++    float light = dot(color.rgb - ink * color.a, weights) / dot(paper - ink, weights);
++    float warm = 4.0 * light * max(color.a - light, 0.0) / max(color.a, 1.0 / 255.0);
++    vec3 shade = ink * color.a + (paper - ink) * light + vec3(2.0, 0.0, -6.0) / 255.0 * warm;
++    return mix(color.rgb, shade, u_greyscale);
++}
++
  void main() {
 +#if FAST_WHITE_ZERO
 +    vec4 frag_color_gamma = v_rgba_in_gamma;
@@ -3059,7 +3071,7 @@ diff -ruN orig/egui_glow/src/shader/fragment.glsl new/egui_glow/src/shader/fragm
 +        frag_color_gamma *= texture2D(u_sampler, v_tc);
 +    }
 +    if (u_greyscale > 0.0) {
-+        frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
++        frag_color_gamma.rgb = shown_color(frag_color_gamma);
 +    }
 +#else
      vec4 texture_in_gamma = texture2D(u_sampler, v_tc);
@@ -3067,8 +3079,7 @@ diff -ruN orig/egui_glow/src/shader/fragment.glsl new/egui_glow/src/shader/fragm
      // We multiply the colors in gamma space, because that's the only way to get text to look right.
      vec4 frag_color_gamma = v_rgba_in_gamma * texture_in_gamma;
  
-+    // The luma, see egui.wgsl of egui-wgpu.
-+    frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
++    frag_color_gamma.rgb = shown_color(frag_color_gamma);
 +#endif
 +
      // Dither the float color down to eight bits to reduce banding.
@@ -3983,7 +3994,7 @@ diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
      /// See also https://github.com/emilk/egui/issues/5295
      predictable_texture_filtering: u32,
 +
-+    /// The share of the color that is gone: 1 draws in shades of grey
++    /// The share of the color that is gone: 1 draws in shades from ink to paper
 +    greyscale: f32,
  };
  @group(0) @binding(0) var<uniform> r_locals: Locals;
@@ -4009,18 +4020,29 @@ diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
      if wrap_mode == WRAP_MODE_REPEAT {
          return ((coord % texture_size) + texture_size) % texture_size;
      } else if wrap_mode == WRAP_MODE_MIRRORED_REPEAT {
-@@ -170,11 +178,21 @@
+@@ -170,11 +178,32 @@
      }
  }
  
-+// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
-+// the same as showing the blended colors.
++// The darkest and the lightest color of Zen mode, which `eink.rs` of tpui has too.
++const INK = vec3<f32>(20.0, 20.0, 19.0) / 255.0;
++const PAPER = vec3<f32>(247.0, 245.0, 239.0) / 255.0;
++
++// How much warmer the shade halfway between them is than their mean.
++const WARMTH = vec3<f32>(2.0, 0.0, -6.0) / 255.0;
++
++// A color with premultiplied alpha on its way to the shade between ink and paper that has its luma. Ink and
++// paper stay what they are.
 +fn shown_color(color: vec4<f32>) -> vec4<f32> {
 +    if r_locals.greyscale == 0.0 {
 +        return color;
 +    }
-+    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
-+    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
++    let weights = vec3<f32>(0.299, 0.587, 0.114);
++    let light = dot(color.rgb - INK * color.a, weights) / dot(PAPER - INK, weights);
++    // The most of it is halfway. A glow without alpha has none.
++    let warm = 4.0 * light * max(color.a - light, 0.0) / max(color.a, 1.0 / 255.0);
++    let shade = INK * color.a + (PAPER - INK) * light + WARMTH * warm;
++    return vec4<f32>(mix(color.rgb, shade, r_locals.greyscale), color.a);
 +}
 +
  @fragment
@@ -4032,7 +4054,7 @@ diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      // Note that dithering is performed on the gamma encoded values,
-@@ -191,7 +209,7 @@
+@@ -191,7 +220,7 @@
  fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
      // We expect "normal" textures that are NOT sRGB-aware.
      let tex_gamma = sample_texture(in);
@@ -4041,7 +4063,7 @@ diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      if r_locals.dithering == 1 {
-@@ -200,3 +218,63 @@
+@@ -200,3 +229,63 @@
      }
      return out_color_gamma;
  }
@@ -5789,7 +5811,7 @@ diff -ruN orig/egui-wgpu/src/renderer.rs new/egui-wgpu/src/renderer.rs
 -    buffer: wgpu::Buffer,
 -    slices: Vec<Range<usize>>,
 -    capacity: wgpu::BufferAddress,
-+    /// The share of the colour that is gone: 1 draws in shades of grey.
++    /// The share of the colour that is gone: 1 draws in shades from ink to paper.
 +    greyscale: f32,
 +    _padding: u32,
  }
@@ -6663,7 +6685,7 @@ diff -ruN orig/egui-wgpu/src/renderer.rs new/egui-wgpu/src/renderer.rs
 +                bound_buffers: 0,
 +                occluders: &[],
 +            };
-+
+ 
 +            let mut mesh_iter = self.mesh_jobs.iter();
 +            for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in paint_jobs.iter().enumerate() {
 +                if let Some((jobs, lim)) = within
@@ -6674,7 +6696,7 @@ diff -ruN orig/egui-wgpu/src/renderer.rs new/egui-wgpu/src/renderer.rs
 +                    }
 +                    continue;
 +                }
- 
++
 +                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
                  if rect.width == 0 || rect.height == 0 {
 -                    // Skip rendering zero-sized clip areas.

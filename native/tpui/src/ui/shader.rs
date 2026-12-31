@@ -153,7 +153,10 @@ pub mod offscreen {
     use super::*;
     use eframe::egui_wgpu;
     use egui::Vec2;
-    use std::sync::Arc;
+    use std::sync::{Arc, RwLock};
+
+    /// The renderers of all tests take out one share of the colour.
+    pub static SHADES: RwLock<()> = RwLock::new(());
 
     /// A GPU of this computer, or its software driver, with the renderer that windows have.
     pub fn render_state() -> Option<RenderState> {
@@ -176,7 +179,21 @@ pub mod offscreen {
     }
 
     /// The pixels of a frame over `ground`.
-    pub fn pixels(ctx: &egui::Context, render: &RenderState, mut out: egui::FullOutput, size: Vec2, ground: wgpu::Color) -> Vec<u8> {
+    pub fn pixels(ctx: &egui::Context, render: &RenderState, out: egui::FullOutput, size: Vec2, ground: wgpu::Color) -> Vec<u8> {
+        let _shades = SHADES.read().unwrap_or_else(|e| e.into_inner());
+        drawn(ctx, render, out, size, ground)
+    }
+
+    /// The pixels of a frame that has lost `share` of its colour, as on the way to Zen mode.
+    pub fn pixels_in_zen(ctx: &egui::Context, render: &RenderState, out: egui::FullOutput, size: Vec2, share: f32) -> Vec<u8> {
+        let _shades = SHADES.write().unwrap_or_else(|e| e.into_inner());
+        egui_wgpu::set_greyscale(share);
+        let pixels = drawn(ctx, render, out, size, wgpu::Color::BLACK);
+        egui_wgpu::set_greyscale(0.0);
+        pixels
+    }
+
+    fn drawn(ctx: &egui::Context, render: &RenderState, mut out: egui::FullOutput, size: Vec2, ground: wgpu::Color) -> Vec<u8> {
         let RenderState { device, queue, renderer, .. } = render;
         let mut renderer = renderer.write();
         for (id, deltas) in out.textures_delta.set.drain() {

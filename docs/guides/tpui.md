@@ -516,17 +516,30 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 16 themes + **Auto** (follows system):
+The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** stands above them.
+
+**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
+
+TPUI has 27 themes + **Auto**. Flags for some of them:
 
 | Look | Flag |
 | --- | --- |
 | Light / Dark | `tpui --theme light` / `tpui --theme dark` |
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
+| NeXTSTEP (four grays, black title bar) | `tpui --theme nextstep` |
+| E-ink (black on paper, thin lines, almost no color) | `tpui --theme e-ink` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |
 | macOS Liquid Glass (frosted, capsule) | `tpui --theme liquid-glass` |
+| Tokyo Night ([folke](https://github.com/folke/tokyonight.nvim)'s dark "Night" colors) | `tpui --theme tokyo-night` |
+| [Catppuccin](https://catppuccin.com) Mocha (dark) / Latte (light) | `tpui --theme catppuccin-mocha` / `tpui --theme catppuccin-latte` |
+| [Gruvbox](https://github.com/morhetz/gruvbox) Dark / Light (warm paper) | `tpui --theme gruvbox` / `tpui --theme gruvbox-light` |
+| [Rosé Pine](https://rosepinetheme.com/palette) (dark) / Rosé Pine Dawn (light) | `tpui --theme rose-pine` / `tpui --theme rose-pine-dawn` |
+| High Contrast Dark / High Contrast Light (low vision) | `tpui --theme high-contrast-dark` / `tpui --theme high-contrast-light` |
+
+The High Contrast themes keep interface text at a contrast of at least 7:1, disabled text included. Hovered and selected items have an outline, the keyboard focus has a 3-point ring, disabled buttons are dashed, and an agent's status also has a shape. Terminal text reaches 7:1 on the terminal's own background. A color that a program paints behind its text can leave less.
 
 | Windows 2000 | Windows XP |
 | --- | --- |
@@ -544,7 +557,7 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, colors fade to gray as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

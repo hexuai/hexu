@@ -156,6 +156,10 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let frame = sheet.shrink(4.0);
             crate::macos9::field(ui.painter(), frame, false, false);
             frame.shrink(2.0)
+        } else if p.nextstep {
+            let frame = sheet.shrink(4.0);
+            crate::nextstep::frame(ui.painter(), frame, p.surface_sidebar, crate::win2k::Edge::Sunken);
+            frame.shrink(2.0)
         } else if p.win2k {
             let frame = sheet.shrink(4.0);
             crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
@@ -635,7 +639,7 @@ fn tab_button(
     let hovered = resp.hovered() || resp.has_focus();
     if p.classic_controls() {
         super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
-        if p.winxp || p.macos9 {
+        if p.winxp || p.macos9 || p.nextstep {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
@@ -2475,7 +2479,7 @@ fn show_diff_tree_row(
             }
             right = paint_trailing_diff_stats(ui.painter(), p, right, cy, *additions, *deletions);
             let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
-            let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
+            let name_color = if hot { p.foreground } else { p.dimmed(p.foreground, 0.86) };
             fit::paint_text(
                 ui.painter(),
                 left,
@@ -2572,11 +2576,11 @@ fn show_diff_tree_row(
             );
             let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
             let name_color = if is_reviewed {
-                p.foreground.gamma_multiply(if hot { 0.78 } else { 0.56 })
+                p.dimmed(p.foreground, if hot { 0.78 } else { 0.56 })
             } else if hot {
                 p.foreground
             } else {
-                p.foreground.gamma_multiply(0.86)
+                p.dimmed(p.foreground, 0.86)
             };
             fit::paint_text(
                 ui.painter(),
@@ -3412,7 +3416,7 @@ fn paint_diff_file_header(
     } else if check_resp.hovered() {
         p.foreground
     } else {
-        p.foreground_extra_muted.gamma_multiply(0.7)
+        p.dimmed(p.foreground_extra_muted, 0.7)
     };
     paint_icon(ui, Icon::CircleCheck, check_rect.center(), 13.0, check_color);
 
@@ -3439,7 +3443,7 @@ fn paint_diff_file_header(
     let width = (right - left).max(0.0);
     let font = ui_font(Weight::Medium, 13.0);
     let name_color = if is_reviewed {
-        p.foreground.gamma_multiply(0.6)
+        p.dimmed(p.foreground, 0.6)
     } else {
         p.foreground
     };

@@ -59,7 +59,7 @@ pub(super) const fn box_radius(p: &Palette) -> u8 {
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
-    if p.win2k {
+    if p.win2k || p.nextstep {
         // The text has a well of its own, see [`composer_text_well`].
         return egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6));
     }
@@ -96,12 +96,12 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(box_radius(p)))
-        .shadow(egui::Shadow {
+        .shadow(p.shadow(egui::Shadow {
             offset: [0, 0],
             blur: if focused { 6 } else { 0 },
             spread: 4,
             color: ring,
-        })
+        }))
         .inner_margin(egui::Margin {
             left: 8,
             right: 8,
@@ -110,10 +110,10 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         })
 }
 
-/// Lays the text of the message box out. The Windows 2000 theme puts it in a white field above the
-/// buttons.
+/// Lays the text of the message box out. The Windows 2000 and NeXTSTEP themes put it in a white field
+/// above the buttons.
 pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    if !p.win2k {
+    if !p.win2k && !p.nextstep {
         return content(ui);
     }
     let frame = egui::Frame::new()
@@ -126,7 +126,7 @@ pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut
 /// Space under the message box, more of it when the frame time counter sits there.
 pub fn space_below_composer(ui: &mut Ui, state: &AppState) {
     ui.add_space(match frame_stats::strip(state) {
-        0.0 if state.palette.win2k => 2.0,
+        0.0 if state.palette.win2k || state.palette.nextstep => 2.0,
         0.0 => SIDE_MARGIN,
         strip => strip,
     });

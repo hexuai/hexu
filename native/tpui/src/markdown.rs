@@ -187,6 +187,13 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutCacheKey {
     dark: bool,
+    tokyo_night: bool,
+    catppuccin: bool,
+    gruvbox: bool,
+    rose_pine: bool,
+    high_contrast: bool,
+    nextstep: bool,
+    eink: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -198,6 +205,13 @@ impl LayoutCacheKey {
     fn new(p: &Palette, font_size: f32) -> Self {
         Self {
             dark: p.dark,
+            tokyo_night: p.tokyo_night,
+            catppuccin: p.catppuccin,
+            gruvbox: p.gruvbox,
+            rose_pine: p.rose_pine,
+            high_contrast: p.high_contrast,
+            nextstep: p.nextstep,
+            eink: p.eink,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -1861,6 +1875,14 @@ fn finish_doc_selection(
 
 fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, end: TextPos) {
     let fill = p.text_selection_fill();
+    // What is painted over the content. The fill of the High Contrast themes would hide it.
+    let over = |rect: Rect| {
+        if p.high_contrast {
+            Shape::rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, p.accent_bright), StrokeKind::Inside)
+        } else {
+            Shape::rect_filled(rect, CornerRadius::same(2), fill)
+        }
+    };
     for vb in visible {
         if vb.key < start.key || vb.key > end.key {
             continue;
@@ -1874,7 +1896,11 @@ fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, e
             VisibleContent::Image { rect } => {
                 if let Some(slot) = vb.overlay_slot {
                     let shapes = vec![
-                        Shape::rect_filled(*rect, CornerRadius::same(6), fill),
+                        if p.high_contrast {
+                            Shape::Noop
+                        } else {
+                            Shape::rect_filled(*rect, CornerRadius::same(6), fill)
+                        },
                         Shape::rect_stroke(
                             *rect,
                             CornerRadius::same(6),
@@ -1906,7 +1932,7 @@ fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, e
                         let sub_to = to.min(section.byte_range.end.0);
                         if sub_from < sub_to {
                             for r in selection_rects_for_galley(galley, *origin, sub_from..sub_to) {
-                                overlays.push(Shape::rect_filled(r, CornerRadius::same(2), fill));
+                                overlays.push(over(r));
                             }
                         }
                     }
@@ -2935,6 +2961,8 @@ fn paint_interactive_task_checkbox(
         }
     } else if p.macos9 {
         crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
+    } else if p.nextstep {
+        crate::nextstep::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
@@ -2945,7 +2973,7 @@ fn paint_interactive_task_checkbox(
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(3),
-                    Stroke::new(1.0, p.border_focus),
+                    Stroke::new(1.0, p.hover_border()),
                     StrokeKind::Inside,
                 );
             }
@@ -2954,7 +2982,7 @@ fn paint_interactive_task_checkbox(
                 painter.rect_filled(rect, CornerRadius::same(3), hover_fill(p));
             }
             let border = if hovered || focused {
-                p.border_focus
+                p.hover_border()
             } else {
                 p.foreground_extra_muted
             };
@@ -3871,7 +3899,7 @@ fn build_inline_job(
                 font_id: inline_code_font(size),
                 background: p.surface2,
                 background_margin: Margin::symmetric(4, 1),
-                background_corner_radius: CornerRadius::same(if p.win2k { 0 } else { 4 }),
+                background_corner_radius: CornerRadius::same(if p.win2k || p.nextstep { 0 } else { 4 }),
                 expand_bg: 0.0,
                 ..base.clone()
             },
@@ -4463,6 +4491,39 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_of_code_is_laid_out_again_for_the_colours_of_catppuccin() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let catppuccin = Palette { catppuccin: true, ..p };
+        assert_ne!(LayoutCacheKey::new(&p, 13.0), LayoutCacheKey::new(&catppuccin, 13.0));
+    }
+
+    #[test]
+    fn code_changes_its_colors_between_gruvbox_and_a_plugin_theme_with_the_same_palette() {
+        let ctx = egui::Context::default();
+        let code = "fn main() { let word = \"text\"; }";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !is_ready("rust", code, &ctx) {
+            assert!(std::time::Instant::now() < deadline, "the grammar never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let gruvbox = Palette::for_theme(crate::theme::ThemeKind::GruvboxDark);
+        let plugin = Palette { gruvbox: false, ..gruvbox };
+        let colors = |job: &LayoutJob| job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>();
+        let mut kept = CachedJob::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let fresh = [gruvbox, plugin].map(|p| colors(&highlight_code_job(code, "rust", &p, 13.0)));
+            assert_ne!(fresh[0], fresh[1]);
+            for (p, fresh) in [(gruvbox, &fresh[0]), (plugin, &fresh[1]), (gruvbox, &fresh[0])] {
+                assert_eq!(&colors(&highlighted_source(ui, &p, code, "rust", 13.0)), fresh);
+                assert_eq!(colors(&kept.code_galley(ui, &p, 13.0, "rust", code).job), colors(
+                    &CachedJob::default().code_galley(ui, &p, 13.0, "rust", code).job
+                ));
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {
@@ -5092,6 +5153,33 @@ mod tests {
                 assert!(measured <= 2, "rechecked widths of {measured} rows");
             }
         }
+    }
+
+    #[test]
+    fn code_follows_a_theme_that_differs_only_in_its_code_colors() {
+        let ctx = egui::Context::default();
+        let code = "fn main() {}";
+        let start = std::time::Instant::now();
+        while !is_ready("rust", code, &ctx) {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let dark = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut job = CachedJob::default();
+            for p in [dark, Palette { tokyo_night: true, ..dark }] {
+                let galley = job.code_galley(ui, &p, 13.0, "rust", code);
+                let keyword = crate::highlight::Token::Keyword.color(&p);
+                assert_eq!(galley.rows[0].visuals.mesh.vertices[0].color, keyword, "the color of fn");
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn code_is_laid_out_anew_for_a_theme_with_bold_tokens() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        assert_ne!(LayoutCacheKey::new(&p, 14.0), LayoutCacheKey::new(&Palette { eink: true, ..p }, 14.0));
     }
 
     #[test]

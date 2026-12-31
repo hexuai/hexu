@@ -1,4 +1,5 @@
 use super::DISC;
+use crate::high_contrast;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
 use crate::state::AppState;
@@ -7,6 +8,7 @@ use crate::ui::widgets::{
     IconButton, cached_no_wrap_galley, hover_fill, neutral_fill, paint_icon, paint_spinner, paint_truncated_text,
     paint_win2k_icon, tooltip,
 };
+use crate::nextstep;
 use crate::win2k::{self, Edge, Win2kIcon};
 use crate::{flow, motion};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -23,7 +25,7 @@ pub fn dictation_disc(
 ) -> bool {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
-    if p.win2k && !transcribing {
+    if (p.win2k || p.nextstep) && !transcribing {
         let label = if recording { "Finish dictation" } else { "Dictate" };
         let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
         let button = IconButton::new(Icon::MicVocal, label).shortcut(&keys).active(recording);
@@ -259,6 +261,12 @@ pub(super) fn send_action_disc(
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
     }
+    if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, false);
+        paint_icon(ui, icon, center, 16.0, if enabled { p.foreground } else { nextstep::DARK });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let ready = flow::presence(resp.id.with("ready"), enabled);
     let accent = p.accent.lerp_to_gamma(p.accent_hover, glow);
@@ -268,7 +276,7 @@ pub(super) fn send_action_disc(
         if let Some(g) = p.glass {
             crate::ui::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow.max(ready * 0.4));
         } else {
-            ui.painter().circle_filled(center, DISC * 0.5, fill);
+            ui.painter().circle(center, DISC * 0.5, fill, high_contrast::disc_edge(p));
         }
         paint_icon(ui, icon, center, 16.0, tint);
     });
@@ -297,6 +305,12 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
         return tooltip(resp, p, "Stop", Some("Esc")).clicked();
     }
+    if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, false);
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, p.foreground);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        return tooltip(resp, p, "Stop", Some("Esc")).clicked();
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let fill = p.surface3.lerp_to_gamma(p.destructive, glow);
     let tint = p.foreground.lerp_to_gamma(Color32::WHITE, glow);
@@ -304,7 +318,7 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
         if let Some(g) = p.glass {
             crate::ui::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow);
         } else {
-            ui.painter().circle_filled(center, DISC * 0.5, fill);
+            ui.painter().circle(center, DISC * 0.5, fill, high_contrast::disc_edge(p));
         }
         let square = Rect::from_center_size(center, Vec2::splat(10.0));
         ui.painter().rect_filled(square, CornerRadius::same(2), tint);

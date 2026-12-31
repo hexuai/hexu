@@ -194,7 +194,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let image = id.and_then(|id| state.project_icon_for_project_id(id));
                 let mut ui = ui.new_child(UiBuilder::new());
                 if !any {
-                    ui.multiply_opacity(0.4);
+                    ui.multiply_opacity(if p.high_contrast { crate::high_contrast::DISABLED_ALPHA } else { 0.4 });
                 }
                 let at = Pos2::new(place.left() + ICON * 0.5, y);
                 paint_project_icon(&ui, at, ICON, image, (own, identity_initial(&block.label)));
@@ -252,7 +252,7 @@ impl Marker {
 /// Says what the marks on the tiles mean, and which tile the Enter key opens during a search.
 fn show_legend(ui: &mut Ui, p: &Palette, searching: bool) {
     const OUTLINE: f32 = 14.0;
-    let dot = if crate::motion::is_calm() { 14.0 } else { 7.0 };
+    let dot = if p.has_shaped_states() { 14.0 } else { 7.0 };
     let font = ui_font(Weight::Regular, 12.0);
     ui.spacing_mut().item_spacing = Vec2::new(16.0, 2.0);
     ui.horizontal_wrapped(|ui| {
@@ -287,7 +287,7 @@ fn show_legend(ui: &mut Ui, p: &Palette, searching: bool) {
     });
 }
 
-/// What the agents of a workspace are up to, as a dot or as a shape while the window is calm.
+/// What the agents of a workspace are up to, as a dot, or as a shape where colors are faint.
 /// Nothing for idle ones.
 fn paint_mark(ui: &Ui, p: &Palette, at: Pos2, status: AgentStatus) {
     let color = match status {
@@ -298,7 +298,7 @@ fn paint_mark(ui: &Ui, p: &Palette, at: Pos2, status: AgentStatus) {
         AgentStatus::Running => p.dot_running,
         AgentStatus::Idle => return,
     };
-    if crate::motion::is_calm() {
+    if p.has_shaped_states() {
         ui.painter().circle_filled(at, 7.0, p.surface0);
         paint_status_indicator(ui.painter(), at, status, p, 0.0);
     } else {

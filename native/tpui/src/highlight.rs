@@ -1,6 +1,7 @@
 //! Syntax colours for code blocks and file previews: `syntect` finds the tokens, and the palette
 //! is the GitHub one the Paseo app uses, or that of Visual C++ 6 in the Windows 2000 theme.
 
+use crate::mono_font;
 use crate::theme::Palette;
 use crate::win2k::rgb;
 use egui::{Color32, TextFormat, text::LayoutJob};
@@ -55,8 +56,29 @@ impl Token {
         if p.macos9 && matches!(self, Self::Keyword | Self::Function) {
             return crate::macos9::ACCENT;
         }
+        if p.high_contrast {
+            return crate::high_contrast::token(self, p);
+        }
         if p.win2k {
             return self.win2k_color(p);
+        }
+        if p.tokyo_night {
+            return crate::tokyo_night::token_color(self);
+        }
+        if p.catppuccin {
+            return crate::catppuccin::code(self, p);
+        }
+        if p.gruvbox {
+            return crate::gruvbox::code(self, p);
+        }
+        if p.rose_pine {
+            return crate::rose_pine::token_color(self, p.dark);
+        }
+        if p.nextstep {
+            return self.nextstep_color(p);
+        }
+        if p.eink {
+            return crate::eink::token(self, p);
         }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
@@ -75,6 +97,22 @@ impl Token {
     }
 
     /// The colours of Visual C++ 6, whose code is mostly black.
+    /// Dark enough for the light gray panels of NeXTSTEP.
+    const fn nextstep_color(self, p: &Palette) -> Color32 {
+        rgb(match self {
+            Self::Plain => return p.foreground,
+            Self::Comment => return p.foreground_extra_muted,
+            Self::Added => return p.diff_add_text,
+            Self::Removed => return p.diff_del_text,
+            Self::Keyword => 0x6A_00_50,
+            Self::Text => 0x00_3A_6E,
+            Self::Constant => 0x1A_1A_90,
+            Self::Function => 0x4A_1A_8C,
+            Self::Class => 0x5E_30_00,
+            Self::Tag => 0x00_48_0F,
+        })
+    }
+
     const fn win2k_color(self, p: &Palette) -> Color32 {
         rgb(match self {
             Self::Plain | Self::Function => return p.foreground,
@@ -213,7 +251,9 @@ pub fn has_syntax(lang: &str) -> bool {
 
 /// Inline word-diff highlight fill derived from `accent` for the active palette.
 pub fn diff_word_bg(p: &Palette, accent: Color32) -> Color32 {
-    accent.gamma_multiply(if p.dark { 0.28 } else { 0.22 })
+    // Bright text needs a darker fill for its contrast.
+    let share = if p.high_contrast { 0.2 } else if p.dark { 0.28 } else { 0.22 };
+    accent.gamma_multiply(share)
 }
 
 /// Contrast-checked syntax token colours for a diff row and its inline word-diff span.
@@ -222,6 +262,13 @@ pub struct DiffColors {
     pub row: [Color32; Token::ALL.len()],
     pub word: [Color32; Token::ALL.len()],
     pub word_bg: Color32,
+    /// Whether some tokens are bold.
+    pub weighted: bool,
+}
+
+/// The font of `token` in a theme that is `weighted`. A bold letter is as wide as a regular one.
+fn token_font(font: &egui::FontId, token: Token, weighted: bool) -> egui::FontId {
+    if weighted && crate::eink::is_bold(token) { mono_font::face(font.size, true, false) } else { font.clone() }
 }
 
 impl DiffColors {
@@ -250,7 +297,7 @@ impl DiffColors {
             row[i] = p.status_text(base, row_surface);
             word[i] = p.status_text(base, word_surface);
         }
-        Self { row, word, word_bg }
+        Self { row, word, word_bg, weighted: p.eink }
     }
 }
 
@@ -519,7 +566,8 @@ pub fn append_line(
     let mut append = |text: &str, token: Token| {
         if !text.is_empty() {
             let color = token.color(p);
-            job.append(text, 0.0, TextFormat { color, ..format.clone() });
+            let font_id = token_font(&format.font_id, token, p.eink);
+            job.append(text, 0.0, TextFormat { font_id, color, ..format.clone() });
         }
     };
     let mut end = 0;
@@ -552,6 +600,13 @@ pub fn append_diff_line(
         if range.is_empty() {
             return;
         }
+        let bold;
+        let format = if colors.weighted {
+            bold = TextFormat { font_id: token_font(&format.font_id, token, true), ..format.clone() };
+            &bold
+        } else {
+            format
+        };
         let Some(hl) = hl.as_ref() else {
             job.append(
                 &line[range],

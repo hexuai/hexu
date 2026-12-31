@@ -503,6 +503,13 @@ pub struct DiffGalleyKey {
     win2k: bool,
     winxp: bool,
     macos9: bool,
+    tokyo_night: bool,
+    catppuccin: bool,
+    gruvbox: bool,
+    rose_pine: bool,
+    high_contrast: bool,
+    nextstep: bool,
+    eink: bool,
     surface: [u8; 4],
     foreground: [u8; 4],
     foreground_extra_muted: [u8; 4],
@@ -657,6 +664,13 @@ pub fn cached_diff_galley(
         win2k: p.win2k,
         winxp: p.winxp,
         macos9: p.macos9,
+        tokyo_night: p.tokyo_night,
+        catppuccin: p.catppuccin,
+        gruvbox: p.gruvbox,
+        rose_pine: p.rose_pine,
+        high_contrast: p.high_contrast,
+        nextstep: p.nextstep,
+        eink: p.eink,
         surface: surface.to_array(),
         foreground: p.foreground.to_array(),
         foreground_extra_muted: p.foreground_extra_muted.to_array(),
@@ -1663,6 +1677,9 @@ mod tests {
     fn galley_cache_hits_on_steady_frame_and_matches_fresh_on_every_key_change() {
         clear_caches_for_test();
         let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        crate::mono_font::add_to(&mut fonts, crate::mono_font::INCLUDED);
+        ctx.set_fonts(fonts);
         let base_p = Palette::for_theme(ThemeKind::PaseoDark);
         let line = "pub fn count(n: usize) -> usize { n + 1 }";
         let mut hl = LineHighlighter::new("rs").expect("rust");
@@ -1743,7 +1760,17 @@ mod tests {
             let winxp = Palette::for_theme(ThemeKind::WinXp);
             check("winxp_theme", &winxp, winxp.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             let vista = Palette::for_theme(ThemeKind::VistaAero);
+            // A plugin can have the same surfaces and text without the colours of code.
+            let catppuccin = Palette { catppuccin: true, ..base_p };
+            check("catppuccin_code", &catppuccin, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
+            // A plugin can have the same surfaces and text without the colors of code.
+            let gruvbox = Palette { gruvbox: true, ..base_p };
+            check("gruvbox_code", &gruvbox, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("vista_theme", &vista, vista.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
+            let tokyo_night = Palette { tokyo_night: true, ..base_p };
+            check("tokyo_night", &tokyo_night, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
+            let weighted = Palette { eink: true, ..base_p };
+            check("weights", &weighted, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("surface", &base_p, base_p.surface0, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("font_size", &base_p, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &FontId::monospace(14.0), 240.0);
             check("wrap_width", &base_p, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 120.0);

@@ -28,7 +28,7 @@ mod tests;
 
 use crate::state::AppState;
 use crate::ui::widgets;
-use crate::{flow, motion, win2k};
+use crate::{flow, high_contrast, motion, win2k};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
@@ -513,6 +513,13 @@ struct Look {
     glass: Option<crate::theme::GlassMaterial>,
     winxp: bool,
     macos9: bool,
+    tokyo_night: bool,
+    catppuccin: bool,
+    gruvbox: bool,
+    rose_pine: bool,
+    high_contrast: bool,
+    nextstep: bool,
+    eink: bool,
     colors: [Color32; 4],
     terminal_theme: crate::config::TerminalTheme,
     split_pane_gap: u8,
@@ -615,6 +622,13 @@ impl Panes {
                 glass: p.glass,
                 winxp: p.winxp,
                 macos9: p.macos9,
+                tokyo_night: p.tokyo_night,
+                catppuccin: p.catppuccin,
+                gruvbox: p.gruvbox,
+                rose_pine: p.rose_pine,
+                high_contrast: p.high_contrast,
+                nextstep: p.nextstep,
+                eink: p.eink,
                 colors: [p.surface0, p.surface_sidebar, p.foreground, p.accent_bright],
                 terminal_theme: state.config.terminal_theme,
                 split_pane_gap: state.config.split_pane_gap,
@@ -1695,6 +1709,7 @@ impl Recording {
                 }
             }
         }
+        high_contrast::dress_part(&mut shapes);
         let (first, floating) = around.widgets;
         let (last, floats) = widget_counts(ctx, layer);
         // Frees its place on the GPU for what comes now.

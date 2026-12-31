@@ -1,5 +1,13 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::catppuccin;
+use crate::gruvbox;
+use crate::high_contrast;
+use crate::eink;
 use crate::macos9;
+use crate::theme_list::ThemeGroup;
+use crate::tokyo_night;
+use crate::rose_pine;
+use crate::nextstep;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -97,11 +105,33 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "tokyo-night", alias = "tokyonight")]
+    TokyoNight,
+    #[serde(alias = "catppuccin-mocha")]
+    CatppuccinMocha,
+    #[serde(alias = "catppuccin-latte")]
+    CatppuccinLatte,
+    #[serde(alias = "gruvbox-dark", alias = "gruvbox")]
+    GruvboxDark,
+    #[serde(alias = "gruvbox-light")]
+    GruvboxLight,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
+    #[serde(alias = "high-contrast-dark", alias = "high-contrast")]
+    HighContrastDark,
+    #[serde(alias = "high-contrast-light")]
+    HighContrastLight,
+    #[serde(alias = "nextstep", alias = "next-step", alias = "next", alias = "openstep")]
+    NextStep,
+    #[serde(alias = "eink", alias = "e-ink", alias = "paper")]
+    EInk,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 28] = [
         Self::Auto,
         Self::Light,
         Self::PaseoDark,
@@ -119,6 +149,17 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::TokyoNight,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
+        Self::GruvboxDark,
+        Self::GruvboxLight,
+        Self::RosePine,
+        Self::RosePineDawn,
+        Self::HighContrastDark,
+        Self::HighContrastLight,
+        Self::NextStep,
+        Self::EInk,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,29 +181,24 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
+            Self::HighContrastDark => "High Contrast Dark",
+            Self::HighContrastLight => "High Contrast Light",
+            Self::NextStep => "NeXTSTEP",
+            Self::EInk => "E-ink",
         }
     }
 
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Light => Self::PaseoDark,
-            Self::PaseoDark => Self::Auto,
-            Self::Auto => Self::Zinc,
-            Self::Zinc => Self::Midnight,
-            Self::Midnight => Self::Claude,
-            Self::Claude => Self::Ghostty,
-            Self::Ghostty => Self::Nikus,
-            Self::Nikus => Self::PureBlack,
-            Self::PureBlack => Self::Antigravity,
-            Self::Antigravity => Self::AntigravityLight,
-            Self::AntigravityLight => Self::Afterburner,
-            Self::Afterburner => Self::VistaAero,
-            Self::VistaAero => Self::LiquidGlass,
-            Self::LiquidGlass => Self::Windows2000,
-            Self::Windows2000 => Self::WinXp,
-            Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
-        }
+    /// The theme after this one in [`Self::ALL`], which starts again after the last.
+    pub fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
@@ -196,6 +232,7 @@ impl ThemeKind {
             | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             "mac os 9" | "macos9" | "macos-9" | "mac-os-9" | "platinum" | "classic-mac" | "os9" => Some(Self::MacOs9),
+            "e-ink" | "eink" | "paper" => Some(Self::EInk),
             "winxp"
             | "xp"
             | "win-xp"
@@ -206,7 +243,18 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
-            _ => None,
+            "nextstep" | "next-step" | "next" | "openstep" => Some(Self::NextStep),
+            "high-contrast-dark" | "highcontrastdark" | "high contrast dark" | "high-contrast" | "high contrast" => {
+                Some(Self::HighContrastDark)
+            }
+            "high-contrast-light" | "highcontrastlight" | "high contrast light" => Some(Self::HighContrastLight),
+            "tokyo-night" | "tokyonight" | "tokyo night" | "tokyo_night" => Some(Self::TokyoNight),
+            // Not "mocha" and "latte", which are the ids of the themes in Catppuccin plugins.
+            "catppuccin mocha" | "catppuccin-mocha" | "catppuccinmocha" => Some(Self::CatppuccinMocha),
+            "catppuccin latte" | "catppuccin-latte" | "catppuccinlatte" => Some(Self::CatppuccinLatte),
+            "gruvbox" | "gruvbox-dark" | "gruvboxdark" | "gruvbox dark" => Some(Self::GruvboxDark),
+            "gruvbox-light" | "gruvboxlight" | "gruvbox light" => Some(Self::GruvboxLight),
+            _ => rose_pine::from_name(s),
         }
     }
 
@@ -235,10 +283,22 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::TokyoNight => tokyo_night::BLUE,
+            Self::CatppuccinMocha => catppuccin::MOCHA_MAUVE,
+            Self::CatppuccinLatte => catppuccin::LATTE_MAUVE,
+            Self::GruvboxDark => gruvbox::BRIGHT_ORANGE,
+            Self::GruvboxLight => gruvbox::FADED_ORANGE,
+            Self::RosePine => Color32::from_rgb(0xEB, 0xBC, 0xBA),
+            Self::RosePineDawn => Color32::from_rgb(0xD7, 0x82, 0x7E),
+            Self::HighContrastDark => high_contrast::DARK_SWATCH,
+            Self::HighContrastLight => high_contrast::LIGHT_SWATCH,
+            Self::NextStep => nextstep::DESKTOP,
+            Self::EInk => eink::PAPER,
         }
     }
 
-    /// Resolves `ThemeKind::Auto` into `PaseoDark` or `Light` based on system dark mode.
+    /// The default pair of Auto. The app resolves Auto with `AppConfig::auto_theme`, which knows the
+    /// chosen pair.
     pub const fn resolve(self, system_dark: bool) -> Self {
         match self {
             Self::Auto => {
@@ -261,7 +321,44 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::CatppuccinLatte
+                | Self::GruvboxLight
+                | Self::RosePineDawn
+                | Self::HighContrastLight
+                | Self::NextStep
+                | Self::EInk
         )
+    }
+
+    /// The heading that every picker lists the theme under. Auto stands above them without one.
+    pub const fn group(self) -> Option<ThemeGroup> {
+        match self {
+            Self::Auto => None,
+            Self::Light
+            | Self::AntigravityLight
+            | Self::LiquidGlass
+            | Self::CatppuccinLatte
+            | Self::GruvboxLight
+            | Self::RosePineDawn
+            | Self::EInk => Some(ThemeGroup::Light),
+            Self::PaseoDark
+            | Self::Zinc
+            | Self::Midnight
+            | Self::Claude
+            | Self::Ghostty
+            | Self::Nikus
+            | Self::PureBlack
+            | Self::Antigravity
+            | Self::Afterburner
+            | Self::TokyoNight
+            | Self::CatppuccinMocha
+            | Self::GruvboxDark
+            | Self::RosePine => Some(ThemeGroup::Dark),
+            Self::VistaAero | Self::Windows2000 | Self::WinXp | Self::MacOs9 | Self::NextStep => {
+                Some(ThemeGroup::Retro)
+            }
+            Self::HighContrastDark | Self::HighContrastLight => Some(ThemeGroup::Accessibility),
+        }
     }
 }
 
@@ -269,7 +366,7 @@ const fn premul(c: u8, a: u8) -> u8 {
     ((c as u16 * a as u16 + 127) / 255) as u8
 }
 
-const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+pub const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
@@ -358,7 +455,7 @@ impl GlassMaterial {
 }
 
 /// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub struct Palette {
     pub dark: bool,
     /// Draws bevels, square corners and pixel icons, see [`win2k`].
@@ -366,6 +463,20 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Colors code and the matching terminal as Tokyo Night does, see [`tokyo_night`].
+    pub tokyo_night: bool,
+    /// Colors code, terminals and selected text as the Catppuccin style guide does, see [`catppuccin`].
+    pub catppuccin: bool,
+    /// Colors code and a matching terminal as Gruvbox does, see [`gruvbox`]. Never set for a plugin theme.
+    pub gruvbox: bool,
+    /// Colors code and terminals as [`rose_pine`] does.
+    pub rose_pine: bool,
+    /// Keeps text at a contrast of 7 and draws lines around what is hovered or selected, see [`high_contrast`].
+    pub high_contrast: bool,
+    /// Draws bevels in four grays, square corners and a black title bar, see [`nextstep`].
+    pub nextstep: bool,
+    /// Lies flat, marks a state with its shape and sets code in weights of grey, see [`eink`].
+    pub eink: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -468,6 +579,12 @@ impl Palette {
             let c = self.surface_selected;
             return Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 88);
         }
+        if self.catppuccin {
+            return catppuccin::selection(self.dark);
+        }
+        if self.high_contrast {
+            return high_contrast::text_selection(self);
+        }
         // An accent as bright as the text needs a fainter tint behind it.
         let accent = self.accent_tint(1.0);
         let tint = match (self.dark, contrast(accent, self.foreground) < 2.0) {
@@ -484,6 +601,8 @@ impl Palette {
             Color32::from_rgba_unmultiplied(0xC0, 0xC0, 0xC0, 72)
         } else if self.winxp {
             Color32::from_rgba_unmultiplied(0x31, 0x6A, 0xC5, 110)
+        } else if self.high_contrast {
+            high_contrast::text_selection(self)
         } else {
             self.foreground.gamma_multiply(if self.dark { 0.2 } else { 0.15 })
         }
@@ -492,6 +611,12 @@ impl Palette {
     /// The terminal's 16 ANSI colours. Classic Windows themes use a readable dark Windows Console
     /// palette; other themes use the web app's hues with black and white derived from the theme.
     pub fn terminal_ansi(&self) -> [Color32; 16] {
+        if self.tokyo_night {
+            return tokyo_night::terminal_ansi();
+        }
+        if self.gruvbox {
+            return if self.dark { TerminalPalette::gruvbox_dark().ansi } else { gruvbox::light_terminal().ansi };
+        }
         if self.win2k || self.winxp {
             let fg = self.terminal_fg();
             return [
@@ -512,6 +637,15 @@ impl Palette {
                 Color32::from_rgb(0x61, 0xD6, 0xD6), // Bright Cyan
                 Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
             ];
+        }
+        if self.rose_pine {
+            return rose_pine::ansi(self.dark);
+        }
+        if self.high_contrast {
+            return high_contrast::terminal_ansi(self);
+        }
+        if self.eink {
+            return eink::ANSI;
         }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
@@ -563,6 +697,17 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::TokyoNight => tokyo_night::palette(Self::dark_base()),
+            ThemeKind::CatppuccinMocha => catppuccin::mocha(Self::dark_base()),
+            ThemeKind::CatppuccinLatte => catppuccin::latte(Self::light()),
+            ThemeKind::GruvboxDark => gruvbox::dark(Self::dark_base()),
+            ThemeKind::GruvboxLight => gruvbox::light(Self::light()),
+            ThemeKind::RosePine => rose_pine::main(Self::dark_base()),
+            ThemeKind::RosePineDawn => rose_pine::dawn(Self::light()),
+            ThemeKind::HighContrastDark => high_contrast::dark(Self::dark_base()),
+            ThemeKind::HighContrastLight => high_contrast::light(Self::light()),
+            ThemeKind::NextStep => Self::nextstep(),
+            ThemeKind::EInk => eink::palette(Self::light()),
         }
     }
 
@@ -574,6 +719,8 @@ impl Palette {
             Self { surface0: win2k::FACE, ..self }
         } else if self.winxp {
             Self { surface0: winxp::FACE, ..self }
+        } else if self.nextstep {
+            Self { surface0: nextstep::FACE, ..self }
         } else {
             self
         }
@@ -628,6 +775,9 @@ impl Palette {
                 ..self
             };
         }
+        if self.nextstep {
+            return Self { surface_sidebar: nextstep::PAPER, surface1: nextstep::PAPER, ..self };
+        }
         self
     }
 
@@ -645,20 +795,22 @@ impl Palette {
             Self::windows_2000()
         } else if self.winxp {
             Self::windows_xp()
+        } else if self.nextstep {
+            Self::nextstep()
         } else {
             self
         }
     }
 
-    /// The palette for Markdown and code on a card. In Windows 2000 the card is as gray as the fill
-    /// behind code, so that fill is white there.
+    /// The palette for Markdown and code on a card. In Windows 2000 and NeXTSTEP the card is as gray
+    /// as the fill behind code, so that fill is white there.
     pub const fn on_card(self) -> Self {
-        if self.win2k { Self { surface2: win2k::WINDOW, ..self } } else { self }
+        if self.win2k || self.nextstep { Self { surface2: win2k::WINDOW, ..self } } else { self }
     }
 
     /// What a block of code or a diagram is drawn on.
     pub const fn block_fill(&self) -> Color32 {
-        if self.win2k { win2k::WINDOW } else { self.surface1 }
+        if self.win2k || self.nextstep { win2k::WINDOW } else { self.surface1 }
     }
 
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
@@ -778,11 +930,22 @@ impl Palette {
     }
 
     pub const fn classic_controls(&self) -> bool {
-        self.win2k || self.winxp || self.macos9
+        self.win2k || self.winxp || self.macos9 || self.nextstep
     }
 
+    /// NeXTSTEP was set in Helvetica, which the standard interface font is closer to.
     pub const fn has_classic_font(&self) -> bool {
-        self.classic_controls()
+        self.classic_controls() && !self.nextstep
+    }
+
+    /// `shadow` as this theme casts it.
+    pub const fn shadow(&self, shadow: egui::Shadow) -> egui::Shadow {
+        if self.eink { egui::Shadow::NONE } else { shadow }
+    }
+
+    /// Whether states differ in shape and not only in color.
+    pub fn has_shaped_states(&self) -> bool {
+        self.eink || crate::motion::is_calm()
     }
 
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
@@ -798,20 +961,38 @@ impl Palette {
         ink.gamma_multiply(share)
     }
 
+    /// The least contrast of text in this theme.
+    pub const fn least_contrast(&self) -> f32 {
+        if self.high_contrast { high_contrast::TEXT } else { 4.5 }
+    }
+
+    /// The outline of a control under the pointer. Where the focus has a color of its own, hover does not use it.
+    pub fn hover_border(&self) -> Color32 {
+        if self.high_contrast { self.border_accent } else { self.border_focus }
+    }
+
+    /// `ink` for less important text, `share` as strong where the theme may dim text.
+    pub fn dimmed(&self, ink: Color32, share: f32) -> Color32 {
+        if self.high_contrast { ink } else { ink.gamma_multiply(share) }
+    }
+
     /// Link/text accent (bright accent is too pale on white).
     pub fn accent_text(&self) -> Color32 {
-        if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
+        if contrast(self.accent_bright, self.surface1) >= self.least_contrast() { self.accent_bright } else { self.accent }
     }
 
     /// One of [`PROFILE_COLORS`] by its name.
     pub fn profile_color(&self, name: &str) -> Option<Color32> {
         let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
-        Some(if self.macos9 { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
+        Some(if self.high_contrast {
+            self.status_text(if self.dark { dark } else { light }, self.surface1)
+        } else if self.macos9 || self.nextstep { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
     }
 
     /// Keeps small text readable against its painted background.
     pub fn status_text(&self, color: Color32, background: Color32) -> Color32 {
-        if contrast(color, background) >= 4.5 {
+        let least = self.least_contrast();
+        if contrast(color, background) >= least {
             return color;
         }
         let anchor = if contrast(Color32::BLACK, background) >= contrast(Color32::WHITE, background) {
@@ -822,7 +1003,7 @@ impl Palette {
         let (mut low, mut high) = (0, 32);
         while high - low > 1 {
             let mid = (low + high) / 2;
-            if contrast(color.lerp_to_gamma(anchor, mid as f32 / 32.0), background) >= 4.5 {
+            if contrast(color.lerp_to_gamma(anchor, mid as f32 / 32.0), background) >= least {
                 high = mid;
             } else {
                 low = mid;
@@ -833,7 +1014,7 @@ impl Palette {
 
     /// Ink for text and icons on a solid accent fill.
     pub fn on_accent(&self, fill: Color32) -> Color32 {
-        if contrast(self.accent_foreground, fill) >= 4.5 {
+        if contrast(self.accent_foreground, fill) >= self.least_contrast() {
             self.accent_foreground
         } else if contrast(Color32::BLACK, fill) >= contrast(Color32::WHITE, fill) {
             Color32::BLACK
@@ -852,7 +1033,8 @@ impl Palette {
         if selected
             && ((self.macos9 && under == macos9::SELECTION)
                 || (self.win2k && under == win2k::SELECTION)
-                || (self.winxp && under == winxp::SELECTION))
+                || (self.winxp && under == winxp::SELECTION)
+                || (self.nextstep && under == nextstep::PAPER))
         {
             return self.on_selection();
         }
@@ -872,7 +1054,7 @@ impl Palette {
 
     /// Whether links need an underline because their colour is close to that of the text.
     pub fn underlines_links(&self) -> bool {
-        if self.win2k {
+        if self.win2k || self.high_contrast {
             return true;
         }
         let (link, text) = (self.accent_text().to_array(), self.foreground.to_array());
@@ -885,6 +1067,13 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            tokyo_night: false,
+            catppuccin: false,
+            gruvbox: false,
+            rose_pine: false,
+            high_contrast: false,
+            nextstep: false,
+            eink: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1343,6 +1532,46 @@ impl Palette {
         }
     }
 
+    /// NeXTSTEP: the four grays of its display, with status colors dark enough for its panels.
+    const fn nextstep() -> Self {
+        Self {
+            nextstep: true,
+            win2k: false,
+            swatch: ThemeKind::NextStep.swatch(),
+            surface_sidebar: nextstep::FACE,
+            surface1: nextstep::FACE,
+            surface2: nextstep::FACE,
+            surface3: nextstep::RECESSED,
+            surface4: Color32::from_rgb(0x88, 0x88, 0x88),
+            surface_hover: nextstep::LIGHT,
+            surface_sidebar_hover: nextstep::LIGHT,
+            surface_selected: nextstep::PAPER,
+            surface_sidebar_selected: nextstep::PAPER,
+            foreground_muted: Color32::from_rgb(0x30, 0x30, 0x30),
+            foreground_extra_muted: Color32::from_rgb(0x3C, 0x3C, 0x3C),
+            accent: nextstep::ACCENT,
+            accent_hover: Color32::from_rgb(0x44, 0x44, 0x90),
+            accent_bright: nextstep::ACCENT,
+            destructive: Color32::from_rgb(0x84, 0x00, 0x00),
+            status_success: Color32::from_rgb(0x00, 0x4A, 0x00),
+            status_danger: Color32::from_rgb(0x84, 0x00, 0x00),
+            status_warning: Color32::from_rgb(0x56, 0x36, 0x00),
+            status_merged: Color32::from_rgb(0x70, 0x10, 0x6E),
+            dot_running: Color32::from_rgb(0x00, 0x40, 0xC0),
+            dot_rate_limit: Color32::from_rgb(0x6A, 0x30, 0xB0),
+            dot_warning: Color32::from_rgb(0x8A, 0x46, 0x00),
+            dot_danger: Color32::from_rgb(0xB0, 0x00, 0x00),
+            dot_success: Color32::from_rgb(0x00, 0x68, 0x18),
+            dot_idle: nextstep::DARK,
+            diff_add_text: Color32::from_rgb(0x00, 0x4A, 0x00),
+            diff_del_text: Color32::from_rgb(0x84, 0x00, 0x00),
+            // Lighter than the panels, so that text on them does not lose contrast.
+            diff_add_bg: rgba_translucent(0xC8, 0xF0, 0xC8, 160),
+            diff_del_bg: rgba_translucent(0xFF, 0xCC, 0xC8, 160),
+            ..Self::windows_2000()
+        }
+    }
+
     /// Windows XP Luna: warm cream chrome, crisp white panes, royal Luna blue accents, warm
     /// amber hover highlights, Luna green primary accents, and crisp blue-grey borders.
     const fn windows_xp() -> Self {
@@ -1395,6 +1624,13 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            tokyo_night: false,
+            catppuccin: false,
+            gruvbox: false,
+            rose_pine: false,
+            high_contrast: false,
+            nextstep: false,
+            eink: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1650,13 +1886,20 @@ pub fn apply_palette(
         // Overlays open opaque on frame 0; zero also prevents delayed_highlight
         // from resetting hovered scrollbars to 0 after retained frames.
         style.animation_time = 0.0;
-        if p.win2k || p.macos9 {
+        if p.win2k || p.macos9 || p.nextstep {
             apply_classic_style(style);
+            if p.nextstep {
+                nextstep::style(style);
+            }
             if p.macos9 {
                 macos9::style(style);
             }
         } else if p.winxp {
             apply_winxp_style(style);
+        } else if p.high_contrast {
+            high_contrast::style(style, &p);
+        } else if p.eink {
+            eink::style(style, &p);
         }
     });
     apply_calm(ctx);
@@ -2012,7 +2255,15 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+        assert_eq!(underlined, [
+            ThemeKind::Zinc,
+            ThemeKind::Nikus,
+            ThemeKind::Windows2000,
+            ThemeKind::RosePineDawn,
+            ThemeKind::HighContrastDark,
+            ThemeKind::HighContrastLight,
+            ThemeKind::EInk,
+        ]);
     }
 
     #[test]
@@ -2070,10 +2321,22 @@ mod tests {
     }
 
     #[test]
+    fn next_goes_through_every_theme_and_back() {
+        let mut left = ThemeKind::ALL.to_vec();
+        let mut kind = ThemeKind::Light;
+        while !left.is_empty() {
+            let count = left.len();
+            left.retain(|other| *other != kind);
+            assert_eq!(left.len(), count - 1, "{kind:?} comes twice, before {left:?}");
+            kind = kind.next();
+        }
+        assert_eq!(kind, ThemeKind::Light);
+    }
+
+    #[test]
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));
@@ -2195,6 +2458,7 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
+            ThemeKind::NextStep,
         ]
         .into_iter()
         .chain(ThemeKind::ALL)
@@ -2240,6 +2504,7 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
+            ThemeKind::NextStep,
         ] {
             let app = Palette::for_theme(kind);
             for preset in TerminalTheme::ALL {
@@ -2324,11 +2589,19 @@ impl TerminalPalette {
             TerminalTheme::GruvboxDark => Self::gruvbox_dark(),
             TerminalTheme::SolarizedDark => Self::solarized_dark(),
             TerminalTheme::Nord => Self::nord(),
+            TerminalTheme::CatppuccinMocha => catppuccin::MOCHA_TERMINAL,
+            TerminalTheme::CatppuccinLatte => catppuccin::LATTE_TERMINAL,
+            TerminalTheme::GruvboxLight => gruvbox::light_terminal(),
+            TerminalTheme::RosePine => rose_pine::terminal(true),
+            TerminalTheme::RosePineDawn => rose_pine::terminal(false),
         }
     }
 
     /// Derives a terminal palette directly from the active TPUI app palette.
     pub fn from_app(app: &Palette) -> Self {
+        if app.catppuccin {
+            return if app.dark { catppuccin::MOCHA_TERMINAL } else { catppuccin::LATTE_TERMINAL };
+        }
         Self {
             dark: app.has_dark_terminal(),
             background: app.terminal_bg(),

@@ -1,14 +1,16 @@
 use super::composer::{MarkdownColors, style_editor_markdown};
 use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
-use crate::flow;
+use crate::{eink, flow};
 use crate::motion::{self, Effect, Hover};
 use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::high_contrast;
 use crate::macos9;
+use crate::nextstep;
 use crate::win2k::{self, Drawing, Edge, Glyph, Win2kIcon};
 use crate::winxp::{self, XpButtonKind};
 use egui::emath::GuiRounding as _;
@@ -402,6 +404,8 @@ pub fn paint_project_icon(
         return paint_win2k_icon(ui.painter(), Win2kIcon::Folder, center, size, 255);
     }
     let (fill, initial) = fallback;
+    let fill = if high_contrast::is_active() { high_contrast::under_white(fill) } else { fill };
+    let fill = if eink::is_active() { eink::grey(fill) } else { fill };
     ui.painter().rect_filled(rect, radius, fill);
     let mut buf = [0u8; 4];
     ui.painter().text(
@@ -414,8 +418,8 @@ pub fn paint_project_icon(
 }
 
 /// Paints an agent's status: a rotating arc while running, a ringed amber dot for a pending
-/// permission, and a plain dot for error, attention, and idle. Without colours those are a cross, bars
-/// for a rate limit, a dot, and a small ring.
+/// permission, and a plain dot for error, attention, and idle. Without colours and in the High Contrast
+/// themes those are a cross, bars for a rate limit, a dot, and a small ring.
 pub fn paint_status_indicator(
     painter: &egui::Painter,
     center: Pos2,
@@ -436,6 +440,9 @@ pub fn paint_status_indicator(
         };
         return paint_win2k_icon(painter, icon, center, 16.0, 255);
     }
+    let is_gray = p.has_shaped_states();
+    let has_shapes = is_gray || p.high_contrast;
+    let ink = |hue: Color32, gray: Color32| if is_gray { gray } else { hue };
     match status {
         AgentStatus::NeedsInput => {
             painter.circle_filled(center, 3.5, p.dot_warning);
@@ -446,20 +453,20 @@ pub fn paint_status_indicator(
             );
         }
         AgentStatus::Running => paint_spinner(painter, center, 5.0, p.dot_running, anim_time),
-        AgentStatus::Failed if motion::is_calm() => {
-            let stroke = Stroke::new(1.75, p.foreground);
+        AgentStatus::Failed if has_shapes => {
+            let stroke = Stroke::new(1.75, ink(p.dot_danger, p.foreground));
             for reach in [Vec2::splat(3.0), Vec2::new(3.0, -3.0)] {
                 painter.line_segment([center - reach, center + reach], stroke);
             }
         }
-        AgentStatus::RateLimited if motion::is_calm() => {
+        AgentStatus::RateLimited if has_shapes => {
             for x in [-2.0, 2.0] {
                 let bar = Rect::from_center_size(center + Vec2::new(x, 0.0), Vec2::new(2.0, 7.0));
-                painter.rect_filled(bar, CornerRadius::ZERO, p.foreground);
+                painter.rect_filled(bar, CornerRadius::ZERO, ink(p.dot_rate_limit, p.foreground));
             }
         }
-        AgentStatus::Idle if motion::is_calm() => {
-            painter.circle_stroke(center, 2.5, Stroke::new(1.0, p.foreground_muted));
+        AgentStatus::Idle if has_shapes => {
+            painter.circle_stroke(center, 2.5, Stroke::new(1.0, ink(p.dot_idle, p.foreground_muted)));
         }
         AgentStatus::Failed => {
             painter.circle_filled(center, 3.5, p.dot_danger);
@@ -472,6 +479,26 @@ pub fn paint_status_indicator(
         }
         AgentStatus::Idle => {
             painter.circle_filled(center, 3.0, p.dot_idle);
+        }
+    }
+}
+
+/// A state as a dot of 5 points, for a row of them. Where a color alone is not enough, a failure is a cross, and
+/// what waits for an answer is a ring.
+pub fn paint_status_pip(painter: &egui::Painter, center: Pos2, status: AgentStatus, p: &Palette, color: Color32) {
+    let has_shapes = p.has_shaped_states() || p.high_contrast;
+    let ink = if p.has_shaped_states() { p.foreground } else { color };
+    match status {
+        AgentStatus::Failed if has_shapes => {
+            for reach in [Vec2::splat(2.0), Vec2::new(2.0, -2.0)] {
+                painter.line_segment([center - reach, center + reach], Stroke::new(1.5, ink));
+            }
+        }
+        AgentStatus::NeedsInput if has_shapes => {
+            painter.circle_stroke(center, 2.0, Stroke::new(1.0, ink));
+        }
+        _ => {
+            painter.circle_filled(center, 2.5, color);
         }
     }
 }
@@ -756,6 +783,15 @@ impl<'a> IconButton<'a> {
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
         }
+        if p.nextstep {
+            let latched = self.active || self.accent || self.warning;
+            if hot || latched {
+                nextstep::button(ui.painter(), rect, &resp, false, latched);
+            }
+            paint_icon(ui, self.icon, rect.center(), self.icon_size, p.foreground);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
+            return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
+        }
         if p.winxp {
             let held = resp.is_pointer_button_down_on();
             let latched = self.active || self.accent || self.warning;
@@ -814,6 +850,9 @@ impl<'a> IconButton<'a> {
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(radius), hot);
         }
         paint_focus_ring(ui, p, rect, &resp);
+        if p.high_contrast && !ui.is_enabled() {
+            high_contrast::paint_unavailable(ui.painter(), p, rect);
+        }
         let tint = if self.danger && hot {
             p.status_danger
         } else if self.warning {
@@ -899,6 +938,10 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
         if hot || on {
             color = macos9::button(ui.painter(), rect, &resp, false, on);
         }
+    } else if p.nextstep {
+        if hot || on {
+            nextstep::button(ui.painter(), rect, &resp, false, on);
+        }
     } else if p.winxp {
         let held = resp.is_pointer_button_down_on();
         winxp::paint_button(
@@ -972,7 +1015,7 @@ pub fn keep_question(ctx: &egui::Context, question: egui::Id) {
 /// The fill of an active button or a selected row on any surface. What is on such a row takes
 /// its colours from [`Palette::on_selection`].
 pub fn selected_fill(p: &Palette) -> Color32 {
-    if p.macos9 {
+    if p.macos9 || p.nextstep {
         return p.surface_selected;
     }
     if p.win2k {
@@ -980,6 +1023,9 @@ pub fn selected_fill(p: &Palette) -> Color32 {
     }
     if p.winxp {
         return winxp::SELECTION;
+    }
+    if p.high_contrast {
+        return p.surface_selected;
     }
     if p.has_two_accents() && p.glass.is_none() {
         return p.accent_tint(0.13);
@@ -1011,6 +1057,9 @@ pub fn pointer_in(ui: &Ui, rect: Rect) -> bool {
 
 /// A translucent wash that reads as hover on any surface, sidebar and menus included.
 pub fn hover_fill(p: &Palette) -> Color32 {
+    if p.high_contrast {
+        return p.surface_hover;
+    }
     p.foreground.gamma_multiply(if p.dark { 0.045 } else { 0.06 })
 }
 
@@ -1086,6 +1135,9 @@ pub fn diff_sign_width(font_size: f32) -> f32 {
 
 /// The resting fill of neutral badges, meter tracks and disabled buttons on any surface.
 pub fn neutral_fill(p: &Palette) -> Color32 {
+    if p.high_contrast {
+        return high_contrast::neutral(p);
+    }
     p.foreground.gamma_multiply(if p.dark { 0.07 } else { 0.06 })
 }
 
@@ -1354,7 +1406,7 @@ impl<'a> TextButton<'a> {
         let pad = self.kind.padding();
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
-        if p.win2k || p.macos9 {
+        if p.win2k || p.macos9 || p.nextstep {
             self.paint_classic(ui, p, rect, &resp, galley, pad);
             return resp;
         }
@@ -1394,6 +1446,14 @@ impl<'a> TextButton<'a> {
                 Color32::TRANSPARENT,
                 p.status_danger,
             ),
+        };
+        let stroke = match kind {
+            _ if p.high_contrast && !ui.is_enabled() => {
+                high_contrast::paint_unavailable(ui.painter(), p, rect);
+                Color32::TRANSPARENT
+            }
+            ButtonKind::Ghost | ButtonKind::GhostDanger if p.high_contrast => p.border,
+            _ => stroke,
         };
         if let Some(g) = p.glass {
             let style = match kind {
@@ -1456,6 +1516,11 @@ impl<'a> TextButton<'a> {
             if !ghost || held || resp.hovered() || resp.has_focus() {
                 macos9::button(ui.painter(), rect, resp, self.kind == ButtonKind::Primary, false);
             }
+        } else if p.nextstep {
+            let ghost = matches!(self.kind, ButtonKind::Ghost | ButtonKind::GhostDanger);
+            if !ghost || held || resp.hovered() || resp.has_focus() {
+                nextstep::button(ui.painter(), rect, resp, self.kind == ButtonKind::Primary, false);
+            }
         } else if self.kind == ButtonKind::Ghost {
             paint_tool_button(ui, rect, resp.hovered() || resp.has_focus(), held, false);
         } else {
@@ -1472,7 +1537,7 @@ impl<'a> TextButton<'a> {
         }
         let text = if p.macos9 && held {
             macos9::PAPER
-        } else if self.kind == ButtonKind::Danger || (p.macos9 && self.kind == ButtonKind::GhostDanger) {
+        } else if self.kind == ButtonKind::Danger || (!p.win2k && self.kind == ButtonKind::GhostDanger) {
             p.status_danger
         } else { p.foreground };
         let shift = if held { w } else { 0.0 };
@@ -1600,6 +1665,11 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
         pane::zone(rect);
         return macos9::choice(ui.painter(), center, checked, false, ui.rect_contains_pointer(rect), false);
     }
+    if p.nextstep {
+        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+        pane::zone(rect);
+        return nextstep::choice(ui.painter(), center, checked, false, ui.rect_contains_pointer(rect), false);
+    }
     if p.win2k {
         paint_classic_box(ui, center, win2k::WINDOW, checked);
         return;
@@ -1639,6 +1709,11 @@ pub fn paint_radio(ui: &Ui, p: &Palette, center: Pos2, picked: bool) {
         let rect = Rect::from_center_size(center, Vec2::splat(14.0));
         pane::zone(rect);
         return macos9::choice(ui.painter(), center, picked, true, ui.rect_contains_pointer(rect), false);
+    }
+    if p.nextstep {
+        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+        pane::zone(rect);
+        return nextstep::choice(ui.painter(), center, picked, true, ui.rect_contains_pointer(rect), false);
     }
     if p.win2k {
         win2k::paint_radio(ui.painter(), center, picked);
@@ -1803,6 +1878,9 @@ pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color
     }
     if p.macos9 {
         return macos9::meter(ui.painter(), rect, fraction, color);
+    }
+    if p.nextstep {
+        return nextstep::meter(ui.painter(), rect, fraction, color);
     }
     if p.winxp {
         winxp::paint_meter(ui.painter(), rect, fraction, color);
@@ -2045,7 +2123,7 @@ pub fn search_field_with_key(
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let slot = rect.shrink2(Vec2::new(6.0, 0.0));
         let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
-        slot.multiply_opacity(0.6);
+        slot.multiply_opacity(if p.high_contrast { 1.0 } else { 0.6 });
         key_cap(&mut slot, p, key);
     }
     resp
@@ -2056,12 +2134,15 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         win2k::paint_bevel(ui.painter(), rect, field_fill(p), Edge::Sunken);
         return;
     }
-    if p.winxp || p.macos9 {
+    if p.winxp || p.macos9 || p.nextstep {
         pane::zone(rect);
         let focused = ui.memory(|m| m.has_focus(id));
         let hovered = ui.rect_contains_pointer(rect);
         if p.macos9 {
             return macos9::field(ui.painter(), rect, focused, hovered);
+        }
+        if p.nextstep {
+            return nextstep::field(ui.painter(), rect, focused, hovered);
         }
         winxp::paint_field_frame(ui.painter(), rect, focused, hovered);
         return;
@@ -2109,6 +2190,8 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 pub fn field_fill(p: &Palette) -> Color32 {
     if p.macos9 {
         macos9::PAPER
+    } else if p.nextstep {
+        nextstep::PAPER
     } else if p.win2k {
         win2k::WINDOW
     } else if p.winxp {
@@ -2649,6 +2732,8 @@ pub fn select(
     let hot = resp.hovered() || resp.has_focus() || open;
     if p.macos9 {
         macos9::button(ui.painter(), rect, &resp, false, open);
+    } else if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, open);
     } else if framed {
         if let Some(g) = p.glass {
             let r = super::glass::effective_radius(
@@ -2713,7 +2798,7 @@ pub fn select(
     }
     let color = if p.macos9 && resp.is_pointer_button_down_on() && resp.hovered() {
         macos9::PAPER
-    } else if hot || framed || p.win2k {
+    } else if hot || framed || p.win2k || p.nextstep {
         style.tint.unwrap_or(p.foreground)
     } else {
         style.tint.unwrap_or(p.foreground_muted)
@@ -2738,7 +2823,10 @@ pub fn select(
     let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
     ui.painter()
         .galley_with_override_text_color(pos, galley, color);
-    if (p.win2k || p.macos9) && framed {
+    if p.nextstep && !icon_only {
+        let at = if framed { drop_button(ui, rect).center() } else { Pos2::new(rect.right() - pad - 5.0, cy) };
+        nextstep::pop_up_mark(ui.painter(), at);
+    } else if (p.win2k || p.macos9) && framed {
         let center = drop_button(ui, rect).center();
         win2k::paint_glyph(ui.painter(), Glyph::Down, center, if p.macos9 { color } else { Color32::BLACK });
     } else if p.winxp && framed {
@@ -2816,7 +2904,7 @@ fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
     visuals.extreme_bg_color = Color32::TRANSPARENT;
     let widgets = &mut visuals.widgets;
     for (state, opacity) in [(&mut widgets.inactive, 0.3), (&mut widgets.hovered, 0.4), (&mut widgets.active, 0.5)] {
-        state.bg_fill = state.fg_stroke.color.gamma_multiply(opacity);
+        state.bg_fill = p.dimmed(state.fg_stroke.color, opacity);
     }
 }
 
@@ -2841,7 +2929,7 @@ fn drop_button(ui: &Ui, rect: Rect) -> Rect {
 /// A disc in a theme's colours.
 pub fn paint_swatch(ui: &Ui, p: &Palette, center: Pos2, swatch: [Color32; 2]) {
     const RADIUS: f32 = 6.0;
-    if p.win2k {
+    if p.win2k || p.nextstep {
         let square = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS));
         win2k::paint_bevel(ui.painter(), square, swatch[0], Edge::Flat);
         let half = square.with_min_x(center.x).shrink(win2k::line(ui.pixels_per_point()));
@@ -2855,7 +2943,7 @@ pub fn paint_swatch(ui: &Ui, p: &Palette, center: Pos2, swatch: [Color32; 2]) {
     for (half, color) in [left, right].into_iter().zip(swatch) {
         ui.painter()
             .with_clip_rect(half.intersect(ui.clip_rect()))
-            .circle(center, RADIUS, color, Stroke::new(1.0, p.border_focus));
+            .circle(center, RADIUS, color, Stroke::new(1.0, if p.high_contrast { p.border_accent } else { p.border_focus }));
     }
 }
 
@@ -3052,6 +3140,9 @@ fn menu_row_with_note(
         ui.painter().rect_filled(rect, radius, p.surface_selected);
     } else {
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
+    }
+    if p.high_contrast && !ui.is_enabled() {
+        high_contrast::paint_unavailable(ui.painter(), p, rect.shrink(2.0));
     }
     let cy = rect.center().y;
     let first = rect.left() + 8.0;
@@ -3744,6 +3835,9 @@ pub fn menu_opened(ui: &Ui) -> bool {
 /// What was typed into the filter above the rows of a menu.
 pub struct MenuFilter {
     words: Vec<String>,
+    pub query: String,
+    /// The field that is typed into.
+    pub field: Id,
     /// The menu opened in this pass.
     pub opened: bool,
     pub changed: bool,
@@ -3771,8 +3865,8 @@ pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
     ui.add_space(4.0);
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    ui.data_mut(|d| d.insert_temp(id, query));
-    MenuFilter { opened, changed: field.changed(), entered: enter && !words.is_empty(), words }
+    ui.data_mut(|d| d.insert_temp(id, query.clone()));
+    MenuFilter { query, field: field.id, opened, changed: field.changed(), entered: enter && !words.is_empty(), words }
 }
 
 /// A line in place of the rows of a menu.
@@ -3889,6 +3983,8 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         }
         if p.macos9 {
             macos9::button(ui.painter(), cell, &resp, false, selected);
+        } else if p.nextstep {
+            nextstep::button(ui.painter(), cell, &resp, false, selected);
         } else if p.win2k {
             // Toggle buttons side by side, of which one is latched.
             let held = resp.is_pointer_button_down_on();
@@ -3945,14 +4041,21 @@ fn segmented_control_inner<T: Copy + PartialEq>(
             picked = Some(*value);
         }
     }
-    pill.paint_styled(ui, p, 4, if p.dark { p.surface3 } else { p.surface0 });
+    let fill = if p.high_contrast {
+        p.surface_selected
+    } else if p.dark {
+        p.surface3
+    } else {
+        p.surface0
+    };
+    pill.paint_styled(ui, p, 4, fill);
     picked
 }
 
 /// An on/off switch. Returns whether it was flipped.
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) -> bool {
     // The classic themes draw a check box, which is narrower.
-    let width = if p.has_classic_font() { 16.0 } else { 34.0 };
+    let width = if p.classic_controls() { 16.0 } else { 34.0 };
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
     if resp.clicked() {
         *value = !*value;
@@ -3969,6 +4072,13 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
         return resp.changed();
     }
+    if p.nextstep {
+        let center = Pos2::new(rect.right() - 8.0, rect.center().y);
+        let hot = resp.hovered() || resp.has_focus();
+        nextstep::choice(ui.painter(), center, *value, false, hot, resp.is_pointer_button_down_on());
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
+        return resp.changed();
+    }
     if p.winxp {
         let center = Pos2::new(rect.right() - 8.0, rect.center().y);
         winxp::paint_checkbox(
@@ -3982,7 +4092,11 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         return resp.changed();
     }
     let on = flow::presence(resp.id.with("on"), *value);
-    let off_fill = if p.dark { p.surface3 } else { p.surface4 };
+    let (off_fill, off_knob) = if p.high_contrast {
+        (p.surface0, p.foreground)
+    } else {
+        (if p.dark { p.surface3 } else { p.surface4 }, Color32::WHITE)
+    };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     if let Some(g) = p.glass {
         if on > 0.5 {
@@ -4007,6 +4121,14 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         ui.painter()
             .rect_filled(rect, CornerRadius::same(10), fill);
     }
+    if p.high_contrast {
+        if ui.is_enabled() {
+            let edge = Stroke::new(1.0, p.border_accent);
+            ui.painter().rect_stroke(rect, CornerRadius::same(10), edge, StrokeKind::Inside);
+        } else {
+            high_contrast::paint_unavailable(ui.painter(), p, rect);
+        }
+    }
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -4016,7 +4138,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         );
     }
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, on);
-    let knob = Color32::WHITE.lerp_to_gamma(p.on_accent(p.accent), on);
+    let knob = off_knob.lerp_to_gamma(p.on_accent(p.accent), on);
     if let Some(g) = p.glass {
         super::glass::paint_glass_orb(ui.painter(), Pos2::new(x, rect.center().y), 7.0, knob, g, 0.8);
     } else {
@@ -4055,7 +4177,7 @@ fn paint_classic_box(ui: &Ui, center: Pos2, fill: Color32, on: bool) -> Rect {
 
 /// A bordered surface that spans the available width.
 pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    let fill = if p.win2k {
+    let fill = if p.win2k || p.nextstep {
         Color32::TRANSPARENT
     } else if p.glass.is_some() {
         Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 212)

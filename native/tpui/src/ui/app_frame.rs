@@ -25,7 +25,7 @@ use crate::ui::{
     timeline, titlebar, vibe, visual_ask, widgets, win2k_window, winxp_window,
 };
 use crate::win2k;
-use crate::{flow, media, mermaid, winxp};
+use crate::{flow, high_contrast, media, mermaid, winxp};
 use egui::{Align2, Color32, Rect, Ui, Vec2};
 use crate::time::{Duration, Instant};
 
@@ -44,6 +44,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k::undress(&ctx);
     }
     crate::macos9::set_active(macos9);
+    let nextstep = state.palette.nextstep;
+    if !nextstep && crate::nextstep::is_active() {
+        win2k::undress(&ctx);
+    }
+    crate::nextstep::set_active(nextstep);
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
@@ -54,7 +59,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     win2k::set_active(win2k);
     winxp::set_active(winxp);
+    let high_contrast = state.palette.high_contrast;
+    high_contrast::set_active(&state.palette);
     glass::set_active(state.palette.glass.is_some());
+    crate::eink::set_active(state.palette.eink);
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
@@ -70,7 +78,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     let zen_motion_was_on = motion::zen_motion();
     motion::set_zen_motion(state.config.animate_interface && state.config.animation_effects.zen_transition);
-    if motion::set_calm(state.config.zen_mode) {
+    if motion::is_calm() != state.config.zen_mode {
+        // Before the switch, so that this frame keeps the theme whose window it draws.
+        state.sync_theme(&ctx);
+        motion::set_calm(state.config.zen_mode);
         theme::apply_calm(&ctx);
         state.changes.everything();
     }
@@ -85,7 +96,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let zen = motion::is_calm();
     state.zen_panels.update(input_snap.now_time, zen, !phone && motion::zen_transition_on());
     let chrome_moving = state.zen_panels.moving(zen);
-    motion::set_desaturation(state.zen_panels.desaturation());
+    // A theme that is tried out shows its colors in Zen mode too.
+    let previews = state.command_center.preview_theme.is_some();
+    motion::set_desaturation(if previews { 0.0 } else { state.zen_panels.desaturation() });
     state.zen_panels.request_frame(&ctx, zen);
 
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
@@ -199,9 +212,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k || winxp || macos9 {
+        if win2k || winxp || macos9 || nextstep {
             win2k::dress(&ctx);
         }
+        high_contrast::dress(&ctx);
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
         let first_pass = ctx.current_pass_index() == 0;
         if !ctx.will_discard() {
@@ -247,9 +261,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0), Align2::CENTER_BOTTOM);
-        if win2k || winxp || macos9 {
+        if win2k || winxp || macos9 || nextstep {
             win2k::dress(&ctx);
         }
+        high_contrast::dress(&ctx);
         if !ctx.will_discard() {
             sync_window_title(&ctx, state);
         }
@@ -463,7 +478,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if (win2k || winxp || macos9) && !phone {
+            if (win2k || winxp || macos9 || nextstep) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
@@ -673,10 +688,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.panes.end(&ctx);
     super::cua::handle_live_hover_and_cursor(&ctx, state);
 
-    if win2k || winxp || macos9 {
+    if win2k || winxp || macos9 || nextstep {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9 {
+    high_contrast::dress(&ctx);
+    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9
+        || state.palette.high_contrast != high_contrast
+        || state.palette.nextstep != nextstep
+    {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {
@@ -723,7 +742,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     // The next frame is the first in the new colours. To draw both in this one takes too long.
     if pane::paints_whole() && state.apply_next_look(&ctx) {
-        curtain::hang(&ctx);
+        // Without motion it would come down before it was seen.
+        let fades = chrome_moving && !zen;
+        if motion::is_on() && (fades || motion::effect(motion::Effect::ThemeTransition)) {
+            curtain::hang(&ctx, fades);
+        }
     } else {
         curtain::show(&ctx, &state.palette);
     }

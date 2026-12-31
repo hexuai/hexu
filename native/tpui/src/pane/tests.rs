@@ -1544,12 +1544,39 @@ fn liquid_glass_controls_stay_retained_and_material_switch_invalidates_panes() {
     window.frame(Vec::new(), paint_panel(flat_same_colors));
     assert_eq!(painted.get(), 1, "toggling glass material must invalidate retained panes");
 
+    // Catppuccin and a plugin theme with the same surfaces and text have other colors for code.
+    for catppuccin in [true, false] {
+        window.settle(paint_panel(flat_same_colors));
+        painted.set(0);
+        flat_same_colors.catppuccin = catppuccin;
+        window.state.palette = flat_same_colors;
+        window.frame(Vec::new(), paint_panel(flat_same_colors));
+        assert_eq!(painted.get(), 1, "catppuccin = {catppuccin} must invalidate retained panes");
+    }
+    // Gruvbox and a plugin theme with the same surfaces and text have other colors for code.
+    for gruvbox in [true, false] {
+        window.settle(paint_panel(flat_same_colors));
+        painted.set(0);
+        flat_same_colors.gruvbox = gruvbox;
+        window.state.palette = flat_same_colors;
+        window.frame(Vec::new(), paint_panel(flat_same_colors));
+        assert_eq!(painted.get(), 1, "gruvbox = {gruvbox} must invalidate retained panes");
+    }
+
     // Switching terminal_theme (with app palette unchanged) must invalidate retained panes.
     window.settle(paint_panel(flat_same_colors));
     painted.set(0);
     window.state.config.terminal_theme = crate::config::TerminalTheme::TokyoNight;
     window.frame(Vec::new(), paint_panel(flat_same_colors));
     assert_eq!(painted.get(), 1, "changing terminal_theme must invalidate retained panes");
+
+    // Another way to color code (even if surface colors matched) invalidates Look.
+    window.settle(paint_panel(flat_same_colors));
+    painted.set(0);
+    let own_code_colors = crate::theme::Palette { tokyo_night: true, ..flat_same_colors };
+    window.state.palette = own_code_colors;
+    window.frame(Vec::new(), paint_panel(own_code_colors));
+    assert_eq!(painted.get(), 1, "other code colors must invalidate retained panes");
 }
 
 #[test]

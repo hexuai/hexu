@@ -394,7 +394,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
             if !win2k {
                 let below = egui::Rect::from_x_y_ranges(view.x_range(), view.bottom()..=shown.bottom());
                 let shadow = egui::Shadow { offset: [0, 4], blur: 20, spread: 0, color: egui::Color32::from_black_alpha(90) };
-                ui.painter().with_clip_rect(below).add(shadow.as_shape(view, 0.0));
+                ui.painter().with_clip_rect(below).add(state.palette.shadow(shadow).as_shape(view, 0.0));
             }
 
             let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("console").max_rect(pane));

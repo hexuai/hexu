@@ -93,6 +93,7 @@ mod redact;
 mod relay;
 mod releases;
 mod render_cache;
+mod rose_pine;
 mod scratch;
 mod search;
 mod self_install;
@@ -117,6 +118,7 @@ mod subagents;
 mod tabbar;
 mod tabs_layout;
 mod theme;
+mod theme_list;
 pub mod time;
 mod timeline_cache;
 mod toast;
@@ -133,7 +135,13 @@ mod vulkan_drivers;
 mod win_resource;
 mod wayland_dnd;
 pub mod web;
+mod gruvbox;
 mod macos9;
+mod tokyo_night;
+mod catppuccin;
+mod high_contrast;
+mod nextstep;
+mod eink;
 mod win2k;
 mod winxp;
 mod worktrees;
@@ -352,12 +360,14 @@ impl PaseoApp {
         };
         startup_perf::mark("after_text_detect");
 
+        let drawn = config.startup_theme(theme_kind);
+
         // 3. Font definitions. Usually ready by now; waits if not, so that frame 0 never draws a
         // fallback font or shifts text.
         let fonts = preload.fonts_rx.recv().unwrap_or_else(|_| {
             let mut fonts = fastframe_fonts::FontSetup::default().definitions();
             mono_font::add_to(&mut fonts, mono_font::INCLUDED);
-            load_fonts(fonts, theme_kind, &text_rendering, &config, 1.0)
+            load_fonts(fonts, drawn, &text_rendering, &config, 1.0)
         });
         startup_perf::mark("after_font_definitions");
         cc.egui_ctx.set_fonts(fonts.definitions);
@@ -401,7 +411,7 @@ impl PaseoApp {
         state.build_time = build_time;
         // 5. Apply exact Paseo theme palette + fastframe-ui look
         let initial_bare =
-            !ui::titlebar::uses_native_decorations(theme_kind, state.config.titlebar_style);
+            !ui::titlebar::uses_native_decorations(drawn, state.config.titlebar_style);
         ui::titlebar::init_decorations(&cc.egui_ctx, initial_bare);
         state.sync_theme(&cc.egui_ctx);
         ui::titlebar::sync(&cc.egui_ctx, &state);
@@ -1616,6 +1626,7 @@ pub fn run_native() -> eframe::Result {
     }
     let url = args.url.unwrap_or_else(|| config.daemon_url.clone());
     let theme = args.theme.unwrap_or(config.theme);
+    let drawn = config.startup_theme(theme);
 
     if args.bench {
         run_headless_bench(args.theme.unwrap_or(ThemeKind::PaseoDark));
@@ -1705,7 +1716,7 @@ pub fn run_native() -> eframe::Result {
     });
     startup_perf::mark("after_session_load");
     let window = session.as_ref().map(|(_, s)| s.window).unwrap_or_default();
-    let preload = StartupPreload::spawn(url.clone(), &config, theme, window.pixels_per_point.clamp(0.2, 16.0));
+    let preload = StartupPreload::spawn(url.clone(), &config, drawn, window.pixels_per_point.clamp(0.2, 16.0));
     let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id(host::app_id())
@@ -1715,7 +1726,7 @@ pub fn run_native() -> eframe::Result {
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
         // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
-        .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
+        .with_decorations(ui::titlebar::uses_native_decorations(drawn, config.titlebar_style))
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

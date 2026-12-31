@@ -6,7 +6,7 @@
 //! a bevel still has the right colour.
 
 use crate::icons::{BrandIcon, FileIcon, Icon};
-use crate::{macos9, winxp};
+use crate::{macos9, nextstep, winxp};
 use egui::emath::GuiRounding as _;
 use egui::epaint::{ClippedShape, RectShape};
 use egui::layers::ShapeIdx;
@@ -57,7 +57,7 @@ thread_local! {
 
 /// The room that a scroll bar takes beside the content in the themes that never hide it.
 pub fn scroll_bar_room() -> f32 {
-    if is_active() || winxp::is_active() || macos9::is_active() { SCROLL_BAR } else { 0.0 }
+    if is_active() || winxp::is_active() || macos9::is_active() || nextstep::is_active() { SCROLL_BAR } else { 0.0 }
 }
 
 /// Whether this frame is drawn in the Windows 2000 theme, for code that has no palette at hand.
@@ -68,6 +68,29 @@ pub fn is_active() -> bool {
 pub fn set_active(active: bool) {
     ACTIVE.with(|a| a.set(active));
 }
+
+/// The colours that bevels are made of.
+#[derive(Clone, Copy, Debug)]
+pub struct Tones {
+    pub face: Color32,
+    pub hilight: Color32,
+    pub shadow: Color32,
+    pub dk_shadow: Color32,
+    pub window: Color32,
+    pub info: Color32,
+    /// The outer line of a window at the top left.
+    pub frame: Color32,
+}
+
+const TONES: Tones = Tones {
+    face: FACE,
+    hilight: HILIGHT,
+    shadow: SHADOW,
+    dk_shadow: DK_SHADOW,
+    window: WINDOW,
+    info: INFO,
+    frame: FACE,
+};
 
 /// A border of one or two lines, lit from the top left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,15 +115,15 @@ pub enum Edge {
 
 impl Edge {
     /// The colours at the top left and at the bottom right, of the outer line and the inner one.
-    const fn lines(self) -> [Option<(Color32, Color32)>; 2] {
+    const fn lines(self, t: &Tones) -> [Option<(Color32, Color32)>; 2] {
         match self {
-            Self::Raised => [Some((HILIGHT, DK_SHADOW)), Some((FACE, SHADOW))],
-            Self::Pressed => [Some((DK_SHADOW, HILIGHT)), Some((SHADOW, FACE))],
-            Self::Window => [Some((FACE, DK_SHADOW)), Some((HILIGHT, SHADOW))],
-            Self::Sunken => [Some((SHADOW, HILIGHT)), Some((DK_SHADOW, FACE))],
-            Self::Etched => [Some((SHADOW, HILIGHT)), Some((HILIGHT, SHADOW))],
-            Self::RaisedThin => [Some((HILIGHT, SHADOW)), None],
-            Self::SunkenThin => [Some((SHADOW, HILIGHT)), None],
+            Self::Raised => [Some((t.hilight, t.dk_shadow)), Some((t.face, t.shadow))],
+            Self::Pressed => [Some((t.dk_shadow, t.hilight)), Some((t.shadow, t.face))],
+            Self::Window => [Some((t.frame, t.dk_shadow)), Some((t.hilight, t.shadow))],
+            Self::Sunken => [Some((t.shadow, t.hilight)), Some((t.dk_shadow, t.face))],
+            Self::Etched => [Some((t.shadow, t.hilight)), Some((t.hilight, t.shadow))],
+            Self::RaisedThin => [Some((t.hilight, t.shadow)), None],
+            Self::SunkenThin => [Some((t.shadow, t.hilight)), None],
             Self::Flat => [Some((Color32::BLACK, Color32::BLACK)), None],
         }
     }
@@ -111,10 +134,10 @@ pub fn line(ppp: f32) -> f32 {
     ppp.floor().max(1.0) / ppp
 }
 
-fn add_edge(mesh: &mut Mesh, rect: Rect, edge: Edge, ppp: f32) {
+fn add_edge(mesh: &mut Mesh, tones: &Tones, rect: Rect, edge: Edge, ppp: f32) {
     let w = line(ppp);
     let mut r = rect;
-    for (top_left, bottom_right) in edge.lines().into_iter().flatten() {
+    for (top_left, bottom_right) in edge.lines(tones).into_iter().flatten() {
         if r.width() < 2.0 * w || r.height() < 2.0 * w {
             return;
         }
@@ -135,12 +158,17 @@ fn add_edge(mesh: &mut Mesh, rect: Rect, edge: Edge, ppp: f32) {
 
 /// `rect` filled with `fill` inside `edge`.
 fn bevel(rect: Rect, fill: Color32, edge: Edge, ppp: f32) -> Mesh {
+    bevel_in(&TONES, rect, fill, edge, ppp)
+}
+
+/// `rect` filled with `fill` inside `edge`, whose lines have the colours of `tones`.
+pub fn bevel_in(tones: &Tones, rect: Rect, fill: Color32, edge: Edge, ppp: f32) -> Mesh {
     let rect = rect.round_to_pixels(ppp);
     let mut mesh = Mesh::default();
     if fill != Color32::TRANSPARENT {
         mesh.add_colored_rect(rect, fill);
     }
-    add_edge(&mut mesh, rect, edge, ppp);
+    add_edge(&mut mesh, tones, rect, edge, ppp);
     mesh
 }
 
@@ -289,6 +317,20 @@ fn add_glyph(mesh: &mut Mesh, glyph: Glyph, center: Pos2, color: Color32, ppp: f
     }
 }
 
+/// Adds the squares of a drawing in rows that are `mark`, each `cell` wide, from `min` on.
+pub fn add_rows(mesh: &mut Mesh, rows: &[&str], mark: char, min: Pos2, color: Color32, cell: f32) {
+    for (y, row) in rows.iter().enumerate() {
+        let mut from = 0;
+        // One rect for each run of squares.
+        while let Some(start) = row[from..].find(mark).map(|at| from + at) {
+            let len = row[start..].chars().take_while(|c| *c == mark).count();
+            let at = min + Vec2::new(start as f32, y as f32) * cell;
+            mesh.add_colored_rect(Rect::from_min_size(at, Vec2::new(len as f32, 1.0) * cell), color);
+            from = start + len;
+        }
+    }
+}
+
 /// Paints `glyph` around `center`.
 pub fn paint_glyph(painter: &Painter, glyph: Glyph, center: Pos2, color: Color32) {
     let mut mesh = Mesh::default();
@@ -323,7 +365,7 @@ pub fn paint_tab(painter: &Painter, rect: Rect, active: bool) {
 
 /// Paints the round mark of a choice of which one is picked.
 pub fn paint_radio(painter: &Painter, center: Pos2, picked: bool) {
-    painter.add(round_mark(center, picked, painter.ctx().pixels_per_point()));
+    painter.add(round_mark(&TONES, center, picked, painter.ctx().pixels_per_point()));
 }
 
 /// Paints the box in front of a branch of a tree, with a plus while the branch is closed.
@@ -400,7 +442,7 @@ pub fn paint_tree_lines(
 }
 
 /// A sunken disc of 12 pixels, with a dot in it when it is `picked`.
-fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
+pub fn round_mark(tones: &Tones, center: Pos2, picked: bool, ppp: f32) -> Shape {
     const SIDE: i32 = 12;
     let w = line(ppp);
     let min = (center - Vec2::splat(SIDE as f32 * 0.5 * w)).round_to_pixels(ppp);
@@ -410,10 +452,10 @@ fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
         // The squares of the distances at which the rings of a disc on whole pixels end.
         Some(match dx * dx + dy * dy {
             d if d > 35.0 => return None,
-            d if d > 25.0 => if lit { HILIGHT } else { SHADOW },
-            d if d > 16.0 => if lit { FACE } else { DK_SHADOW },
+            d if d > 25.0 => if lit { tones.hilight } else { tones.shadow },
+            d if d > 16.0 => if lit { tones.face } else { tones.dk_shadow },
             d if d < 3.0 && picked => Color32::BLACK,
-            _ => WINDOW,
+            _ => tones.window,
         })
     };
     let mut mesh = Mesh::default();
@@ -445,6 +487,8 @@ pub struct Bar {
     back: Rect,
     on: Rect,
     thumb: Rect,
+    /// Both arrows are at the far end, as in NeXTSTEP.
+    paired: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,14 +501,15 @@ enum BarPart {
 }
 
 impl Bar {
-    fn new(layer: LayerId, clip: Rect, track: Rect, handle: Rect, ppp: f32) -> Self {
+    fn new(layer: LayerId, clip: Rect, track: Rect, handle: Rect, ppp: f32, paired: bool) -> Self {
         let vertical = track.height() > track.width();
         let at = |rect: Rect| if vertical { rect.y_range() } else { rect.x_range() };
         let (whole, handle) = (at(track), at(handle));
         let cross = if vertical { track.width() } else { track.height() };
         let arrow = cross.min(whole.span() * 0.5);
         let scale = (whole.span() - 2.0 * arrow) / whole.span();
-        let place = |v: f32| whole.min + arrow + (v - whole.min) * scale;
+        let before = if paired { 0.0 } else { arrow };
+        let place = |v: f32| whole.min + before + (v - whole.min) * scale;
         let part = |from: f32, to: f32| {
             let rect = if vertical {
                 Rect::from_x_y_ranges(track.x_range(), from..=to)
@@ -478,9 +523,42 @@ impl Bar {
             clip,
             vertical,
             track: track.round_to_pixels(ppp),
-            back: part(whole.min, whole.min + arrow),
+            back: if paired {
+                part(whole.max - 2.0 * arrow, whole.max - arrow)
+            } else {
+                part(whole.min, whole.min + arrow)
+            },
             on: part(whole.max - arrow, whole.max),
             thumb: part(place(handle.min), place(handle.max)),
+            paired,
+        }
+    }
+
+    pub const fn vertical(&self) -> bool {
+        self.vertical
+    }
+
+    pub const fn back(&self) -> Rect {
+        self.back
+    }
+
+    pub const fn on(&self) -> Rect {
+        self.on
+    }
+
+    pub const fn thumb(&self) -> Rect {
+        self.thumb
+    }
+
+    /// Where egui has what is drawn at `pos`, as its handle runs over the whole track.
+    fn as_egui(&self, pos: Pos2) -> Pos2 {
+        let stretch = |v: f32, from: f32, whole: f32, arrows: f32| from + (v - from) * whole / (whole - arrows).max(1.0);
+        if self.vertical {
+            let arrows = self.back.height() + self.on.height();
+            Pos2::new(pos.x, stretch(pos.y, self.track.top(), self.track.height(), arrows))
+        } else {
+            let arrows = self.back.width() + self.on.width();
+            Pos2::new(stretch(pos.x, self.track.left(), self.track.width(), arrows), pos.y)
         }
     }
 
@@ -539,20 +617,75 @@ fn held_id() -> Id {
     Id::unique("win2k_scroll_held")
 }
 
+fn grabbed_id() -> Id {
+    Id::unique("win2k_scroll_grabbed")
+}
+
+/// The bar at `pos` that no other layer covers.
+fn bar_at<'a>(ctx: &Context, bars: &'a [Bar], pos: Pos2) -> Option<&'a Bar> {
+    let layer = ctx.layer_id_at(pos).unwrap_or(LayerId::background());
+    bars.iter().rev().find(|bar| bar.track.intersect(bar.clip).contains(pos) && bar.layer == layer)
+}
+
+/// Moves the pointer to where egui has the handle while one is dragged that is drawn far from there.
+/// Without this it would jump at the press, by up to the length of both arrows.
+fn follow_paired_handle(ctx: &Context, input: &mut egui::RawInput, bars: &[Bar]) {
+    let mut grabbed: Option<Bar> = ctx.data(|d| d.get_temp(grabbed_id()));
+    if grabbed.is_none() && !bars.iter().any(|bar| bar.paired) {
+        return;
+    }
+    let mut events = Vec::with_capacity(input.events.len() + 1);
+    for mut event in std::mem::take(&mut input.events) {
+        let mut released_at = None;
+        match &mut event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => {
+                if *pressed {
+                    let bar = bar_at(ctx, bars, *pos);
+                    grabbed = bar.filter(|bar| bar.paired && bar.part_at(*pos) == BarPart::Thumb).copied();
+                }
+                if let Some(bar) = &grabbed {
+                    released_at = (!*pressed).then_some(*pos);
+                    *pos = bar.as_egui(*pos);
+                }
+            }
+            egui::Event::PointerMoved(pos) => {
+                if let Some(bar) = &grabbed {
+                    *pos = bar.as_egui(*pos);
+                }
+            }
+            _ => {}
+        }
+        events.push(event);
+        if let Some(pos) = released_at {
+            grabbed = None;
+            events.push(egui::Event::PointerMoved(pos));
+        }
+    }
+    input.events = events;
+    ctx.data_mut(|d| match grabbed {
+        Some(bar) => {
+            d.insert_temp(grabbed_id(), bar);
+        }
+        None => d.remove::<Bar>(grabbed_id()),
+    });
+}
+
 /// Turns presses on the arrows and the track of a scroll bar into steps, before egui sees them as
 /// a jump to that place.
 pub fn steer_scroll_bars(ctx: &Context, input: &mut egui::RawInput) {
+    let bars: Arc<Vec<Bar>> = ctx.data(|d| d.get_temp(bars_id())).unwrap_or_default();
+    steer_presses(ctx, input, &bars);
+    follow_paired_handle(ctx, input, &bars);
+}
+
+fn steer_presses(ctx: &Context, input: &mut egui::RawInput, bars: &[Bar]) {
     const DELAY: f64 = 0.35;
     const REPEAT: f64 = 0.05;
-    let bars: Arc<Vec<Bar>> = ctx.data(|d| d.get_temp(bars_id())).unwrap_or_default();
     let mut held: Option<Held> = ctx.data(|d| d.get_temp(held_id()));
     if bars.is_empty() && held.is_none() {
         return;
     }
-    let bar_at = |pos: Pos2| {
-        let layer = ctx.layer_id_at(pos).unwrap_or(LayerId::background());
-        bars.iter().rev().find(|bar| bar.track.intersect(bar.clip).contains(pos) && bar.layer == layer)
-    };
+    let bar_at = |pos: Pos2| bar_at(ctx, bars, pos);
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let mut steps = Vec::new();
     input.events.retain(|event| {
@@ -628,6 +761,8 @@ struct Dresser {
     /// Whether this is the Windows XP theme, of which only the scroll bars are dressed.
     winxp: bool,
     macos9: bool,
+    nextstep: bool,
+    tones: &'static Tones,
 }
 
 impl Dresser {
@@ -644,6 +779,8 @@ impl Dresser {
             track: None,
             winxp,
             macos9,
+            nextstep: nextstep::is_active(),
+            tones: if nextstep::is_active() { &nextstep::TONES } else { &TONES },
         }
     }
 
@@ -692,6 +829,18 @@ impl Dresser {
                 }
             }
             _ if self.winxp || self.macos9 => {}
+            Shape::Rect(rect) if self.nextstep && rect.fill == nextstep::TRACK_PEN => {
+                self.track = Some(rect.rect);
+                *shape = Shape::Noop;
+            }
+            Shape::Rect(rect)
+                if self.nextstep
+                    && self.track.is_some()
+                    && [nextstep::KNOB_PEN, nextstep::HOT_PEN, nextstep::DOWN_PEN].contains(&rect.fill) =>
+            {
+                let track = self.track.take().unwrap_or(rect.rect);
+                *shape = self.scroll_bar(track, rect.rect, rect.fill);
+            }
             Shape::Rect(rect) => {
                 if let Some(dressed) = self.rect(rect) {
                     *shape = dressed;
@@ -709,9 +858,11 @@ impl Dresser {
                 }
             }
             Shape::Circle(circle)
-                if circle.stroke.width > 0.0 && matches!(circle.stroke.color, PEN | PEN_WINDOW | PEN_FOCUS) =>
+                if !self.nextstep
+                    && circle.stroke.width > 0.0
+                    && matches!(circle.stroke.color, PEN | PEN_WINDOW | PEN_FOCUS) =>
             {
-                *shape = round_mark(circle.center, false, self.ppp);
+                *shape = round_mark(self.tones, circle.center, false, self.ppp);
             }
             _ => {}
         }
@@ -729,8 +880,8 @@ impl Dresser {
             let dark = rect.with_max_x(rect.left() + w);
             (dark, dark.translate(Vec2::new(w, 0.0)))
         };
-        mesh.add_colored_rect(dark, SHADOW);
-        mesh.add_colored_rect(light, HILIGHT);
+        mesh.add_colored_rect(dark, self.tones.shadow);
+        mesh.add_colored_rect(light, self.tones.hilight);
         Shape::mesh(mesh)
     }
 
@@ -752,7 +903,7 @@ impl Dresser {
                 return Some(self.scroll_bar(track, rect.rect, THUMB));
             }
             PEN if rect.rect.size().min_elem() < 2.0 => return Some(self.groove(rect.rect)),
-            PEN_TREE => return Some(Shape::mesh(dither(self.checker, rect.rect, SHADOW, self.ppp))),
+            PEN_TREE => return Some(Shape::mesh(dither(self.checker, rect.rect, self.tones.shadow, self.ppp))),
             _ => {}
         }
         if rect.stroke.width <= 0.0 {
@@ -762,8 +913,9 @@ impl Dresser {
         let fill = rect.fill;
         let edge = match rect.stroke.color {
             PEN_WINDOW if self.layer.order == Order::Tooltip => {
-                return Some(Shape::mesh(bevel(outline, INFO, Edge::Flat, self.ppp)));
+                return Some(Shape::mesh(bevel_in(self.tones, outline, self.tones.info, Edge::Flat, self.ppp)));
             }
+            PEN_FOCUS if fill == Color32::TRANSPARENT && self.nextstep => Edge::Flat,
             PEN_FOCUS if fill == Color32::TRANSPARENT => {
                 let mut mesh = Mesh::with_texture(self.checker);
                 add_dotted_frame(&mut mesh, self.checker, outline.shrink(2.0), Color32::BLACK, self.ppp);
@@ -775,11 +927,11 @@ impl Dresser {
             PEN_WINDOW => Edge::Window,
             _ => return None,
         };
-        Some(Shape::mesh(bevel(outline, fill, edge, self.ppp)))
+        Some(Shape::mesh(bevel_in(self.tones, outline, fill, edge, self.ppp)))
     }
 
     fn scroll_bar(&mut self, track: Rect, handle: Rect, fill: Color32) -> Shape {
-        let bar = Bar::new(self.layer, self.clip, track, handle, self.ppp);
+        let bar = Bar::new(self.layer, self.clip, track, handle, self.ppp, self.nextstep);
         if !self.clip.intersects(bar.track) {
             return Shape::Noop;
         }
@@ -808,12 +960,23 @@ impl Dresser {
             self.bars.push(bar);
             return Shape::mesh(mesh);
         }
-        mesh.add_colored_rect(bar.track, FACE);
+        mesh.add_colored_rect(bar.track, self.tones.face);
+        let dots = if self.nextstep { self.tones.shadow } else { self.tones.hilight };
         let mut shapes = vec![
             Shape::mesh(mesh),
-            Shape::mesh(dither(self.checker, bar.track, HILIGHT, self.ppp)),
+            Shape::mesh(dither(self.checker, bar.track, dots, self.ppp)),
         ];
         let mut mesh = Mesh::default();
+        if self.nextstep {
+            let down = held.and_then(|part| match part {
+                BarPart::Arrow { on } => Some(on),
+                _ => None,
+            });
+            nextstep::add_scroller(&mut mesh, &bar, down, fill, self.ppp);
+            shapes.push(Shape::mesh(mesh));
+            self.bars.push(bar);
+            return Shape::Vec(shapes);
+        }
         let (back, on) = if bar.vertical { (Glyph::Up, Glyph::Down) } else { (Glyph::Left, Glyph::Right) };
         for (rect, glyph, is_on) in [(bar.back, back, false), (bar.on, on, true)] {
             let down = held == Some(BarPart::Arrow { on: is_on });
@@ -861,7 +1024,7 @@ thread_local! {
 /// Does the work of [`dress`] for a part of the window that is kept ([`crate::pane`]), as it is stored as
 /// triangles. In the Windows 2000 theme no part is.
 pub fn dress_part(ctx: &Context, layer: LayerId, shapes: &mut [ClippedShape]) {
-    if !winxp::is_active() && !macos9::is_active() {
+    if !winxp::is_active() && !macos9::is_active() && !nextstep::is_active() {
         return;
     }
     let mut dresser = Dresser { layer, ..Dresser::new(ctx) };
@@ -889,6 +1052,7 @@ pub fn undress(ctx: &Context) {
     ctx.data_mut(|d| {
         d.remove::<Arc<Vec<Bar>>>(bars_id());
         d.remove::<Held>(held_id());
+        d.remove::<Bar>(grabbed_id());
     });
 }
 
@@ -1308,6 +1472,8 @@ mod tests {
             clip: Rect::EVERYTHING,
             winxp: false,
             macos9: false,
+            nextstep: false,
+            tones: &TONES,
             held: None,
             bars: Vec::new(),
             track: None,
@@ -1423,7 +1589,7 @@ mod tests {
     #[test]
     fn a_radio_mark_is_round_and_shows_its_dot_when_picked() {
         let area = |picked: bool, color: Color32| {
-            let Shape::Mesh(mesh) = round_mark(Pos2::new(20.0, 20.0), picked, 1.0) else {
+            let Shape::Mesh(mesh) = round_mark(&TONES, Pos2::new(20.0, 20.0), picked, 1.0) else {
                 panic!("a mark is a mesh");
             };
             assert_eq!(mesh.calc_bounds(), Rect::from_center_size(Pos2::new(20.0, 20.0), Vec2::splat(12.0)));
@@ -1440,7 +1606,7 @@ mod tests {
         let track = Rect::from_min_size(Pos2::ZERO, Vec2::new(16.0, 200.0));
         let layer = LayerId::background();
         let at = |top: f32, bottom: f32| {
-            Bar::new(layer, Rect::EVERYTHING, track, Rect::from_x_y_ranges(track.x_range(), top..=bottom), 1.0)
+            Bar::new(layer, Rect::EVERYTHING, track, Rect::from_x_y_ranges(track.x_range(), top..=bottom), 1.0, false)
         };
         assert_eq!(at(0.0, 50.0).thumb.top(), 16.0);
         assert_eq!(at(150.0, 200.0).thumb.bottom(), 184.0);
@@ -1510,10 +1676,70 @@ mod tests {
     }
 
     #[test]
+    fn a_nextstep_scroll_bar_has_both_arrows_at_its_end_and_few_shapes() {
+        for vertical in [true, false] {
+            let mut d = Dresser { nextstep: true, tones: &nextstep::TONES, ..dresser(Order::Background) };
+            let size = if vertical { Vec2::new(16.0, 2000.0) } else { Vec2::new(2000.0, 16.0) };
+            let track = Rect::from_min_size(Pos2::ZERO, size);
+            let handle = if vertical { track.with_min_y(1900.0) } else { track.with_min_x(1900.0) };
+            let mut shapes = [(track, nextstep::TRACK_PEN), (handle, nextstep::KNOB_PEN)]
+                .map(|(rect, pen)| Shape::rect_filled(rect, 0, pen));
+            shapes.iter_mut().for_each(|shape| d.shape(shape));
+            let bar = *d.bars.last().unwrap();
+            let end = |rect: Rect| if vertical { rect.bottom() } else { rect.right() };
+            assert_eq!([bar.back, bar.on, bar.thumb].map(end), [1984.0, 2000.0, 1968.0]);
+            assert_eq!(bar.part_at(bar.back.center()), BarPart::Arrow { on: false });
+            assert_eq!(bar.part_at(bar.on.center()), BarPart::Arrow { on: true });
+            assert_eq!(bar.part_at(Pos2::new(4.0, 4.0)), BarPart::Page { on: false });
+            let [Shape::Noop, Shape::Vec(parts)] = &shapes else { panic!("{shapes:?}") };
+            let vertices = parts.iter().map(|part| match part {
+                Shape::Mesh(mesh) => mesh.vertices.len(),
+                _ => panic!("{part:?}"),
+            });
+            // The dots are one rectangle with a texture, however long the track is.
+            assert_eq!(vertices.clone().take(2).collect::<Vec<_>>(), [4, 4]);
+            assert!(vertices.sum::<usize>() < 400);
+        }
+    }
+
+    #[test]
+    fn dragging_a_nextstep_knob_keeps_it_under_the_pointer() {
+        let ctx = Context::default();
+        let track = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(16.0, 200.0));
+        let handle = track.with_min_y(150.0);
+        let bar = Bar::new(LayerId::background(), Rect::EVERYTHING, track, handle, 1.0, true);
+        assert_eq!(bar.thumb.bottom(), 168.0);
+        ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(vec![bar])));
+        let button = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: Pos2::new(108.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let steered = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput { time: Some(1.0), events, ..Default::default() };
+            steer_scroll_bars(&ctx, &mut input);
+            input.events
+        };
+        let at = |event: &egui::Event| match event {
+            egui::Event::PointerButton { pos, .. } | egui::Event::PointerMoved(pos) => pos.y,
+            _ => panic!("{event:?}"),
+        };
+        let press = steered(vec![button(bar.thumb.top(), true)]);
+        assert!(handle.expand(0.1).contains(Pos2::new(108.0, at(&press[0]))), "{press:?}");
+        let moved = steered(vec![egui::Event::PointerMoved(Pos2::new(108.0, 84.0))]);
+        assert_eq!(at(&moved[0]), 100.0);
+        let released = steered(vec![button(84.0, false)]);
+        assert_eq!(released.iter().map(at).collect::<Vec<_>>(), [100.0, 84.0]);
+        let free = steered(vec![egui::Event::PointerMoved(Pos2::new(108.0, 84.0))]);
+        assert_eq!(at(&free[0]), 84.0);
+    }
+
+    #[test]
     fn a_press_on_an_arrow_scrolls_instead_of_jumping() {
         let ctx = Context::default();
         let track = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(16.0, 200.0));
-        let bar = Bar::new(LayerId::background(), Rect::EVERYTHING, track, track.with_max_y(50.0), 1.0);
+        let bar = Bar::new(LayerId::background(), Rect::EVERYTHING, track, track.with_max_y(50.0), 1.0, false);
         ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(vec![bar])));
         let press = |y: f32, pressed: bool, time: f64| egui::RawInput {
             time: Some(time),

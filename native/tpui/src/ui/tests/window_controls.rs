@@ -19,7 +19,7 @@ fn zen_color_follows_the_shell_through_vibe_and_motion_changes() {
     }
     let grey = motion::desaturation();
     assert!(grey > 0.0 && grey < 1.0);
-    assert_eq!(state.palette, palette);
+    assert_eq!(state.palette, theme::Palette::for_theme(theme::ThemeKind::EInk));
     state.enter_vibe_mode(&ctx);
     for _ in 0..80 {
         run_pass(&ctx, &mut state, Vec::new());
@@ -122,6 +122,8 @@ fn zen_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
     assert!(!ctx.global_style().visuals.text_cursor.blink);
     // A theme sets the style anew.
     state.set_theme(&ctx, theme::ThemeKind::Midnight);
+    // The message about it fades in and out.
+    state.toast = None;
     assert!(is_still(&mut state));
     assert!(!ctx.global_style().visuals.text_cursor.blink);
     state.config.zen_mode = false;
@@ -527,6 +529,7 @@ fn titlebar_first_click_drag_works_on_focused_and_newly_focused_windows() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         // 1. Focused window: two-frame press + drag emits StartDrag on first attempt.
         let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
@@ -682,6 +685,7 @@ fn consecutive_titlebar_drags_without_release_start_on_first_click() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         // Test both with `reconcile_os_drag_input` (matching `PaseoApp::raw_input_hook`) and
         // without it (direct `ctx.run_ui`, where `ctx.stop_dragging()` still clears drag state).
@@ -858,6 +862,7 @@ fn titlebar_double_click_toggles_maximize_without_breaking_subsequent_drags() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
         let mut maximized_cmds = Vec::new();
@@ -933,6 +938,7 @@ fn clicking_or_dragging_titlebar_caption_buttons_never_starts_window_drag() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         let (ctx, mut state, _) = setup_custom_titlebar(kind);
         ctx.enable_accesskit();
@@ -1054,4 +1060,36 @@ fn clicking_or_dragging_titlebar_caption_buttons_never_starts_window_drag() {
             );
         }
     }
+}
+
+#[test]
+fn tab_goes_past_the_window_edges_and_rings_every_control() {
+    let (ctx, mut state, _) = setup_custom_titlebar(theme::ThemeKind::HighContrastDark);
+    let ink = state.palette.border_focus;
+    let bar = titlebar::top_offset(&state);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..80 {
+        run_pass(&ctx, &mut state, super::key_press(Key::Tab));
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+        out.textures_delta.clear();
+        let shapes = std::mem::take(&mut out.shapes);
+        let Some(control) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else {
+            continue;
+        };
+        let place = control.rect;
+        assert!(place.size().min_elem() > titlebar::RESIZE_BORDER, "an edge of the window: {place:?}");
+        assert!(place.bottom() > bar || !control.sense.senses_drag(), "the title bar: {place:?}");
+        if ctx.text_edit_focused() || !control.interact_rect.is_positive() {
+            continue;
+        }
+        seen.insert(control.id);
+        let is_ring = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) => {
+                rect.stroke.color == ink && rect.stroke.width >= 3.0 && rect.rect.expand(0.5).contains_rect(place)
+            }
+            _ => false,
+        };
+        assert!(shapes.iter().any(|clipped| is_ring(&clipped.shape)), "no ring around {place:?}");
+    }
+    assert!(seen.len() >= 10, "only {} controls", seen.len());
 }

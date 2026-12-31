@@ -1,6 +1,7 @@
 mod composer_input;
 mod conversation;
 mod instant_commands;
+mod high_contrast;
 mod keyboard;
 mod layout;
 mod motion_and_replay;
@@ -9,10 +10,12 @@ mod palette;
 mod preferences;
 mod split_panes;
 mod tab_actions;
+mod themes;
 mod titles;
 mod update_toast;
 mod window_controls;
 mod workspaces;
+mod zen_theme;
 
 use crate::config::AppConfig;
 use crate::motion;

@@ -202,7 +202,7 @@ fn show_starters(
         let hot = response.hovered() || response.has_focus();
         let glow = motion::hover(response.id, hot);
         let fill = p.surface1.blend(hover_fill(p).gamma_multiply(glow));
-        let border = if hot { p.border_focus } else { p.border_accent };
+        let border = if hot { p.hover_border() } else { p.border_accent };
         ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, border), StrokeKind::Inside);
         let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));

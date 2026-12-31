@@ -979,7 +979,7 @@ pub(in crate::ui) fn option_toggle_pill(
             Stroke::new(
                 1.0,
                 if hot {
-                    p.border_focus
+                    p.hover_border()
                 } else {
                     accent.gamma_multiply(0.45)
                 },

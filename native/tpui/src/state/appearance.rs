@@ -1,5 +1,7 @@
 use super::AppState;
+use crate::plugin_aot::AotPluginTheme;
 use crate::theme::{Palette, ThemeKind};
+use crate::theme_list::{ThemeChoice, ThemeRef};
 
 /// Category scope filter for the Ctrl+K command palette.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,13 +70,6 @@ impl CommandScope {
     }
 }
 
-/// A temporary theme from the command palette or sidebar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PreviewTheme {
-    Builtin(ThemeKind),
-    Plugin(String),
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct CommandCenterState {
     pub open: bool,
@@ -94,7 +89,7 @@ pub struct CommandCenterState {
     /// Most-recently-run palette item keys (front = newest).
     pub recent: Vec<String>,
     /// Theme preview from either picker. Never persisted.
-    pub preview_theme: Option<PreviewTheme>,
+    pub preview_theme: Option<ThemeChoice>,
 }
 
 impl CommandCenterState {
@@ -126,11 +121,19 @@ impl AppState {
         self.config.active_plugin_theme = None;
         self.config.save();
         self.sync_theme(ctx);
+        self.tell_zen_keeps_theme(kind.name());
+    }
+
+    /// Zen mode keeps its own look, so a theme picked meanwhile shows only afterwards.
+    fn tell_zen_keeps_theme(&mut self, name: &str) {
+        if self.config.zen_mode {
+            self.show_toast(format!("{name} is saved. It shows when you leave Zen mode."));
+        }
     }
 
     /// Applies `kind` visually without touching `self.theme` or `self.config`.
     pub fn preview_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
-        let next = Some(PreviewTheme::Builtin(kind));
+        let next = Some(ThemeChoice::Builtin(kind));
         if self.command_center.preview_theme != next {
             self.command_center.preview_theme = next;
             self.sync_theme(ctx);
@@ -139,7 +142,7 @@ impl AppState {
 
     /// Applies a plugin theme visually without touching `self.theme` or `self.config`.
     pub fn preview_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
-        let next = Some(PreviewTheme::Plugin(id));
+        let next = Some(ThemeChoice::Plugin(id));
         if self.command_center.preview_theme != next {
             self.command_center.preview_theme = next;
             self.sync_theme(ctx);
@@ -160,6 +163,35 @@ impl AppState {
         self.command_center.confirming = false;
         self.restore_theme_preview(ctx);
         self.focus_composer = true;
+    }
+
+    /// The themes of the compiled plugins that are in use.
+    pub fn plugin_themes(&self) -> impl Iterator<Item = &AotPluginTheme> {
+        self.aot_plugins
+            .loaded_outputs()
+            .filter(|(pid, _)| self.lists_compiled(pid))
+            .flat_map(|(_, output)| &output.themes)
+    }
+
+    /// What the built-in theme `kind` is drawn as: Auto gives way to the theme it stands for.
+    pub fn drawn_theme(&self, kind: ThemeKind, system_dark: bool) -> ThemeRef<'_> {
+        if kind != ThemeKind::Auto {
+            return ThemeRef::Builtin(kind);
+        }
+        self.config.auto_theme(system_dark, |id| self.plugin_themes().find(|theme| theme.id == id))
+    }
+
+    /// The colours of Auto on a light and on a dark system.
+    pub fn auto_palettes(&self) -> [Palette; 2] {
+        [false, true].map(|dark| self.drawn_theme(ThemeKind::Auto, dark).palette())
+    }
+
+    /// Whether the app's saved theme is `theme`.
+    pub fn uses_theme(&self, theme: ThemeRef) -> bool {
+        match theme {
+            ThemeRef::Builtin(kind) => self.shows_theme(kind),
+            ThemeRef::Plugin(theme) => self.shows_plugin_theme(&theme.id),
+        }
     }
 
     /// Whether the app shows the built-in theme `kind`, and not one of a plugin.
@@ -190,41 +222,37 @@ impl AppState {
     }
 
     /// Keeps the colours in step with the picked theme, the system appearance and the loaded
-    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded.
+    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded. Zen mode
+    /// shows E-ink instead of the picked theme, which stays as it is saved. A preview goes before both.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         let effective_theme = match &self.command_center.preview_theme {
-            Some(PreviewTheme::Builtin(kind)) => *kind,
+            Some(ThemeChoice::Builtin(kind)) => *kind,
+            None if self.config.zen_mode => ThemeKind::EInk,
             _ => self.theme,
         };
         let plugin_id = match &self.command_center.preview_theme {
-            Some(PreviewTheme::Builtin(_)) => None,
-            Some(PreviewTheme::Plugin(id)) => Some(id.as_str()),
+            Some(ThemeChoice::Builtin(_)) => None,
+            Some(ThemeChoice::Plugin(id)) => Some(id.as_str()),
+            None if self.config.zen_mode => None,
             None => self.config.active_plugin_theme.as_deref(),
         };
-        let plugin_theme = plugin_id.and_then(|id| {
-            self.aot_plugins
-                .loaded_outputs()
-                .filter(|(pid, _)| self.lists_compiled(pid))
-                .flat_map(|(_, output)| &output.themes)
-                .find(|theme| theme.id == id)
-        });
+        let plugin_theme = plugin_id.and_then(|id| self.plugin_themes().find(|theme| theme.id == id));
         let system_dark = ctx.system_theme() != Some(egui::Theme::Light);
-        let source = (plugin_theme.map(|theme| theme.id.clone()), effective_theme, system_dark);
+        let theme = plugin_theme.map_or_else(|| self.drawn_theme(effective_theme, system_dark), ThemeRef::Plugin);
+        let source = (theme.choice(), system_dark);
         if self.applied_theme.as_ref() == Some(&source) {
             return;
         }
-        let (name, palette) = match plugin_theme {
-            Some(theme) => (theme.name.as_str(), Palette::from_plugin_theme(theme)),
-            None => (
-                effective_theme.name(),
-                Palette::for_theme_resolved(effective_theme, system_dark),
-            ),
-        };
-        if crate::motion::effect(crate::motion::Effect::ThemeTransition) && self.applied_theme.is_some() {
-            self.next_look = Some((name.to_owned(), palette));
+        let (name, palette) = (theme.name().to_owned(), theme.palette());
+        // Nothing moves in Zen mode, but a frame there must not mix two themes either.
+        let whole_frames = crate::motion::effect(crate::motion::Effect::ThemeTransition)
+            || crate::motion::is_calm()
+            || self.config.zen_mode;
+        if whole_frames && self.applied_theme.is_some() {
+            self.next_look = Some((name, palette));
             ctx.request_repaint();
         } else {
-            crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
+            crate::theme::apply_palette(ctx, &name, palette, &self.text_rendering);
             self.palette = palette;
             self.changes.everything();
         }
@@ -241,10 +269,22 @@ impl AppState {
         true
     }
 
+    /// The built-in theme that `name` stands for. Plugins had Catppuccin themes first, so the exact
+    /// id of one still means the plugin's.
+    pub fn built_in_theme(&self, name: &str) -> Option<ThemeKind> {
+        let kind = ThemeKind::from_name(name)?;
+        let is_plugin_id = matches!(kind, ThemeKind::CatppuccinMocha | ThemeKind::CatppuccinLatte)
+            && self.aot_plugins.loaded_outputs().any(|(_, out)| out.themes.iter().any(|theme| theme.id == name));
+        (!is_plugin_id).then_some(kind)
+    }
+
     pub fn set_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
         self.command_center.preview_theme = None;
+        let name = self.aot_plugins.all_themes().into_iter().find(|(_, theme)| theme.id == id).map(|(_, theme)| theme.name);
+        let name = name.unwrap_or_else(|| id.clone());
         self.config.active_plugin_theme = Some(id);
         self.config.save();
         self.sync_theme(ctx);
+        self.tell_zen_keeps_theme(&crate::theme_list::plugin_theme_name(&name));
     }
 }
