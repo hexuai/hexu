@@ -16,7 +16,8 @@ operator or UI reason for each entry.
 | Run your coding agents in one native window | c993cdae11b4 | Use `manager_agents_search`, `manager_layout_action {"action":"split_right"}` and `manager_terminal_action {"action":"list"}`. Installation and native performance claims describe the product and its distribution. |
 | Starts in {{first-frame}} | 7bb5d07bbdcf | Excluded. The start times are published measurements. |
 | Buttery smooth | ed3eaa0bdbf2 | Excluded. The frame time is a published measurement. See **Signature themes** for theme control. |
-| Pinned Manager | f1c094a6ea6e | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
+| Pinned Manager | aa51e5b0bcc2 | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
+| Tidy your tabs by asking | 0c3e5b056efd | Use `manager_layout_action {"action":"list"}` for the open tabs, then `manager_layout_action {"action":"group","agentIds":["agent-id"],"name":"Docs"}` for each group. TPUI picks the color. Correct a result with rename_group or ungroup. |
 | Always in reach | 75e77ff7593d | Use `manager_active_ui`, `manager_system_action {"action":"plugins"}`, `manager_resource_action {"action":"summary"}` and `manager_spydr_list`. |
 | Control the workspace | 5bec028f3e1b | Use `manager_set_setting`, `manager_layout_action {"action":"split_right"}`, `manager_sortie_action {"action":"launch","workspaceId":"workspace-id","dryRun":true}`, `manager_views_action {"action":"timeline_open","agentId":"agent-id"}` and `manager_views_action {"action":"auto_optimize"}`. Use `manager_list_settings {"scope":"daemon","query":"ugit"}` for configured and effective Git settings. |
 | Edit what it remembers | 88d5680ca5fa | Use `manager_memory_list`, `manager_memory_remember`, `manager_set_name`, and `manager_views_action {"action":"memory_compress","dryRun":true}`. |
@@ -75,6 +76,7 @@ operator or UI reason for each entry.
 | Documentation | 3c322b3780a6 | Excluded. Documentation links are website navigation. |
 | Take your agents for a walk | 3a3b45b903c1 | Excluded. The closing picture links to installation. See **Stroll** for the view it shows. |
 | Demo manager | b9703c36b5f7 | See **Pinned Manager**. |
+| Demo organize-tabs | 5b3caf40996f | See **Tidy your tabs by asking**. |
 | Demo dictation | 14e768ca06e3 | See **Local dictation**. |
 | Demo hosts | c71e694fdb30 | See **Check a host before switching**. |
 | Demo past-chat | cff47fdd684d | See **Find a past chat**. |
