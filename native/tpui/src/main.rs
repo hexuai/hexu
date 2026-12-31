@@ -565,25 +565,26 @@ impl PaseoApp {
         };
         state.tp_updates.keep_checking(&self.ctx, Instant::now());
         let paused = updater.poll(&self.ctx);
-        state.update_ready = updater.available;
-        if state.update_version != updater.version {
-            state.update_version.clone_from(&updater.version);
-        }
-        if state.update_skipped != updater.skipped {
-            state.update_skipped.clone_from(&updater.skipped);
-            state.changes.everything();
-        }
-        if let Some(releases) = &mut updater.releases {
+        let releases_status = if let Some(releases) = &mut updater.releases {
             if install_now {
                 releases.install_now();
             } else if check_now {
                 releases.check_now();
             }
             releases.poll(state.config.updates_automatically());
-            state.updates_itself = true;
-            if state.update_status != releases.status {
-                state.update_status.clone_from(&releases.status);
-            }
+            Some(&releases.status)
+        } else {
+            None
+        };
+        if sync_updater_state(
+            state,
+            updater.available,
+            &updater.version,
+            &updater.skipped,
+            releases_status,
+        ) {
+            state.changes.everything();
+            self.ctx.request_repaint();
         }
         paused
     }
@@ -611,6 +612,42 @@ impl PaseoApp {
             self.ctx.request_repaint();
         }
     }
+}
+
+/// Syncs background updater state into `AppState`, returning whether any visible update state
+/// changed so retained panes dirty and repaint immediately without waiting for pointer input.
+#[cfg(not(target_os = "ios"))]
+fn sync_updater_state(
+    state: &mut AppState,
+    available: bool,
+    version: &Option<String>,
+    skipped: &Option<known_good::Skipped>,
+    releases_status: Option<&releases::ReleaseStatus>,
+) -> bool {
+    let mut changed = false;
+    if state.update_ready != available {
+        state.update_ready = available;
+        changed = true;
+    }
+    if state.update_version != *version {
+        state.update_version.clone_from(version);
+        changed = true;
+    }
+    if state.update_skipped != *skipped {
+        state.update_skipped.clone_from(skipped);
+        changed = true;
+    }
+    if let Some(status) = releases_status {
+        if !state.updates_itself {
+            state.updates_itself = true;
+            changed = true;
+        }
+        if state.update_status != *status {
+            state.update_status.clone_from(status);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// `surface` with frames that wait for the display, or do not. Without support for the latter they wait.
@@ -701,6 +738,22 @@ impl eframe::App for PaseoApp {
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
             self.state.work_while_hidden(ctx);
+            #[cfg(not(target_os = "ios"))]
+            if background_updates_enabled(self.bench_startup, self.is_scripted()) && self.updater.is_some() {
+                let (update_changed, _) = self.state.tp_updates.poll(ctx);
+                if update_changed {
+                    self.state.changes.everything();
+                }
+                self.state.tp_updates.keep_checking(ctx, Instant::now());
+                if self.state.managed_by_tp
+                    && self
+                        .state
+                        .tp_updates
+                        .installs_tpui(self.state.config.updates_automatically())
+                {
+                    self.state.tp_updates.install_tpui(ctx);
+                }
+            }
         }
     }
 
@@ -1768,5 +1821,47 @@ mod vsync_tests {
         assert!(!super::background_updates_enabled(true, false));
         assert!(!super::background_updates_enabled(false, true));
         assert!(!super::background_updates_enabled(true, true));
+    }
+
+    #[test]
+    fn sync_updater_state_flags_changes_for_status_ready_version_and_skipped() {
+        let (_ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        assert!(!super::sync_updater_state(&mut state, false, &None, &None, None));
+        // Transition to Checking must report changed so Settings repaints immediately.
+        assert!(super::sync_updater_state(
+            &mut state,
+            false,
+            &None,
+            &None,
+            Some(&crate::releases::ReleaseStatus::Checking)
+        ));
+        assert!(state.updates_itself);
+        assert_eq!(state.update_status, crate::releases::ReleaseStatus::Checking);
+        // Repeating the same state does not trigger extra repaints.
+        assert!(!super::sync_updater_state(
+            &mut state,
+            false,
+            &None,
+            &None,
+            Some(&crate::releases::ReleaseStatus::Checking)
+        ));
+        // Transitioning Checking -> UpToDate must flag changed.
+        assert!(super::sync_updater_state(
+            &mut state,
+            false,
+            &None,
+            &None,
+            Some(&crate::releases::ReleaseStatus::UpToDate { latest: "tpui-v1.2.0".into() })
+        ));
+        // Transitioning update_ready + update_version must flag changed.
+        assert!(super::sync_updater_state(
+            &mut state,
+            true,
+            &Some("tpui-v1.2.0".into()),
+            &None,
+            Some(&crate::releases::ReleaseStatus::Installed { latest: "tpui-v1.2.0".into() })
+        ));
+        assert!(state.update_ready);
+        assert_eq!(state.update_version.as_deref(), Some("tpui-v1.2.0"));
     }
 }
