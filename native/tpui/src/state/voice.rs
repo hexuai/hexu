@@ -103,7 +103,7 @@ impl AppState {
         let connected = matches!(self.connection, ConnectionState::Connected(_));
         let acts = self.dictation.poll_now(connected);
         self.apply_dictation_actions(ctx, acts);
-        if !self.vibe.active
+        if (!self.vibe.active || self.manager.dictation.open)
             && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
         {
             self.manager.dictation.auto_send_on_final = false;
@@ -139,11 +139,11 @@ impl AppState {
                     }
                 }
                 crate::dictation::DictationAction::FinalTranscript(text) => {
-                    if self.vibe.active {
+                    if self.manager.dictation.open {
+                        self.handle_manager_dictation_final(ctx, text);
+                    } else if self.vibe.active {
                         let now = ctx.input(|i| i.time);
                         crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
-                    } else if self.manager.dictation.open {
-                        self.handle_manager_dictation_final(ctx, text);
                     } else if self.space_dictation.is_some() {
                         self.stage_space_transcript(text, false);
                     } else {
@@ -180,7 +180,7 @@ impl AppState {
     /// Starts one-shot voice dictation, or finishes it if already recording.
     pub fn toggle_dictation(&mut self, ctx: &egui::Context) {
         let connected = matches!(self.connection, ConnectionState::Connected(_));
-        if self.vibe.active {
+        if self.vibe.active && !self.manager.dictation.open {
             let acts = self
                 .dictation
                 .toggle_primary_action(Some(ctx.clone()), connected);
