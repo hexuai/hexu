@@ -64,7 +64,16 @@ await $`${built} --bench-digest`.quiet().env({
 });
 await $`${profdata} merge -o ${profile} ${raw}`;
 const linking = process.platform === "linux" ? await startLinking() : {};
-await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function=false"], linking);
+await build(
+  [
+    `-Cprofile-use=${profile}`,
+    "-Cllvm-args=-pgo-warn-missing-function=false",
+    // Keep `.symtab` through `zig cc` linking on Linux (`-Wl,--strip-debug` makes `zig cc` strip
+    // function symbols too); `tpui-pack-symbols.ts` packs `.tpui_sym` and then strips the binary.
+    ...(process.platform === "linux" ? ["-Cstrip=none"] : []),
+  ],
+  linking,
+);
 if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
   throw new Error("tpui-link.ts did not link tpui");
 }
