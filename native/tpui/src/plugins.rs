@@ -567,12 +567,32 @@ pub struct AliasesState {
     pub removing: Option<String>,
     /// What the plugin was asked to store, until it answers.
     pub saving: Option<AliasChange>,
+    /// Bulk compressed aliases being written back, until the plugin answers.
+    pub compress_saving: Option<AliasCompressSummary>,
+    /// In-flight Manager compression of the saved aliases.
+    pub compression: Option<AliasCompression>,
+    /// Counter for alias compression subscription IDs.
+    pub next_compression_sub: u64,
     /// The `(agent_id, command)` of the `/alias` message that started `saving`.
     pub unsent: Option<(Option<String>, String)>,
     /// Why the stored aliases could not be read.
     pub load_error: Option<String>,
     /// Whether the text field takes the focus in the next frame.
     pub focus_text: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AliasCompression {
+    pub sub: u64,
+    /// Revision when compression started, so concurrent edits are not clobbered.
+    pub revision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AliasCompressSummary {
+    pub changed: usize,
+    pub before_words: usize,
+    pub after_words: usize,
 }
 
 /// A change of one alias. Without a text it is removed.
@@ -583,6 +603,21 @@ pub struct AliasChange {
 }
 
 impl AliasesState {
+    pub const fn is_saving(&self) -> bool {
+        self.saving.is_some() || self.compress_saving.is_some()
+    }
+
+    pub const fn is_compressing(&self) -> bool {
+        self.compression.is_some() || self.compress_saving.is_some()
+    }
+
+    pub fn can_compress(&self) -> bool {
+        !self.aliases.is_empty()
+            && !self.revision.is_empty()
+            && !self.is_saving()
+            && self.compression.is_none()
+    }
+
     /// The names whose command or text contains the filter.
     pub fn found(&self) -> Vec<&str> {
         let term = self.filter.trim().to_lowercase();

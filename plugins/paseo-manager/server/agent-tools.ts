@@ -61,7 +61,7 @@ import {
   runSortieAction,
   type CommandRunner,
 } from "./sortie-bridge";
-import type { ManagerStore } from "./store";
+import type { ManagerStore, MemoryBackend } from "./store";
 
 function jsonResult(data: unknown, isError = false) {
   return {
@@ -133,12 +133,14 @@ export function buildManagerAgentTools(deps: {
   host: PluginServerHost;
   store: ManagerStore;
   bridge: UiBridge;
+  memory?: MemoryBackend;
   sortieRunner?: CommandRunner;
   pluginRpcCaller?: PluginRpcCaller;
   paseoHome?: string;
   dataDir?: string;
   benchmarkOptions?: BenchmarkLoadOptions;
 }): AgentToolDefinition[] {
+  const memory = deps.memory ?? deps.store.memory;
   const tools = [
     ...surfaceTools(deps.bridge),
     defineAgentTool({
@@ -272,7 +274,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_memory_remember",
       title: "Remember User Preference",
       description:
-        "Persist a user preference, workflow convention, Sortie setup detail, or note to memory.json so it survives restarts.",
+        "Persist a user preference, workflow convention, Sortie setup detail, or note in Manager memory so it survives restarts.",
       input: z.object({
         key: z.string().min(1).max(160),
         value: z.string().min(1).max(4000),
@@ -281,8 +283,8 @@ export function buildManagerAgentTools(deps: {
         source: z.string().max(120).optional(),
       }),
       async execute(input) {
-        const saved = await deps.store.remember(input);
-        const status = await buildManagerStatus(deps.store, deps.bridge);
+        const saved = await memory.remember(input);
+        const status = await buildManagerStatus(deps.store, deps.bridge, memory);
         await deps.bridge.notifyStatus(status);
         return jsonResult(saved);
       },
@@ -299,7 +301,7 @@ export function buildManagerAgentTools(deps: {
         limit: z.number().int().min(1).max(50).optional(),
       }),
       async execute(input) {
-        const result = await deps.store.recall(input);
+        const result = await memory.recall(input);
         return jsonResult(result);
       },
     }),
@@ -313,7 +315,7 @@ export function buildManagerAgentTools(deps: {
         limit: z.number().int().min(1).max(200).optional(),
       }),
       async execute(input) {
-        const result = await deps.store.listMemories(input);
+        const result = await memory.list(input);
         return jsonResult(result);
       },
     }),
@@ -328,7 +330,7 @@ export function buildManagerAgentTools(deps: {
         key: z.string().min(1).max(160),
       }),
       async execute(input) {
-        return jsonResult(await forgetMemory(deps.store, deps.bridge, input));
+        return jsonResult(await forgetMemory(deps.store, deps.bridge, input, memory));
       },
     }),
 

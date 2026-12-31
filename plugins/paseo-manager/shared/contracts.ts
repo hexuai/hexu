@@ -300,6 +300,7 @@ export const managerStatusSchema = z.object({
   model: z.string().nullable(),
   memoryCount: z.number().int().min(0),
   memoryRevision: z.number().int().min(0).default(0),
+  memoryBackend: z.string().optional(),
   uiStateUpdatedAt: z.string().nullable(),
   pendingActionsCount: z.number().int().min(0),
 });
@@ -476,6 +477,19 @@ export const compressSchedulePrompt = defineSubscription({
   input: z.object({ prompt: z.string().trim().min(1) }),
   event: z.union([
     z.object({ prompt: z.string() }),
+    z.object({ error: z.string() }),
+  ]),
+});
+
+export const compressAliases = defineSubscription({
+  name: "manager.aliases.compress",
+  input: z.object({
+    aliases: z
+      .record(z.string().min(1), z.string())
+      .refine((aliases) => Object.keys(aliases).length > 0, "No aliases to compress"),
+  }),
+  event: z.union([
+    z.object({ aliases: z.record(z.string(), z.string()) }),
     z.object({ error: z.string() }),
   ]),
 });

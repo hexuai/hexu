@@ -206,6 +206,7 @@ export async function buildContextSnapshot(
       pinned: managerState?.pinned ?? true,
       provider: managerState?.provider ?? null,
       model: managerState?.model ?? null,
+      memoryBackend: deps.store.memory.id,
       ...(memoryLimit > 0 ? { memoryCount: memData.totalCount } : {}),
     },
     summary: {

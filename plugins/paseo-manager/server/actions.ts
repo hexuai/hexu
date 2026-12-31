@@ -13,7 +13,7 @@ import {
   type UiActionKind,
   type UiStateSnapshot,
 } from "../shared/contracts";
-import { normalizeManagerName, type ManagerStore } from "./store";
+import { normalizeManagerName, type ManagerStore, type MemoryBackend } from "./store";
 
 export const MAX_ACTION_QUEUE = 64;
 
@@ -163,8 +163,9 @@ export class UiBridge {
 export async function buildManagerStatus(
   store: ManagerStore,
   bridge: UiBridge,
+  memory: MemoryBackend = store.memory,
 ): Promise<ManagerStatus> {
-  const [state, memoryCount] = await Promise.all([store.loadState(), store.memoryCount()]);
+  const [state, memoryCount] = await Promise.all([store.loadState(), memory.count()]);
   return {
     name: normalizeManagerName(state.name),
     agentId: state.agentId,
@@ -173,7 +174,8 @@ export async function buildManagerStatus(
     provider: state.provider,
     model: state.model,
     memoryCount,
-    memoryRevision: store.getMemoryRevision(),
+    memoryRevision: memory.getRevision(),
+    memoryBackend: memory.id,
     uiStateUpdatedAt: bridge.getUiStateUpdatedAt(),
     pendingActionsCount: bridge.pendingCount(),
   };

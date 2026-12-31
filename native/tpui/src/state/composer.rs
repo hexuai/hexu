@@ -282,7 +282,7 @@ impl AppState {
             if change.text.is_none() && !self.aliases.aliases.contains_key(&change.name) {
                 return self.show_toast(Toast::warning(format!("There is no alias /{}", change.name)));
             }
-            if self.aliases.saving.is_some() {
+            if self.aliases.is_saving() {
                 return self.show_toast(Toast::warning("Another alias is being saved").detail("Try again in a moment"));
             }
             self.save_alias(change);
