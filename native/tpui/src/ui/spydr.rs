@@ -10,9 +10,9 @@ mod timeline;
 mod web;
 
 use crate::arena::{ModelChoice, available};
-use crate::display::{format_duration_secs, model_name, plural, provider_name};
+use crate::display::{format_duration_secs, plural, provider_name};
 use crate::flow;
-use crate::icons::{BrandIcon, Icon};
+use crate::icons::Icon;
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry, WorkspaceDescriptor};
 use crate::session::{recall, remember};
 use crate::spydr::{
@@ -21,11 +21,12 @@ use crate::spydr::{
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::toast::Toast;
+use crate::ui::model_picker;
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
-    model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_row,
+    muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, text_tooltip, toggle_switch, truncated_galley, wrapped_galley,
 };
 use egui::{
@@ -305,7 +306,7 @@ pub(crate) fn set_activity_open(view: &mut View, open: bool) {
 }
 
 pub(crate) fn ensure_default_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]) {
-    choose_provider(choice, providers);
+    model_picker::ensure_default_provider(choice, providers, 0);
 }
 
 pub(crate) fn apply_model_preset(
@@ -320,16 +321,8 @@ pub(crate) fn apply_model_preset(
     }
 
     let providers = &state.providers;
-    let mut confirmed = Vec::new();
-    let mut unknown = Vec::new();
-    for entry in providers.iter().filter(|entry| available(entry)) {
-        match quota_ok(&state.subscriptions, &entry.provider) {
-            Some(true) => confirmed.push(entry),
-            Some(false) => {}
-            None => unknown.push(entry),
-        }
-    }
-    let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
+    let eligible = model_picker::eligible_providers(providers, &state.subscriptions);
+    let eligible = eligible.providers.as_slice();
     if eligible.is_empty() {
         return Err("No providers are available for Spydr presets.".into());
     }
@@ -338,7 +331,7 @@ pub(crate) fn apply_model_preset(
         "quality" | "highest_quality" | "value" | "best_value" => {
             let is_value = matches!(key.as_str(), "value" | "best_value");
             let store = benchmarks::current();
-            let pools = ranked_pools(&store, eligible);
+            let pools = model_picker::ranked_pools(&store, eligible);
             let (worker, other) = pools.pick(is_value)?;
             let Some(default) = other.or(worker) else {
                 return Err("No matching model was found for that preset.".into());
@@ -346,6 +339,7 @@ pub(crate) fn apply_model_preset(
             let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
                 provider: m.provider.into(),
                 model: Some(m.id.into()),
+                thinking_option_id: None,
             };
             set.model = choice(default);
             set.role_models = Default::default();
@@ -362,19 +356,20 @@ pub(crate) fn apply_model_preset(
             Ok("Auto mix")
         }
         "independent_review" | "review" => {
-            choose_provider(&mut set.model, providers);
+            model_picker::ensure_default_provider(&mut set.model, providers, 0);
             if !eligible.iter().any(|entry| entry.provider == set.model.provider)
                 || !set.model.is_available(providers)
             {
                 return Err("Default provider is unavailable for Independent review.".into());
             }
-            let Some(other) = alternate(eligible, &set.model.provider, "claude") else {
+            let Some(other) = model_picker::alternate_provider(eligible, &set.model.provider, "claude") else {
                 return Err("Need a second available provider for Independent review.".into());
             };
             set.role_models = Default::default();
             set.role_models[Role::Reviewer as usize] = Some(ModelChoice {
                 provider: other.into(),
                 model: None,
+                thinking_option_id: None,
             });
             Ok("Independent review")
         }
@@ -1650,7 +1645,7 @@ impl Page<'_> {
             self.view.in_place = false;
         }
         let mut settings = state.spydr.settings().clone();
-        choose_provider(&mut settings.model, &state.providers);
+        model_picker::ensure_default_provider(&mut settings.model, &state.providers, 0);
 
         let view = ui.available_rect_before_wrap();
         ui.set_clip_rect(ui.clip_rect().intersect(view));
@@ -1743,7 +1738,7 @@ impl Page<'_> {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
         ui.add_space(8.0);
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &|ui, text| {
+        model_picker::show_fields(ui, &p, &state.providers, "spydr_model", &mut settings.model, "Default", &|ui, text| {
             if text == "Model" {
                 limit_label(ui, &p, text, "Default model for all runs unless a role has its own model.");
             } else {
@@ -1941,7 +1936,7 @@ impl Page<'_> {
         let p = self.p;
         let state = self.state;
         let mut settings = state.spydr.settings().clone();
-        choose_provider(&mut settings.model, &state.providers);
+        model_picker::ensure_default_provider(&mut settings.model, &state.providers, 0);
         let mut retry = false;
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
             page_header(ui, &p, "Spydr settings", "Changes save automatically on this daemon and can affect active runs.", |ui| {
@@ -2168,7 +2163,7 @@ fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings
     card(ui, p, |ui| {
         ui.label(heading_text(p, "Default model"));
         ui.add_space(6.0);
-        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model, &label);
+        model_picker::show_fields(ui, p, &state.providers, "spydr_model", &mut set.model, "Default", &label);
         for role in Role::ALL {
             row_rule(ui, p);
             let choice = &mut set.role_models[role as usize];
@@ -2184,7 +2179,7 @@ fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings
                     ui.label(muted(p, "Unavailable. Choose another model or turn off this override."));
                 }
                 ui.add_space(6.0);
-                model_selects(ui, p, &state.providers, role.label(), choice, &label);
+                model_picker::show_fields(ui, p, &state.providers, role.label(), choice, role.label(), &label);
             }
         }
     });
@@ -2293,24 +2288,21 @@ fn depth_select(
     picked
 }
 
-fn alternate<'a>(providers: &[&'a ProviderSnapshotEntry], except: &str, preferred: &str) -> Option<&'a str> {
-    providers
-        .iter()
-        .filter(|entry| available(entry) && entry.provider != except)
-        .map(|entry| entry.provider.as_str())
-        .min_by_key(|id| *id != preferred)
-}
-
 fn auto_mix(providers: &[&ProviderSnapshotEntry]) -> Option<(ModelChoice, [Option<ModelChoice>; 5])> {
-    let worker = alternate(providers, "claude", "codex").or_else(|| alternate(providers, "", "claude"))?;
-    let planner = alternate(providers, worker, "claude").unwrap_or(worker);
+    let worker = model_picker::alternate_provider(providers, "claude", "codex")
+        .or_else(|| model_picker::alternate_provider(providers, "", "claude"))?;
+    let planner = model_picker::alternate_provider(providers, worker, "claude").unwrap_or(worker);
     let reviewer = providers
         .iter()
         .filter(|entry| available(entry) && entry.provider != worker && entry.provider != planner)
         .map(|entry| entry.provider.as_str())
         .min_by_key(|id| *id != "gemini")
         .unwrap_or(planner);
-    let choice = |id: &str| ModelChoice { provider: id.into(), model: None };
+    let choice = |id: &str| ModelChoice {
+        provider: id.into(),
+        model: None,
+        thinking_option_id: None,
+    };
     let roles = Role::ALL.map(|role| {
         let id = match role {
             Role::Worker => worker,
@@ -2320,37 +2312,6 @@ fn auto_mix(providers: &[&ProviderSnapshotEntry]) -> Option<(ModelChoice, [Optio
         (id != worker).then(|| choice(id))
     });
     Some((choice(worker), roles))
-}
-
-fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &str) -> Option<bool> {
-    let family = subscriptions.providers.get(provider)?;
-    let accounts = subscriptions.accounts.iter().filter(|a| &a.family == family);
-    let has_default = accounts.clone().any(|a| a.is_default);
-    let mut found = false;
-    let mut unknown = false;
-    for account in accounts {
-        if has_default && !subscriptions.auto_switch && !account.is_default {
-            continue;
-        }
-        found = true;
-        if account.disabled
-            || account.limited_until.is_some()
-            || account.problem().is_some()
-            || matches!(account.status.as_str(), "disabled" | "limited")
-        {
-            continue;
-        }
-        if account.is_api() || account.usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
-            unknown = true;
-            continue;
-        }
-        match account.max_used_percent() {
-            Some(used) if used < 100.0 => return Some(true),
-            Some(_) => {}
-            None => unknown = true,
-        }
-    }
-    (found && !unknown).then_some(false)
 }
 
 /// A preset with a rule above it unless it is the first. Returns whether it was picked.
@@ -2365,56 +2326,6 @@ fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&
     is_picked
 }
 
-/// Presets by benchmark. Returns whether a model of `eligible` has a score.
-#[derive(Default)]
-struct RankedPools<'a> {
-    terminal: Vec<benchmarks::Candidate<'a>>,
-    work: Vec<benchmarks::Candidate<'a>>,
-    terminal_priced: Vec<benchmarks::Candidate<'a>>,
-    work_priced: Vec<benchmarks::Candidate<'a>>,
-}
-
-impl<'a> RankedPools<'a> {
-    fn pick(&self, value: bool) -> Result<(Option<benchmarks::Candidate<'a>>, Option<benchmarks::Candidate<'a>>), &'static str> {
-        let choose = |quality: &[benchmarks::Candidate<'a>], priced: &[benchmarks::Candidate<'a>], tolerance| {
-            let Some(best) = benchmarks::pick(quality, None) else {
-                return Ok(None);
-            };
-            if !value {
-                return Ok(Some(best));
-            }
-            benchmarks::pick_at_score(priced, Some(tolerance), best.score)
-                .map(Some)
-                .ok_or("No priced model meets the quality threshold for Best value.")
-        };
-        Ok((
-            choose(&self.terminal, &self.terminal_priced, 10.0)?,
-            choose(&self.work, &self.work_priced, 100.0)?,
-        ))
-    }
-}
-
-fn ranked_pools<'a>(
-    store: &'a benchmarks::Benchmarks,
-    eligible: &[&'a ProviderSnapshotEntry],
-) -> RankedPools<'a> {
-    let mut pools = RankedPools::default();
-    for provider in eligible {
-        for model in provider.models.iter().flatten() {
-            if model.is_selectable == Some(false) || model.id.is_empty() {
-                continue;
-            }
-            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, false);
-            pools.terminal.extend(worker);
-            pools.work.extend(other);
-            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, true);
-            pools.terminal_priced.extend(worker);
-            pools.work_priced.extend(other);
-        }
-    }
-    pools
-}
-
 fn ranked_presets(
     ui: &mut Ui,
     p: &Palette,
@@ -2424,8 +2335,8 @@ fn ranked_presets(
     set: &mut Settings,
 ) -> bool {
     let store = benchmarks::current();
-    let pools = ranked_pools(&store, eligible);
-    if pools.terminal.is_empty() && pools.work.is_empty() {
+    let pools = model_picker::ranked_pools(&store, eligible);
+    if pools.is_empty() {
         return false;
     }
     for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
@@ -2440,29 +2351,26 @@ fn ranked_presets(
             }
         };
         let Some(default) = other.or(worker) else { continue };
-        let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
-            let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "unpriced".into() };
-            let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
-            let harness = m.harness.unwrap_or("unknown harness");
-            let variant = m.variant.unwrap_or("unknown variant");
-            let effort = m.effort.unwrap_or("unknown effort");
-            let source = if m.source_kind == benchmarks::SourceKind::Builtin {
-                benchmarks::BUILTIN_SOURCE_LABEL
-            } else {
-                m.source_kind.label()
-            };
-            let date = m.date.unwrap_or("unknown date");
-            format!("{provider} · {model} ({:.0}{unit}, {price}, {harness}, {variant}, effort {effort}, {source}, {date})", m.score)
-        };
         let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles: {}, by terminal work only", describe(w, "%")),
-            _ => format!("All roles: {}, by GDPval only", describe(default, " Elo")),
+            (Some(w), Some(o)) => format!(
+                "Worker: {}\nOther roles: {}",
+                model_picker::describe_candidate(providers, w, "%"),
+                model_picker::describe_candidate(providers, o, " Elo"),
+            ),
+            (Some(w), None) => format!(
+                "All roles: {}, by terminal work only",
+                model_picker::describe_candidate(providers, w, "%"),
+            ),
+            _ => format!(
+                "All roles: {}, by GDPval only",
+                model_picker::describe_candidate(providers, default, " Elo"),
+            ),
         };
         if preset_row(ui, p, is_first, (title, &summary), button) {
             let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
                 provider: m.provider.into(),
                 model: Some(m.id.into()),
+                thinking_option_id: None,
             };
             set.model = choice(default);
             set.role_models = Default::default();
@@ -2472,48 +2380,10 @@ fn ranked_presets(
     true
 }
 
-/// Where the scores of [`ranked_presets`] come from.
-fn benchmark_note(ui: &mut Ui, p: &Palette) {
-    let store = benchmarks::current();
-    let note = format!(
-        "Latest snapshot: {}, {}. Built-in source: {}. Best value uses measured task costs within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
-        store.source,
-        store.date,
-        benchmarks::BUILTIN_SOURCE_LABEL,
-    );
-    ui.label(muted(p, &note));
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        for (label, url) in [
-            ("Terminal-Bench 4.1", benchmarks::TERMINAL_URL),
-            ("GDPval-AA 2.1", benchmarks::GDPVAL_URL),
-        ] {
-            let resp = ui.link(label);
-            if resp.clicked() && !cfg!(test) {
-                let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
-                if let Err(err) = crate::browser::open_link(ui.ctx(), url, None, external) {
-                    log::warn!("failed to open benchmark link {url}: {err}");
-                    crate::browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
-                }
-            }
-            crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
-        }
-    });
-}
-
 fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
     let providers = &state.providers;
-    let mut confirmed = Vec::new();
-    let mut unknown = Vec::new();
-    for entry in providers.iter().filter(|entry| available(entry)) {
-        match quota_ok(&state.subscriptions, &entry.provider) {
-            Some(true) => confirmed.push(entry),
-            Some(false) => {}
-            None => unknown.push(entry),
-        }
-    }
-    let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
+    let eligible_set = model_picker::eligible_providers(providers, &state.subscriptions);
+    let eligible = eligible_set.providers.as_slice();
     let mut has_scores = false;
     card(ui, p, |ui| {
         let mut is_first = true;
@@ -2533,15 +2403,15 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
         return;
     }
     ui.add_space(12.0);
-    let quota = if confirmed.is_empty() {
-        "The quota is unknown. Presets use available providers and exclude known limits."
-    } else {
+    let quota = if eligible_set.confirmed_quota {
         "Presets use providers with reported quota remaining."
+    } else {
+        "The quota is unknown. Presets use available providers and exclude known limits."
     };
     ui.label(muted(p, quota));
     ui.add_space(4.0);
     if has_scores {
-        benchmark_note(ui, p);
+        model_picker::show_benchmark_note(ui, p);
     } else {
         ui.label(muted(p, "No selectable model has a score from Artificial Analysis."));
     }
@@ -2574,22 +2444,17 @@ fn provider_presets(
     }
     if eligible.iter().any(|entry| entry.provider == set.model.provider)
         && set.model.is_available(providers)
-        && let Some(other) = alternate(eligible, &set.model.provider, "claude")
+        && let Some(other) = model_picker::alternate_provider(eligible, &set.model.provider, "claude")
     {
         let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
         if preset_row(ui, p, is_first, ("Independent review", &summary), "Apply review") {
             set.role_models = Default::default();
-            set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
+            set.role_models[Role::Reviewer as usize] = Some(ModelChoice {
+                provider: other.into(),
+                model: None,
+                thinking_option_id: None,
+            });
         }
-    }
-}
-
-/// Takes the first provider there is as long as none was chosen.
-fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]) {
-    if choice.provider.is_empty()
-        && let Some(provider) = providers.iter().find(|provider| available(provider))
-    {
-        choice.provider.clone_from(&provider.provider);
     }
 }
 
@@ -2597,101 +2462,6 @@ fn limit_label(ui: &mut Ui, p: &Palette, name: &str, help: &str) {
     let label = ui.label(egui::RichText::new(name).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
     text_tooltip(label, p, help, ui_font(Weight::Regular, 12.0));
     ui.add_space(6.0);
-}
-
-/// Provider and model pickers (side-by-side, stacking when narrow). `label` writes the name above each.
-fn model_selects(
-    ui: &mut Ui,
-    p: &Palette,
-    providers: &[ProviderSnapshotEntry],
-    id: &str,
-    choice: &mut ModelChoice,
-    label: &dyn Fn(&mut Ui, &str),
-) {
-    let room = ui.available_width();
-    let (layout, width) = if room < 460.0 {
-        (Layout::top_down(Align::Min), room)
-    } else {
-        (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
-    };
-    ui.push_id(id, |ui| {
-        ui.with_layout(layout, |ui| {
-            let line_gap = ui.spacing().item_spacing.y;
-            ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
-            let name = provider_name(providers, &choice.provider);
-            let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
-            let brand = (!choice.provider.is_empty())
-                .then(|| BrandIcon::for_provider(&choice.provider))
-                .flatten();
-            let icon = (!choice.provider.is_empty() && brand.is_none())
-                .then(|| Icon::for_provider(&choice.provider));
-            let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
-            let mut picked = None;
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = line_gap;
-                label(ui, "Provider");
-                select(ui, p, "provider", text, style, |ui| {
-                    let usable = providers.iter().filter(|provider| available(provider));
-                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::display::is_cloud_provider(&entry.provider);
-                    let count = super::new_workspace::show_cloud_separated(ui, p, usable, is_cloud, |ui, provider| {
-                        let label = provider_name(providers, &provider.provider);
-                        let brand = BrandIcon::for_provider(&provider.provider);
-                        let row = MenuRow {
-                            icon: brand.is_none().then(|| Icon::for_provider(&provider.provider)),
-                            brand,
-                            label: &label,
-                            selected: provider.provider == choice.provider,
-                            ..Default::default()
-                        };
-                        if menu_row(ui, p, row).clicked() {
-                            picked = Some(provider.provider.clone());
-                        }
-                    });
-                    if count == 0 {
-                        menu_message(ui, p, "No enabled providers");
-                    }
-                });
-            });
-            let entry = providers.iter().find(|entry| entry.provider == choice.provider);
-            let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
-            let model = choice.model.as_deref();
-            let text = model.map_or("Provider default".into(), |id| model_name(providers, &choice.provider, id));
-            let model_brand = model
-                .and_then(|id| BrandIcon::for_model(id, &text, &choice.provider))
-                .or_else(|| {
-                    models
-                        .iter()
-                        .find(|m| m.is_default == Some(true))
-                        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
-                })
-                // The field beside it has the provider's mark.
-                .filter(|brand| Some(*brand) != BrandIcon::for_provider(&choice.provider));
-            let menu_width = model_menu_width(ui, &choice.provider, models, true);
-            let style = SelectStyle {
-                icon: Some(Icon::Sparkles),
-                brand: model_brand,
-                width: Some(width),
-                menu_width,
-                ..Default::default()
-            };
-            let mut model = None;
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = line_gap;
-                label(ui, "Model");
-                select(ui, p, "model", &text, style, |ui| {
-                    model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
-                });
-            });
-            if let Some(model) = model {
-                choice.model = model;
-            }
-            if let Some(provider) = picked.filter(|provider| *provider != choice.provider) {
-                *choice = ModelChoice { provider, model: None };
-            }
-        });
-    });
 }
 
 #[cfg(test)]
@@ -3713,32 +3483,6 @@ mod tests {
     }
 
     #[test]
-    fn presets_follow_account_routing_and_quota() {
-        use crate::plugins::{AccountUsage, SubscriptionAccount, SubscriptionsStateView, UsageWindow};
-        let mut subs = SubscriptionsStateView::default();
-        subs.providers.insert("agent".into(), "codex".into());
-        let account = |used_percent, is_default| SubscriptionAccount {
-            family: "codex".into(),
-            is_default,
-            usage: Some(AccountUsage {
-                windows: vec![UsageWindow { used_percent, ..Default::default() }],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert_eq!(quota_ok(&subs, "agent"), None);
-        subs.accounts = vec![account(100.0, true), account(10.0, false)];
-        assert_eq!(quota_ok(&subs, "agent"), Some(false));
-        subs.auto_switch = true;
-        assert_eq!(quota_ok(&subs, "agent"), Some(true));
-        subs.accounts[1].limited_until = Some("later".into());
-        assert_eq!(quota_ok(&subs, "agent"), Some(false));
-        subs.accounts[1].limited_until = None;
-        subs.accounts[1].usage = None;
-        assert_eq!(quota_ok(&subs, "agent"), None);
-    }
-
-    #[test]
     fn ranked_presets_use_selectable_models_for_each_job() {
         use crate::protocol::AgentModelDefinition;
         let mut app = App::new(vec2(1280.0, 3600.0));
@@ -3805,7 +3549,17 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice, &|ui, text| drop(ui.label(text))));
+            let mut out = ctx.run_ui(input, |ui| {
+                model_picker::show_fields(
+                    ui,
+                    &state.palette,
+                    &providers,
+                    "test",
+                    &mut choice,
+                    "Default",
+                    &|ui, text| drop(ui.label(text)),
+                );
+            });
             out.textures_delta.clear();
             let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
                 Shape::Text(text) => {
@@ -3851,5 +3605,54 @@ mod tests {
             assert_eq!(models.iter().filter(|(text, _)| text == "Default").count(), Role::ALL.len());
             assert!(find(&models, "Aggregator").is_some_and(|rect| rect.right() <= width));
         }
+    }
+
+    #[test]
+    fn spydr_new_form_shows_thinking_selector_and_persists_selection() {
+        use crate::protocol::{AgentModelDefinition, ThinkingOption};
+        let mut app = App::new(vec2(1280.0, 1200.0));
+        app.state.providers = vec![ProviderSnapshotEntry {
+            provider: "claude".into(),
+            label: Some("Claude".into()),
+            models: Some(vec![AgentModelDefinition {
+                id: "claude-opus-5-6".into(),
+                label: "Opus 5.6".into(),
+                provider: "claude".into(),
+                is_default: Some(true),
+                is_selectable: Some(true),
+                thinking_options: Some(vec![
+                    ThinkingOption { id: "low".into(), label: "Low".into() },
+                    ThinkingOption { id: "high".into(), label: "High".into() },
+                ]),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }];
+        let mut settings = app.state.spydr.settings().clone();
+        settings.model = ModelChoice {
+            provider: "claude".into(),
+            model: Some("claude-opus-5-6".into()),
+            thinking_option_id: None,
+        };
+        app.state.spydr.set_settings(settings);
+        app.ctx.enable_accesskit();
+        let mut out = app.render(Vec::new());
+        let tree = out.platform_output.accesskit_update.take().unwrap();
+        let (_, combo) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Default thinking: Default"))
+            .expect("Default thinking combo box");
+        assert_eq!(combo.role(), egui::accesskit::Role::ComboBox);
+        let rect = combo.bounds().unwrap();
+        app.click_at(pos2(
+            ((rect.x0 + rect.x1) * 0.5) as f32,
+            ((rect.y0 + rect.y1) * 0.5) as f32,
+        ));
+        app.click("High");
+        assert_eq!(
+            app.state.spydr.settings().model.thinking_option_id.as_deref(),
+            Some("high")
+        );
     }
 }

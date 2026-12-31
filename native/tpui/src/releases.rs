@@ -1000,13 +1000,21 @@ pub struct Releases {
     pub status: ReleaseStatus,
 }
 
+fn watch_own_tag(tag: Option<&'static str>, stand_in: Option<&str>, scripted: bool) -> Option<&'static str> {
+    if scripted {
+        return None;
+    }
+    tag.filter(|tag| !tag.is_empty() && stand_in.is_none())
+        .or_else(|| stand_in.is_some().then_some("v0"))
+}
+
 impl Releases {
     /// Returns `None` for a build that does not update itself. `found` is told of each installed
     /// release.
     pub fn watch(is_on: bool, found: Sender<Found>, ctx: &egui::Context) -> Option<Self> {
         let stand_in = std::env::var(STAND_IN).ok();
-        let own = TAG.filter(|tag| !tag.is_empty() && stand_in.is_none());
-        let own = own.or_else(|| stand_in.is_some().then_some("v0"))?;
+        let scripted = cfg!(feature = "bench") && std::env::var_os("TPUI_SCRIPT").is_some();
+        let own = watch_own_tag(TAG, stand_in.as_deref(), scripted)?;
         let base = stand_in.unwrap_or_else(|| "https://github.com".into());
         let (package, state) = (Package::of_this_process()?, state_dir()?);
         let is_on = Arc::new(AtomicBool::new(is_on));
@@ -1813,5 +1821,15 @@ pub(crate) mod tests {
             seen.lock().expect("requests").iter().any(|p| p == &format!("/{REPO}/releases/latest")),
             "expected fallback to /releases/latest"
         );
+    }
+
+    #[test]
+    fn scripted_session_disables_release_watch() {
+        assert_eq!(watch_own_tag(Some("v0.23.2-tp-8"), None, false), Some("v0.23.2-tp-8"));
+        assert_eq!(watch_own_tag(Some("v0.23.2-tp-8"), None, true), None);
+        assert_eq!(watch_own_tag(None, Some("http://127.0.0.1:9"), false), Some("v0"));
+        assert_eq!(watch_own_tag(None, Some("http://127.0.0.1:9"), true), None);
+        assert_eq!(watch_own_tag(Some(""), None, false), None);
+        assert_eq!(watch_own_tag(None, None, false), None);
     }
 }

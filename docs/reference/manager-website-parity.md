@@ -13,7 +13,7 @@ operator or UI reason for each entry.
 
 | Website section or scene | Fingerprint | Manager coverage |
 | --- | --- | --- |
-| Run your coding agents in one native window | d5d6cc6e4157 | Use `manager_agents_search`, `manager_layout_action {"action":"split_right"}` and `manager_terminal_action {"action":"list"}`. Installation and native performance claims describe the product and its distribution. |
+| Run your coding agents in one native window | c993cdae11b4 | Use `manager_agents_search`, `manager_layout_action {"action":"split_right"}` and `manager_terminal_action {"action":"list"}`. Installation and native performance claims describe the product and its distribution. |
 | Starts in {{first-frame}} | 7bb5d07bbdcf | Excluded. The start times are published measurements. |
 | Buttery smooth | ed3eaa0bdbf2 | Excluded. The frame time is a published measurement. See **Signature themes** for theme control. |
 | Pinned Manager | f1c094a6ea6e | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |

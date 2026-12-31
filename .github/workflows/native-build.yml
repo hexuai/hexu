@@ -19,6 +19,10 @@ on:
       compare_performance:
         type: boolean
         default: false
+      release_tag:
+        description: Optional release tag to bake into TPUI_RELEASE on manual rehearsals
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ concurrency:
 
 env:
   # A build with it looks for newer releases and installs them (native/tpui/src/releases.rs).
-  TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+  TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag || '' }}
 
 jobs:
   # A quick run leaves out the jobs that passed with the same files, here or on main.
