@@ -67,7 +67,7 @@ operator or UI reason for each entry.
 | Frame time with 500 tabs | 9dc77caf5e2e | Excluded. Benchmark figures are published measurements. |
 | Startup and memory | 9bd61f8da4fa | Excluded. Startup and memory comparisons are published measurements. |
 | Install | 96f4e1d10f81 | Excluded. Installation modifies the host and belongs to the installer workflow. |
-| Install for Linux x64 macOS Windows x64 | 8b740d577240 | Excluded. Native package installation stays with the operator. |
+| Install for Linux x64 macOS Windows x64 | b655eae2014c | Excluded. Native package installation stays with the operator. |
 | Direct downloads | d1b3ab8b498d | Excluded. The website provides artifacts for manual installation. |
 | TurboPaseo | 7e6dc5698525 | Excluded. Choosing and installing a distribution stays with the operator. |
 | tp | 746fd5c09e87 | Use `manager_system_action {"action":"tp_status"}`, `manager_system_action {"action":"tp_doctor"}`, `manager_system_action {"action":"tp_update_check"}`, and `manager_system_action {"action":"tp_migrate_preview"}`. Applying updates or migration changes stays with the operator. |

@@ -959,3 +959,213 @@ test("Sortie launch, attach and resume require confirmation", async () => {
   }
   expect(calls).toEqual([]);
 });
+
+describe("Vibe Mode vibe_options regression and full control coverage", () => {
+  const ALL_VIBE_STYLES = [
+    "Orbit",
+    "Focus",
+    "Drive",
+    "Reggae",
+    "Jazz",
+    "Chiptune",
+    "Marimba",
+    "Erhu",
+    "Classic",
+    "Random",
+  ] as const;
+
+  test("manager_views_action accepts Reggae, all 10 styles, mood/layout/sound/volume/handsFree/syncResources/potato, and returns resolved readback", async () => {
+    const { api, bridge, unsubscribe } = setup();
+    unsubscribe();
+    const dispatched: Array<Record<string, unknown>> = [];
+    let current = {
+      musicStyle: "Orbit",
+      currentStyle: "Orbit",
+      availableStyles: [...ALL_VIBE_STYLES],
+      mood: "Aurora",
+      availableMoods: ["Aurora", "Ember", "Mono"],
+      layout: "record",
+      sound: true,
+      volume: 6,
+      maxVolume: 10,
+      handsFree: false,
+      syncResources: true,
+      potato: false,
+      active: true,
+      minimized: false,
+    };
+    const stop = bridge.subscribe({
+      signal: new AbortController().signal,
+      replies: true,
+      push: async (event) => {
+        if (event.type !== "action") return;
+        const p = event.action.payload;
+        dispatched.push(p);
+        if (typeof p.musicStyle === "string") {
+          current = {
+            ...current,
+            musicStyle: p.musicStyle,
+            currentStyle: p.musicStyle === "Random" ? current.currentStyle : p.musicStyle,
+          };
+        }
+        if (typeof p.mood === "string") current = { ...current, mood: p.mood };
+        if (typeof p.layout === "string") current = { ...current, layout: p.layout };
+        if (typeof p.sound === "boolean") current = { ...current, sound: p.sound };
+        if (typeof p.volume === "number") current = { ...current, volume: p.volume };
+        if (typeof p.handsFree === "boolean") current = { ...current, handsFree: p.handsFree };
+        if (typeof p.syncResources === "boolean") current = { ...current, syncResources: p.syncResources };
+        if (typeof p.potato === "boolean") current = { ...current, potato: p.potato };
+        bridge.requests.reply(event.action.id, { ok: true, message: "ok", data: { ...current } });
+      },
+    });
+    try {
+      const tool = surfaceTools(bridge).find((t) => t.name === "manager_views_action")!;
+      expect(tool.input).toBe(viewsAction.input);
+
+      // First live regression case: musicStyle=Reggae via tool execute + resolved readback.
+      const reggaeArgs = tool.input.parse({ action: "vibe_options", musicStyle: "Reggae" });
+      const reggaeRes = await tool.execute(reggaeArgs, { paseo: api } as never);
+      expect(reggaeRes.isError).toBe(false);
+      expect(reggaeRes.structuredContent).toMatchObject({
+        ok: true,
+        data: { musicStyle: "Reggae", currentStyle: "Reggae" },
+      });
+
+      // All 10 styles including Random pass schema validation and handler execution.
+      for (const style of ALL_VIBE_STYLES) {
+        const parsed = viewsAction.input.parse({ action: "vibe_options", musicStyle: style });
+        const result = await views(api, bridge, parsed);
+        expect(result.ok).toBe(true);
+        expect(result.data?.musicStyle).toBe(style);
+      }
+
+      // Full option bundle + syncResources + potato + mood/layout/sound/volume/handsFree.
+      const fullArgs = viewsAction.input.parse({
+        action: "vibe_options",
+        musicStyle: "Reggae",
+        mood: "Ember",
+        layout: "stream",
+        sound: false,
+        volume: 8,
+        handsFree: true,
+        syncResources: false,
+        potato: true,
+      });
+      const fullRes = await views(api, bridge, fullArgs);
+      expect(fullRes).toMatchObject({
+        ok: true,
+        data: {
+          musicStyle: "Reggae",
+          currentStyle: "Reggae",
+          mood: "Ember",
+          layout: "stream",
+          sound: false,
+          volume: 8,
+          handsFree: true,
+          syncResources: false,
+          potato: true,
+        },
+      });
+
+      // Pure readback without mutation keys succeeds and returns current resolved state.
+      const readback = await views(api, bridge, viewsAction.input.parse({ action: "vibe_options" }));
+      expect(readback.data).toMatchObject({ musicStyle: "Reggae", mood: "Ember", volume: 8 });
+      expect(dispatched.length).toBe(13);
+
+      // Invalid styles, moods, layouts, and out-of-range volumes are rejected by schema.
+      for (const bad of [
+        { action: "vibe_options", musicStyle: "Dubstep" },
+        { action: "vibe_options", musicStyle: "reggae" },
+        { action: "vibe_options", mood: "Neon" },
+        { action: "vibe_options", layout: "grid" },
+        { action: "vibe_options", volume: -1 },
+        { action: "vibe_options", volume: 11 },
+        { action: "vibe_options", volume: 4.5 },
+      ]) {
+        expect(viewsAction.input.safeParse(bad).success).toBe(false);
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  test("newly exposed layout, view, and system controls validate schemas, enforce guards, and dispatch cleanly", async () => {
+    const { api, bridge, events } = setup();
+
+    // Unguarded layout controls.
+    for (const req of [
+      { action: "next_tab" },
+      { action: "prev_tab" },
+      { action: "pin_tab", agentId: "a", pinned: true },
+      { action: "reopen_closed_tabs" },
+      { action: "close_pane", paneId: 2 },
+      { action: "next_pane" },
+      { action: "prev_pane" },
+      { action: "set_sidebar", visible: false },
+      { action: "set_explorer", visible: true },
+      { action: "set_focus_mode", enabled: true },
+      { action: "set_window_state", windowState: "maximize" },
+      { action: "zoom", zoomAction: "in" },
+      { action: "broadcast", broadcastMode: "all" },
+      { action: "broadcast", broadcastMode: "tabs", agentIds: ["a"] },
+      { action: "broadcast", broadcastMode: "clear" },
+    ]) {
+      const parsed = layoutAction.input.parse(req);
+      expect((await layout(api, bridge, parsed)).ok).toBe(true);
+    }
+
+    // Guarded layout controls refuse without confirmation.
+    const beforeGuarded = events.length;
+    for (const action of ["close_other_tabs", "close_tabs_right"] as const) {
+      expect((await layout(api, bridge, { action })).requiresConfirmation).toBe(true);
+      expect((await layout(api, bridge, { action, confirm: true, dryRun: true })).dryRun).toBe(true);
+    }
+    expect(events.length).toBe(beforeGuarded);
+    expect((await layout(api, bridge, { action: "close_other_tabs", confirm: true })).ok).toBe(true);
+
+    // Unguarded view controls.
+    for (const req of [
+      { action: "open_view", view: "visual_ask" },
+      { action: "open_view", view: "settings", section: "appearance" },
+      { action: "step_workspace", direction: "back" },
+      { action: "focus_set_next" },
+      { action: "find_in_chat", open: true, query: "hello" },
+      { action: "refresh" },
+      { action: "sidebar_filter", query: "lib", matchingTabsOnly: true },
+      { action: "arena_reset" },
+      { action: "arena_replay" },
+      { action: "visual_ask_playground", widget: "motion_curve", reset: true },
+      { action: "yolo_status" },
+      { action: "yolo_set", enabled: false },
+      { action: "setup_wizard" },
+      { action: "feature_tour" },
+      { action: "add_project" },
+      { action: "command_palette", query: "theme", scope: "all" },
+    ]) {
+      const parsed = viewsAction.input.parse(req);
+      expect((await views(api, bridge, parsed)).ok).toBe(true);
+    }
+
+    // Guarded view & system controls: arena_stop, enabling yolo_set, reload_plugin.
+    const beforeGuardedViews = events.length;
+    expect((await views(api, bridge, { action: "arena_stop" })).requiresConfirmation).toBe(true);
+    expect((await views(api, bridge, { action: "yolo_set", enabled: true, minutes: 15 })).requiresConfirmation).toBe(true);
+    expect((await system(api, bridge, { action: "reload_plugin", pluginId: "sortie" })).requiresConfirmation).toBe(true);
+    expect((await system(api, bridge, { action: "reload_plugin", pluginId: "sortie", confirm: true, dryRun: true })).dryRun).toBe(true);
+    expect(events.length).toBe(beforeGuardedViews);
+
+    expect((await views(api, bridge, { action: "arena_stop", confirm: true })).ok).toBe(true);
+    expect((await views(api, bridge, { action: "yolo_set", enabled: true, minutes: 15, confirm: true })).ok).toBe(true);
+    expect((await system(api, bridge, { action: "reload_plugin", pluginId: "sortie", confirm: true })).ok).toBe(true);
+
+    // Missing required params throw or reject.
+    expect(() => layout(api, bridge, { action: "pin_tab" })).toThrow();
+    expect(() => layout(api, bridge, { action: "set_window_state" })).toThrow();
+    expect(() => layout(api, bridge, { action: "zoom" })).toThrow();
+    expect(() => layout(api, bridge, { action: "broadcast", broadcastMode: "tabs" })).toThrow();
+    expect(() => views(api, bridge, { action: "open_view" })).toThrow();
+    expect(() => views(api, bridge, { action: "step_workspace" })).toThrow();
+    expect(() => views(api, bridge, { action: "yolo_set" })).toThrow();
+    expect((await system(api, bridge, { action: "reload_plugin" })).ok).toBe(false);
+  });
+});

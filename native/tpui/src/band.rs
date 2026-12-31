@@ -141,6 +141,8 @@ const MONO: Key = Key {
 };
 
 impl Mood {
+    pub const ALL: [Self; 3] = [Self::Aurora, Self::Ember, Self::Mono];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Aurora => "Aurora",

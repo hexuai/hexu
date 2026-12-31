@@ -892,15 +892,68 @@ pub(crate) fn manager_options(
     if !state.vibe.active && !state.vibe.minimized {
         return Err("Open Vibe Mode first.");
     }
-    let music_style = match options["musicStyle"].as_str() {
-        Some("Random") => Some(None),
-        Some(name) => Some(Some(
-            SoundStyle::ALL.into_iter().find(|style| style.label() == name).ok_or("Unknown music style.")?,
+    let music_style = match options.get("musicStyle") {
+        Some(serde_json::Value::String(name)) if name == "Random" => Some(None),
+        Some(serde_json::Value::String(name)) => Some(Some(
+            SoundStyle::ALL
+                .into_iter()
+                .find(|style| style.label() == name)
+                .ok_or("Unknown music style.")?,
         )),
-        None => None,
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("Unknown music style."),
     };
-    let sync = options["syncResources"].as_bool();
-    let potato = options["potato"].as_bool();
+    let mood = match options.get("mood") {
+        Some(serde_json::Value::String(name)) => Some(
+            Mood::ALL
+                .into_iter()
+                .find(|mood| mood.label().eq_ignore_ascii_case(name))
+                .ok_or("Unknown Vibe mood.")?,
+        ),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("Unknown Vibe mood."),
+    };
+    let layout = match options.get("layout") {
+        Some(serde_json::Value::String(name)) => Some(match name.trim().to_ascii_lowercase().as_str() {
+            "record" => VibeLayout::Record,
+            "stream" | "conversation" => VibeLayout::Stream,
+            _ => return Err("Unknown Vibe layout."),
+        }),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("Unknown Vibe layout."),
+    };
+    let sound = match options.get("sound") {
+        Some(serde_json::Value::Bool(on)) => Some(*on),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("sound expects a boolean."),
+    };
+    let volume = match options.get("volume") {
+        Some(serde_json::Value::Number(num)) => {
+            let v = num
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|&v| v <= MAX_VOLUME)
+                .ok_or("Volume must be an integer between 0 and 10.")?;
+            Some(v)
+        }
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("Volume must be an integer between 0 and 10."),
+    };
+    let hands_free = match options.get("handsFree") {
+        Some(serde_json::Value::Bool(on)) => Some(*on),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("handsFree expects a boolean."),
+    };
+    let sync = match options.get("syncResources") {
+        Some(serde_json::Value::Bool(on)) => Some(*on),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("syncResources expects a boolean."),
+    };
+    let potato = match options.get("potato") {
+        Some(serde_json::Value::Bool(on)) => Some(*on),
+        Some(serde_json::Value::Null) | None => None,
+        Some(_) => return Err("potato expects a boolean."),
+    };
     if potato == Some(false) && motion::is_calm() {
         return Err("Zen Mode keeps Potato view on.");
     }
@@ -918,6 +971,35 @@ pub(crate) fn manager_options(
         Some(Some(style)) => choose_style(state, style, now),
         None => {}
     }
+    if let Some(mood) = mood {
+        state.vibe.band.set_mood(mood);
+        keep_taste(state);
+    }
+    if let Some(layout) = layout {
+        set_layout(state, layout);
+    }
+    if let Some(sound) = sound {
+        set_sound(state, sound);
+    }
+    if let Some(volume) = volume {
+        state.vibe.band.set_volume(volume);
+        if volume == 0 {
+            state.vibe.random.pause();
+            state.vibe.band.clear_pending_style();
+        }
+        keep_taste(state);
+    }
+    if let Some(hands_free) = hands_free {
+        let is_hands_free = state.dictation.listen_mode == ListenMode::HandsFree;
+        if hands_free != is_hands_free {
+            if state.vibe.active {
+                toggle_hands_free(ctx, state);
+            } else {
+                state.dictation.listen_mode = state.dictation.listen_mode.toggle();
+                keep_taste(state);
+            }
+        }
+    }
     if let Some(sync) = sync {
         state.vibe.sync_resources = sync;
         state.vibe.next_sample = 0.0;
@@ -928,11 +1010,31 @@ pub(crate) fn manager_options(
     }
     let current = state.vibe.band.style().label();
     let selected = if state.vibe.random.is_enabled() { "Random" } else { current };
+    let available_styles: Vec<&'static str> = SoundStyle::ALL
+        .into_iter()
+        .map(SoundStyle::label)
+        .chain(std::iter::once("Random"))
+        .collect();
+    let available_moods: Vec<&'static str> = Mood::ALL.into_iter().map(Mood::label).collect();
+    let layout_key = match state.vibe.layout {
+        VibeLayout::Record => "record",
+        VibeLayout::Stream => "stream",
+    };
     Ok(serde_json::json!({
         "musicStyle": selected,
         "currentStyle": current,
+        "availableStyles": available_styles,
+        "mood": state.vibe.band.mood().label(),
+        "availableMoods": available_moods,
+        "layout": layout_key,
+        "sound": state.vibe.is_sound_on(),
+        "volume": state.vibe.band.volume(),
+        "maxVolume": MAX_VOLUME,
+        "handsFree": state.dictation.listen_mode == ListenMode::HandsFree,
         "syncResources": state.vibe.sync_resources,
-        "potato": state.vibe.is_potato()
+        "potato": state.vibe.is_potato(),
+        "active": state.vibe.active,
+        "minimized": state.vibe.minimized,
     }))
 }
 

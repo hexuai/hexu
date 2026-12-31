@@ -350,9 +350,50 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> 
     )
 }
 
+fn bundle_version_in(dir: &Path) -> u64 {
+    read_json(&dir.join("paseo-plugin.json"))
+        .ok()
+        .and_then(|manifest| manifest["bundleVersion"].as_u64())
+        .unwrap_or(0)
+}
+
+fn should_update_installed(
+    new_bundle_version: u64,
+    old_bundle_version: u64,
+    own_tag: &str,
+    own_pkg_version: &str,
+    old_tag: &str,
+) -> bool {
+    if new_bundle_version != old_bundle_version {
+        return new_bundle_version > old_bundle_version;
+    }
+    crate::releases::is_build_newer(own_tag, own_pkg_version, old_tag)
+}
+
+fn is_older_than_installed(
+    new_bundle_version: u64,
+    old_bundle_version: u64,
+    own_tag: &str,
+    own_pkg_version: &str,
+    old_tag: &str,
+) -> bool {
+    if new_bundle_version != old_bundle_version {
+        return new_bundle_version < old_bundle_version;
+    }
+    crate::releases::is_update_available(old_tag, own_tag, own_pkg_version)
+}
+
 fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action) -> io::Result<Action> {
     let tag = crate::releases::release_tag().unwrap_or(concat!("tpui-v", env!("CARGO_PKG_VERSION")));
+    let pkg_version = env!("CARGO_PKG_VERSION");
     recover_publish(root, target)?;
+    let files = bundled_files();
+    let new_bundle_version = files
+        .iter()
+        .find(|(name, _)| name == "paseo-plugin.json")
+        .and_then(|(_, bytes)| serde_json::from_slice::<Value>(bytes).ok())
+        .and_then(|manifest| manifest["bundleVersion"].as_u64())
+        .unwrap_or(0);
     let previous = match fs::symlink_metadata(target) {
         Ok(meta) if meta.is_dir() => {
             let marker = read_json(&target.join(MARKER))?;
@@ -362,10 +403,18 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
             let Some(old) = marker["tag"].as_str() else {
                 return Ok(Action::Skip);
             };
-            if installed.is_some() && !crate::releases::is_newer(tag, old) {
+            if !marker["digest"].is_string() {
                 return Ok(Action::Skip);
             }
-            if crate::releases::is_newer(old, tag) || !marker["digest"].is_string() {
+            let old_bundle_version = marker["bundleVersion"]
+                .as_u64()
+                .unwrap_or_else(|| bundle_version_in(target));
+            if installed.is_some()
+                && !should_update_installed(new_bundle_version, old_bundle_version, tag, pkg_version, old)
+            {
+                return Ok(Action::Skip);
+            }
+            if is_older_than_installed(new_bundle_version, old_bundle_version, tag, pkg_version, old) {
                 return Ok(Action::Skip);
             }
             Some(marker)
@@ -376,12 +425,19 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
     let stage = root.join(format!(".stage-{}", crate::host::instance()));
     fs::create_dir(&stage)?;
     let result = (|| {
-        for (file, bytes) in bundled_files() {
+        for (file, bytes) in files {
             let (dir, name) = file.rsplit_once('/').unwrap_or(("", file.as_str()));
             crate::session::write_private(&stage.join(dir), name, &bytes)?;
         }
         let hash = digest(&stage)?;
-        let marker = json!({"owner":"tpui","id":PLUGIN,"version":1,"tag":tag,"digest":hash});
+        let marker = json!({
+            "owner": "tpui",
+            "id": PLUGIN,
+            "version": 1,
+            "bundleVersion": new_bundle_version,
+            "tag": tag,
+            "digest": hash,
+        });
         let bytes = marker.to_string();
         crate::session::write_private(&stage, MARKER, bytes.as_bytes())?;
         if let Some(old) = previous {
@@ -389,7 +445,7 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
                 return Ok(Action::Skip);
             }
             if old["digest"] == hash {
-                if old["tag"] != tag {
+                if old["tag"] != tag || old["bundleVersion"] != json!(new_bundle_version) {
                     crate::session::write_private(target, MARKER, bytes.as_bytes())?;
                 }
                 return Ok(if installed.is_some() {
