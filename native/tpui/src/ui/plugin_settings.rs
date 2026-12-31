@@ -266,6 +266,14 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         page: Some(ActiveView::BugReports),
         standalone: true,
     },
+    BuiltinUi {
+        id: crate::ui::visual_ask::model::PLUGIN_ID,
+        name: "Visual Ask",
+        summary: "Interactive visual prompts and widget playground.",
+        adds: &[(Place::Page, "Playground and prompt queue")],
+        page: Some(ActiveView::VisualAsk),
+        standalone: true,
+    },
 ];
 
 fn builtin_ui(plugin_id: &str) -> Option<&'static BuiltinUi> {

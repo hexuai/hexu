@@ -63,11 +63,12 @@ Use `turbopaseo://` for links that should open TPUI from another app. The Linux 
 Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
 
 1. Pick [settings level](#find-a-setting) (permissions unchanged).
-2. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
-3. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
-4. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
-5. Preview layout, send shortcut, alerts. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
-6. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
+2. Answer **How do you use AI?** (**Just getting started**, **Daily builder**, **Orchestrating a fleet**, or **Daredevil**) to set starting sidebar tools, CPU activity, FPS HUD, and (for **Daredevil**) experimental features without arming YOLO mode. Toggle any tool later in **Settings → Plugins**; rerunning setup keeps manual tool edits unless you pick an option.
+3. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
+4. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
+5. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
+6. Preview layout, send shortcut, alerts. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
+7. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
 
 Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
 
