@@ -200,8 +200,17 @@ impl AppState {
             };
             return self.manager_request_chat_split(id, p["workspaceId"].as_str(), axis, Some(request_id));
         }
-        self.manager_select_workspace(p);
-        let tabs = self.visual_workspace_tabs();
+        // Reading and grouping tabs leaves the user where they are. The other actions go to the workspace.
+        let elsewhere = p["workspaceId"].as_str().filter(|id| {
+            matches!(action, "list" | "group" | "ungroup" | "rename_group")
+                && self.selected_workspace_id.as_deref() != Some(*id)
+        });
+        let tabs = if let Some(id) = elsewhere {
+            self.tab_groups.visual_tabs(self.tab_ids_for_workspace(id, None))
+        } else {
+            self.manager_select_workspace(p);
+            self.visual_workspace_tabs()
+        };
         let tab = |id: &str| {
             tabs.iter()
                 .find(|item| item.as_str() == id)
@@ -216,12 +225,12 @@ impl AppState {
             "list" => {
                 return Ok(json!({
                     "tabs": tabs,
-                    "groupOrder": self.manager_group_order(),
+                    "groupOrder": self.manager_group_order(&tabs),
                     "pinnedWorkspaces": self.manager_pinned_workspaces(self.pinned_workspace_ids()),
                     "groups": self.tab_groups.groups,
-                    "layout": self.split_layout,
+                    "layout": self.split_layout.as_ref().filter(|_| elsewhere.is_none()),
                     "vertical": self.config.tabs_on_left,
-                    "active": self.selected_agent_id
+                    "active": self.selected_agent_id.as_ref().filter(|_| elsewhere.is_none())
                 }));
             }
             "create_tab" => self.open_new_agent_in_workspace(self.selected_workspace_id.clone()),
@@ -896,6 +905,7 @@ impl AppState {
                 _ => self.toggle_vibe_mode(ctx),
             },
             "minimize_vibe" if self.vibe.active => self.minimize_vibe_mode(ctx),
+            "minimize_vibe" => self.dock_vibe_mode(ctx),
             "zen" => {
                 self.config.zen_mode = p["enabled"].as_bool().unwrap_or(!self.config.zen_mode);
                 self.commit_manager_config_change(ctx);

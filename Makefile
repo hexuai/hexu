@@ -130,6 +130,7 @@ help:
 	@echo "make tpui-check       its tests"
 	@echo "make tpui-web         experimental WebAssembly browser client in $(BUILD_DIR)/tpui-web (needs wasm32 target, wasm-bindgen, bun)"
 	@echo "make tpui-web-check   host unit tests for the experimental WebAssembly client"
+	@echo "make site             build the static website with the bundled WebAssembly app in $(BUILD_DIR)/site"
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
@@ -466,6 +467,11 @@ PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
 
+.PHONY: porffor-plugin-error-check
+# Needs the packages of paseo for esbuild, so it is not one of the smoke checks.
+porffor-plugin-error-check: porffor-compiler
+	$(NODE) "$(ROOT)/scripts/porffor-plugin-error-check.ts" "$(PORFFOR_DIR)"
+
 .PHONY: porffor-parity-check porffor-standard-client-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-call-return-type-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -577,7 +583,7 @@ endif
 TPUI_CODEGEN_UNITS ?= $(or $(CARGO_PROFILE_RELEASE_CODEGEN_UNITS),$(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$${NUMBER_OF_PROCESSORS:-16}"))
 TPUI_CARGO_ENV += CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$(TPUI_CODEGEN_UNITS)"
 
-.PHONY: tpui-ghostty tpui tpui-check tpui-web tpui-web-check tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe
+.PHONY: tpui-ghostty tpui tpui-check tpui-web tpui-web-check site tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe
 # Named by what it was built from, so that another revision or target replaces it.
 TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
 tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/$(if $(EXE),ghostty-vt-static.lib,libghostty-vt.a))
@@ -640,6 +646,9 @@ tpui-web:
 
 tpui-web-check:
 	cd "$(ROOT)/native/tpui/web" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked
+
+site: tpui-web
+	REQUIRE_WEB_APP=1 bun "$(ROOT)/site/build.ts"
 
 TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
 tpui-wire-check: tpui-ghostty

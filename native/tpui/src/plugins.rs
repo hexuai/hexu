@@ -292,6 +292,24 @@ pub struct LoginView {
     /// The code to enter on the page.
     pub user_code: Option<String>,
     pub message: Option<String>,
+    /// Pre-allocated account ID for isolated in-app browser sign-ins.
+    pub account_id: Option<String>,
+    /// Provider family alias on isolated in-app browser sign-ins.
+    pub provider: Option<String>,
+    /// Pre-created isolated browser profile directory (`0700`), omitted when disabled.
+    pub browser_profile_dir: Option<String>,
+    /// True when clients should open the sign-in URL in the in-app browser bound to `browser_profile_dir`.
+    pub use_in_app_browser: bool,
+}
+
+/// Isolated in-app browser profile metadata stored on a subscription account.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrowserProfileInfo {
+    pub enabled: bool,
+    pub profile_dir: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
 }
 
 impl LoginView {
@@ -377,6 +395,8 @@ pub struct SubscriptionAccount {
     pub codex_fast_zone: Option<String>,
     #[serde(default)]
     pub pace: Option<serde_json::Value>,
+    #[serde(default)]
+    pub browser_profile: Option<BrowserProfileInfo>,
     #[serde(flatten)]
     pub details: BTreeMap<String, serde_json::Value>,
 }
@@ -511,6 +531,8 @@ pub struct SubscriptionsStateView {
     pub browser_sign_in: bool,
     #[serde(default)]
     pub auto_continue: bool,
+    #[serde(default)]
+    pub isolated_browser_profiles: bool,
     #[serde(default)]
     pub hide_cli_logins: bool,
     #[serde(default)]

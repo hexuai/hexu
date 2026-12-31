@@ -191,8 +191,21 @@ function buildBundle(opts: CliOptions): void {
 
   const wasmOut = path.join(opts.outDir, "tpui_web_bg.wasm");
   if (opts.release && opts.optimize && Bun.which("wasm-opt")) {
-    console.log("[tpui-web] Running wasm-opt -Os...");
-    runOrThrow(["wasm-opt", "-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", wasmOut, "-o", wasmOut], REPO_ROOT);
+    console.log("[tpui-web] Running wasm-opt -O3...");
+    runOrThrow(
+      [
+        "wasm-opt",
+        "-O3",
+        "--strip-debug",
+        "--enable-bulk-memory",
+        "--enable-nontrapping-float-to-int",
+        "--enable-sign-ext",
+        wasmOut,
+        "-o",
+        wasmOut,
+      ],
+      REPO_ROOT,
+    );
   }
 
   copyFileSync(path.join(WEB_DIR, "index.html"), path.join(opts.outDir, "index.html"));

@@ -180,6 +180,7 @@ export function __beginFrame(input) {
   }
   __flushTimers();
   if (__hostInput.event) {
+    __lastUncaught = "";
     const ev = __hostInput.event;
     let press = __pressCallbacks;
     let input = __inputCallbacks;
@@ -304,6 +305,15 @@ function __runCommand(run, args) {
       __hostEffects.push({ kind: "toast", message: (e && e.message) || "" + e });
     });
   }
+}
+
+let __lastUncaught = "";
+/** Shows an error that nothing in the plugin handled. The same one shows again only after an action. */
+export function __reportUncaught(error) {
+  const message = "Plugin error: " + ((error && error.message) || "" + error);
+  if (message === __lastUncaught) return;
+  __lastUncaught = message;
+  __hostEffects.push({ kind: "toast", variant: "error", message });
 }
 
 export function __takeStateChanged() {
@@ -2492,6 +2502,7 @@ import {
   __attachmentSources,
   __subscriptions,
   __hostEffects,
+  __reportUncaught,
 } from ${JSON.stringify(shimPath)};
 import contribute from ${JSON.stringify(absInput)};
 
@@ -2572,7 +2583,12 @@ export function __paseo_render_frame() {
         if (settings) __hostEffects.push({ kind: "openScreen", screenId: "" + settings.id });
       },
       // Not part of the Paseo SDK, whose navigation prop also promises actions that the app lacks.
-      openBrowser(url) { __hostEffects.push({ kind: "openBrowser", url: "" + (url || "") }); },
+      openBrowser(url, opts) {
+        var eff = { kind: "openBrowser", url: "" + (url || "") };
+        if (opts && opts.profileDir) eff.profileDir = "" + opts.profileDir;
+        if (opts && opts.profileLabel) eff.profileLabel = "" + opts.profileLabel;
+        __hostEffects.push(eff);
+      },
       close() {},
     };
 
@@ -2696,6 +2712,10 @@ export function __paseo_needs_rerender() {
   return __takeComboboxDirty() || (changed ? 1 : 0);
 }
 
+export function __paseo_uncaught(error) {
+  __reportUncaught(error);
+}
+
 export function __paseo_eval_entry(rawInput) {
   __paseo_prepare_frame(rawInput);
   return __paseo_render_frame();
@@ -2705,6 +2725,7 @@ globalThis.__paseo_keep = __paseo_eval_entry;
 globalThis.__paseo_keep_prepare = __paseo_prepare_frame;
 globalThis.__paseo_keep_render = __paseo_render_frame;
 globalThis.__paseo_keep_dirty = __paseo_needs_rerender;
+globalThis.__paseo_keep_uncaught = __paseo_uncaught;
 `,
   );
 
@@ -2908,15 +2929,17 @@ export const process = { env: {}, platform: "linux", cwd: () => "/" };
   const prepareFnMatch = porfC.match(/PORF_CC jsval (p_[a-zA-Z0-9_]*__paseo_prepare_frame[a-zA-Z0-9_]*)\(jsval/);
   const renderFnMatch = porfC.match(/PORF_CC jsval (p_[a-zA-Z0-9_]*__paseo_render_frame[a-zA-Z0-9_]*)\(jsval/);
   const dirtyFnMatch = porfC.match(/PORF_CC jsval (p_[a-zA-Z0-9_]*__paseo_needs_rerender[a-zA-Z0-9_]*)\(jsval/);
+  const uncaughtFnMatch = porfC.match(/PORF_CC jsval (p_[a-zA-Z0-9_]*__paseo_uncaught[a-zA-Z0-9_]*)\(jsval/);
   const runJobsMatch = porfC.match(/PORF_CC jsval (p_[a-zA-Z0-9_]*__Porffor_promise_runJobs[a-zA-Z0-9_]*)\(void\)/);
-  if (!bstrTypeMatch || !prepareFnMatch || !renderFnMatch) {
-    throw new Error("Could not locate porf_bstr_new or __paseo_prepare_frame/__paseo_render_frame in Porffor C output");
+  if (!bstrTypeMatch || !prepareFnMatch || !renderFnMatch || !uncaughtFnMatch) {
+    throw new Error("Could not locate porf_bstr_new or the __paseo_* functions in Porffor C output");
   }
   const bstrType = bstrTypeMatch[1];
   const wideType = wideTypeMatch ? wideTypeMatch[1] : "67";
   const prepareFnSym = prepareFnMatch[1];
   const renderFnSym = renderFnMatch[1];
   const dirtyFnSym = dirtyFnMatch ? dirtyFnMatch[1] : null;
+  const uncaughtFnSym = uncaughtFnMatch[1];
   const runJobsSym = runJobsMatch ? runJobsMatch[1] : null;
 
   const wrappedC = path.join(tmpDir, "plugin.c");
@@ -3068,6 +3091,35 @@ static jsval paseo_utf8_to_jsval(const char* src, size_t byte_len) {
   return porf_box((f64)s, ${wideType});
 }
 
+// Porffor ends the process on an error that nothing catches, and the process is the whole app.
+#define PASEO_TRY(ok, statement) do { \
+  porf_try_depth++; \
+  if (_setjmp(porf_try_ensure()[porf_try_depth - 1]) == 0) { \
+    statement; \
+    porf_try_depth--; \
+    (ok) = 1; \
+  } else { \
+    porf_try_depth--; \
+    (ok) = 0; \
+  } \
+} while (0)
+
+static void paseo_report_uncaught(void) {
+  volatile int ok = 0;
+  PASEO_TRY(ok, (void)${uncaughtFnSym}(JV_UNDEFINED, JV_UNDEFINED, porf_exception));
+  if (!ok) fprintf(stderr, "Plugin error could not be shown\\n");
+}
+
+static void paseo_run_jobs(void) {
+${runJobsSym ? `  // Each error leaves the jobs after it. The next run goes on with what is left after so many.
+  for (volatile int errors = 0; errors < 100; errors++) {
+    volatile int ok = 0;
+    PASEO_TRY(ok, (void)${runJobsSym}());
+    if (ok) return;
+    paseo_report_uncaught();
+  }` : ""}
+}
+
 __attribute__((visibility("default")))
 int paseo_plugin_eval(const char* input_json, char** out_ptr, size_t* out_len) {
   if (!out_ptr || !out_len) return -1;
@@ -3075,18 +3127,30 @@ int paseo_plugin_eval(const char* input_json, char** out_ptr, size_t* out_len) {
   size_t in_len = strlen(in_str);
   volatile int stack_anchor = 0;
   porf_c_stack_top = (void*)&stack_anchor;
-  if (!paseo_porf_initialized) {
+  volatile int ok = 0;
+  if (paseo_porf_initialized == 0) {
+    paseo_porf_initialized = -1;
     char* argv_init[2] = { (char*)"plugin", NULL };
-    porf_init(1, argv_init);
-    porf_start();
-    paseo_porf_initialized = 1;
+    PASEO_TRY(ok, { porf_init(1, argv_init); porf_start(); });
+    if (ok) paseo_porf_initialized = 1;
   }
-  jsval in_val = paseo_utf8_to_jsval(in_str, in_len);
-  (void)${prepareFnSym}(JV_UNDEFINED, JV_UNDEFINED, in_val);
-  ${runJobsSym ? `(void)${runJobsSym}();` : ""}
-  jsval res = ${renderFnSym}(JV_UNDEFINED, JV_UNDEFINED);
-  ${runJobsSym ? `(void)${runJobsSym}();` : ""}
-  ${dirtyFnSym ? `for (int round = 0; round < 3 && ${dirtyFnSym}(JV_UNDEFINED, JV_UNDEFINED).val != 0; round++) { res = ${renderFnSym}(JV_UNDEFINED, JV_UNDEFINED); ${runJobsSym ? `(void)${runJobsSym}();` : ""} }` : ""}
+  // Its own code failed to load, so none of its functions can run.
+  if (paseo_porf_initialized < 0) return -3;
+  PASEO_TRY(ok, (void)${prepareFnSym}(JV_UNDEFINED, JV_UNDEFINED, paseo_utf8_to_jsval(in_str, in_len)));
+  if (!ok) paseo_report_uncaught();
+  paseo_run_jobs();
+  volatile jsval res = JV_UNDEFINED;
+  PASEO_TRY(ok, res = ${renderFnSym}(JV_UNDEFINED, JV_UNDEFINED));
+  if (!ok) return -4;
+  paseo_run_jobs();
+${dirtyFnSym ? `  for (volatile int round = 0; round < 3; round++) {
+    volatile int again = 0;
+    PASEO_TRY(ok, again = ${dirtyFnSym}(JV_UNDEFINED, JV_UNDEFINED).val != 0);
+    if (!ok || !again) break;
+    PASEO_TRY(ok, res = ${renderFnSym}(JV_UNDEFINED, JV_UNDEFINED));
+    if (!ok) return -4;
+    paseo_run_jobs();
+  }` : ""}
   size_t len = 0;
   char* buf = paseo_jsval_to_utf8(res, &len);
   if (!buf) return -2;

@@ -1,5 +1,6 @@
 mod composer_input;
 mod conversation;
+mod instant_commands;
 mod keyboard;
 mod layout;
 mod motion_and_replay;
@@ -73,7 +74,7 @@ pub fn key_press(key: Key) -> Vec<egui::Event> {
     }]
 }
 
-fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+pub(super) fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
     vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
 }
 

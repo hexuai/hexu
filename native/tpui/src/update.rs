@@ -56,6 +56,13 @@ struct Watch {
     settled: Stamp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchChange {
+    New(Stamp),
+    /// The executable on disk returned to the running build (for example after rollback).
+    Reverted,
+}
+
 impl Watch {
     const fn new(running: Stamp) -> Self {
         Self {
@@ -65,13 +72,18 @@ impl Watch {
         }
     }
 
-    /// Takes the latest look at the file. Returns a build to try once it has stopped changing.
-    fn observe(&mut self, now: Option<Stamp>) -> Option<Stamp> {
+    /// Takes the latest look at the file. Returns a build to try once it has stopped changing, or
+    /// `Reverted` when the file on disk returns to the running build after an earlier change.
+    fn observe(&mut self, now: Option<Stamp>) -> Option<WatchChange> {
         let stable = now.filter(|_| now == self.last);
         self.last = now;
         let new = stable.filter(|stamp| *stamp != self.settled)?;
         self.settled = new;
-        (new != self.running).then_some(new)
+        if new == self.running {
+            Some(WatchChange::Reverted)
+        } else {
+            Some(WatchChange::New(new))
+        }
     }
 }
 
@@ -210,22 +222,24 @@ pub fn build_time() -> Option<String> {
 }
 
 /// Resolves the watch/restart path for a running executable.
-/// For a `tp`-managed binary inside `.../opt/turbopaseo/<release>/<name>`, watching and restarting
-/// through `.../opt/turbopaseo/current/<name>` ensures `tp update` triggers a live update and
-/// launches the newly activated release instead of re-execing the old release directory.
+/// For a `tp`-managed binary inside `.../opt/turbopaseo/<release>/<name>` (or a symlink pointing
+/// into one), watching and restarting through `.../opt/turbopaseo/current/<name>` ensures
+/// `tp update` triggers a live update and launches the newly activated release instead of
+/// re-execing the old release directory.
 fn watch_target(exe: &Path) -> PathBuf {
-    let Some(name) = exe.file_name() else {
+    let direct_opt = |path: &Path| {
+        let name = path.file_name()?.to_owned();
+        let release_dir = path.parent()?;
+        let opt_dir = release_dir.parent()?;
+        opt_dir
+            .ends_with(Path::new("opt").join("turbopaseo"))
+            .then(|| (opt_dir.to_owned(), name))
+    };
+    let Some((opt_dir, name)) = direct_opt(exe)
+        .or_else(|| exe.canonicalize().ok().and_then(|canon| direct_opt(&canon)))
+    else {
         return exe.to_owned();
     };
-    let Some(release_dir) = exe.parent() else {
-        return exe.to_owned();
-    };
-    let Some(opt_dir) = release_dir.parent() else {
-        return exe.to_owned();
-    };
-    if !opt_dir.ends_with(Path::new("opt").join("turbopaseo")) {
-        return exe.to_owned();
-    }
     let current = opt_dir.join("current");
     if current.is_dir() {
         let candidate = current.join(name);
@@ -312,6 +326,8 @@ pub(crate) fn installed_program(exe: &Path) -> PathBuf {
 pub enum Found {
     /// A new build is on disk. Its release tag is known if an updater put it there.
     Ready(Option<String>),
+    /// The executable on disk returned to the running build, so no update waits any more.
+    Cleared,
     /// The release that did not start here, if there is one.
     Skipped(Option<Skipped>),
 }
@@ -369,16 +385,30 @@ impl Updater {
         })
     }
 
+    fn apply_found(&mut self, found: Found) {
+        match found {
+            Found::Ready(version) => {
+                self.available = true;
+                self.version = version.or(self.version.take());
+            }
+            Found::Cleared => {
+                self.available = false;
+                self.version = None;
+            }
+            Found::Skipped(skipped) => {
+                if skipped.is_some() {
+                    self.available = false;
+                    self.version = None;
+                }
+                self.skipped = skipped;
+            }
+        }
+    }
+
     /// Call it on every frame. Returns whether an update waits and the user has paused.
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         while let Ok(found) = self.found.try_recv() {
-            match found {
-                Found::Ready(version) => {
-                    self.available = true;
-                    self.version = version.or(self.version.take());
-                }
-                Found::Skipped(skipped) => self.skipped = skipped,
-            }
+            self.apply_found(found);
         }
         let busy = ctx.input(|i| {
             !i.events.is_empty() || i.pointer.any_down() || !i.raw.hovered_files.is_empty()
@@ -407,7 +437,10 @@ impl Updater {
             envs.extend(password.map(|password| ("PASEO_DAEMON_PASSWORD", password)));
             match crate::flatpak_portal::start_latest(&["tpui", "--theme", theme], &envs) {
                 Ok(()) => std::process::exit(0),
-                Err(err) => return io::Error::other(err),
+                Err(err) => {
+                    self.available = true;
+                    return io::Error::other(err);
+                }
             }
         }
         let target = resolve_tp_target(&self.exe);
@@ -453,6 +486,7 @@ impl Updater {
             if let Err(err) = versions.go_back(&err.to_string()) {
                 log::error!("could not go back to this version: {err}");
             }
+            self.version = None;
             self.skipped = versions.skipped();
         }
         err
@@ -496,8 +530,15 @@ fn watch(exe: &Path, running: Stamp, found: &Sender<Found>, ctx: &egui::Context)
     loop {
         std::thread::sleep(POLL_INTERVAL);
         let target = resolve_tp_target(exe);
-        if watch.observe(Stamp::of(&target)).is_none() {
-            continue;
+        match watch.observe(Stamp::of(&target)) {
+            None => continue,
+            Some(WatchChange::Reverted) => {
+                if !tell(Found::Cleared) {
+                    return;
+                }
+                continue;
+            }
+            Some(WatchChange::New(_)) => {}
         }
         let versions = Versions::of_this_process();
         let err = match probe(&target) {
@@ -591,12 +632,13 @@ mod tests {
         assert_eq!(watch.observe(None), None);
         assert_eq!(watch.observe(Some(Stamp { len: 0, ..stamp(2) })), None);
         assert_eq!(watch.observe(Some(stamp(2))), None);
-        assert_eq!(watch.observe(Some(stamp(2))), Some(stamp(2)));
+        assert_eq!(watch.observe(Some(stamp(2))), Some(WatchChange::New(stamp(2))));
         assert_eq!(watch.observe(Some(stamp(2))), None);
-        // A later build is offered again, the running one is not.
+        // A later build is offered again; returning to the running build clears the ready state.
         assert_eq!(watch.observe(Some(stamp(3))), None);
-        assert_eq!(watch.observe(Some(stamp(3))), Some(stamp(3)));
+        assert_eq!(watch.observe(Some(stamp(3))), Some(WatchChange::New(stamp(3))));
         assert_eq!(watch.observe(Some(stamp(1))), None);
+        assert_eq!(watch.observe(Some(stamp(1))), Some(WatchChange::Reverted));
         assert_eq!(watch.observe(Some(stamp(1))), None);
     }
 
@@ -710,6 +752,15 @@ mod tests {
         let standalone = root.join("tpui.AppImage");
         std::fs::write(&standalone, "img").unwrap();
         assert_eq!(watch_target(&standalone), standalone);
+
+        // Symlink outside opt/turbopaseo pointing into opt/turbopaseo resolves to current/.
+        std::fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink(&r2, &current).unwrap();
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin_link = bin_dir.join("tpui");
+        std::os::unix::fs::symlink(current.join("tpui"), &bin_link).unwrap();
+        assert_eq!(watch_target(&bin_link), current.join("tpui"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -744,5 +795,38 @@ mod tests {
             let cmd = restart_command(&desktop_exe, "ws://127.0.0.1:6767/ws", None, "dark", "update");
             assert_eq!(cmd.get_program(), desktop_exe.as_os_str());
         }
+    }
+
+    #[test]
+    fn apply_found_clears_ready_state_on_revert_and_rollback() {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let mut updater = Updater {
+            exe: PathBuf::from("/tmp/tpui"),
+            found: rx,
+            available: false,
+            version: None,
+            skipped: None,
+            releases: None,
+            last_input: Instant::now(),
+        };
+        updater.apply_found(Found::Ready(Some("tpui-v1.2.0".into())));
+        assert!(updater.available);
+        assert_eq!(updater.version.as_deref(), Some("tpui-v1.2.0"));
+
+        updater.apply_found(Found::Cleared);
+        assert!(!updater.available);
+        assert_eq!(updater.version, None);
+
+        updater.apply_found(Found::Ready(Some("tpui-v1.3.0".into())));
+        let skipped = Skipped {
+            tag: "tpui-v1.3.0".into(),
+            restored: Some("tpui-v1.2.0".into()),
+            reason: "failed".into(),
+            ..Default::default()
+        };
+        updater.apply_found(Found::Skipped(Some(skipped.clone())));
+        assert!(!updater.available, "rolled-back build must clear ready state");
+        assert_eq!(updater.version, None);
+        assert_eq!(updater.skipped, Some(skipped));
     }
 }

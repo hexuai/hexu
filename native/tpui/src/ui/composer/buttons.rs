@@ -4,7 +4,7 @@ use crate::keybindings::ShortcutAction;
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    IconButton, hover_fill, neutral_fill, paint_icon, paint_spinner, paint_truncated_text,
+    IconButton, cached_no_wrap_galley, hover_fill, neutral_fill, paint_icon, paint_spinner, paint_truncated_text,
     paint_win2k_icon, tooltip,
 };
 use crate::win2k::{self, Edge, Win2kIcon};
@@ -85,6 +85,18 @@ fn listening_text(state: &AppState) -> String {
         "" => "Listening. Press Enter to insert the text.".to_owned(),
         keys => format!("Listening. Press Enter or {keys} to insert the text."),
     }
+}
+
+/// The end of `text` that fits `width`, so that the words just said are in view.
+fn live_tail<'a>(ui: &Ui, text: &'a str, width: f32) -> &'a str {
+    let full = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Regular, 12.5), Color32::PLACEHOLDER).size().x;
+    if full <= width {
+        return text;
+    }
+    // Letters differ in width, so some room is left.
+    let keep = (text.len() as f32 * width / full * 0.92) as usize;
+    let from = text.ceil_char_boundary(text.len().saturating_sub(keep));
+    text[from..].split_once(' ').map_or(&text[from..], |(_, tail)| tail)
 }
 
 /// Live audio-reactive dictation status and partial transcript strip above a message field.
@@ -179,7 +191,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
             let (display, color) = if partial.is_empty() {
                 (&*status, p.foreground_muted)
             } else {
-                (partial.as_str(), p.foreground)
+                (live_tail(ui, &partial, text_w), p.foreground)
             };
             paint_truncated_text(
                 ui.painter(),

@@ -1697,7 +1697,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             let (title, detail) = if view.filter.trim().is_empty() {
                 ("Nothing is running", "Processes show up here once an agent starts one.")
             } else {
-                ("No matching processes", "Try a command, a workspace or a pid.")
+                ("No matching processes", "Try a command, a workspace or a PID.")
             };
             let clear = (!view.filter.trim().is_empty())
                 .then(|| TextButton::new(ButtonKind::Secondary, "Clear filter"));
@@ -2243,6 +2243,7 @@ fn show_database_summary_only(
         *selection = (*selection != Some(tile.label)).then_some(tile.label);
     }
     let selected = *selection == Some(tile.label);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tile.label));
     let border = if selected {
         Stroke::new(2.0, p.accent_text())
     } else if response.hovered() || response.has_focus() {
@@ -3868,7 +3869,8 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
                 .interact(seg, slot.id.with(("fp", &slice.key)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let active = view.filter.trim().eq_ignore_ascii_case(&slice.filter_key);
-            let alpha = if active || resp.hovered() { 0.88 } else { 0.68 };
+            let hot = active || resp.hovered() || resp.has_focus();
+            let alpha = if hot { 0.88 } else { 0.68 };
             let cr = CornerRadius {
                 nw: if i == 0 { 4 } else { 2 },
                 sw: if i == 0 { 4 } else { 2 },
@@ -3877,11 +3879,14 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             };
             ui.painter()
                 .rect_filled(seg, cr, slice.color.gamma_multiply(alpha));
-            if active || resp.hovered() {
+            if hot {
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
             let pct = (frac * 100.0).round() as u32;
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{}, {pct}%", slice.label))
+            });
             paint_share_label(ui.painter(), seg, &slice.label, &format!("{pct}%"), share_text(p, slice.color, alpha));
             if resp.clicked() {
                 if active {
@@ -4001,14 +4006,18 @@ fn show_folder_footprint_bar(
                 ne: if i + 1 == shown && known.len() <= shown { 4 } else { 2 },
                 se: if i + 1 == shown && known.len() <= shown { 4 } else { 2 },
             };
-            let alpha = if resp.hovered() { 0.88 } else { 0.68 };
+            let hot = resp.hovered() || resp.has_focus();
+            let alpha = if hot { 0.88 } else { 0.68 };
             ui.painter()
                 .rect_filled(seg, cr, color.gamma_multiply(alpha));
-            if resp.hovered() {
+            if hot {
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
             let size = format_memory(row.bytes());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {size}", row.agent.project_label))
+            });
             paint_share_label(ui.painter(), seg, &row.agent.project_label, &size, share_text(p, color, alpha));
             if resp.clicked() {
                 action = Some(Action::Open(row.agent.snapshot.id.clone()));

@@ -112,6 +112,7 @@ node scripts/build-porffor-plugin-so.mjs /path/to/plugin/index.client.tsx /path/
 | --- | --- |
 | No sidebar row | **Tools** is collapsed, the plugin has no screen, compiled plugins are off, or it is not compiled yet |
 | "Plugin error" page | `contribute` threw, often because it called something that tpui lacks. What was registered before that still works. tpui may show only `TypeError`; the preview shows the whole message. |
+| "Plugin error: ..." message | A render, an event handler or a promise failed and nothing in the plugin caught it. tpui shows the text and the plugin goes on. The same text shows again only after another click, input or command. |
 | "could not draw this screen" | A component threw. Read the message in the preview. |
 | Works in the preview, fails in tpui | Porffor compiled it differently. Find the expression with small variants of the plugin and write it another way. |
 | Old UI after a change | Not recompiled |

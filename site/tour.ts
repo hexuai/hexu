@@ -32,6 +32,7 @@ export const tour: Chapter[] = [
     guide: "tpui.md#manager",
     steps: [
       { label: "Dictation, radar and Memory", slug: "dictation-radar-and-memory", seconds: 17, demo: "manager" },
+      { label: "Organize tabs by voice", slug: "organize-tabs-by-voice", seconds: 14, demo: "organize-tabs" },
       { label: "Find a past chat", slug: "find-a-past-chat", seconds: 12, demo: "past-chat" },
       { label: "Installed plugins", slug: "installed-plugins", seconds: 5, shot: "tpui-plugins", gallery: true, alt: "User asks pinned Manager to show installed plugins, and Manager lists four enabled plugins with descriptions" },
     ],

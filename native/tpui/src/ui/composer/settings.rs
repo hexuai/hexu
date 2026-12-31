@@ -6,9 +6,9 @@ use super::plugins::{aot_select_tooltip, parse_max_percent, parse_trailing_perce
 use super::usage::{account_gauge, api_session_metrics, show_api_session_summary};
 use super::{
     Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_account_pills,
-    model_usage_row_height, option_control_pill, permission_mode_menu_rows,
+    model_usage_row_height, options_menu_pill, permission_mode_menu_rows,
     permission_mode_menu_width, permission_mode_pill, picker_summary, quota_gauge,
-    show_model_usage_submenu, show_option_control, show_subscription_usage_card, usage_tone,
+    show_model_usage_submenu, show_options_menu, show_subscription_usage_card, usage_tone,
 };
 use crate::display::{is_cloud_provider, provider_entry_name, provider_name, unlisted_model_name};
 use crate::icons::{BrandIcon, Icon};
@@ -254,21 +254,17 @@ pub(super) fn show_agent_settings(
         pills.len() - 1
     });
     let resolved_model_id = model.map(|m| m.id.as_str()).or(agent.model).unwrap_or("");
-    let option_entries: Vec<(usize, &AgentOptionControl)> = agent
-        .option_controls
-        .iter()
-        .filter_map(|control| {
-            let pill = option_control_pill(
-                p,
-                agent.provider,
-                resolved_model_id,
-                control,
-                agent.option_values,
-            )?;
-            pills.push(pill);
-            Some((pills.len() - 1, control))
-        })
-        .collect();
+    let options_at = options_menu_pill(
+        p,
+        agent.provider,
+        resolved_model_id,
+        agent.option_controls,
+        agent.option_values,
+    )
+    .map(|pill| {
+        pills.push(pill);
+        pills.len() - 1
+    });
     let account = match agent.account {
         Some(id) => agent.accounts.iter().find(|a| a.id == id),
         None => agent.accounts.iter().find(|a| a.is_default),
@@ -428,21 +424,21 @@ pub(super) fn show_agent_settings(
             }
         });
     }
-    for (i, control) in option_entries {
-        if let Some(change) = show_option_control(
+    if let Some(i) = options_at
+        && let Some(change) = show_options_menu(
             ui,
             p,
-            "composer_opt",
+            "composer_options",
             agent.provider,
             resolved_model_id,
-            control,
+            agent.option_controls,
             agent.option_values,
             &pills[i],
             widths[i],
             may_open_menu,
-        ) {
-            *new_option = Some(change);
-        }
+        )
+    {
+        *new_option = Some(change);
     }
     if let Some(i) = account_at {
         let mut account_style = style(i);

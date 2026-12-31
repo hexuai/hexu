@@ -22,15 +22,27 @@ const WIDTH: f32 = 460.0;
 const TALLEST: f32 = 640.0;
 
 /// What the menu of `account` offers beside its buttons.
-fn menu_tasks(account: &SubscriptionAccount) -> Vec<(AccountTask, Icon, &'static str)> {
+fn menu_tasks(
+    account: &SubscriptionAccount,
+    isolated_browser_profiles: bool,
+) -> Vec<(super::plugins::AccountAction, Icon, &'static str)> {
+    use super::plugins::AccountAction;
     let mut tasks = Vec::new();
     if account.can_sign_in() {
-        tasks.push((AccountTask::SignIn, Icon::LogIn, "Sign in again"));
+        tasks.push((AccountAction::Ask(AccountTask::SignIn), Icon::LogIn, "Sign in again"));
     }
     if account.usable_reset().is_some() {
-        tasks.push((AccountTask::Redeem, Icon::RefreshCw, "Use a banked reset"));
+        tasks.push((AccountAction::Ask(AccountTask::Redeem), Icon::RefreshCw, "Use a banked reset"));
     }
-    let mut edit = |kind: Editor, icon| tasks.push((AccountTask::Edit(kind), icon, kind.title()));
+    if isolated_browser_profiles && account.browser_profile.as_ref().is_some_and(|bp| bp.enabled) {
+        tasks.push((AccountAction::OpenBrowserProfile, Icon::ExternalLink, "Open browser profile"));
+        tasks.push((
+            AccountAction::Ask(AccountTask::ResetBrowserProfile),
+            Icon::RotateCcw,
+            "Reset browser profile",
+        ));
+    }
+    let mut edit = |kind: Editor, icon| tasks.push((AccountAction::Ask(AccountTask::Edit(kind)), icon, kind.title()));
     if account.proxy_editable {
         edit(Editor::Proxy, Icon::Globe);
     }
@@ -57,9 +69,9 @@ fn menu_tasks(account: &SubscriptionAccount) -> Vec<(AccountTask, Icon, &'static
     }
     edit(Editor::Plan, Icon::CalendarDays);
     edit(Editor::Details, Icon::Info);
-    tasks.push((AccountTask::Rename, Icon::Pencil, "Rename"));
+    tasks.push((AccountAction::Ask(AccountTask::Rename), Icon::Pencil, "Rename"));
     if account.kind != "main" {
-        tasks.push((AccountTask::Remove, Icon::Trash, "Remove"));
+        tasks.push((AccountAction::Ask(AccountTask::Remove), Icon::Trash, "Remove"));
     }
     tasks
 }
@@ -69,6 +81,7 @@ pub(super) fn account_menu(
     p: &Palette,
     account: &SubscriptionAccount,
     tight: bool,
+    isolated_browser_profiles: bool,
 ) -> Option<super::plugins::AccountAction> {
     use super::plugins::AccountAction;
     let tip = format!("More actions for {}", account.label);
@@ -95,13 +108,16 @@ pub(super) fn account_menu(
                 picked = Some(AccountAction::Refresh);
             }
         }
-        for (task, icon, label) in menu_tasks(account) {
-            let danger = task == AccountTask::Remove;
-            if danger {
+        for (action, icon, label) in menu_tasks(account, isolated_browser_profiles) {
+            let danger = matches!(
+                action,
+                AccountAction::Ask(AccountTask::Remove | AccountTask::ResetBrowserProfile)
+            );
+            if matches!(action, AccountAction::Ask(AccountTask::Remove)) {
                 menu_separator(ui, p);
             }
             if menu_row(ui, p, MenuRow { icon: Some(icon), label, danger, ..Default::default() }).clicked() {
-                picked = Some(AccountAction::Ask(task));
+                picked = Some(action);
             }
         }
     });
@@ -125,11 +141,12 @@ pub fn resets_line(resets: &UsageResets) -> String {
 
 /// Where the user signs in, and whether the page gives a code to paste here.
 fn sign_in_link(login: &LoginView) -> (Option<&str>, bool) {
-    let (url, code_url) = (login.url.as_deref(), login.code_url.as_deref());
-    let pastes = matches!(login.family.as_str(), "claude" | "antigravity")
-        && (login.method == "code" || url.is_none())
-        && code_url.is_some();
-    (if pastes { code_url } else { url.or(code_url) }, pastes)
+    crate::accounts::login_sign_in_link(login)
+}
+
+/// Whether `login` asks the user to paste a code after signing in.
+pub(crate) fn login_pastes_code(login: &LoginView) -> bool {
+    sign_in_link(login).1
 }
 
 fn wrapped(ui: &mut Ui, text: RichText) {
@@ -159,17 +176,39 @@ fn dialog_field(ui: &mut Ui, p: &Palette, text: &mut String, name: &str) -> bool
 fn sign_in_steps(ui: &mut Ui, p: &Palette, login: &LoginView, code: &mut String) -> bool {
     let service = provider_label(&login.family);
     let (link, pastes) = sign_in_link(login);
+    let isolated_profile = login
+        .use_in_app_browser
+        .then_some(login.browser_profile_dir.as_deref())
+        .flatten()
+        .filter(|dir| !dir.trim().is_empty());
     let step = |text: String| RichText::new(text).font(ui_font(Weight::Medium, 13.0)).color(p.foreground);
     wrapped(ui, step(format!("1. Open the {service} sign-in page")));
+    if let Some(profile_dir) = isolated_profile {
+        wrapped(
+            ui,
+            RichText::new(format!("Isolated in-app browser profile: {profile_dir}"))
+                .font(ui_font(Weight::Regular, 12.0))
+                .color(p.accent_text()),
+        );
+        wrapped(
+            ui,
+            muted(
+                p,
+                "Cookies and logins for this sign-in stay isolated from the default browser profile.",
+            ),
+        );
+    }
     if let Some(link) = link {
         ui.horizontal(|ui| {
             copy_button(ui, p, "Copy the link", link);
             ui.label(muted(p, "Copy the link to use another browser."));
         });
-        wrapped(
-            ui,
-            muted(p, "Your browser stays signed in to this account. Open the link in a private window to avoid that."),
-        );
+        if isolated_profile.is_none() {
+            wrapped(
+                ui,
+                muted(p, "Your browser stays signed in to this account. Open the link in a private window to avoid that."),
+            );
+        }
     }
     ui.add_space(8.0);
     if let Some(user_code) = &login.user_code {
@@ -267,6 +306,12 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
         AccountTask::Redeem => {
             (format!("Use a banked reset on “{}”?", dialog.label), ButtonKind::Primary, "Use reset", true)
         }
+        AccountTask::ResetBrowserProfile => (
+            format!("Reset browser profile for “{}”?", dialog.label),
+            ButtonKind::Danger,
+            "Reset",
+            true,
+        ),
         AccountTask::SignIn => {
             let title = match &dialog.account_id {
                 Some(_) => format!("Sign in to “{}”", dialog.label),
@@ -275,7 +320,15 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
             let (label, is_ready) = match &dialog.login {
                 Some(login) if login.step == "waiting" => {
                     let (link, pastes) = sign_in_link(login);
-                    if pastes && is_named { ("Continue", true) } else { ("Open sign-in page", link.is_some()) }
+                    if pastes && is_named {
+                        ("Continue", true)
+                    } else if login.use_in_app_browser
+                        && login.browser_profile_dir.as_deref().is_some_and(|d| !d.trim().is_empty())
+                    {
+                        ("Open in-app browser", link.is_some())
+                    } else {
+                        ("Open sign-in page", link.is_some())
+                    }
                 }
                 Some(login) if login.is_open() => ("Continue", false),
                 _ => ("Try again", !dialog.busy),
@@ -290,6 +343,17 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(wait);
     }
     let Some(mut dialog) = state.account_dialog.take() else { return };
+    if dialog.in_browser {
+        if state.active_view == crate::state::ActiveView::Browser
+            && state.browser.is_isolated_active()
+            && dialog.task == AccountTask::SignIn
+            && dialog.login.as_ref().is_some_and(LoginView::is_open)
+        {
+            state.account_dialog = Some(dialog);
+            return;
+        }
+        dialog.in_browser = false;
+    }
     if let Some(opening) = &dialog.opening {
         match opening.try_recv() {
             Ok(true) => dialog.opening = None,
@@ -309,7 +373,8 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
     let mut other_method = None;
     let mut enter = false;
     let mut step = None;
-    let removal = dialog.task == AccountTask::Remove && label != "Retry";
+    let removal = matches!(dialog.task, AccountTask::Remove | AccountTask::ResetBrowserProfile) && label != "Retry";
+    let removal_verb = if dialog.task == AccountTask::ResetBrowserProfile { "Reset" } else { "Remove" };
     let only_shows = matches!(dialog.task, AccountTask::Edit(Editor::Activity | Editor::Preview));
     let read = dialog.preload();
     let scroll = matches!(dialog.task, AccountTask::Edit(_) | AccountTask::Remove | AccountTask::SignIn);
@@ -391,6 +456,22 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                         }
                         wrapped(ui, RichText::new("A used reset cannot be undone.").color(p.foreground));
                     }
+                    AccountTask::ResetBrowserProfile => {
+                        wrapped(
+                            ui,
+                            muted(
+                                &p,
+                                "Deletes this account's isolated in-app browser cookies and profile folder. Your CLI login stays signed in.",
+                            ),
+                        );
+                        if let Some(dir) = account
+                            .and_then(|a| a.browser_profile.as_ref())
+                            .map(|bp| bp.profile_dir.as_str())
+                            .filter(|d| !d.is_empty())
+                        {
+                            wrapped(ui, muted(&p, dir));
+                        }
+                    }
                     AccountTask::SignIn => match &dialog.login {
                         Some(login) if login.step == "waiting" => {
                             let login = login.clone();
@@ -446,9 +527,9 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
         dialog_with_actions(ctx, &p, "account_dialog", if scroll { 540.0 } else { WIDTH }, &title, content, |ui| {
             if removal && !waits {
                 if is_ready {
-                    return confirm_removal(ui, &p, "Remove");
+                    return confirm_removal(ui, &p, removal_verb);
                 }
-                TextButton::new(ButtonKind::Danger, "Remove").enabled(false).show(ui, &p);
+                TextButton::new(ButtonKind::Danger, removal_verb).enabled(false).show(ui, &p);
                 return TextButton::new(ButtonKind::Secondary, "Keep").show(ui, &p).clicked().then_some(false);
             }
             let response = ui.add_enabled_ui(is_ready || waits, |ui| confirm.show(ui, &p)).inner;
@@ -464,6 +545,20 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
         .as_ref()
         .filter(|login| login.step == "waiting")
         .and_then(|login| sign_in_link(login).0.map(str::to_owned));
+    let isolated_login = dialog
+        .login
+        .as_ref()
+        .filter(|login| login.step == "waiting" && login.use_in_app_browser)
+        .and_then(|login| {
+            let dir = login
+                .browser_profile_dir
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())?
+                .to_owned();
+            let account_id = login.account_id.clone().or_else(|| dialog.account_id.clone());
+            let family = login.provider.as_deref().unwrap_or(&login.family).to_owned();
+            Some((dir, account_id, family))
+        });
     if let Some(step) = step {
         match step {
             editor::Step::Open(task, scope) => {
@@ -495,6 +590,36 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
             "Retry" | "Refresh" => {
                 if let Some((method, input)) = read {
                     state.submit_account_request(method, input);
+                }
+            }
+            "Open in-app browser" => {
+                if let (Some(link), Some((dir, account_id, family))) = (link, isolated_login) {
+                    let profile_label = state
+                        .account_dialog
+                        .as_ref()
+                        .map(|d| d.label.clone())
+                        .filter(|l| !l.trim().is_empty())
+                        .unwrap_or_else(|| state.isolated_profile_label(account_id.as_deref(), &family));
+                    match state.open_in_isolated_browser_profile(
+                        ctx,
+                        &link,
+                        std::path::Path::new(&dir),
+                        &profile_label,
+                        account_id,
+                    ) {
+                        Ok(()) => {
+                            if let Some(dialog) = &mut state.account_dialog {
+                                dialog.error = None;
+                                dialog.in_browser = true;
+                                dialog.opened_in_browser = true;
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(dialog) = &mut state.account_dialog {
+                                dialog.error = Some(err);
+                            }
+                        }
+                    }
                 }
             }
             "Open sign-in page" => {
@@ -864,8 +989,15 @@ mod tests {
     fn the_menu_offers_only_what_the_account_can_do() {
         let (_, state) = page();
         let mut account = state.subscriptions.accounts[0].clone();
-        let tasks =
-            |account: &SubscriptionAccount| menu_tasks(account).iter().map(|(task, ..)| *task).collect::<Vec<_>>();
+        let tasks = |account: &SubscriptionAccount| {
+            menu_tasks(account, false)
+                .into_iter()
+                .filter_map(|(action, ..)| match action {
+                    crate::ui::plugins::AccountAction::Ask(task) => Some(task),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             tasks(&account),
             [
@@ -898,7 +1030,11 @@ mod tests {
         let a = &mut state.subscriptions.accounts[0];
         a.proxy = Some("https://user:•••@example.org".into());
         a.proxy_editable = true;
-        assert!(menu_tasks(a).iter().any(|(task, ..)| *task == AccountTask::Edit(Editor::Proxy)));
+        assert!(
+            menu_tasks(a, false)
+                .iter()
+                .any(|(action, ..)| *action == crate::ui::plugins::AccountAction::Ask(AccountTask::Edit(Editor::Proxy)))
+        );
         open(&mut state, AccountTask::Edit(Editor::Proxy));
         let d = state.account_dialog.as_ref().unwrap();
         assert_eq!(d.editor_request(Editor::Proxy).unwrap().1, json!({"accountId":"work","proxy":""}));
@@ -912,7 +1048,11 @@ mod tests {
             a.status = status.into();
             a.ceiling_hit = status == "limited";
             assert!(!a.selectable(false));
-            assert!(!menu_tasks(&a).iter().any(|(task, ..)| *task == AccountTask::Redeem));
+            assert!(
+                !menu_tasks(&a, false)
+                    .iter()
+                    .any(|(action, ..)| *action == crate::ui::plugins::AccountAction::Ask(AccountTask::Redeem))
+            );
         }
         a.ceiling_hit = false;
         assert!(a.selectable(false));
@@ -932,5 +1072,37 @@ mod tests {
         assert_eq!(sign_in_link(&login("claude", "browser", Some("a"), Some("b"))), (Some("a"), false));
         assert_eq!(sign_in_link(&login("claude", "browser", None, Some("b"))), (Some("b"), true));
         assert_eq!(sign_in_link(&login("codex", "code", Some("a"), None)), (Some("a"), false));
+    }
+
+    #[test]
+    fn isolated_browser_profile_menu_and_reset_dialog_gate_on_feature_flag() {
+        use crate::plugins::BrowserProfileInfo;
+        use crate::ui::plugins::AccountAction;
+
+        let (ctx, mut state) = page();
+        let a = &mut state.subscriptions.accounts[0];
+        a.browser_profile = Some(BrowserProfileInfo {
+            enabled: true,
+            profile_dir: "/tmp/paseo/browser-profiles/claude-work".into(),
+            created_at: "2026-12-31T00:00:00Z".into(),
+            last_used_at: None,
+        });
+
+        // Hidden when experimental flag is off.
+        let off = menu_tasks(a, false);
+        assert!(!off.iter().any(|(act, ..)| *act == AccountAction::OpenBrowserProfile));
+        assert!(!off.iter().any(|(act, ..)| *act == AccountAction::Ask(AccountTask::ResetBrowserProfile)));
+
+        // Visible when experimental flag is on and account has an enabled browser profile.
+        let on = menu_tasks(a, true);
+        assert!(on.iter().any(|(act, _, label)| *act == AccountAction::OpenBrowserProfile && *label == "Open browser profile"));
+        assert!(on.iter().any(|(act, _, label)| *act == AccountAction::Ask(AccountTask::ResetBrowserProfile) && *label == "Reset browser profile"));
+
+        // Reset dialog renders cleanly and Escape cancels without sending RPC.
+        open(&mut state, AccountTask::ResetBrowserProfile);
+        (0..2).for_each(|_| press(&ctx, &mut state, None));
+        assert!(!state.account_dialog.as_ref().unwrap().busy);
+        press(&ctx, &mut state, Some(Key::Escape));
+        assert!(state.account_dialog.is_none());
     }
 }

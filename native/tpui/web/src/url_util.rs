@@ -3,7 +3,7 @@ use url::Url;
 /// Preferred graphics backend requested via `?renderer=...`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RendererPreference {
-    /// Try native WebGPU first, then fall back to WebGL2 on `<canvas>`.
+    /// Start directly on fast opaque WebGL2, falling back to WebGPU if WebGL2 is unavailable.
     #[default]
     Auto,
     /// Require WebGPU without falling back to WebGL2.
@@ -59,6 +59,13 @@ pub fn resolve_initial_ws_url(protocol: &str, host: &str, search: &str) -> Strin
     derive_same_origin_ws_url(protocol, host).unwrap_or_else(|| "ws://127.0.0.1:6767/ws".to_owned())
 }
 
+/// Tells whether `?demo` or `?demo=1` asks for the simulated server. `?demo=0` does not.
+pub fn wants_demo(search: &str) -> bool {
+    let query = search.strip_prefix('?').unwrap_or(search);
+    url::form_urlencoded::parse(query.as_bytes())
+        .any(|(key, value)| key == "demo" && !matches!(value.as_ref(), "0" | "false"))
+}
+
 /// Parses an optional `?renderer=auto|webgpu|webgl|webgl2` query parameter.
 pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
     match query_param(search, "renderer")
@@ -70,6 +77,19 @@ pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
         Some("webgpu" | "wgpu") => RendererPreference::WebGpuOnly,
         Some("webgl" | "webgl2" | "glow") => RendererPreference::WebGl2Only,
         _ => RendererPreference::Auto,
+    }
+}
+
+/// Parses an optional `?theme=light|dark` query parameter (defaults to Light).
+pub fn resolve_initial_theme(search: &str) -> crate::theme::ThemeMode {
+    match query_param(search, "theme")
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("dark") => crate::theme::ThemeMode::Dark,
+        _ => crate::theme::ThemeMode::Light,
     }
 }
 
@@ -176,6 +196,16 @@ mod tests {
     }
 
     #[test]
+    fn demo_needs_its_query_parameter() {
+        for on in ["?demo", "?demo=1", "?renderer=webgl2&demo"] {
+            assert!(wants_demo(on), "{on}");
+        }
+        for off in ["", "?demo=0", "?demo=false", "?url=ws://demo/ws", "?demos"] {
+            assert!(!wants_demo(off), "{off}");
+        }
+    }
+
+    #[test]
     fn parses_renderer_preference_query_param() {
         assert_eq!(resolve_renderer_preference(""), RendererPreference::Auto);
         assert_eq!(
@@ -190,5 +220,13 @@ mod tests {
             resolve_renderer_preference("?foo=1&renderer=webgl"),
             RendererPreference::WebGl2Only
         );
+    }
+
+    #[test]
+    fn parses_initial_theme_query_param() {
+        assert_eq!(resolve_initial_theme(""), crate::theme::ThemeMode::Light);
+        assert_eq!(resolve_initial_theme("?demo"), crate::theme::ThemeMode::Light);
+        assert_eq!(resolve_initial_theme("?theme=light"), crate::theme::ThemeMode::Light);
+        assert_eq!(resolve_initial_theme("?demo&theme=dark"), crate::theme::ThemeMode::Dark);
     }
 }

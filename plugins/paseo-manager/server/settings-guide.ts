@@ -180,7 +180,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Hold Space in empty composer",
     summary:
-      "Configure local speech-to-text models, microphone dictation, hold-Space delay, and Vibe Mode voice settings.",
+      "Configure local speech-to-text models, microphone dictation, hold-Space delay, and Vibe Mode voice settings. manager_views_action minimize_vibe also starts Vibe Mode, without fullscreen. TPUI carries out simple spoken interface commands itself. Users find slow or failed Manager requests with tpui --manager-log.",
     tags: ["voice", "dictation", "speech", "stt", "whisper", "vibe", "microphone"],
   },
   {

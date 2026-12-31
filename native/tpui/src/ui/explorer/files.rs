@@ -419,14 +419,13 @@ pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
                     "Filter files",
                     filter_width,
                 );
-                if resp.has_focus()
+                // Escape has taken the focus from the field.
+                if resp.lost_focus()
+                    && !view.file_filter.is_empty()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
                 {
-                    if !view.file_filter.is_empty() {
-                        view.file_filter.clear();
-                    } else {
-                        resp.surrender_focus();
-                    }
+                    view.file_filter.clear();
+                    resp.request_focus();
                 }
             });
         });

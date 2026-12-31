@@ -551,16 +551,29 @@ pub(super) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
     session.fight = None;
 }
 
-/// Two cards side by side under the fighters (stacked when narrow).
+/// Two cards of one height side by side under the fighters (stacked when narrow).
 fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize)) {
     if ui.available_width() >= 610. {
         ui.spacing_mut().item_spacing.x = GAP;
+        let id = ui.id().with("arena_sides");
+        let height: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        let mut tallest = 0.0_f32;
         ui.columns(2, |cols| {
             for (side, ui) in cols.iter_mut().enumerate() {
                 // The layout of a column stretches its texts.
-                ui.with_layout(Layout::top_down(Align::Min), |ui| card(ui, p, |ui| content(ui, side)));
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    card(ui, p, |ui| {
+                        ui.set_min_height(height);
+                        tallest = tallest.max(ui.scope(|ui| content(ui, side)).response.rect.height());
+                    });
+                });
             }
         });
+        if tallest != height {
+            ui.data_mut(|d| d.insert_temp(id, tallest));
+            ui.ctx().request_discard("the cards of the arena take the height of the taller one");
+            ui.ctx().request_repaint();
+        }
     } else {
         card(ui, p, |ui| content(ui, 0));
         ui.add_space(GAP);
@@ -581,14 +594,14 @@ fn show_arena_presets(ui: &mut Ui, p: &Palette, state: &mut AppState, selected: 
         icon: Some(Icon::Sparkles),
         tooltip: "Apply a model preset to Agent A, Agent B, and Judge",
         max_text_width: 96.0,
-        menu_width: 260.0,
+        menu_width: 320.0,
         ..Default::default()
     };
     let mut picked: Option<[ModelChoice; 3]> = None;
     let label = if ui.available_width() < 160.0 { "" } else { "Presets" };
     let resp = select(ui, p, "arena-presets", label, style, |ui| {
         if !pools.is_empty() {
-            for (title, value) in [("Highest quality", false), ("Best value", true)] {
+            for (icon, title, value) in [(Icon::Star, "Highest quality", false), (Icon::Wallet, "Best value", true)] {
                 if let Ok((worker, other)) = pools.pick(value)
                     && let Some(first) = worker.or(other)
                 {
@@ -603,11 +616,16 @@ fn show_arena_presets(ui: &mut Ui, p: &Palette, state: &mut AppState, selected: 
                         .map(choice_of)
                         .unwrap_or_else(|| a.clone());
                     let judge = other.map(choice_of).unwrap_or_else(|| a.clone());
-                    let detail = model_picker::benchmark_hint(&store, first.provider, first.id, "")
-                        .map(|h| h.short)
-                        .unwrap_or_default();
+                    let name = |choice: &ModelChoice| {
+                        let id = choice.model.as_deref().unwrap_or_default();
+                        model_name(&state.providers, &choice.provider, id).into_owned()
+                    };
+                    let mut detail = name(&a);
+                    if a != b {
+                        detail = format!("{detail}, {}", name(&b));
+                    }
                     let row = MenuRow {
-                        icon: Some(Icon::Star),
+                        icon: Some(icon),
                         label: title,
                         detail: &detail,
                         detail_at_edge: true,
@@ -762,16 +780,20 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
         session.remember_setup();
     }
     ui.add_space(GAP);
-    ui.horizontal_wrapped(|ui| {
+    let size = vec2(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        // An empty question explains itself.
-        match lack.filter(|_| asked) {
-            Some(lack) => ui.label(muted(&p, lack).color(p.status_warning)),
-            None => ui.label(muted(&p, note)),
-        };
         if !state.providers.is_empty() {
             show_arena_presets(ui, &p, state, selected);
         }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // An empty question explains itself.
+            let text = match lack.filter(|_| asked) {
+                Some(lack) => muted(&p, lack).color(p.status_warning),
+                None => muted(&p, note),
+            };
+            ui.add(egui::Label::new(text).wrap());
+        });
     });
     if start {
         arena::start(state);

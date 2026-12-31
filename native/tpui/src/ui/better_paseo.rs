@@ -34,7 +34,7 @@ use crate::ui::widgets::{
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
-    tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
+    name_button, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use crate::win2k;
 use egui::{
@@ -1784,7 +1784,11 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     match action {
         Some(KanbanAction::OpenAgent(id)) => state.select_agent(id),
         Some(KanbanAction::StopAgent(id)) => state.stop_agent(id),
-        Some(KanbanAction::MarkRead(id)) => state.send_cmd(UiCommand::ClearAttention { agent_id: id }),
+        Some(KanbanAction::MarkRead(id)) => {
+            if !state.clear_agent_attention(&id) {
+                state.send_cmd(UiCommand::ClearAttention { agent_id: id });
+            }
+        }
         Some(KanbanAction::ArchiveAgent(id)) => state.ask_to_archive_agent(id),
         Some(KanbanAction::RespondPermission { agent_id, request_id, answer }) => {
             state.respond_permission(&agent_id, &request_id, answer);
@@ -2679,6 +2683,7 @@ fn show_board_telemetry(
             let top = row_galley_top(ui.painter(), cy, &galley);
             ui.painter().galley(Pos2::new(rect.left() + 18.0, top), galley, color);
             let tip = format!("Jump to {}", lane.title());
+            name_button(ui, p, &resp, &format!("{}, {count}", lane.title()));
             if tooltip(resp, p, &tip, None).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 jump = Some(lane);
             }
@@ -2694,6 +2699,7 @@ fn show_board_telemetry(
             }
             let top = row_galley_top(ui.painter(), rect.center().y, &galley);
             ui.painter().galley(Pos2::new(rect.left() + 8.0, top), galley, p.accent_text());
+            name_button(ui, p, &resp, "Clear filter");
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 filter.clear();
                 provider_filter.clear();

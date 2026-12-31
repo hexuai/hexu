@@ -2,7 +2,7 @@
 // building needs only its header. A program of its own, as the static Linux speech worker cannot load one.
 //   paseo-transcribe <library-dir> <version> <model.gguf> <auto|gpu|cpu>
 // Each reply is "ok <bytes>\n" or "err <bytes>\n" and that many bytes. The first says whether the model
-// loaded. Then each request is "run <samples> <language or ->\n" and the samples as 32-bit floats.
+// loaded. Then each request is "run <samples> <language or -> <CPU threads>\n" and the samples as 32-bit floats.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -33,7 +33,6 @@ std::string last_error;
 
 struct Model {
   transcribe_model *model = nullptr;
-  transcribe_session *session = nullptr;
 };
 
 bool fail(const std::string &message) {
@@ -91,10 +90,23 @@ bool load_model(const char *path, const std::string &device, Model *out) {
   p_transcribe_model_load_params_init(&params);
   if (device == "cpu") params.backend = TRANSCRIBE_BACKEND_CPU;
   if (device == "gpu") find_gpu(&params.device);
-  if (!check(p_transcribe_model_load_file(path, &params, &out->model), "load model")) return false;
-  transcribe_session_params session;
-  p_transcribe_session_params_init(&session);
-  return check(p_transcribe_session_init(out->model, &session, &out->session), "session");
+  return check(p_transcribe_model_load_file(path, &params, &out->model), "load model");
+}
+
+/** `threads` counts the CPU threads. 0 is the default of the library. */
+bool transcribe(Model *model, const std::vector<float> &pcm, const char *language, int threads, std::string *text) {
+  transcribe_session_params options;
+  p_transcribe_session_params_init(&options);
+  options.n_threads = threads;
+  transcribe_session *session = nullptr;
+  if (!check(p_transcribe_session_init(model->model, &options, &session), "session")) return false;
+  transcribe_run_params params;
+  p_transcribe_run_params_init(&params);
+  if (std::strcmp(language, "-") != 0) params.language = language;
+  bool ok = check(p_transcribe_run(session, pcm.data(), static_cast<int>(pcm.size()), &params), "transcribe");
+  if (ok) *text = p_transcribe_full_text(session);
+  p_transcribe_session_free(session);
+  return ok;
 }
 
 void reply(FILE *out, bool ok, const std::string &body) {
@@ -121,17 +133,15 @@ int main(int argc, char **argv) {
   }
   reply(out, true, "");
   int samples = 0;
+  int threads = 0;
   char language[16];
-  while (std::scanf("run %d %15s", &samples, language) == 2 && std::getchar() == '\n' && samples >= 0) {
+  while (std::scanf("run %d %15s %d", &samples, language, &threads) == 3 && std::getchar() == '\n' && samples >= 0) {
     std::vector<float> pcm(samples);
     if (std::fread(pcm.data(), sizeof(float), pcm.size(), stdin) != pcm.size()) break;
-    transcribe_run_params params;
-    p_transcribe_run_params_init(&params);
-    if (std::strcmp(language, "-") != 0) params.language = language;
-    bool ok = check(p_transcribe_run(model.session, pcm.data(), samples, &params), "transcribe");
-    reply(out, ok, ok ? p_transcribe_full_text(model.session) : last_error);
+    std::string text;
+    bool ok = transcribe(&model, pcm, language, threads, &text);
+    reply(out, ok, ok ? text : last_error);
   }
-  p_transcribe_session_free(model.session);
   p_transcribe_model_free(model.model);
   return 0;
 }

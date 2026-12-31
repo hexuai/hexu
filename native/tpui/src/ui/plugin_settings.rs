@@ -483,6 +483,8 @@ impl Browse {
     }
 }
 
+const UNKNOWN: &str = "Connect to a daemon to see its plugins.";
+
 pub(super) fn show(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -498,7 +500,9 @@ pub(super) fn show(
     let check = view.features.plugin_source_updates || view.features.plugin_registry;
     let count = format!("{} installed, {} enabled", index.installed, index.enabled);
     let count = if index.updates > 0 { format!("{count}, {}", plural(index.updates, "update")) } else { count };
-    group_heading(ui, p, Icon::Puzzle, "Plugins", &count);
+    // Without a connection only the plugins of the last one are known.
+    let unknown = !view.connected && index.installed == 0;
+    group_heading(ui, p, Icon::Puzzle, "Plugins", if unknown { UNKNOWN } else { &count });
     if let Some(installing) = view.manager_install {
         card(ui, p, |ui| {
             let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
@@ -543,7 +547,7 @@ pub(super) fn show(
         let checking = gallery.checking || gallery.loading;
         let label = if check { "Check for updates" } else { "Refresh" };
         let button = TextButton::new(ButtonKind::Secondary, label).icon(Icon::RefreshCw);
-        if busy_button(button, checking).enabled(!gallery.busy()).show(ui, p).clicked() {
+        if busy_button(button, checking).enabled(view.connected && !gallery.busy()).show(ui, p).clicked() {
             action.plugin_action = Some(PluginAction::CheckUpdates);
         }
         if let Some(label) = &update_all {
@@ -601,10 +605,12 @@ pub(super) fn show(
     let index = browse.index(view);
     if browse.filter == Filter::Discover {
         if !view.features.plugin_registry {
-            ui.label(muted(
-                p,
-                "Connect to a daemon with plugin directory support to browse plugins.",
-            ));
+            let why = if view.connected {
+                "This daemon has no plugin directory. Update the daemon to browse plugins here."
+            } else {
+                "Connect to a daemon to browse plugins."
+            };
+            ui.label(muted(p, why));
         } else if gallery.listings.is_none() {
             if !gallery.busy() && gallery.error.is_none() && action.plugin_action.is_none() {
                 action.plugin_action = Some(PluginAction::Browse);
@@ -625,9 +631,13 @@ pub(super) fn show(
     }
     if index.rows.is_empty() {
         if browse.filter != Filter::Discover || gallery.listings.is_some() {
-            let text = if browse.filter == Filter::Updates && browse.query.is_empty() {
+            let text = if browse.filter == Filter::Installed && browse.query.is_empty() {
+                if unknown { UNKNOWN } else { "This daemon has no plugins." }
+            } else if browse.filter == Filter::Updates && browse.query.is_empty() {
                 if gallery.checking || gallery.loading {
                     "Checking for updates"
+                } else if !view.connected {
+                    "Connect to a daemon to check for updates."
                 } else if !check {
                     "This daemon does not support plugin update checks."
                 } else {
@@ -1769,7 +1779,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
+        let none = PluginsView { connected: true, manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -1811,6 +1821,7 @@ mod tests {
         changed: bool,
         time: f64,
         updates: bool,
+        connected: bool,
         theme: crate::theme::ThemeKind,
     }
 
@@ -2018,6 +2029,7 @@ mod tests {
                 changed: false,
                 time: 0.0,
                 updates: true,
+                connected: true,
                 theme: crate::theme::ThemeKind::Light,
             };
             section.pass(Vec::new());
@@ -2039,6 +2051,7 @@ mod tests {
             }
             self.gallery.revision = Default::default();
             let view = PluginsView {
+                connected: self.connected,
                 manager_install: None,
                 gallery: &self.gallery,
                 features: crate::protocol::ServerFeatures {
@@ -2100,6 +2113,21 @@ mod tests {
                 self.pass(Vec::new());
             }
         }
+    }
+
+    #[test]
+    fn plugins_are_not_counted_as_none_without_a_connection() {
+        let mut section = Section::with_settings(AppConfig::default(), Vec::new(), 660.0);
+        assert!(section.has("0 installed, 0 enabled"));
+        section.click("Installed");
+        assert!(section.has("This daemon has no plugins."));
+        section.connected = false;
+        section.pass(Vec::new());
+        assert!(section.has(UNKNOWN));
+        assert!(!section.has("0 installed, 0 enabled") && !section.has("This daemon has no plugins."));
+        section.plugins = vec![alias()];
+        section.pass(Vec::new());
+        assert!(!section.has(UNKNOWN), "the plugins of the last connection stay listed");
     }
 
     #[test]

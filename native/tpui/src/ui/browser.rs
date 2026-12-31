@@ -3,23 +3,25 @@
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::browser::{
     BrowserCommand, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserTabSummary,
-    PageDialog, normalize_browser_url, open_external_url,
+    PageDialog, normalize_browser_url, open_external_url, safe_web_url,
 };
 use crate::icons::Icon;
 use crate::protocol::browser_tools_patch;
 use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState};
 use crate::tabs_layout::PaneContent;
-use crate::theme::{Palette, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, confirm_dialog, empty_state, hairline,
-    muted, notice, paint_spinner, text_field,
+    muted, notice, paint_icon, paint_spinner, text_field, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Event, Id, Key, Layout, Modifiers, PointerButton, Pos2, Rect,
-    Sense, Ui, UiBuilder, Vec2,
+    Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
+use fastframe_fonts::Weight;
+use std::path::PathBuf;
 
 const MARGIN: f32 = 8.0;
 
@@ -57,6 +59,22 @@ pub(crate) fn close_tab(state: &mut AppState, browser_id: String) {
 }
 
 pub fn close_active_tab(state: &mut AppState) {
+    if let Some(profile_dir) = state.browser.active_isolated_profile.clone() {
+        if let Some(profile) = state.browser.isolated_profiles.get_mut(&profile_dir)
+            && let Some(tab_id) = profile
+                .selected_tab_id
+                .clone()
+                .or_else(|| profile.tabs.last().map(|t| t.browser_id.clone()))
+        {
+            profile.tabs.retain(|t| t.browser_id != tab_id);
+            profile.textures.remove(&tab_id);
+            profile.closing.insert(tab_id.clone());
+            profile.handle.close_tab(tab_id);
+            profile.selected_tab_id = profile.tabs.last().map(|t| t.browser_id.clone());
+            state.changes.pane(crate::pane::Pane::Page);
+        }
+        return;
+    }
     if let Some(tab) = active_tab(state) {
         close_tab(state, tab.browser_id.clone());
     }
@@ -74,6 +92,14 @@ pub(crate) fn browser_title(state: &AppState, browser_id: Option<&str>) -> (Stri
 }
 
 pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
+    if let Some(profile_dir) = state.browser.active_isolated_profile.clone() {
+        if state.browser.isolated_profiles.contains_key(&profile_dir) {
+            show_isolated_browser_tab(ui, state, profile_dir);
+            return;
+        }
+        state.browser.active_isolated_profile = None;
+    }
+
     let p = state.palette;
     ui.spacing_mut().item_spacing.y = 0.0;
     let active_tab = active_tab(state).cloned();
@@ -160,6 +186,14 @@ pub fn show_browser_in_pane(
 /// Whether the page in view waits for an answer of the user.
 pub fn is_dialog_open(state: &AppState) -> bool {
     if state.active_view == ActiveView::Browser {
+        if let Some(profile) = state.browser.active_isolated() {
+            let tab = profile
+                .tabs
+                .iter()
+                .find(|t| profile.selected_tab_id.as_ref() == Some(&t.browser_id))
+                .or_else(|| profile.tabs.last());
+            return tab.is_some_and(|t| t.dialog.is_some());
+        }
         return active_tab(state).is_some_and(|tab| tab.dialog.is_some());
     }
     if state.active_view == ActiveView::Conversation
@@ -298,6 +332,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             tooltip: title,
             icon: Icon::Globe,
             selected: (state.active_view == ActiveView::Browser
+                && !state.browser.is_isolated_active()
                 && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id))
                 || active_in_split,
             loading: tab.is_loading,
@@ -322,6 +357,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             {
                 state.focus_split_pane(pane_id);
             } else {
+                state.return_to_default_browser_profile();
                 state.open_browser_view();
                 state.browser.selected_tab_id = Some(id.clone());
                 if let Some(ref handle) = state.browser.handle {
@@ -783,6 +819,618 @@ fn show_viewport_for(
     }
 }
 
+fn show_isolated_browser_tab(ui: &mut Ui, state: &mut AppState, profile_dir: PathBuf) {
+    let p = state.palette;
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    let (label, tabs_snapshot, selected_id, profile_error) = {
+        let Some(profile) = state.browser.isolated_profiles.get_mut(&profile_dir) else {
+            return;
+        };
+        let active = profile
+            .tabs
+            .iter()
+            .find(|t| profile.selected_tab_id.as_ref() == Some(&t.browser_id))
+            .or_else(|| profile.tabs.last())
+            .cloned();
+        if let Some(ref tab) = active
+            && profile.selected_tab_id.as_deref() != Some(tab.browser_id.as_str())
+        {
+            profile.selected_tab_id = Some(tab.browser_id.clone());
+        }
+        if !active.as_ref().is_some_and(|tab| tab.dialog.is_some()) {
+            profile.prompt_draft = None;
+        }
+        (
+            profile.label.clone(),
+            profile.tabs.clone(),
+            active.as_ref().map(|t| t.browser_id.clone()),
+            profile.error.clone(),
+        )
+    };
+    let active_tab = selected_id
+        .as_deref()
+        .and_then(|id| tabs_snapshot.iter().find(|t| t.browser_id == id))
+        .cloned();
+
+    // Isolated profile indicator bar with explicit return-to-default control.
+    let mut return_to_default = false;
+    let mut show_sign_in_dialog = false;
+    let mut select_iso_tab: Option<String> = None;
+    let mut close_iso_tab: Option<String> = None;
+    let waiting_sign_in = state.account_dialog.as_ref().and_then(|dialog| {
+        (dialog.in_browser && dialog.task == crate::accounts::AccountTask::SignIn).then(|| {
+            let pastes = dialog
+                .login
+                .as_ref()
+                .is_some_and(crate::ui::accounts::login_pastes_code);
+            if pastes { "Paste sign-in code" } else { "Sign-in dialog" }
+        })
+    });
+
+    let bar_h = ui_row(CONTROL_HEIGHT) + 10.0;
+    let (banner_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
+    ui.painter()
+        .rect_filled(banner_rect, CornerRadius::ZERO, p.surface1);
+    let inner = banner_rect.shrink2(Vec2::new(MARGIN, 0.0));
+    let mut bar_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    bar_ui.spacing_mut().item_spacing.x = 6.0;
+    if TextButton::new(ButtonKind::Secondary, "Default profile")
+        .show(&mut bar_ui, &p)
+        .clicked()
+    {
+        return_to_default = true;
+    }
+    if let Some(sign_in_label) = waiting_sign_in
+        && TextButton::new(ButtonKind::Primary, sign_in_label)
+            .show(&mut bar_ui, &p)
+            .clicked()
+    {
+        show_sign_in_dialog = true;
+    }
+    bar_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let badge_text = format!("Isolated profile: {label}");
+        let pill_font = ui_font(Weight::SemiBold, 12.0);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(badge_text.clone(), pill_font, p.accent_text());
+        let pill_w = (galley.size().x + 28.0).min(ui.available_width().max(120.0));
+        let pill_h = ui_row(22.0);
+        let (pill_rect, pill_resp) =
+            ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
+        let radius = CornerRadius::same(if p.win2k { 0 } else { 6 });
+        ui.painter().rect(
+            pill_rect,
+            radius,
+            p.accent_tint(0.14),
+            Stroke::new(1.0, p.accent_tint(0.35)),
+            StrokeKind::Inside,
+        );
+        paint_icon(
+            ui,
+            Icon::ShieldCheck,
+            Pos2::new(pill_rect.left() + 11.0, pill_rect.center().y),
+            13.0,
+            p.accent_text(),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                pill_rect.left() + 21.0,
+                (pill_rect.center().y - galley.size().y * 0.5).round(),
+            ),
+            galley,
+            p.accent_text(),
+        );
+        pill_resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &badge_text));
+        tooltip(
+            pill_resp,
+            &p,
+            &format!(
+                "Cookies and logins stay separate from the default browser profile.\n{}",
+                profile_dir.display()
+            ),
+            None,
+        );
+
+        if tabs_snapshot.len() > 1 {
+            for (idx, tab) in tabs_snapshot.iter().enumerate() {
+                let is_sel = selected_id.as_deref() == Some(tab.browser_id.as_str());
+                let title = crate::display::head(&tab_label(tab), 24);
+                let kind = if is_sel {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Ghost
+                };
+                ui.push_id(("iso_tab", idx, &tab.browser_id), |ui| {
+                    if TextButton::new(kind, &title).show(ui, &p).clicked() {
+                        select_iso_tab = Some(tab.browser_id.clone());
+                    }
+                    if IconButton::new(Icon::X, &format!("Close {title}"))
+                        .small()
+                        .show(ui, &p)
+                        .clicked()
+                    {
+                        close_iso_tab = Some(tab.browser_id.clone());
+                    }
+                });
+            }
+        }
+    });
+    hairline(ui, &p);
+
+    if show_sign_in_dialog && let Some(dialog) = &mut state.account_dialog {
+        dialog.in_browser = false;
+        ui.ctx().request_repaint();
+    }
+    if let Some(tab_id) = select_iso_tab
+        && let Some(profile) = state.browser.isolated_profiles.get_mut(&profile_dir)
+    {
+        profile.selected_tab_id = Some(tab_id.clone());
+        profile.handle.send(BrowserCommand::SelectTab { browser_id: tab_id });
+        state.changes.pane(crate::pane::Pane::Page);
+    }
+    if let Some(tab_id) = close_iso_tab
+        && let Some(profile) = state.browser.isolated_profiles.get_mut(&profile_dir)
+    {
+        profile.tabs.retain(|t| t.browser_id != tab_id);
+        profile.textures.remove(&tab_id);
+        profile.closing.insert(tab_id.clone());
+        profile.handle.close_tab(tab_id);
+        profile.selected_tab_id = profile.tabs.last().map(|t| t.browser_id.clone());
+        state.changes.pane(crate::pane::Pane::Page);
+    }
+    if return_to_default {
+        state.return_to_default_browser_profile();
+        return;
+    }
+
+    // Navigation bar wired to the isolated profile engine.
+    let url_id = Id::unique(("paseo_isolated_browser_url_bar", &profile_dir));
+    let url_focused = ui.memory(|m| m.has_focus(url_id));
+    let mut back_clicked = false;
+    let mut fwd_clicked = false;
+    let mut reload_clicked = false;
+    let mut ext_clicked = false;
+    let mut submitted = false;
+    if let Some(profile) = state.browser.isolated_profiles.get_mut(&profile_dir) {
+        if let Some(ref tab) = active_tab {
+            let sync_key = (tab.browser_id.clone(), tab.url.clone());
+            let new_tab = profile
+                .url_synced_for
+                .as_ref()
+                .is_none_or(|(id, _)| id != &tab.browser_id);
+            if new_tab || (!url_focused && profile.url_synced_for.as_ref() != Some(&sync_key)) {
+                profile.url_draft = if tab.url == "about:blank" {
+                    String::new()
+                } else {
+                    tab.url.clone()
+                };
+                profile.url_synced_for = Some(sync_key);
+            }
+        }
+        let control_h = ui_row(CONTROL_HEIGHT);
+        let nav_h = control_h + 12.0;
+        let (bar, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), nav_h), Sense::hover());
+        let row = Vec2::new(bar.width() - 2.0 * MARGIN, control_h);
+        let top = (bar.center().y - control_h * 0.5).round();
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(Pos2::new(bar.left() + MARGIN, top), row))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 4.0;
+
+        let can_back = active_tab.as_ref().is_some_and(|t| t.can_go_back);
+        let can_fwd = active_tab.as_ref().is_some_and(|t| t.can_go_forward);
+        let has_tab = active_tab.is_some();
+
+        back_clicked = child
+            .add_enabled_ui(can_back, |ui| {
+                IconButton::new(Icon::ArrowLeft, "Back").small().show(ui, &p)
+            })
+            .inner
+            .clicked();
+        fwd_clicked = child
+            .add_enabled_ui(can_fwd, |ui| {
+                IconButton::new(Icon::ArrowRight, "Forward")
+                    .small()
+                    .show(ui, &p)
+            })
+            .inner
+            .clicked();
+        reload_clicked = child
+            .add_enabled_ui(has_tab, |ui| {
+                IconButton::new(Icon::RefreshCw, "Reload")
+                    .small()
+                    .show(ui, &p)
+            })
+            .inner
+            .clicked();
+
+        let open_ext_w = 28.0;
+        let field_w = (child.available_width() - open_ext_w - 6.0).max(80.0);
+        let url_resp = text_field(
+            &mut child,
+            &p,
+            url_id,
+            &mut profile.url_draft,
+            "Enter an http:// or https:// address",
+            field_w,
+            FieldStyle::default(),
+        );
+        if profile.focus_url_bar {
+            profile.focus_url_bar = false;
+            url_resp.request_focus();
+        }
+        submitted = url_resp.lost_focus() && child.input(|i| i.key_pressed(Key::Enter));
+
+        ext_clicked = child
+            .add_enabled_ui(
+                active_tab
+                    .as_ref()
+                    .is_some_and(|t| !t.url.is_empty() && t.url != "about:blank"),
+                |ui| {
+                    IconButton::new(Icon::ExternalLink, "Open in external browser")
+                        .small()
+                        .show(ui, &p)
+                },
+            )
+            .inner
+            .clicked();
+        hairline(ui, &p);
+    }
+
+    if let Some(ref tab) = active_tab {
+        if let Some(profile) = state.browser.isolated_profiles.get(&profile_dir) {
+            if back_clicked {
+                profile.handle.send(BrowserCommand::Back {
+                    browser_id: tab.browser_id.clone(),
+                });
+            }
+            if fwd_clicked {
+                profile.handle.send(BrowserCommand::Forward {
+                    browser_id: tab.browser_id.clone(),
+                });
+            }
+            if reload_clicked {
+                profile.handle.send(BrowserCommand::Reload {
+                    browser_id: tab.browser_id.clone(),
+                });
+            }
+        }
+        if ext_clicked && let Err(err) = open_external_url(&tab.url) {
+            state.show_toast(Toast::failed("Could not open the browser").detail(err));
+        }
+    }
+    if submitted {
+        let draft = state
+            .browser
+            .isolated_profiles
+            .get(&profile_dir)
+            .map(|pr| pr.url_draft.clone())
+            .unwrap_or_default();
+        if let Some(url) = safe_web_url(&draft) {
+            let ws_id = state
+                .selected_workspace_id
+                .clone()
+                .unwrap_or_else(|| "default".to_owned());
+            if let Some(profile) = state.browser.isolated_profiles.get(&profile_dir) {
+                if let Some(ref tab) = active_tab {
+                    profile.handle.send(BrowserCommand::Navigate {
+                        browser_id: tab.browser_id.clone(),
+                        url,
+                    });
+                } else {
+                    profile.handle.send(BrowserCommand::EnsureStarted);
+                    profile.handle.send(BrowserCommand::OpenTab {
+                        workspace_id: ws_id,
+                        url,
+                        activate: true,
+                    });
+                }
+            }
+        } else if !draft.trim().is_empty() {
+            state.show_toast(
+                Toast::warning("Enter the address of a web page")
+                    .detail("It begins with http:// or https://"),
+            );
+        }
+    }
+
+    let tab_error = active_tab.as_ref().and_then(|t| t.error.as_ref());
+    if let Some(err) = profile_error.as_ref().or(tab_error) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                notice(ui, &p, Icon::CircleAlert, Tone::Danger, err);
+            });
+    }
+
+    let Some(tab) = active_tab else {
+        state.sync_browser_screencast(false);
+        let hint = format!(
+            "Opening isolated browser profile for {label}. Cookies and logins stay separate from the default browser."
+        );
+        if empty_state(
+            ui,
+            &p,
+            Icon::ShieldCheck,
+            "Starting isolated browser",
+            &hint,
+            Some(TextButton::new(ButtonKind::Secondary, "Default profile")),
+        ) {
+            state.return_to_default_browser_profile();
+        }
+        return;
+    };
+
+    state.sync_browser_screencast(true);
+    show_isolated_viewport(ui, state, &p, &profile_dir, &tab);
+    if let Some(dialog) = &tab.dialog {
+        show_isolated_page_dialog(ui, state, &p, &profile_dir, &tab, dialog);
+    }
+}
+
+fn show_isolated_viewport(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    profile_dir: &PathBuf,
+    tab: &BrowserTabSummary,
+) {
+    let avail = ui.available_size();
+    let vp_w = avail.x.max(1.0);
+    let vp_h = avail.y.max(1.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::click_and_drag());
+    let vp_id = Id::unique(("paseo_isolated_browser_viewport", profile_dir, &tab.browser_id));
+    let interact = ui.interact(rect, vp_id, Sense::click_and_drag());
+    let dragging_tab = crate::ui::tab_drag::is_active(ui.ctx());
+
+    let req_w = rect.width().round().max(240.0) as u32;
+    let req_h = rect.height().round().max(180.0) as u32;
+    let dpr = ui.ctx().pixels_per_point().clamp(1.0, 2.0);
+    let size_key = (None, tab.browser_id.clone());
+    let size_val = (req_w, req_h, dpr);
+
+    let Some(profile) = state.browser.isolated_profiles.get_mut(profile_dir) else {
+        return;
+    };
+    if profile.last_viewport_sizes.get(&size_key) != Some(&size_val) {
+        profile.last_viewport_sizes.insert(size_key, size_val);
+        profile.handle.send(BrowserCommand::Resize {
+            browser_id: tab.browser_id.clone(),
+            width: req_w,
+            height: req_h,
+            dpr,
+        });
+    }
+
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.surface0);
+    if let Some(tex) = profile.textures.get(&tab.browser_id) {
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+    } else {
+        let center = rect.center();
+        let t = ui.input(|i| i.time);
+        paint_spinner(ui.painter(), center, 10.0, p.foreground_muted, t);
+    }
+
+    let focused = interact.has_focus();
+    if !dragging_tab
+        && (resp.clicked()
+            || interact.clicked()
+            || interact.drag_started()
+            || (interact.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())))
+    {
+        interact.request_focus();
+    }
+
+    if dragging_tab || tab.dialog.is_some() {
+        return;
+    }
+
+    let bid = &tab.browser_id;
+    let scale_x = f64::from(tab.width.max(1)) / f64::from(rect.width().max(1.0));
+    let scale_y = f64::from(tab.height.max(1)) / f64::from(rect.height().max(1.0));
+    let to_page = |pos: Pos2| -> (f64, f64) {
+        (
+            f64::from((pos.x - rect.left()).clamp(0.0, rect.width())) * scale_x,
+            f64::from((pos.y - rect.top()).clamp(0.0, rect.height())) * scale_y,
+        )
+    };
+    let events = ui.input(|i| i.events.clone());
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let pointer_in = pointer_pos.is_some_and(|pos| rect.contains(pos));
+
+    for ev in &events {
+        match ev {
+            Event::PointerMoved(pos) if rect.contains(*pos) => {
+                let (x, y) = to_page(*pos);
+                profile.handle.send(BrowserCommand::Mouse {
+                    browser_id: bid.clone(),
+                    kind: BrowserMouseKind::Moved,
+                    x,
+                    y,
+                    button: BrowserMouseButton::None,
+                    clicks: 0,
+                    modifiers: 0,
+                    delta_x: 0.0,
+                    delta_y: 0.0,
+                });
+            }
+            Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            } if rect.contains(*pos) => {
+                let (x, y) = to_page(*pos);
+                let btn = match button {
+                    PointerButton::Primary => BrowserMouseButton::Left,
+                    PointerButton::Secondary => BrowserMouseButton::Right,
+                    PointerButton::Middle => BrowserMouseButton::Middle,
+                    _ => BrowserMouseButton::Left,
+                };
+                profile.handle.send(BrowserCommand::Mouse {
+                    browser_id: bid.clone(),
+                    kind: if *pressed {
+                        BrowserMouseKind::Pressed
+                    } else {
+                        BrowserMouseKind::Released
+                    },
+                    x,
+                    y,
+                    button: btn,
+                    clicks: 1,
+                    modifiers: egui_modifiers(*modifiers),
+                    delta_x: 0.0,
+                    delta_y: 0.0,
+                });
+            }
+            Event::MouseWheel {
+                delta, modifiers, ..
+            } if pointer_in => {
+                let (x, y) = to_page(pointer_pos.unwrap_or(rect.center()));
+                profile.handle.send(BrowserCommand::Mouse {
+                    browser_id: bid.clone(),
+                    kind: BrowserMouseKind::Wheel,
+                    x,
+                    y,
+                    button: BrowserMouseButton::None,
+                    clicks: 0,
+                    modifiers: egui_modifiers(*modifiers),
+                    delta_x: f64::from(-delta.x * 40.0),
+                    delta_y: f64::from(-delta.y * 40.0),
+                });
+            }
+            Event::Text(text) if focused && !text.is_empty() => {
+                profile.handle.send(BrowserCommand::InsertText {
+                    browser_id: bid.clone(),
+                    text: text.clone(),
+                });
+            }
+            Event::Paste(text) if focused && !text.is_empty() => {
+                profile.handle.send(BrowserCommand::InsertText {
+                    browser_id: bid.clone(),
+                    text: text.clone(),
+                });
+            }
+            Event::Key {
+                key,
+                pressed,
+                modifiers,
+                ..
+            } if focused => {
+                if *pressed && modifiers.command && *key == Key::L {
+                    profile.focus_url_bar = true;
+                    continue;
+                }
+                if let Some((cdp_key, cdp_code, key_code, text)) = map_egui_key(*key, *modifiers) {
+                    profile.handle.send(BrowserCommand::Key {
+                        browser_id: bid.clone(),
+                        kind: if *pressed {
+                            BrowserKeyKind::Down
+                        } else {
+                            BrowserKeyKind::Up
+                        },
+                        key: cdp_key.to_owned(),
+                        code: cdp_code.to_owned(),
+                        key_code,
+                        text: text.map(ToOwned::to_owned),
+                        modifiers: egui_modifiers(*modifiers),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn show_isolated_page_dialog(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    profile_dir: &PathBuf,
+    tab: &BrowserTabSummary,
+    dialog: &PageDialog,
+) {
+    const WIDTH: f32 = 420.0;
+    let is_leaving = dialog.kind == "beforeunload";
+    let (title, message, confirm) = if is_leaving {
+        ("Leave this page?".to_owned(), "Your changes may not be saved.", "Leave")
+    } else {
+        (format!("{} asks", site(&tab.url)), dialog.message.as_str(), "OK")
+    };
+    let mut entered = false;
+    let content = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            ui.add(egui::Label::new(muted(p, message)).wrap());
+        });
+        if dialog.kind != "prompt" {
+            return;
+        }
+        let Some(profile) = state.browser.isolated_profiles.get_mut(profile_dir) else {
+            return;
+        };
+        let is_new = profile
+            .prompt_draft
+            .as_ref()
+            .is_none_or(|(id, _)| *id != tab.browser_id);
+        if is_new {
+            profile.prompt_draft = Some((tab.browser_id.clone(), dialog.default_text.clone()));
+        }
+        if let Some((_, draft)) = &mut profile.prompt_draft {
+            ui.add_space(8.0);
+            let width = ui.available_width();
+            let field = text_field(
+                ui,
+                p,
+                "iso_page_prompt",
+                draft,
+                "Your answer",
+                width,
+                FieldStyle::default(),
+            );
+            if is_new {
+                field.request_focus();
+            }
+            entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        }
+    };
+    let confirm = TextButton::new(ButtonKind::Primary, confirm);
+    let answer = confirm_dialog(ui.ctx(), p, "iso_page_dialog", WIDTH, &title, content, confirm);
+    let Some(accept) = answer.or(entered.then_some(true)) else {
+        return;
+    };
+    if let Some(profile) = state.browser.isolated_profiles.get_mut(profile_dir) {
+        let text = profile
+            .prompt_draft
+            .take()
+            .map_or(String::new(), |(_, text)| text);
+        if let Some(shown) = profile
+            .tabs
+            .iter_mut()
+            .find(|shown| shown.browser_id == tab.browser_id)
+        {
+            shown.dialog = None;
+        }
+        profile.handle.send(BrowserCommand::AnswerDialog {
+            browser_id: tab.browser_id.clone(),
+            accept,
+            text,
+        });
+    }
+    ui.ctx().request_repaint();
+}
+
 fn tab_label(tab: &BrowserTabSummary) -> String {
     let url = tab.url.trim();
     if is_blank(tab) {
@@ -985,5 +1633,121 @@ mod tests {
             });
             assert_eq!(found, shown, "{id}");
         }
+    }
+
+    #[test]
+    fn isolated_browser_profile_opens_switches_renders_badge_and_returns_to_default() {
+        let root = std::env::temp_dir().join(format!(
+            "tpui-iso-ui-{}",
+            crate::browser::new_uuid_v4()
+        ));
+        let claude_dir = root.join("browser-profiles").join("claude-work");
+        let codex_dir = root.join("browser-profiles").join("codex-alt");
+        std::fs::create_dir_all(&claude_dir).expect("create claude profile");
+        std::fs::create_dir_all(&codex_dir).expect("create codex profile");
+
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        let (default_handle, mut default_cmds) = crate::browser::BrowserHandle::for_tests();
+        state.browser.handle = Some(default_handle);
+
+        // Open first isolated profile and verify default profile receives zero OpenTab commands.
+        state
+            .open_in_isolated_browser_profile(
+                &ctx,
+                "https://claude.ai/login",
+                &claude_dir,
+                "Work",
+                Some("work".into()),
+            )
+            .expect("open claude isolated profile");
+        let canon_claude = std::fs::canonicalize(&claude_dir).unwrap();
+        assert_eq!(state.active_view, ActiveView::Browser);
+        assert_eq!(
+            state.browser.active_isolated_profile.as_ref(),
+            Some(&canon_claude)
+        );
+        assert!(default_cmds.try_recv().is_err(), "default browser must not get isolated tabs");
+
+        // Open second isolated profile: two separate isolated engines, never sharing default.
+        state
+            .open_in_isolated_browser_profile(
+                &ctx,
+                "https://chatgpt.com/",
+                &codex_dir,
+                "Codex Alt",
+                Some("alt".into()),
+            )
+            .expect("open codex isolated profile");
+        let canon_codex = std::fs::canonicalize(&codex_dir).unwrap();
+        assert_eq!(state.browser.isolated_profiles.len(), 2);
+        assert_eq!(
+            state.browser.active_isolated_profile.as_ref(),
+            Some(&canon_codex)
+        );
+        let mut codex_opened = Vec::new();
+        while let Ok(cmd) = state
+            .browser
+            .isolated_profiles
+            .get_mut(&canon_codex)
+            .unwrap()
+            .test_commands
+            .as_mut()
+            .unwrap()
+            .try_recv()
+        {
+            if let BrowserCommand::OpenTab { url, .. } = cmd {
+                codex_opened.push(url);
+            }
+        }
+        assert_eq!(codex_opened, ["https://chatgpt.com/"]);
+
+        // Switch back to Claude profile and populate a tab to render the isolated bar + badge.
+        state.browser.active_isolated_profile = Some(canon_claude.clone());
+        state
+            .browser
+            .isolated_profiles
+            .get_mut(&canon_claude)
+            .unwrap()
+            .tabs = vec![BrowserTabSummary {
+            browser_id: "iso-tab-1".into(),
+            url: "https://claude.ai/login".into(),
+            title: "Claude".into(),
+            ..BrowserTabSummary::default()
+        }];
+        let texts = show(&ctx, &mut state, Vec::new());
+        assert!(
+            texts.iter().any(|(text, _)| text == "Isolated profile: Work"),
+            "missing isolated profile badge: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(text, _)| text == "Default profile"),
+            "missing return to default button: {texts:?}"
+        );
+
+        // Clicking "Default profile" returns to default browser profile cleanly.
+        click(&ctx, &mut state, "Default profile");
+        assert_eq!(state.browser.active_isolated_profile, None);
+
+        // Shutdown cleanly delivers Shutdown command to isolated profile engines.
+        let mut claude_cmds = state
+            .browser
+            .isolated_profiles
+            .get_mut(&canon_claude)
+            .unwrap()
+            .test_commands
+            .take()
+            .unwrap();
+        assert_eq!(state.shutdown_isolated_profile(None, Some("work")), 1);
+        assert!(!state.browser.isolated_profiles.contains_key(&canon_claude));
+        let mut got_shutdown = false;
+        while let Ok(cmd) = claude_cmds.try_recv() {
+            if matches!(cmd, BrowserCommand::Shutdown) {
+                got_shutdown = true;
+            }
+        }
+        assert!(got_shutdown, "isolated profile should receive Shutdown");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

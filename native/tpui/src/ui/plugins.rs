@@ -193,6 +193,7 @@ fn row_chevron(ui: &Ui, p: &Palette, row: Rect, at: Pos2, open: bool, id: egui::
     let hot = resp.hovered() || resp.has_focus();
     let tint = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, at, 12.0, tint);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, open, "Agents in this row"));
     flow::opens_below(row, &resp);
     resp.clicked()
 }
@@ -380,6 +381,7 @@ fn board_workspace_row(
 
     let size = Vec2::new(ui.available_width(), ui_row(48.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, ws.title_across_projects()));
     let mut action = None;
     let mut toggled = false;
     if ui.is_rect_visible(rect) {
@@ -511,6 +513,7 @@ fn board_agent_row(
     let row_h = if depth == 0 { 48.0 } else { 40.0 };
     let size = Vec2::new(ui.available_width(), ui_row(row_h));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, snap.display_title()));
     let mut action = None;
     let mut toggled = false;
     if ui.is_rect_visible(rect) {
@@ -637,6 +640,7 @@ pub(super) enum AccountAction {
     SetEnabled(bool),
     SetNext(bool),
     ClearLimit,
+    OpenBrowserProfile,
     Ask(AccountTask),
 }
 
@@ -754,6 +758,10 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
         state.refresh_usage_for(json!({"accountId":account_id}));
         return;
     }
+    if *action == AccountAction::OpenBrowserProfile {
+        state.open_account_browser_profile(&account_id);
+        return;
+    }
     if let AccountAction::Ask(task) = action {
         let account = state.subscriptions.accounts.iter().find(|account| account.id == account_id).cloned();
         if let Some(account) = account {
@@ -779,7 +787,7 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
         return;
     };
     let (method, input) = match action {
-        AccountAction::Refresh | AccountAction::Ask(_) => return,
+        AccountAction::Refresh | AccountAction::OpenBrowserProfile | AccountAction::Ask(_) => return,
         AccountAction::SetDefault => {
             let family = accounts[index].family.clone();
             for account in accounts.iter_mut().filter(|a| a.family == family) {
