@@ -1073,6 +1073,14 @@ pub fn compute_frame_key(
     }
     h = hash_u64(h, state.port_forwards.version);
     h = hash_u64(h, u64::from(state.browser.handle.is_some()));
+    h = hash_opt_str(
+        h,
+        state
+            .browser
+            .active_isolated_profile
+            .as_deref()
+            .and_then(|p| p.to_str()),
+    );
     for tab in &state.browser.tabs {
         h = hash_opt_str(h, Some(&tab.browser_id));
         h = hash_opt_str(h, Some(&tab.title));

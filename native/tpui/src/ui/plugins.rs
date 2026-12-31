@@ -637,6 +637,7 @@ pub(super) enum AccountAction {
     SetEnabled(bool),
     SetNext(bool),
     ClearLimit,
+    OpenBrowserProfile,
     Ask(AccountTask),
 }
 
@@ -754,6 +755,10 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
         state.refresh_usage_for(json!({"accountId":account_id}));
         return;
     }
+    if *action == AccountAction::OpenBrowserProfile {
+        state.open_account_browser_profile(&account_id);
+        return;
+    }
     if let AccountAction::Ask(task) = action {
         let account = state.subscriptions.accounts.iter().find(|account| account.id == account_id).cloned();
         if let Some(account) = account {
@@ -779,7 +784,7 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
         return;
     };
     let (method, input) = match action {
-        AccountAction::Refresh | AccountAction::Ask(_) => return,
+        AccountAction::Refresh | AccountAction::OpenBrowserProfile | AccountAction::Ask(_) => return,
         AccountAction::SetDefault => {
             let family = accounts[index].family.clone();
             for account in accounts.iter_mut().filter(|a| a.family == family) {
