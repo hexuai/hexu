@@ -144,6 +144,30 @@ pub fn recall_turn_open(user_row: u64) -> Option<bool> {
     })
 }
 
+/// Zero-allocation lookup for `"ctx/<16-hex>"` boolean flags on folded user context blocks.
+pub fn recall_context_open(row_id: u64) -> bool {
+    with_memory(|m| {
+        if m.values.is_empty() {
+            return false;
+        }
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 20];
+        buf[..4].copy_from_slice(b"ctx/");
+        for i in 0..16 {
+            let nibble = ((row_id >> ((15 - i) * 4)) & 0xf) as usize;
+            buf[4 + i] = HEX[nibble];
+        }
+        let Ok(key) = std::str::from_utf8(&buf) else {
+            return false;
+        };
+        let Some(kept) = m.values.get_mut(key) else {
+            return false;
+        };
+        kept.age = 0;
+        kept.value.as_bool().unwrap_or(false)
+    })
+}
+
 pub fn forget(key: &str) {
     with_memory(|m| m.values.remove(key));
 }
