@@ -84,6 +84,7 @@ enum TimelineAction {
     OpenAttachedFile(PathBuf),
     Quote(String),
     Toast(String),
+    SetUserBubblePercent { percent: u8, commit: bool },
     StopAgent,
 }
 

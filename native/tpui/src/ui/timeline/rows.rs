@@ -328,12 +328,18 @@ pub(super) fn show_rows(
             _ => false,
         };
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
-        let ctx_open = matches!(rows[i].kind, TimelineRowKind::User { .. })
-            && recall_context_open(rows[i].id);
+        let is_user = matches!(rows[i].kind, TimelineRowKind::User { .. });
+        let ctx_open = is_user && recall_context_open(rows[i].id);
+        let bubble_pct = if is_user {
+            u64::from(ctx.opts.user_bubble_percent)
+        } else {
+            0
+        };
         let mut row_key = u64::from(turn.is_latest)
             | (u64::from(nested) << 1)
             | (u64::from(ctx.live) << 2)
-            | (img_gen << 3)
+            | ((img_gen & ((1u64 << 52) - 1)) << 3)
+            | (bubble_pct << 55)
             | (u64::from(ctx_open) << 63);
         if ctx.find_key != 0 {
             row_key ^= ctx.find_key.rotate_left(17);
