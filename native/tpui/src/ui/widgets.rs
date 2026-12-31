@@ -1123,14 +1123,15 @@ pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Re
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
-    let ink = p.on_own_surface().foreground;
-    resp.on_hover_ui(|ui| {
-        ui.set_max_width(520.0);
-        egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
-            let galley = wrapped_galley(ui, text, font, ink, ui.available_width());
-            ui.label(galley);
-        });
-    })
+    resp.on_hover_ui(|ui| tooltip_paragraphs(ui, p, text, font))
+}
+
+fn tooltip_paragraphs(ui: &mut Ui, p: &Palette, text: &str, font: FontId) {
+    ui.set_max_width(520.0);
+    egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
+        let galley = wrapped_galley(ui, text, font, p.on_own_surface().foreground, ui.available_width());
+        ui.label(galley);
+    });
 }
 
 /// A tooltip of prose lines and lines of code.
@@ -3169,7 +3170,11 @@ fn menu_row_with_note(
         whole.push('\n');
         whole.push_str(&note);
     }
-    text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
+    // Beside the menu, whose other rows stay in view.
+    let mut tip = egui::Tooltip::for_enabled(&resp).gap(8.0);
+    tip.popup = tip.popup.align(egui::RectAlign::RIGHT_START);
+    tip.show(|ui| tooltip_paragraphs(ui, p, &whole, ui_font(Weight::Regular, 12.0)));
+    resp
 }
 
 /// Clamped menu width fitting `(label, detail)` rows.
