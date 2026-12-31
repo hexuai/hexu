@@ -800,6 +800,7 @@ fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
         "catppuccin_latte" | "catppuccin-latte" | "catppuccinlatte" | "catppuccin latte" => {
             Some(TerminalTheme::CatppuccinLatte)
         }
+        "gruvbox_light" | "gruvbox-light" | "gruvboxlight" => Some(TerminalTheme::GruvboxLight),
         _ => None,
     }
 }

@@ -533,6 +533,7 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | macOS Liquid Glass (frosted, capsule) | `tpui --theme liquid-glass` |
 | Tokyo Night ([folke](https://github.com/folke/tokyonight.nvim)'s dark "Night" colors) | `tpui --theme tokyo-night` |
 | [Catppuccin](https://catppuccin.com) Mocha (dark) / Latte (light) | `tpui --theme catppuccin-mocha` / `tpui --theme catppuccin-latte` |
+| [Gruvbox](https://github.com/morhetz/gruvbox) Dark / Light (warm paper) | `tpui --theme gruvbox` / `tpui --theme gruvbox-light` |
 
 | Windows 2000 | Windows XP |
 | --- | --- |

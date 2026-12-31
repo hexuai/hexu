@@ -286,6 +286,8 @@ pub enum TerminalTheme {
     CatppuccinMocha,
     #[serde(alias = "catppuccin-latte")]
     CatppuccinLatte,
+    #[serde(alias = "gruvbox-light")]
+    GruvboxLight,
     #[default]
     #[serde(other)]
     Dark,
@@ -303,6 +305,7 @@ impl TerminalTheme {
         Self::Nord,
         Self::CatppuccinMocha,
         Self::CatppuccinLatte,
+        Self::GruvboxLight,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -317,6 +320,7 @@ impl TerminalTheme {
             Self::Nord => "Nord",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::GruvboxLight => "Gruvbox Light",
         }
     }
 
@@ -332,6 +336,7 @@ impl TerminalTheme {
             Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
             Self::CatppuccinMocha => "Pastel Catppuccin colors on a dark blue canvas.",
             Self::CatppuccinLatte => "Catppuccin colors on a pale gray canvas.",
+            Self::GruvboxLight => "Warm paper canvas with earthy Gruvbox hues.",
         }
     }
 }
@@ -3167,6 +3172,7 @@ mod tests {
             ("nord", TerminalTheme::Nord),
             ("catppuccin-mocha", TerminalTheme::CatppuccinMocha),
             ("catppuccin-latte", TerminalTheme::CatppuccinLatte),
+            ("gruvbox-light", TerminalTheme::GruvboxLight),
             ("black-on-white", TerminalTheme::Light),
         ] {
             let cfg: AppConfig =

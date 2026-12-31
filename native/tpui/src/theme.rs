@@ -1,5 +1,6 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::catppuccin;
+use crate::gruvbox;
 use crate::macos9;
 use crate::theme_list::ThemeGroup;
 use crate::tokyo_night;
@@ -106,6 +107,10 @@ pub enum ThemeKind {
     CatppuccinMocha,
     #[serde(alias = "catppuccin-latte")]
     CatppuccinLatte,
+    #[serde(alias = "gruvbox-dark", alias = "gruvbox")]
+    GruvboxDark,
+    #[serde(alias = "gruvbox-light")]
+    GruvboxLight,
 }
 
 impl ThemeKind {
@@ -131,6 +136,8 @@ impl ThemeKind {
         Self::TokyoNight,
         Self::CatppuccinMocha,
         Self::CatppuccinLatte,
+        Self::GruvboxDark,
+        Self::GruvboxLight,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -155,6 +162,8 @@ impl ThemeKind {
             Self::TokyoNight => "Tokyo Night",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::GruvboxLight => "Gruvbox Light",
         }
     }
 
@@ -209,6 +218,8 @@ impl ThemeKind {
             // Not "mocha" and "latte", which are the ids of the themes in Catppuccin plugins.
             "catppuccin mocha" | "catppuccin-mocha" | "catppuccinmocha" => Some(Self::CatppuccinMocha),
             "catppuccin latte" | "catppuccin-latte" | "catppuccinlatte" => Some(Self::CatppuccinLatte),
+            "gruvbox" | "gruvbox-dark" | "gruvboxdark" | "gruvbox dark" => Some(Self::GruvboxDark),
+            "gruvbox-light" | "gruvboxlight" | "gruvbox light" => Some(Self::GruvboxLight),
             _ => None,
         }
     }
@@ -241,6 +252,8 @@ impl ThemeKind {
             Self::TokyoNight => tokyo_night::BLUE,
             Self::CatppuccinMocha => catppuccin::MOCHA_MAUVE,
             Self::CatppuccinLatte => catppuccin::LATTE_MAUVE,
+            Self::GruvboxDark => gruvbox::BRIGHT_ORANGE,
+            Self::GruvboxLight => gruvbox::FADED_ORANGE,
         }
     }
 
@@ -269,6 +282,7 @@ impl ThemeKind {
                 | Self::WinXp
                 | Self::MacOs9
                 | Self::CatppuccinLatte
+                | Self::GruvboxLight
         )
     }
 
@@ -397,6 +411,8 @@ pub struct Palette {
     pub tokyo_night: bool,
     /// Colors code, terminals and selected text as the Catppuccin style guide does, see [`catppuccin`].
     pub catppuccin: bool,
+    /// Colors code and a matching terminal as Gruvbox does, see [`gruvbox`]. Never set for a plugin theme.
+    pub gruvbox: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -528,6 +544,8 @@ impl Palette {
     pub fn terminal_ansi(&self) -> [Color32; 16] {
         if self.tokyo_night {
             return tokyo_night::terminal_ansi();
+        if self.gruvbox {
+            return if self.dark { TerminalPalette::gruvbox_dark().ansi } else { gruvbox::light_terminal().ansi };
         }
         if self.win2k || self.winxp {
             let fg = self.terminal_fg();
@@ -603,6 +621,8 @@ impl Palette {
             ThemeKind::TokyoNight => tokyo_night::palette(Self::dark_base()),
             ThemeKind::CatppuccinMocha => catppuccin::mocha(Self::dark_base()),
             ThemeKind::CatppuccinLatte => catppuccin::latte(Self::light()),
+            ThemeKind::GruvboxDark => gruvbox::dark(Self::dark_base()),
+            ThemeKind::GruvboxLight => gruvbox::light(Self::light()),
         }
     }
 
@@ -927,6 +947,7 @@ impl Palette {
             macos9: false,
             tokyo_night: false,
             catppuccin: false,
+            gruvbox: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1439,6 +1460,7 @@ impl Palette {
             macos9: false,
             tokyo_night: false,
             catppuccin: false,
+            gruvbox: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -2382,6 +2404,7 @@ impl TerminalPalette {
             TerminalTheme::Nord => Self::nord(),
             TerminalTheme::CatppuccinMocha => catppuccin::MOCHA_TERMINAL,
             TerminalTheme::CatppuccinLatte => catppuccin::LATTE_TERMINAL,
+            TerminalTheme::GruvboxLight => gruvbox::light_terminal(),
         }
     }
 

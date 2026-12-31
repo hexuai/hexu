@@ -62,6 +62,8 @@ impl Token {
             return crate::tokyo_night::token_color(self);
         if p.catppuccin {
             return crate::catppuccin::code(self, p);
+        if p.gruvbox {
+            return crate::gruvbox::code(self, p);
         }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,

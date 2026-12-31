@@ -134,6 +134,7 @@ mod vulkan_drivers;
 mod win_resource;
 mod wayland_dnd;
 pub mod web;
+mod gruvbox;
 mod macos9;
 mod tokyo_night;
 mod catppuccin;
