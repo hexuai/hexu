@@ -620,7 +620,7 @@ mod merge_tests {
         let home = temp.path().join("home");
         let opt = temp.path().join("opt");
         let release_dir = opt.join("v0.23.2-tp-9");
-        let src = release_dir.join("plugins/paseo-manager");
+        let src = release_dir.join("plugins").join("paseo-manager");
         fs::create_dir_all(&src).unwrap();
         fs::write(
             src.join("paseo-plugin.json"),
@@ -633,7 +633,7 @@ mod merge_tests {
         #[cfg(windows)]
         fs::write(opt.join("current"), "v0.23.2-tp-9\n").unwrap();
 
-        let tpui_dir = home.join("plugins/.tpui/paseo-manager");
+        let tpui_dir = home.join("plugins").join(".tpui").join("paseo-manager");
         fs::create_dir_all(&tpui_dir).unwrap();
         fs::write(
             tpui_dir.join("paseo-plugin.json"),
@@ -674,8 +674,11 @@ mod merge_tests {
         assert_eq!(out["updated"], json!(["paseo-manager"]));
         assert_eq!(out["skipped_user"], json!([]));
         let saved = json_file(home.join("config.json"));
-        let migrated = home.join("plugins/paseo-manager");
-        assert_eq!(saved["plugins"]["paseo-manager"]["path"], json!(migrated));
+        let migrated = home.join("plugins").join("paseo-manager");
+        assert_eq!(
+            Path::new(saved["plugins"]["paseo-manager"]["path"].as_str().unwrap()),
+            migrated.as_path()
+        );
         assert_eq!(saved["plugins"]["paseo-manager"]["enabled"], false);
         assert_eq!(
             fs::read_to_string(migrated.join("index.server.ts")).unwrap(),
@@ -684,7 +687,7 @@ mod merge_tests {
 
         // Now test that an older tp bundle (bundleVersion 1) does NOT downgrade a newer intact .tpui bundle (bundleVersion 3).
         let home2 = temp.path().join("home2");
-        let tpui_dir2 = home2.join("plugins/.tpui/paseo-manager");
+        let tpui_dir2 = home2.join("plugins").join(".tpui").join("paseo-manager");
         fs::create_dir_all(&tpui_dir2).unwrap();
         fs::write(
             tpui_dir2.join("paseo-plugin.json"),
@@ -722,8 +725,12 @@ mod merge_tests {
         assert_eq!(out2["unchanged"], json!(["paseo-manager"]));
         assert_eq!(out2["updated"], json!([]));
         assert_eq!(
-            json_file(home2.join("config.json"))["plugins"]["paseo-manager"]["path"],
-            json!(tpui_dir2)
+            Path::new(
+                json_file(home2.join("config.json"))["plugins"]["paseo-manager"]["path"]
+                    .as_str()
+                    .unwrap()
+            ),
+            tpui_dir2.as_path()
         );
 
         // User-modified .tpui copy (digest mismatch) is preserved as skipped_user.
