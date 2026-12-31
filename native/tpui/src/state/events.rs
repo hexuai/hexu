@@ -2631,6 +2631,7 @@ impl AppState {
                         self.forget_manager_prompt(&client_message_id);
                     }
                     self.finish_manager_message(ctx, &client_message_id, error.as_deref());
+                    self.finish_goal_request(&client_message_id, error.as_deref());
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {

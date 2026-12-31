@@ -62,8 +62,9 @@ pub(crate) use terminal::{
     TerminalTabs,
 };
 pub(crate) use timeline::{
-    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, is_shell_tool_call,
-    is_tool_running_status, open_key, reading_key, tool_label,
+    AgentGoal, AgentTimeline, GoalCardKind, GoalCommand, GoalPhase, GoalTimelineCard, Reading,
+    TaskStatus, TimelineRow, TimelineRowKind, goal_from_snapshot_metadata, is_shell_tool_call,
+    is_tool_running_status, open_key, parse_goal_timeline_card, reading_key, tool_label,
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
@@ -100,7 +101,7 @@ use crate::toast::Toast;
 use crate::tracked::{Agents, ProviderSubagents};
 use crate::ui::processes::ProcessPage;
 use crate::units::Units;
-use agents::PendingControlRequest;
+use agents::{OptimisticGoal, PendingControlRequest, PendingGoalRequest};
 use composer::UnansweredEntry;
 use plugins::AotFeed;
 use serde::{Deserialize, Serialize};
@@ -508,6 +509,10 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
+    /// Optimistic goal overrides keyed by agent ID until a new goal event lands or the command fails.
+    optimistic_goals: HashMap<String, OptimisticGoal>,
+    /// In-flight goal control commands keyed by `client_message_id` for error rollback.
+    pending_goal_requests: HashMap<String, PendingGoalRequest>,
     /// In-flight optimistic model/mode/thinking/option requests awaiting daemon acknowledgement.
     pending_control_requests: HashMap<String, PendingControlRequest>,
     next_control_seq: u64,
@@ -540,6 +545,7 @@ pub struct AppState {
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
     pub detach_confirm_agent: Option<String>,
+    pub goal_clear_confirm: Option<String>,
     pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
     /// Last archived item, timestamp, and streak count.
@@ -891,6 +897,8 @@ impl AppState {
             // with the app.
             client_msg_seq: jiff::Timestamp::now().as_microsecond().unsigned_abs(),
             unanswered: HashMap::new(),
+            optimistic_goals: HashMap::new(),
+            pending_goal_requests: HashMap::new(),
             pending_control_requests: HashMap::new(),
             next_control_seq: 0,
             provider_controls_cache: HashMap::new(),
@@ -911,6 +919,7 @@ impl AppState {
             plugin_events: Vec::new(),
             toast_undo: None,
             detach_confirm_agent: None,
+            goal_clear_confirm: None,
             loss_question: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
@@ -1544,6 +1553,9 @@ impl AppState {
         self.spydr_tabs.clear();
         self.bug_reports.disconnected();
         self.unanswered.clear();
+        self.optimistic_goals.clear();
+        self.pending_goal_requests.clear();
+        self.goal_clear_confirm = None;
         self.pending_control_requests.clear();
         self.provider_controls_cache.clear();
         self.provider_controls_order.clear();

@@ -524,6 +524,12 @@ impl DictationContext {
                 "Confirm Detach",
             ),
             (
+                state.goal_clear_confirm.is_some(),
+                "modal",
+                "confirm-clear-goal",
+                "Confirm Clear Goal",
+            ),
+            (
                 state.yolo_confirm_open,
                 "modal",
                 "confirm-yolo",

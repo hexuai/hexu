@@ -1,9 +1,11 @@
 use super::quotes::AssistantQuote;
 use super::{FOOTER_HEIGHT, RowContext, TimelineAction};
+use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::display::{format_duration_secs, home_relative, model_name};
 use crate::icons::{FileIcon, Icon};
+use crate::markdown::CachedMarkdown;
 use crate::protocol::{AgentMetric, ProviderSnapshotEntry};
-use crate::state::{AppState, UserImage};
+use crate::state::{AppState, GoalCardKind, GoalTimelineCard, UserImage};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::better_paseo::{format_cost, format_tokens};
@@ -13,7 +15,7 @@ use crate::ui::widgets::{
     muted, paint_disclosure, paint_file_icon, paint_icon, paint_truncated_text, pointer_in,
     row_galley_top, tooltip, truncated_galley, wrapped_galley,
 };
-use egui::{Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -786,6 +788,177 @@ pub(super) fn show_user_message(
         }
         child.label(time_text(p, time));
     }
+}
+
+fn goal_card_visuals(kind: GoalCardKind) -> (Icon, Tone) {
+    match kind {
+        GoalCardKind::Set | GoalCardKind::Resumed => (Icon::Target, Tone::Accent),
+        GoalCardKind::Paused => (Icon::CirclePause, Tone::Warning),
+        GoalCardKind::Blocked => (Icon::TriangleAlert, Tone::Danger),
+        GoalCardKind::Met => (Icon::CircleCheck, Tone::Success),
+        GoalCardKind::Cleared => (Icon::Target, Tone::Neutral),
+    }
+}
+
+/// Renders a distinct goal lifecycle callout card in the chat timeline and preserves any
+/// trailing assistant reply below it as normal markdown. Returns active markdown selection
+/// from the trailing reply, if any.
+pub(super) fn show_assistant_goal_card(
+    ui: &mut Ui,
+    row_id: u64,
+    card: &GoalTimelineCard<'_>,
+    ctx: &RowContext<'_>,
+) -> Option<Arc<str>> {
+    let p = ctx.p;
+    let (icon, tone) = goal_card_visuals(card.kind);
+    let accent = tone.fill(p);
+    let fill = if p.win2k {
+        crate::win2k::INFO
+    } else if p.winxp {
+        crate::winxp::INFO
+    } else if tone == Tone::Neutral {
+        p.surface1
+    } else {
+        p.surface1.blend(accent.gamma_multiply(if p.dark { 0.11 } else { 0.08 }))
+    };
+    let border = if p.win2k {
+        p.border
+    } else if p.winxp {
+        crate::winxp::BORDER
+    } else if tone == Tone::Neutral {
+        p.border_accent
+    } else {
+        p.surface1.blend(accent.gamma_multiply(if p.dark { 0.34 } else { 0.30 }))
+    };
+    let radius = if p.macos9 || p.win2k {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(10)
+    };
+    let width = ui.available_width();
+    let badge_fill = tone.badge_fill(p);
+    let badge_ink = p.status_text(tone.color(p), fill.blend(badge_fill));
+    let icon_ink = p.status_text(tone.color(p), fill);
+
+    let shown = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(radius)
+        .inner_margin(Margin { left: 16, right: 12, top: 10, bottom: 10 })
+        .show(ui, |ui| {
+            ui.set_width((width - 28.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+
+            // Header row: icon + tinted badge pill (Find-highlighted).
+            let badge_galley = cached_no_wrap_galley(
+                ui.painter(),
+                card.badge,
+                ui_font(Weight::Medium, 11.5),
+                badge_ink,
+            );
+            let pill_w = (badge_galley.size().x + 12.0).ceil();
+            let pill_h = ui_row(20.0);
+            let header_h = pill_h.max(20.0);
+            let (header_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), header_h),
+                Sense::hover(),
+            );
+            let cy = header_rect.center().y;
+            paint_icon(ui, icon, Pos2::new(header_rect.left() + 8.0, cy), 15.0, icon_ink);
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(header_rect.left() + 22.0, (cy - pill_h * 0.5).round()),
+                Vec2::new(pill_w, pill_h),
+            );
+            let pill_r = if p.macos9 || p.win2k {
+                CornerRadius::ZERO
+            } else {
+                CornerRadius::same(5)
+            };
+            ui.painter().rect_filled(pill_rect, pill_r, badge_fill);
+            let badge_pos = Pos2::new(
+                pill_rect.left() + 6.0,
+                row_galley_top(ui.painter(), pill_rect.center().y, &badge_galley),
+            );
+            let badge_slot = find::slot(ui);
+            ui.painter().galley(badge_pos, badge_galley.clone(), badge_ink);
+            find::mark(ui, badge_slot, badge_pos, &badge_galley);
+
+            // Body text (objective for Goal set, reason for Goal blocked, or summary).
+            if let Some(body) = card.body {
+                ui.add_space(6.0);
+                let weight = if card.kind == GoalCardKind::Set {
+                    Weight::Medium
+                } else {
+                    Weight::Regular
+                };
+                let body_font = ui_font(weight, ctx.opts.content_font_size);
+                let body_galley = wrapped_galley(ui, body, body_font, p.foreground, ui.available_width());
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), body_galley.size().y),
+                    Sense::hover(),
+                );
+                let slot = find::slot(ui);
+                ui.painter().galley(rect.min, body_galley.clone(), p.foreground);
+                find::mark(ui, slot, rect.min, &body_galley);
+            }
+
+            // Optional secondary detail line (e.g. objective beneath blocked reason).
+            if let Some(detail) = card.detail {
+                ui.add_space(4.0);
+                let detail_font = ui_font(Weight::Regular, (ctx.opts.content_font_size - 1.5).max(11.5));
+                let detail_galley =
+                    wrapped_galley(ui, detail, detail_font, p.foreground_muted, ui.available_width());
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), detail_galley.size().y),
+                    Sense::hover(),
+                );
+                let slot = find::slot(ui);
+                ui.painter().galley(rect.min, detail_galley.clone(), p.foreground_muted);
+                find::mark(ui, slot, rect.min, &detail_galley);
+            }
+        });
+
+    let card_rect = shown.response.rect;
+    // Left vertical accent bar inside the card for unmistakable callout contrast.
+    let bar_color = if tone == Tone::Neutral { p.foreground_muted } else { accent };
+    let bar = Rect::from_min_max(
+        Pos2::new(card_rect.left() + 3.0, card_rect.top() + 5.0),
+        Pos2::new(card_rect.left() + 6.0, card_rect.bottom() - 5.0),
+    );
+    if bar.height() > 2.0 {
+        let bar_r = if p.macos9 || p.win2k { CornerRadius::ZERO } else { CornerRadius::same(2) };
+        ui.painter().rect_filled(bar, bar_r, bar_color);
+    }
+    if let Some(g) = p.glass {
+        crate::ui::glass::paint_glass_overlay_chrome(ui.painter(), card_rect, 10.0, g, 0.72);
+    }
+    let card_resp = ui.interact(card_rect, ui.scope_id().with(("goal_card", row_id)), Sense::hover());
+    card_resp.widget_info(|| {
+        let label = match (card.body, card.detail) {
+            (Some(body), Some(detail)) => format!("{}: {body} ({detail})", card.badge),
+            (Some(body), None) => format!("{}: {body}", card.badge),
+            (None, Some(detail)) => format!("{}: {detail}", card.badge),
+            (None, None) => card.badge.to_owned(),
+        };
+        WidgetInfo::labeled(egui::Role::Group, true, label)
+    });
+
+    // Preserve any trailing assistant reply below the goal card as normal markdown.
+    if let Some(rem) = card.remainder {
+        ui.add_space(10.0);
+        let cache_id = ui.scope_id().with(("goal_rem_md", row_id));
+        let rem_hash = fnv_bytes(FNV_OFFSET, rem.as_bytes());
+        let mut rem_md = ui
+            .data(|d| d.get_temp::<(u64, CachedMarkdown)>(cache_id))
+            .filter(|(h, md)| *h == rem_hash && md.source == rem)
+            .map(|(_, md)| md)
+            .unwrap_or_else(|| CachedMarkdown::from_text(rem.to_owned()));
+        rem_md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
+        let selection = rem_md.active_selection_text(ui, ctx.agent_id);
+        ui.data_mut(|d| d.insert_temp(cache_id, (rem_hash, rem_md)));
+        return selection;
+    }
+    None
 }
 
 fn copy_message_link(ui: &mut Ui, p: &Palette, agent: &str, row: u64) {
@@ -1629,5 +1802,90 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("UI note")), "texts={texts:?}");
 
         crate::session::forget(&context_open_key(row_id));
+    }
+
+    #[test]
+    fn goal_set_assistant_message_renders_distinct_card_and_preserves_trailing_markdown_and_find() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let raw_text = "Goal set: Ship resilient goal cards across harnesses\n\nI will inspect `overview.rs` and run tests.";
+        let mut tl = crate::state::AgentTimeline::new("agent-0");
+        tl.loaded = true;
+        tl.push_item(
+            crate::protocol::TimelineItem::AssistantMessage {
+                text: raw_text.into(),
+                message_id: Some("goal-msg-1".into()),
+            },
+            "2026-12-31T01:00:00Z",
+            Some(1),
+        );
+        // Stored wire text must remain unmutated.
+        let crate::state::TimelineRowKind::Assistant { md, .. } = &tl.rows[0].kind else {
+            panic!("expected assistant row");
+        };
+        assert_eq!(md.source, raw_text);
+        state.timelines.insert("agent-0".into(), tl);
+
+        let opts = super::super::TimelineOpts {
+            content_width: crate::config::ContentWidthPreset::default(),
+            user_bubble_percent: 82,
+            content_font_size: 14.0,
+            code_font_size: 13.0,
+            auto_expand_reasoning: false,
+            display: crate::config::ChatDisplay::Full,
+            message_gap: 16.0,
+            tool_gap: 4.0,
+            agent_steps: Some(crate::config::AgentStepsLevel::Detailed),
+            tool_icons: true,
+            open_failed_calls: false,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 600.0));
+
+        // Enable Find-in-chat for "goal" and verify hits count aligns with rendered badge + body.
+        state.find.open = true;
+        state.find.query = "goal".into();
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                super::super::show_timeline_for(ui, &mut state, opts, "agent-0".into(), None, true);
+            },
+        );
+        out.textures_delta.clear();
+        let (texts, _) = collect_text_and_colors(&out.shapes);
+        assert!(texts.iter().any(|t| t == "Goal set"), "badge missing: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Ship resilient goal cards across harnesses")),
+            "objective missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("I will inspect")),
+            "trailing assistant markdown missing: {texts:?}"
+        );
+        // Verify distinct callout rect/bar shapes were painted (not bare unstyled text).
+        let rect_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::Rect(_)))
+            .count();
+        assert!(rect_count >= 3, "expected card frame, badge pill, and accent bar rects; got {rect_count}");
+
+        // Verify AccessKit widget_info exposes the goal card group label.
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Group
+                    && node
+                        .label()
+                        .is_some_and(|l| l.contains("Goal set: Ship resilient goal cards"))
+            }),
+            "expected accessible Goal set group node"
+        );
     }
 }

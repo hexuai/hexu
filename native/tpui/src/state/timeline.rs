@@ -1,5 +1,10 @@
+mod goal;
 mod tasks;
 
+pub(crate) use goal::{
+    AgentGoal, GoalCardKind, GoalCommand, GoalPhase, GoalTimelineCard,
+    goal_from_snapshot_metadata, parse_goal_timeline_card,
+};
 pub(crate) use tasks::TaskStatus;
 pub(super) use tasks::is_task_tool_name;
 
@@ -299,6 +304,8 @@ pub struct AgentTimeline {
     latest_todo_row: Option<usize>,
     /// Incrementally extracted tasks from task-mutating tool calls (`TodoWrite`, `update_steps`, etc.).
     extracted_tasks: tasks::ExtractedTaskState,
+    /// Incrementally tracked goal lifecycle state across assistant messages, notices, and goal tools.
+    goal_tracker: goal::GoalTracker,
     /// Index of the newest `User` row for O(1) `last_user` lookup.
     pub(super) last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
@@ -351,6 +358,7 @@ impl AgentTimeline {
             running_tool_rows: Vec::new(),
             latest_todo_row: None,
             extracted_tasks: tasks::ExtractedTaskState::default(),
+            goal_tracker: goal::GoalTracker::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
             last_timestamp: None,
@@ -369,6 +377,7 @@ impl AgentTimeline {
         self.running_tool_rows.clear();
         self.latest_todo_row = None;
         self.extracted_tasks.clear();
+        self.goal_tracker.clear();
         self.last_user_row = None;
         let mut latest_secs = self.last_activity_secs;
         for (idx, row) in self.rows.iter().enumerate() {
@@ -403,8 +412,19 @@ impl AgentTimeline {
                 }
                 _ => {}
             }
+            self.goal_tracker.observe_row(idx, &row.kind);
         }
         self.last_activity_secs = latest_secs;
+    }
+
+    /// Current observed goal state for this timeline, updated incrementally in O(1) reads.
+    pub fn goal(&self) -> Option<&AgentGoal> {
+        self.goal_tracker.current()
+    }
+
+    /// Monotonic revision that increments whenever the observed goal state changes.
+    pub const fn goal_revision(&self) -> u64 {
+        self.goal_tracker.revision()
     }
 
     /// Latest active in-progress tool call in the current turn (preferring shell/command calls
@@ -690,6 +710,7 @@ impl AgentTimeline {
         self.running_tool_rows.clear();
         self.latest_todo_row = None;
         self.extracted_tasks.clear();
+        self.goal_tracker.clear();
         self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
@@ -1049,6 +1070,7 @@ impl AgentTimeline {
             }
             _ => {}
         }
+        self.goal_tracker.observe_row(idx, &kind);
         self.rows.push(TimelineRow {
             id,
             time: self.last_clock.clone(),
@@ -1137,6 +1159,7 @@ impl AgentTimeline {
                         && let TimelineRowKind::Assistant { md, .. } = &mut target.kind
                     {
                         md.append_incoming(&text, fade_incoming);
+                        self.goal_tracker.observe_assistant(idx, &md.source);
                         if let Some(ts) = self.last_timestamp {
                             target.ts_secs = Some(ts.as_second());
                             target.time.clone_from(&self.last_clock);
@@ -1250,6 +1273,7 @@ impl AgentTimeline {
                     timing.observe(st, at_ms, changed);
                     let now_running = is_tool_running_status(st);
                     self.extracted_tasks.observe_tool_call(existing_idx, &call_id, shown, det.as_deref());
+                    self.goal_tracker.observe_tool_call(existing_idx, &call_id, shown, st, det.as_deref());
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
                     match self.running_tool_rows.binary_search(&existing_idx) {
                         Err(pos) if now_running => {

@@ -45,6 +45,60 @@ pub(super) fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppStat
     }
 }
 
+/// Confirms clearing an unmet goal (active, paused, or blocked) before sending `/goal clear`.
+/// Uses [`confirm_dialog`] so double-click's second half cannot confirm.
+pub(super) fn show_goal_clear_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    let Some(agent_id) = state.goal_clear_confirm.clone() else {
+        return;
+    };
+    let Some(goal) = state
+        .agent_goal(&agent_id)
+        .filter(crate::state::AgentGoal::needs_clear_confirmation)
+    else {
+        state.goal_clear_confirm = None;
+        return;
+    };
+    let p = state.palette;
+    let title = "Clear unmet goal?";
+    let answer = confirm_dialog(
+        ctx,
+        &p,
+        "clear_goal_confirm",
+        420.0,
+        title,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            widgets::icon_line(
+                ui,
+                &p,
+                Icon::TriangleAlert,
+                p.status_warning,
+                "This goal is not met yet. Clearing it stops tracking this objective.",
+            );
+            if !goal.objective.trim().is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(goal.objective.trim())
+                            .font(ui_font(Weight::Medium, 13.0))
+                            .color(p.foreground),
+                    )
+                    .wrap(),
+                );
+            }
+            if let Some(reason) = goal.blocked_reason() {
+                ui.add(egui::Label::new(muted(&p, &format!("Blocked: {reason}"))).wrap());
+            }
+        },
+        TextButton::new(ButtonKind::Danger, "Clear goal"),
+    );
+    if answer.is_some() {
+        state.goal_clear_confirm = None;
+    }
+    if answer == Some(true) {
+        state.send_goal_command(&agent_id, crate::state::GoalCommand::Clear);
+    }
+}
+
 /// Asks before something that stops work or deletes files.
 pub(super) fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     /// Delay dialog so fast checks don't flash.

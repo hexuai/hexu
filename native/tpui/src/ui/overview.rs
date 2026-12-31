@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::pane::{self, Pane};
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, ExplorerTab};
+use crate::state::{ActiveView, AgentGoal, AppState, ExplorerTab, GoalCommand, GoalPhase};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, conversation_column, latest_todos, usage_tone};
 use crate::ui::subagents::{
@@ -17,11 +17,11 @@ use crate::ui::subagents::{
 };
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
-    FxHasher, IconButton, menu_row_height, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
-    paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
+    FxHasher, IconButton, Tone, menu_row_height, menu_separator, paint_cached_text, paint_hover,
+    paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
 };
 use crate::win2k;
-use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
+use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
@@ -91,6 +91,8 @@ pub fn is_shown(state: &AppState, width: f32) -> bool {
 enum Action {
     Close,
     ClearProgress,
+    GoalCommand(GoalCommand),
+    ClearGoal,
     Explorer(ExplorerTab),
     Browser,
     Link(Link),
@@ -134,6 +136,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     agent_id.hash(&mut key);
     floating.hash(&mut key);
     prev_height.to_bits().hash(&mut key);
+    state.agent_goal(&agent_id).hash(&mut key);
     let part = pane::Part { place: area, key: key.finish(), ..pane::Part::new(Pane::Conversation, id) };
     pane::area(ui, part, |ui| {
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(area));
@@ -187,6 +190,10 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     match action {
         Some(Action::Close) => set_open(state, false),
         Some(Action::ClearProgress) => state.clear_agent_progress(&agent_id),
+        Some(Action::GoalCommand(cmd)) => {
+            state.send_goal_command(&agent_id, cmd);
+        }
+        Some(Action::ClearGoal) => state.request_clear_goal(&agent_id),
         Some(Action::Explorer(tab)) => {
             state.focus_mode = false;
             state.show_right_explorer = true;
@@ -235,6 +242,11 @@ fn show_sections(
 
     if link_row(ui, p, Icon::Globe, "Browser", (0, 0)) {
         *action = Some(Action::Browser);
+    }
+
+    if let Some(goal) = state.agent_goal(agent_id) {
+        menu_separator(ui, p);
+        show_goal_section(ui, p, &goal, action);
     }
 
     let agent = state.agents.get(agent_id).map(|a| &a.snapshot);
@@ -402,6 +414,167 @@ fn show_sections(
 fn context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
     let most = usage.context_window_max_tokens.filter(|most| *most > 0)?;
     Some((usage.context_window_used_tokens?.min(most), most))
+}
+
+fn goal_section_visuals(phase: &GoalPhase) -> (Icon, Tone) {
+    match phase {
+        GoalPhase::Active => (Icon::Target, Tone::Accent),
+        GoalPhase::Paused => (Icon::CirclePause, Tone::Warning),
+        GoalPhase::Blocked { .. } => (Icon::TriangleAlert, Tone::Danger),
+        GoalPhase::Met => (Icon::CircleCheck, Tone::Success),
+    }
+}
+
+fn goal_tooltip(goal: &AgentGoal) -> String {
+    let mut tip = if goal.objective.trim().is_empty() {
+        goal.status_label().to_owned()
+    } else {
+        format!("{}\n{}", goal.status_label(), goal.objective.trim())
+    };
+    if let Some(reason) = goal.blocked_reason() {
+        tip += &format!("\nBlocked: {reason}");
+    }
+    tip
+}
+
+fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Option<Action>) {
+    let (icon, tone) = goal_section_visuals(&goal.phase);
+    let accent = tone.fill(p);
+    let fill = if p.win2k {
+        win2k::INFO
+    } else if p.winxp {
+        crate::winxp::INFO
+    } else {
+        p.surface1.blend(accent.gamma_multiply(if p.dark { 0.12 } else { 0.09 }))
+    };
+    let border = if p.win2k {
+        p.border
+    } else if p.winxp {
+        crate::winxp::BORDER
+    } else {
+        p.surface1.blend(accent.gamma_multiply(if p.dark { 0.32 } else { 0.28 }))
+    };
+    let radius = if p.macos9 || p.win2k {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(7)
+    };
+    let status_ink = p.status_text(tone.color(p), fill);
+
+    let outer = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 4))
+        .show(ui, |ui| {
+            let card_w = ui.available_width();
+            let card = egui::Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(radius)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width((card_w - 16.0).max(0.0));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+
+                    let header_h = ui_row(24.0);
+                    let (header, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), header_h),
+                        Sense::hover(),
+                    );
+                    let cy = header.center().y;
+                    paint_icon(ui, icon, Pos2::new(header.left() + 8.0, cy), 14.0, status_ink);
+
+                    let has_toggle = !matches!(goal.phase, GoalPhase::Met);
+                    let controls_w = if has_toggle { 52.0 } else { 26.0 };
+                    let label_left = header.left() + 22.0;
+                    let label_w = (header.right() - controls_w - label_left).max(0.0);
+                    paint_truncated_text(
+                        ui.painter(),
+                        label_left,
+                        cy,
+                        label_w,
+                        goal.status_label(),
+                        ui_font(Weight::Medium, 12.0),
+                        status_ink,
+                    );
+
+                    // Action buttons on the right.
+                    let clear_at = Pos2::new(header.right() - 12.0, cy);
+                    if has_toggle {
+                        let toggle_at = Pos2::new(header.right() - 36.0, cy);
+                        let (toggle_icon, toggle_tip, toggle_cmd) = match goal.phase {
+                            GoalPhase::Active => (Icon::Pause, "Pause goal", GoalCommand::Pause),
+                            GoalPhase::Paused | GoalPhase::Blocked { .. } => {
+                                (Icon::Play, "Resume goal", GoalCommand::Resume)
+                            }
+                            GoalPhase::Met => unreachable!(),
+                        };
+                        if IconButton::new(toggle_icon, toggle_tip)
+                            .small()
+                            .show_at(ui, p, toggle_at, ui.scope_id().with("goal_toggle"))
+                            .clicked()
+                        {
+                            *action = Some(Action::GoalCommand(toggle_cmd));
+                        }
+                    }
+                    let mut clear_btn = IconButton::new(Icon::X, "Clear goal").small();
+                    if goal.needs_clear_confirmation() {
+                        clear_btn = clear_btn.danger();
+                    }
+                    if clear_btn
+                        .show_at(ui, p, clear_at, ui.scope_id().with("goal_clear"))
+                        .clicked()
+                    {
+                        *action = Some(Action::ClearGoal);
+                    }
+
+                    // Hover zone covers header text (excluding buttons) and preview lines below.
+                    let mut hover_rect = Rect::from_min_max(
+                        header.min,
+                        Pos2::new((header.right() - controls_w).max(header.left()), header.bottom()),
+                    );
+
+                    if let Some(reason) = goal.blocked_reason() {
+                        let (line_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), ui_row(18.0)),
+                            Sense::hover(),
+                        );
+                        paint_truncated_text(
+                            ui.painter(),
+                            line_rect.left(),
+                            line_rect.center().y,
+                            line_rect.width(),
+                            reason,
+                            ui_font(Weight::Regular, 11.5),
+                            status_ink,
+                        );
+                        hover_rect = hover_rect.union(line_rect);
+                    }
+
+                    if !goal.objective.trim().is_empty() {
+                        let (line_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), ui_row(18.0)),
+                            Sense::hover(),
+                        );
+                        paint_truncated_text(
+                            ui.painter(),
+                            line_rect.left(),
+                            line_rect.center().y,
+                            line_rect.width(),
+                            goal.objective.trim(),
+                            ui_font(Weight::Regular, 12.0),
+                            p.foreground_muted,
+                        );
+                        hover_rect = hover_rect.union(line_rect);
+                    }
+
+                    hover_rect
+                });
+            card.inner
+        });
+
+    let tip = goal_tooltip(goal);
+    let resp = ui.interact(outer.inner, ui.scope_id().with("goal_indicator"), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Group, true, tip.clone()));
+    tooltip(resp, p, &tip, None);
 }
 
 fn progress_tooltip(progress: &AgentProgress, now_secs: i64) -> String {
@@ -739,5 +912,275 @@ mod tests {
 
         let bare = AgentProgress { percent: 100, status: None, updated_at: None };
         assert_eq!(progress_tooltip(&bare, now), "100% complete");
+    }
+
+    fn connect_test_client(state: &mut AppState) -> (
+        tokio::sync::mpsc::UnboundedReceiver<crate::client::UiCommand>,
+        crossbeam_channel::Sender<crate::client::DaemonEvent>,
+    ) {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ev_tx, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        (cmd_rx, ev_tx)
+    }
+
+    fn push_assistant(state: &mut AppState, agent_id: &str, text: &str) {
+        let tl = state
+            .timelines
+            .entry(agent_id.to_owned())
+            .or_insert_with(|| crate::state::AgentTimeline::new(agent_id));
+        tl.loaded = true;
+        let msg_id = format!("msg-{}", tl.rows.len());
+        tl.push_item(
+            crate::protocol::TimelineItem::AssistantMessage {
+                text: text.to_owned(),
+                message_id: Some(msg_id),
+            },
+            "2026-12-31T01:00:00Z",
+            None,
+        );
+    }
+
+    #[test]
+    fn goal_indicator_renders_active_paused_blocked_met_and_none_with_tooltip_and_widget_info() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.show_overview = true;
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+
+        let run_frame = |state: &mut AppState| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(view),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_overview(ui, state, view);
+                },
+            );
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let a11y: Vec<(egui::accesskit::Role, String)> = out
+                .platform_output
+                .accesskit_update
+                .map(|u| {
+                    u.nodes
+                        .into_iter()
+                        .filter_map(|(_, n)| Some((n.role(), n.label()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (texts, a11y)
+        };
+
+        // 1. None state: no Goal indicator shown.
+        let (texts, _) = run_frame(&mut state);
+        assert!(
+            !texts.iter().any(|t| t.starts_with("Goal ")),
+            "expected no goal indicator when none: {texts:?}"
+        );
+
+        // 2. Active state: Goal active + Pause goal + Clear goal + full tooltip text.
+        push_assistant(&mut state, "agent-0", "Goal set: Ship full multi-harness goal support");
+        let (texts, a11y) = run_frame(&mut state);
+        assert!(texts.iter().any(|t| t == "Goal active"), "texts={texts:?}");
+        assert!(
+            a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && l == "Pause goal"),
+            "missing Pause goal button a11y: {a11y:?}"
+        );
+        assert!(
+            a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && l == "Clear goal"),
+            "missing Clear goal button a11y: {a11y:?}"
+        );
+        assert!(
+            a11y.iter().any(|(r, l)| {
+                *r == egui::accesskit::Role::Group
+                    && l.contains("Goal active")
+                    && l.contains("Ship full multi-harness goal support")
+            }),
+            "missing Goal indicator group a11y: {a11y:?}"
+        );
+
+        // 3. Paused state: Goal paused + Resume goal + Clear goal.
+        push_assistant(&mut state, "agent-0", "Goal paused.");
+        let (texts, a11y) = run_frame(&mut state);
+        assert!(texts.iter().any(|t| t == "Goal paused"), "texts={texts:?}");
+        assert!(
+            a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && l == "Resume goal"),
+            "missing Resume goal button a11y: {a11y:?}"
+        );
+
+        // 4. Blocked state: Goal blocked + reason in tooltip + Resume goal + Clear goal.
+        push_assistant(&mut state, "agent-0", "Goal blocked: waiting on CI runner");
+        let goal = state.agent_goal("agent-0").expect("blocked goal");
+        let tip = goal_tooltip(&goal);
+        assert!(tip.contains("Ship full multi-harness goal support"), "tip={tip}");
+        assert!(tip.contains("Blocked: waiting on CI runner"), "tip={tip}");
+        let (texts, a11y) = run_frame(&mut state);
+        assert!(texts.iter().any(|t| t == "Goal blocked"), "texts={texts:?}");
+        assert!(
+            a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && l == "Resume goal"),
+            "missing Resume goal button on blocked goal: {a11y:?}"
+        );
+
+        // 5. Met state: Goal met + Clear goal only (no Pause/Resume).
+        push_assistant(&mut state, "agent-0", "Goal met.");
+        let (texts, a11y) = run_frame(&mut state);
+        assert!(texts.iter().any(|t| t == "Goal met"), "texts={texts:?}");
+        assert!(
+            !a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && (l == "Pause goal" || l == "Resume goal")),
+            "met goal must not show Pause/Resume: {a11y:?}"
+        );
+        assert!(
+            a11y.iter().any(|(r, l)| *r == egui::accesskit::Role::Button && l == "Clear goal"),
+            "missing Clear goal button on met goal: {a11y:?}"
+        );
+    }
+
+    #[test]
+    fn goal_controls_require_confirmation_for_unmet_clear_guard_double_click_and_revert_on_failure() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.show_overview = true;
+        let (mut cmd_rx, ev_tx) = connect_test_client(&mut state);
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+
+        push_assistant(&mut state, "agent-0", "Goal set: Complete release verification");
+
+        // Pause sends `/goal pause`, optimistically pauses, then reverts on daemon error.
+        assert!(state.send_goal_command("agent-0", GoalCommand::Pause));
+        assert_eq!(
+            state.agent_goal("agent-0").map(|g| g.phase),
+            Some(GoalPhase::Paused)
+        );
+        let sent_cmd = cmd_rx.try_recv().expect("pause command");
+        let client_message_id = match sent_cmd {
+            crate::client::UiCommand::SendMessage {
+                agent_id,
+                text,
+                client_message_id,
+                ..
+            } => {
+                assert_eq!(agent_id, "agent-0");
+                assert_eq!(text, "/goal pause");
+                client_message_id
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        };
+        ev_tx
+            .send(crate::client::DaemonEvent::MessageAnswered {
+                client_message_id,
+                queued: false,
+                error: Some("provider busy".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(
+            state.agent_goal("agent-0").map(|g| g.phase),
+            Some(GoalPhase::Active),
+            "failed request must revert optimistic UI"
+        );
+        assert!(state.toast.is_some(), "failed request must show error toast");
+
+        // Requesting clear on an unmet goal opens confirmation modal without sending `/goal clear`.
+        state.request_clear_goal("agent-0");
+        assert_eq!(state.goal_clear_confirm.as_deref(), Some("agent-0"));
+        assert!(cmd_rx.try_recv().is_err(), "unmet clear must not send before confirmation");
+
+        let mut time = 1.0_f64;
+        let run_dialog = |state: &mut AppState, events: Vec<egui::Event>, time: f64| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(view),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_overview(ui, state, view);
+                    crate::ui::dialogs::show_goal_clear_confirm_modal(ui.ctx(), state);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        // Locate the "Clear goal" confirm button inside the modal.
+        let mut confirm_pos = None;
+        for _ in 0..2 {
+            time += 0.1;
+            let shapes = run_dialog(&mut state, Vec::new(), time);
+            confirm_pos = shapes.into_iter().find_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Clear goal" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+        }
+        let confirm_at = confirm_pos.expect("Clear goal confirm button must render in modal");
+
+        // A double-click's 2nd half MUST NOT confirm clearing an unmet goal.
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: confirm_at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // First click happens on the overview Clear button (or opens dialog); simulate a rapid
+        // second click at the same spot (double-click) hitting the dialog's confirm button.
+        let prime_pos = confirm_at;
+        time += 0.05;
+        run_dialog(&mut state, vec![egui::Event::PointerMoved(prime_pos)], time);
+        // Prime egui's double-click tracker by clicking once while modal is closed, then opening
+        // modal and delivering the 2nd half of the double-click on the confirm button.
+        state.goal_clear_confirm = None;
+        time += 0.02;
+        run_dialog(&mut state, vec![btn(true)], time);
+        time += 0.02;
+        run_dialog(&mut state, vec![btn(false)], time);
+        state.goal_clear_confirm = Some("agent-0".into());
+        time += 0.02;
+        run_dialog(&mut state, Vec::new(), time);
+        time += 0.02;
+        run_dialog(&mut state, vec![btn(true)], time);
+        time += 0.02;
+        run_dialog(&mut state, vec![btn(false)], time);
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "double-click second half must not confirm clearing unmet goal"
+        );
+        assert_eq!(state.goal_clear_confirm.as_deref(), Some("agent-0"));
+
+        // Wait past double-click interval, then single-click confirms and sends `/goal clear`.
+        time += 1.0;
+        run_dialog(&mut state, vec![egui::Event::PointerMoved(confirm_at)], time);
+        time += 0.05;
+        run_dialog(&mut state, vec![btn(true)], time);
+        time += 0.05;
+        run_dialog(&mut state, vec![btn(false)], time);
+        assert_eq!(state.goal_clear_confirm, None);
+        assert_eq!(state.agent_goal("agent-0"), None);
+        match cmd_rx.try_recv().expect("clear command after confirmation") {
+            crate::client::UiCommand::SendMessage { text, .. } => assert_eq!(text, "/goal clear"),
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+
+        // A Met goal clears immediately without opening a confirmation modal.
+        push_assistant(&mut state, "agent-0", "Goal set: Already done objective");
+        push_assistant(&mut state, "agent-0", "Goal met.");
+        state.request_clear_goal("agent-0");
+        assert_eq!(state.goal_clear_confirm, None, "met goal should not require confirmation");
+        match cmd_rx.try_recv().expect("immediate clear for met goal") {
+            crate::client::UiCommand::SendMessage { text, .. } => assert_eq!(text, "/goal clear"),
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
     }
 }
