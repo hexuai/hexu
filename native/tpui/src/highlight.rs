@@ -1,6 +1,7 @@
 //! Syntax colours for code blocks and file previews: `syntect` finds the tokens, and the palette
 //! is the GitHub one the Paseo app uses, or that of Visual C++ 6 in the Windows 2000 theme.
 
+use crate::mono_font;
 use crate::theme::Palette;
 use crate::win2k::rgb;
 use egui::{Color32, TextFormat, text::LayoutJob};
@@ -75,6 +76,9 @@ impl Token {
         }
         if p.nextstep {
             return self.nextstep_color(p);
+        }
+        if p.eink {
+            return crate::eink::token(self, p);
         }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
@@ -258,6 +262,13 @@ pub struct DiffColors {
     pub row: [Color32; Token::ALL.len()],
     pub word: [Color32; Token::ALL.len()],
     pub word_bg: Color32,
+    /// Whether some tokens are bold.
+    pub weighted: bool,
+}
+
+/// The font of `token` in a theme that is `weighted`. A bold letter is as wide as a regular one.
+fn token_font(font: &egui::FontId, token: Token, weighted: bool) -> egui::FontId {
+    if weighted && crate::eink::is_bold(token) { mono_font::face(font.size, true, false) } else { font.clone() }
 }
 
 impl DiffColors {
@@ -286,7 +297,7 @@ impl DiffColors {
             row[i] = p.status_text(base, row_surface);
             word[i] = p.status_text(base, word_surface);
         }
-        Self { row, word, word_bg }
+        Self { row, word, word_bg, weighted: p.eink }
     }
 }
 
@@ -555,7 +566,8 @@ pub fn append_line(
     let mut append = |text: &str, token: Token| {
         if !text.is_empty() {
             let color = token.color(p);
-            job.append(text, 0.0, TextFormat { color, ..format.clone() });
+            let font_id = token_font(&format.font_id, token, p.eink);
+            job.append(text, 0.0, TextFormat { font_id, color, ..format.clone() });
         }
     };
     let mut end = 0;
@@ -588,6 +600,13 @@ pub fn append_diff_line(
         if range.is_empty() {
             return;
         }
+        let bold;
+        let format = if colors.weighted {
+            bold = TextFormat { font_id: token_font(&format.font_id, token, true), ..format.clone() };
+            &bold
+        } else {
+            format
+        };
         let Some(hl) = hl.as_ref() else {
             job.append(
                 &line[range],

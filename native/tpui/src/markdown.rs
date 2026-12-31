@@ -193,6 +193,7 @@ struct LayoutCacheKey {
     rose_pine: bool,
     high_contrast: bool,
     nextstep: bool,
+    eink: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -210,6 +211,7 @@ impl LayoutCacheKey {
             rose_pine: p.rose_pine,
             high_contrast: p.high_contrast,
             nextstep: p.nextstep,
+            eink: p.eink,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -5172,6 +5174,12 @@ mod tests {
             }
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn code_is_laid_out_anew_for_a_theme_with_bold_tokens() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        assert_ne!(LayoutCacheKey::new(&p, 14.0), LayoutCacheKey::new(&Palette { eink: true, ..p }, 14.0));
     }
 
     #[test]

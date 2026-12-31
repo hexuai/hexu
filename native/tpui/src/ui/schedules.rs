@@ -2215,7 +2215,8 @@ fn paint_run_sparkline(
             _ => p.dot_idle,
         };
         let dot_at = Pos2::new(left + 3.0 + i as f32 * step, cy);
-        ui.painter().circle_filled(dot_at, 2.5, color);
+        let status = if run.status == "failed" { crate::protocol::AgentStatus::Failed } else { crate::protocol::AgentStatus::Idle };
+        crate::ui::widgets::paint_status_pip(ui.painter(), dot_at, status, p, color);
     }
     let hit = Rect::from_center_size(Pos2::new(left + total_w * 0.5, cy), Vec2::new(total_w + 6.0, 18.0));
     let resp = ui.interact(hit, id, Sense::hover());

@@ -528,6 +528,7 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
 | NeXTSTEP (four grays, black title bar) | `tpui --theme nextstep` |
+| E-ink (black on paper, thin lines, almost no color) | `tpui --theme e-ink` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |
@@ -556,7 +557,7 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, colors fade to gray as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

@@ -22,7 +22,7 @@ export const QUICK_TOOLS: ReadonlySet<string> = new Set([
 export const QUICK_SETTINGS: Readonly<Record<string, string>> = {
   "theme": "auto|light|paseoDark|zinc|midnight|claude|ghostty|nikus|pureBlack|antigravity|antigravityLight|afterburner|vistaAero|liquidGlass|windows2000|winXp|macOs9|tokyoNight|catppuccinMocha|catppuccinLatte|gruvboxDark|gruvboxLight|rosePine|rosePineDawn|highContrastDark|highContrastLight|nextStep|eInk",
   "titlebarStyle": "custom|system",
-  "terminalTheme": "dark|classicConsole|matchApp|light|tokyoNight|gruvboxDark|solarizedDark|nord",
+  "terminalTheme": "dark|classicConsole|matchApp|light|tokyoNight|gruvboxDark|solarizedDark|nord|catppuccinMocha|catppuccinLatte|gruvboxLight|rosePine|rosePineDawn",
   "settingsLevel": "simple|standard|expert|experimental",
   "zenMode": "boolean",
   "vibeMode": "boolean",

@@ -1,7 +1,7 @@
 use super::composer::{MarkdownColors, style_editor_markdown};
 use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
-use crate::flow;
+use crate::{eink, flow};
 use crate::motion::{self, Effect, Hover};
 use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
@@ -405,6 +405,7 @@ pub fn paint_project_icon(
     }
     let (fill, initial) = fallback;
     let fill = if high_contrast::is_active() { high_contrast::under_white(fill) } else { fill };
+    let fill = if eink::is_active() { eink::grey(fill) } else { fill };
     ui.painter().rect_filled(rect, radius, fill);
     let mut buf = [0u8; 4];
     ui.painter().text(
@@ -439,9 +440,9 @@ pub fn paint_status_indicator(
         };
         return paint_win2k_icon(painter, icon, center, 16.0, 255);
     }
-    let is_calm = motion::is_calm();
-    let has_shapes = is_calm || p.high_contrast;
-    let ink = |hue: Color32, gray: Color32| if is_calm { gray } else { hue };
+    let is_gray = p.has_shaped_states();
+    let has_shapes = is_gray || p.high_contrast;
+    let ink = |hue: Color32, gray: Color32| if is_gray { gray } else { hue };
     match status {
         AgentStatus::NeedsInput => {
             painter.circle_filled(center, 3.5, p.dot_warning);
@@ -478,6 +479,24 @@ pub fn paint_status_indicator(
         }
         AgentStatus::Idle => {
             painter.circle_filled(center, 3.0, p.dot_idle);
+        }
+    }
+}
+
+/// A state as a dot of 5 points, for a row of them. Where colors are faint a failure is a cross, and
+/// what waits for an answer is a ring.
+pub fn paint_status_pip(painter: &egui::Painter, center: Pos2, status: AgentStatus, p: &Palette, color: Color32) {
+    match status {
+        AgentStatus::Failed if p.has_shaped_states() => {
+            for reach in [Vec2::splat(2.0), Vec2::new(2.0, -2.0)] {
+                painter.line_segment([center - reach, center + reach], Stroke::new(1.5, p.foreground));
+            }
+        }
+        AgentStatus::NeedsInput if p.has_shaped_states() => {
+            painter.circle_stroke(center, 2.0, Stroke::new(1.0, p.foreground));
+        }
+        _ => {
+            painter.circle_filled(center, 2.5, color);
         }
     }
 }

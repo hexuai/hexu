@@ -2,6 +2,7 @@ use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::catppuccin;
 use crate::gruvbox;
 use crate::high_contrast;
+use crate::eink;
 use crate::macos9;
 use crate::theme_list::ThemeGroup;
 use crate::tokyo_night;
@@ -124,11 +125,13 @@ pub enum ThemeKind {
     HighContrastLight,
     #[serde(alias = "nextstep", alias = "next-step", alias = "next", alias = "openstep")]
     NextStep,
+    #[serde(alias = "eink", alias = "e-ink", alias = "paper")]
+    EInk,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Auto,
         Self::Light,
         Self::PaseoDark,
@@ -156,6 +159,7 @@ impl ThemeKind {
         Self::HighContrastDark,
         Self::HighContrastLight,
         Self::NextStep,
+        Self::EInk,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -187,6 +191,7 @@ impl ThemeKind {
             Self::HighContrastDark => "High Contrast Dark",
             Self::HighContrastLight => "High Contrast Light",
             Self::NextStep => "NeXTSTEP",
+            Self::EInk => "E-ink",
         }
     }
 
@@ -227,6 +232,7 @@ impl ThemeKind {
             | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             "mac os 9" | "macos9" | "macos-9" | "mac-os-9" | "platinum" | "classic-mac" | "os9" => Some(Self::MacOs9),
+            "e-ink" | "eink" | "paper" => Some(Self::EInk),
             "winxp"
             | "xp"
             | "win-xp"
@@ -287,6 +293,7 @@ impl ThemeKind {
             Self::HighContrastDark => high_contrast::DARK_SWATCH,
             Self::HighContrastLight => high_contrast::LIGHT_SWATCH,
             Self::NextStep => nextstep::DESKTOP,
+            Self::EInk => eink::PAPER,
         }
     }
 
@@ -319,6 +326,7 @@ impl ThemeKind {
                 | Self::RosePineDawn
                 | Self::HighContrastLight
                 | Self::NextStep
+                | Self::EInk
         )
     }
 
@@ -331,7 +339,8 @@ impl ThemeKind {
             | Self::LiquidGlass
             | Self::CatppuccinLatte
             | Self::GruvboxLight
-            | Self::RosePineDawn => Some(ThemeGroup::Light),
+            | Self::RosePineDawn
+            | Self::EInk => Some(ThemeGroup::Light),
             Self::PaseoDark
             | Self::Zinc
             | Self::Midnight
@@ -466,6 +475,8 @@ pub struct Palette {
     pub high_contrast: bool,
     /// Draws bevels in four grays, square corners and a black title bar, see [`nextstep`].
     pub nextstep: bool,
+    /// Lies flat, marks a state with its shape and sets code in weights of grey, see [`eink`].
+    pub eink: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -633,6 +644,9 @@ impl Palette {
         if self.high_contrast {
             return high_contrast::terminal_ansi(self);
         }
+        if self.eink {
+            return eink::ANSI;
+        }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
             (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
@@ -693,6 +707,7 @@ impl Palette {
             ThemeKind::HighContrastDark => high_contrast::dark(Self::dark_base()),
             ThemeKind::HighContrastLight => high_contrast::light(Self::light()),
             ThemeKind::NextStep => Self::nextstep(),
+            ThemeKind::EInk => eink::palette(Self::light()),
         }
     }
 
@@ -923,6 +938,16 @@ impl Palette {
         self.classic_controls() && !self.nextstep
     }
 
+    /// `shadow` as this theme casts it.
+    pub const fn shadow(&self, shadow: egui::Shadow) -> egui::Shadow {
+        if self.eink { egui::Shadow::NONE } else { shadow }
+    }
+
+    /// Whether states differ in shape and not only in color.
+    pub fn has_shaped_states(&self) -> bool {
+        self.eink || crate::motion::is_calm()
+    }
+
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
     pub const fn has_two_accents(&self) -> bool {
         let [r, _, b, _] = self.accent.to_array();
@@ -1048,6 +1073,7 @@ impl Palette {
             rose_pine: false,
             high_contrast: false,
             nextstep: false,
+            eink: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1604,6 +1630,7 @@ impl Palette {
             rose_pine: false,
             high_contrast: false,
             nextstep: false,
+            eink: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1871,6 +1898,8 @@ pub fn apply_palette(
             apply_winxp_style(style);
         } else if p.high_contrast {
             high_contrast::style(style, &p);
+        } else if p.eink {
+            eink::style(style, &p);
         }
     });
     apply_calm(ctx);
@@ -2231,6 +2260,7 @@ mod tests {
             ThemeKind::Nikus,
             ThemeKind::Windows2000,
             ThemeKind::RosePineDawn,
+            ThemeKind::EInk,
             ThemeKind::HighContrastDark,
             ThemeKind::HighContrastLight,
         ]);

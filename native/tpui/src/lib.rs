@@ -141,6 +141,7 @@ mod tokyo_night;
 mod catppuccin;
 mod high_contrast;
 mod nextstep;
+mod eink;
 mod win2k;
 mod winxp;
 mod worktrees;

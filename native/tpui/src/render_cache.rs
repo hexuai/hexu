@@ -1177,7 +1177,7 @@ pub fn compute_frame_key(
     }
     // A plugin's theme can have the surfaces of a built-in one, but not its code and controls.
     let p = &state.palette;
-    for own_look in [p.tokyo_night, p.catppuccin, p.gruvbox, p.rose_pine, p.high_contrast, p.nextstep] {
+    for own_look in [p.tokyo_night, p.catppuccin, p.gruvbox, p.rose_pine, p.high_contrast, p.nextstep, p.eink] {
         h = hash_u64(h, u64::from(own_look));
     }
     h = hash_u64(
@@ -2565,6 +2565,7 @@ mod tests {
             crate::theme::Palette { rose_pine: true, ..plain },
             crate::theme::Palette { high_contrast: true, ..plain },
             crate::theme::Palette { nextstep: true, ..plain },
+            crate::theme::Palette { eink: true, ..plain },
         ] {
             state.palette = own_look;
             assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state));

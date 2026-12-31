@@ -1359,7 +1359,7 @@ fn paint_span_pill(
     running: bool,
     time_now: f64,
 ) {
-    let sheen = Color32::WHITE.gamma_multiply(if p.dark { 0.18 } else { 0.28 });
+    let sheen = Color32::WHITE.gamma_multiply(if p.eink { 0.0 } else if p.dark { 0.18 } else { 0.28 });
     if running {
         // Its light moves in every frame, and the row around it stays.
         crate::pane::moving(painter, bar, time_now, move |painter, time| {

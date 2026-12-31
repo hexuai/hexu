@@ -54,7 +54,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Ctrl+K -> Theme",
     summary:
-      "Switch built-in themes (Auto, Light, Dark, Zinc, Midnight, Claude, Ghostty, Nikus, Pure Black, Antigravity, Afterburner, Vista Aero, Liquid Glass, Windows 2000, High Contrast Dark, High Contrast Light, Catppuccin Mocha, Catppuccin Latte, Tokyo Night, Gruvbox Dark, Gruvbox Light, Rosé Pine, Rosé Pine Dawn, NeXTSTEP, E-ink), plugin themes, the light and dark theme that Auto uses, Zen Mode, and Motion.",
+      "Switch built-in themes (Auto, Light, Dark, Zinc, Midnight, Claude, Ghostty, Nikus, Pure Black, Antigravity, Afterburner, Vista Aero, Liquid Glass, Windows 2000, Windows XP, Mac OS 9, High Contrast Dark, High Contrast Light, Catppuccin Mocha, Catppuccin Latte, Tokyo Night, Gruvbox Dark, Gruvbox Light, Rosé Pine, Rosé Pine Dawn, NeXTSTEP, E-ink), plugin themes, the light and dark theme that Auto uses, Zen Mode, and Motion.",
     tags: ["theme", "dark", "light", "appearance", "zen", "glass", "aero", "win2k"],
   },
   {

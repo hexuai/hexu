@@ -62,6 +62,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let high_contrast = state.palette.high_contrast;
     high_contrast::set_active(&state.palette);
     glass::set_active(state.palette.glass.is_some());
+    crate::eink::set_active(state.palette.eink);
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
@@ -77,7 +78,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     let zen_motion_was_on = motion::zen_motion();
     motion::set_zen_motion(state.config.animate_interface && state.config.animation_effects.zen_transition);
-    if motion::set_calm(state.config.zen_mode) {
+    if motion::is_calm() != state.config.zen_mode {
+        // Before the switch, so that this frame keeps the theme whose window it draws.
+        state.sync_theme(&ctx);
+        motion::set_calm(state.config.zen_mode);
         theme::apply_calm(&ctx);
         state.changes.everything();
     }
@@ -92,7 +96,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let zen = motion::is_calm();
     state.zen_panels.update(input_snap.now_time, zen, !phone && motion::zen_transition_on());
     let chrome_moving = state.zen_panels.moving(zen);
-    motion::set_desaturation(state.zen_panels.desaturation());
+    // A theme that is tried out shows its colors in Zen mode too.
+    let previews = state.command_center.preview_theme.is_some();
+    motion::set_desaturation(if previews { 0.0 } else { state.zen_panels.desaturation() });
     state.zen_panels.request_frame(&ctx, zen);
 
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
@@ -736,7 +742,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     // The next frame is the first in the new colours. To draw both in this one takes too long.
     if pane::paints_whole() && state.apply_next_look(&ctx) {
-        curtain::hang(&ctx);
+        // Without motion it would come down before it was seen.
+        let fades = chrome_moving && !zen;
+        if motion::is_on() && (fades || motion::effect(motion::Effect::ThemeTransition)) {
+            curtain::hang(&ctx, fades);
+        }
     } else {
         curtain::show(&ctx, &state.palette);
     }
