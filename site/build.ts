@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { basename, join, relative } from "node:path";
 import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
 import { tour, type Chapter } from "./tour.ts";
-import { demos, looks, slices, vibe, type Demo } from "./scenes.ts";
+import { demos, looks, slices, vibe, visualAskWidgets, type Demo } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -69,7 +69,13 @@ export function anchors(markdown: string): Set<string> {
 /** The GitHub address of `guide.md#heading`. Use docs/README.md for the index and README.md for the quickstart. */
 export function docUrl(target: string): string {
   const [name, anchor] = target.split("#");
-  const file = ["README.md", "docs/README.md", "plugins/paseo-manager/README.md", "plugins/sortie/README.md"].includes(name) ? join(ROOT, name) : findDoc(name);
+  const file = [
+    "README.md",
+    "docs/README.md",
+    "plugins/paseo-manager/README.md",
+    "plugins/paseo-visual-ask/README.md",
+    "plugins/sortie/README.md",
+  ].includes(name) ? join(ROOT, name) : findDoc(name);
   if (!file) throw new Error(`docs/ has no ${name}`);
   if (anchor && !anchors(readFileSync(file, "utf8")).has(anchor)) throw new Error(`${name} has no heading #${anchor}`);
   return `${GITHUB}/blob/main/${relative(ROOT, file).replaceAll("\\", "/")}${anchor ? `#${anchor}` : ""}`;
@@ -291,11 +297,12 @@ export function renderTour(readme: string) {
     let content: string;
     if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
     else if ("demo" in step) content = demo(step.demo, true);
+    else if ("visualAsk" in step) content = renderVisualAsk(true);
     else content = `<div class="numbers">${benchmarks(readme, true)}
         <p>Linux VM medians. Shorter is better. <a href="#benchmarks">Test setup</a></p>
         <p>In a separate <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame test</a>, median UI CPU time was under 1 ms at load 9 to 13.</p></div>`;
     const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
-    const kind = "shot" in step || "demo" in step ? "capture" : "chart";
+    const kind = "shot" in step || "demo" in step ? "capture" : "visualAsk" in step ? "visual-ask" : "chart";
     return [`<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`];
   });
   return `<p class="count"><span>Stop <b>1</b> of ${total}</span> <span class="clock"></span></p>
@@ -399,6 +406,101 @@ export function renderSlices(): string {
     return `<div class="cut" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Divider between ${left} and ${right}" data-needs-script hidden></div>`;
   });
   return [...strips, ...cuts].join("\n    ");
+}
+
+/** Renders the interactive Visual Ask 7-widget showcase with Liquid Glass, Dark, and Light theme previews. */
+export function renderVisualAsk(compact = false): string {
+  const widgetPreview = (id: string): string => {
+    switch (id) {
+      case "annotator":
+        return `<svg class="va-svg" viewBox="0 0 240 132" role="img" aria-label="Screenshot annotator with bounding box, arrow, and numbered pin">
+          <rect x="8" y="8" width="224" height="116" rx="8" class="va-surface"/>
+          <rect x="18" y="20" width="96" height="12" rx="4" class="va-muted-bar"/>
+          <rect x="18" y="42" width="106" height="66" rx="6" class="va-card-bar"/>
+          <rect x="134" y="24" width="84" height="36" rx="6" class="va-accent-box"/>
+          <path d="M98 76 C116 62, 126 52, 146 44" class="va-stroke-coral"/>
+          <circle cx="176" cy="42" r="11" class="va-pin"/>
+          <text x="176" y="46" text-anchor="middle" class="va-pin-text">1</text>
+        </svg>`;
+      case "nudger":
+        return `<div class="va-mini-nudger" data-va-nudger>
+          <div class="va-nudger-stage"><div class="va-nudger-card" data-va-card><strong>Order card</strong><span>18px pad · 12px r</span></div></div>
+          <label class="va-slider-row"><span>Padding</span><input type="range" min="8" max="28" value="18" data-va-pad aria-label="Preview card padding"></label>
+        </div>`;
+      case "tradeoff":
+        return `<div class="va-mini-pad" data-va-tradeoff>
+          <svg class="va-svg va-pad-svg" viewBox="0 0 180 120" role="img" aria-label="2D tradeoff grid with draggable crosshair puck">
+            <rect x="10" y="10" width="160" height="100" rx="8" class="va-surface"/>
+            <line x1="90" y1="10" x2="90" y2="110" class="va-grid-line"/>
+            <line x1="10" y1="60" x2="170" y2="60" class="va-grid-line"/>
+            <line x1="120" y1="10" x2="120" y2="110" class="va-cross" data-va-cross-x/>
+            <line x1="10" y1="36" x2="170" y2="36" class="va-cross" data-va-cross-y/>
+            <circle cx="120" cy="36" r="7" class="va-puck" data-va-puck/>
+          </svg>
+          <span class="va-readout" data-va-xy>(0.68, 0.72)</span>
+        </div>`;
+      case "ab_picker":
+        return `<div class="va-mini-swipe" data-va-swipe>
+          <svg class="va-svg" viewBox="0 0 240 110" role="img" aria-label="Before and after swipe diff preview">
+            <rect x="8" y="8" width="112" height="94" rx="6" class="va-surface" data-va-before/>
+            <rect x="120" y="8" width="112" height="94" rx="6" class="va-accent-fill" data-va-after/>
+            <line x1="120" y1="6" x2="120" y2="104" class="va-divider" data-va-divider/>
+            <circle cx="120" cy="55" r="9" class="va-puck" data-va-knob/>
+          </svg>
+          <input type="range" min="15" max="85" value="50" data-va-split aria-label="Swipe diff divider">
+        </div>`;
+      case "sketchpad":
+        return `<svg class="va-svg" viewBox="0 0 240 132" role="img" aria-label="Interactive flow sketchpad with nodes, curved wires, sticky note, and crossed out step">
+          <rect x="8" y="8" width="224" height="116" rx="8" class="va-surface"/>
+          <path d="M84 44 C104 44, 104 44, 124 44" class="va-wire"/>
+          <path d="M188 44 C198 68, 178 86, 152 94" class="va-wire"/>
+          <rect x="18" y="28" width="66" height="30" rx="6" class="va-node"/>
+          <rect x="124" y="28" width="66" height="30" rx="6" class="va-node va-node-active"/>
+          <rect x="82" y="80" width="70" height="28" rx="6" class="va-node va-node-crossed"/>
+          <line x1="88" y1="84" x2="146" y2="104" class="va-stroke-coral"/>
+          <rect x="124" y="10" width="58" height="14" rx="3" class="va-sticky"/>
+        </svg>`;
+      case "priority_board":
+        return `<div class="va-mini-board" aria-label="Priority board columns Now, Next, and Skip">
+          <div class="va-col"><strong>Do Now</strong><span>Fix WS race</span><span>TP3 tests</span></div>
+          <div class="va-col"><strong>Next</strong><span>Glass blur</span></div>
+          <div class="va-col"><strong>Skip</strong><span>Old shim</span></div>
+        </div>`;
+      default:
+        return `<div class="va-mini-motion" data-va-motion>
+          <svg class="va-svg" viewBox="0 0 240 100" role="img" aria-label="Cubic bezier easing curve with draggable control handles">
+            <rect x="8" y="8" width="224" height="84" rx="8" class="va-surface"/>
+            <path d="M32 78 C68 18, 96 18, 208 22" class="va-wire" data-va-curve/>
+            <line x1="32" y1="78" x2="68" y2="18" class="va-grid-line"/>
+            <line x1="208" y1="22" x2="96" y2="18" class="va-grid-line"/>
+            <circle cx="68" cy="18" r="5" class="va-puck"/>
+            <circle cx="96" cy="18" r="5" class="va-puck"/>
+          </svg>
+          <div class="va-motion-track"><span class="va-motion-dot" data-va-dot></span></div>
+        </div>`;
+    }
+  };
+
+  const cards = visualAskWidgets
+    .map(
+      (w, index) => `<article class="va-card" data-va-widget="${w.id}">
+      <div class="va-card-head"><span class="va-num">${index + 1}</span><div><h3>${escapeHtml(w.name)}</h3><p class="va-sub">${escapeHtml(w.subtitle)}</p></div></div>
+      <div class="va-preview">${widgetPreview(w.id)}</div>
+      <p class="va-desc">${escapeHtml(w.summary)}</p>
+      <code class="va-json">${escapeHtml(w.sample)}</code>
+    </article>`,
+    )
+    .join("\n");
+
+  const switcher = compact
+    ? ""
+    : `<div class="va-themes" role="group" aria-label="Preview Visual Ask theme" data-needs-script hidden>
+        <button type="button" data-va-theme="glass" aria-pressed="true">Liquid Glass</button>
+        <button type="button" data-va-theme="dark" aria-pressed="false">Dark</button>
+        <button type="button" data-va-theme="light" aria-pressed="false">Light</button>
+      </div>`;
+
+  return `<div class="va-showcase va-theme-glass" data-va-root>${switcher}<div class="va-grid${compact ? " va-grid-compact" : ""}">${cards}</div></div>`;
 }
 
 /** Each theme as a desktop of its own system, with the picker as its taskbar. */
@@ -516,6 +618,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
 
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
+  html = html.replace("{{visual-ask}}", () => renderVisualAsk());
   html = html.replace("{{gallery}}", renderGallery);
   html = html.replace("{{slices}}", renderSlices);
   const start = firstFrame(readFileSync(findDoc("performance-tpui.md") ?? "", "utf8"));

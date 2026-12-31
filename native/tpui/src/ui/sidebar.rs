@@ -2098,6 +2098,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
             Page::Sweep => (Maintenance, count(0), "Review quiet workspaces for archiving"),
             Page::ImportSessions => (Maintenance, count(0), "Resume sessions from the command line"),
             Page::BugReports => (Maintenance, count(state.bug_reports.waiting()), "Review bug reports · Pending reports"),
+            Page::VisualAsk => (Work, count(state.visual_ask.pending_queue.len()), "Interactive visual prompts · Pending visual asks"),
             Page::AgentGraph => (Monitor, count(0), "Explore agents, projects and messages in 2D or 3D"),
             Page::Processes => {
                 let usage = if state.sees_processes() {

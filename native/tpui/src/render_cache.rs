@@ -1048,6 +1048,7 @@ pub fn compute_frame_key(
         ActiveView::Sweep => 20,
         ActiveView::ImportSessions => 21,
         ActiveView::BugReports => 22,
+        ActiveView::VisualAsk => 23,
     };
     h = hash_u64(
         h,
