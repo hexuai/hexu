@@ -1883,3 +1883,20 @@ Per-plugin AOT `.so` breakdown (`scripts/precompile-bundled-plugins.ts` portable
   - `make porffor-smoke` subset (13 checks: `regexp`, `event-loop-delay`, `signal`, `async-return`, `call-return-type`, `sqlite`, `web-stream`, `stdio`, `fs-watch`, `readline`, `child-process`, `generator-gc`, `node-parity`) and `porffor-pty-check`: passed.
   - `node scripts/build-tp3-native.mjs --portable`: PGO training workload (LZ4 block/stream, memfd SHM ring, eventfd/watcher, terminal frame encoder, zstd dict) passed.
   - `cargo check --manifest-path native/tpui/Cargo.toml --locked` and `make tpui-web-check` (`15 passed, 0 failed, 1 ignored`): passed.
+
+## High Contrast and E-ink themes
+
+Linux Sortie VM (4 vCPU, `llvmpipe`), `release` with `bench`, `--bench-render`, 240 frames a run, 6 rounds that rotate the order of the four. CPU time of the UI thread per frame without the render pass, in µs: median of the runs (lowest..highest).
+
+| Scene | Build, theme | p50 | p95 | p99 |
+| --- | --- | ---: | ---: | ---: |
+| Conversation | `99097c60`, Dark | 646 (530..821) | 1,114 (919..1,594) | 1,355 (1,144..3,273) |
+| Conversation | new, Dark | 625 (569..697) | 1,065 (996..1,140) | 1,333 (1,176..1,393) |
+| Conversation | new, High Contrast Dark | 657 (590..798) | 1,216 (1,083..1,854) | 1,461 (1,406..4,120) |
+| Conversation | new, E-ink | 609 (447..963) | 1,097 (738..2,396) | 2,180 (978..5,888) |
+| Settings | `99097c60`, Dark | 530 (413..665) | 1,450 (1,330..1,688) | 1,819 (1,667..2,050) |
+| Settings | new, Dark | 502 (438..606) | 1,289 (1,176..1,513) | 1,644 (1,582..1,959) |
+| Settings | new, High Contrast Dark | 545 (436..752) | 1,376 (1,102..1,803) | 1,752 (1,633..2,009) |
+| Settings | new, E-ink | 448 (398..620) | 1,244 (1,058..1,453) | 1,565 (1,400..1,980) |
+
+The runs overlap, so no difference is shown. p95 is over 1 ms on this VM in every row, `99097c60` included. Instructions, cycles, real GPU time, Windows and macOS were not measured.
