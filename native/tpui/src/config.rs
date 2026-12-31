@@ -32,7 +32,7 @@ pub const CONTENT_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
 
 /// The widest a message of the user gets, in percent of the conversation's width.
-pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 60;
+pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 75;
 pub const USER_BUBBLE_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
 
 /// Default maximum UTF-8 clipboard sync payload size, in KiB.
@@ -2636,7 +2636,17 @@ mod tests {
 
     #[test]
     fn the_width_of_user_messages_stays_in_range() {
-        for (stored, used) in [(0, 40), (75, 75), (255, 100)] {
+        assert_eq!(DEFAULT_USER_BUBBLE_PERCENT, 75);
+        assert_eq!(AppConfig::default().user_bubble_percent, 75);
+        for (stored, used) in [
+            (0, 40),
+            (39, 40),
+            (40, 40),
+            (75, 75),
+            (100, 100),
+            (101, 100),
+            (255, 100),
+        ] {
             let mut config = AppConfig { user_bubble_percent: stored, ..AppConfig::default() };
             config.clamp();
             assert_eq!(config.user_bubble_percent, used);

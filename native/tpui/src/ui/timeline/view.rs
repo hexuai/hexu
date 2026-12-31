@@ -459,10 +459,40 @@ pub fn show_timeline_for(
         Some(TimelineAction::Toast(msg)) => {
             state.show_toast(Toast::done(msg));
         }
+        Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
+            apply_user_bubble_percent(ui.ctx(), state, percent, commit);
+        }
         Some(TimelineAction::StopAgent) => {
             state.stop_agent(agent_id);
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static USER_BUBBLE_SAVE_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn apply_user_bubble_percent(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    percent: u8,
+    commit: bool,
+) {
+    let clamped = percent.clamp(
+        *crate::config::USER_BUBBLE_RANGE.start(),
+        *crate::config::USER_BUBBLE_RANGE.end(),
+    );
+    if state.config.user_bubble_percent != clamped {
+        state.config.user_bubble_percent = clamped;
+        state.changes.pane(crate::pane::Pane::Conversation);
+        ctx.request_repaint();
+    }
+    if commit {
+        state.config.save();
+        #[cfg(test)]
+        USER_BUBBLE_SAVE_COUNT.with(|count| count.set(count.get() + 1));
     }
 }
 
@@ -738,6 +768,9 @@ fn show_provider_subagent_timeline(
         }
         Some(TimelineAction::Toast(msg)) => {
             state.show_toast(Toast::done(msg));
+        }
+        Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
+            apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
         Some(TimelineAction::StopAgent) => {}
         None => {}
