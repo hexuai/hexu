@@ -958,9 +958,9 @@ fn goal_card_visuals(kind: GoalCardKind) -> (Icon, Tone) {
 }
 
 /// The objective of a goal or a reason with its inline markdown.
-fn show_goal_text(ui: &mut Ui, p: &Palette, text: &str, weight: Weight, size: f32, color: egui::Color32) {
+fn show_goal_text(ui: &mut Ui, p: &Palette, text: &str, size: f32, color: egui::Color32) {
     let width = ui.available_width();
-    let Some(galley) = note_galley(ui, p, text, weight, size, color, width, usize::MAX) else { return };
+    let Some(galley) = note_galley(ui, p, text, Weight::Regular, size, color, width, usize::MAX) else { return };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, galley.size().y), Sense::hover());
     let slot = find::slot(ui);
     ui.painter().galley(rect.min, galley.clone(), color);
@@ -1059,19 +1059,14 @@ pub(super) fn show_assistant_goal_card(
             // Body text (objective for Goal set, reason for Goal blocked, or summary).
             if let Some(body) = &body {
                 ui.add_space(6.0);
-                let weight = if card.kind == GoalCardKind::Set {
-                    Weight::Medium
-                } else {
-                    Weight::Regular
-                };
-                show_goal_text(ui, p, body, weight, ctx.opts.content_font_size, p.foreground);
+                show_goal_text(ui, p, body, ctx.opts.content_font_size, p.foreground);
             }
 
             // Optional secondary detail line (e.g. objective beneath blocked reason).
             if let Some(detail) = card.detail {
                 ui.add_space(4.0);
                 let size = (ctx.opts.content_font_size - 1.5).max(11.5);
-                show_goal_text(ui, p, detail, Weight::Regular, size, p.foreground_muted);
+                show_goal_text(ui, p, detail, size, p.foreground_muted);
             }
         });
 
