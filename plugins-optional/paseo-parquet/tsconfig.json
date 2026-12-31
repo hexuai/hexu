@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "types": ["node"],
+    "typeRoots": ["../../paseo/node_modules/@types"],
+    "paths": {
+      "@getpaseo/plugin/server": [
+        "../../paseo/packages/plugin/src/server/index.ts"
+      ]
+    }
+  },
+  "include": ["index.server.ts", "server/*.ts"]
+}
