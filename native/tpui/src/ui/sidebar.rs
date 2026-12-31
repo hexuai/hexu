@@ -5911,6 +5911,49 @@ mod tests {
         );
     }
 
+    fn sidebar_tool_row_position(
+        ctx: &egui::Context,
+        state: &mut AppState,
+        time: &mut f64,
+        height: f32,
+        row_label: &str,
+    ) -> Pos2 {
+        let mut texts = sidebar_menu_frame(ctx, state, time, height, Vec::new());
+        let mut pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found"));
+        // Scroll the agent_navigation ScrollArea when the row sits past its 480px cap.
+        for _ in 0..8 {
+            if pos.y <= 640.0 {
+                break;
+            }
+            sidebar_menu_frame(
+                ctx,
+                state,
+                time,
+                height,
+                vec![
+                    egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -120.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            texts = sidebar_menu_frame(ctx, state, time, height, Vec::new());
+            pos = texts
+                .iter()
+                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
+                .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found after scroll"));
+        }
+
+        pos
+    }
+
     #[test]
     fn sidebar_tool_rows_open_tailored_context_menus_and_suppress_hover_tooltip() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
@@ -5958,38 +6001,7 @@ mod tests {
             ]);
             sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
             assert!(!egui::Popup::is_any_open(&ctx), "previous popup stayed open before {row_label:?}");
-            let mut texts = sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
-            let mut pos = texts
-                .iter()
-                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-                .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found"));
-            // Scroll the agent_navigation ScrollArea when the row sits past its 480px cap.
-            for _ in 0..8 {
-                if pos.y <= 640.0 {
-                    break;
-                }
-                sidebar_menu_frame(
-                    &ctx,
-                    &mut state,
-                    &mut time,
-                    height,
-                    vec![
-                        egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: Vec2::new(0.0, -120.0),
-                            phase: egui::TouchPhase::Move,
-                            source: egui::MouseWheelSource::Wheel,
-                            modifiers: Default::default(),
-                        },
-                    ],
-                );
-                texts = sidebar_menu_frame(&ctx, &mut state, &mut time, height, Vec::new());
-                pos = texts
-                    .iter()
-                    .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-                    .unwrap_or_else(|| panic!("sidebar row {row_label:?} not found after scroll"));
-            }
+            let pos = sidebar_tool_row_position(&ctx, &mut state, &mut time, height, row_label);
 
             // Hover briefly so tooltip delay would trigger if unsuppressed.
             sidebar_menu_frame(&ctx, &mut state, &mut time, height, vec![egui::Event::PointerMoved(pos)]);
@@ -6032,11 +6044,7 @@ mod tests {
         let height = 1600.0;
 
         let click_menu_item = |state: &mut AppState, time: &mut f64, row_label: &str, item_label: &str| {
-            let texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
-            let row_pos = texts
-                .iter()
-                .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-                .unwrap_or_else(|| panic!("row {row_label:?} missing"));
+            let row_pos = sidebar_tool_row_position(&ctx, state, time, height, row_label);
             for event in pointer_click(row_pos, egui::PointerButton::Secondary) {
                 sidebar_menu_frame(&ctx, state, time, height, vec![event]);
             }
