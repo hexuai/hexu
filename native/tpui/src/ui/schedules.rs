@@ -24,7 +24,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
-    page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_project_icon,
+    name_button, page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_project_icon,
     paint_provider, paint_spinner, paint_truncated_text,
     pointer_in, row_galley_top, search_field, segmented_control, show_with_end_fades,
     tooltip, truncated_galley, wrapped_galley,
@@ -1987,6 +1987,7 @@ fn show_upcoming_timeline(
                 );
                 let title_hit = Rect::from_x_y_ranges(x..=x + title_w, header_rect.y_range());
                 let title_resp = ui.interact(title_hit, header_slot.id.with("next_up"), Sense::click());
+                name_button(ui, p, &title_resp, &format!("Next up: {}", soonest.schedule.display_title()));
                 if title_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -2081,11 +2082,15 @@ fn show_upcoming_timeline(
                     let selected = expanded_id == Some(item.schedule.id.as_str());
                     let is_soonest = idx == 0;
                     let color = p.dot_success;
-                    if is_soonest || selected || resp.hovered() {
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(Role::Button, true, selected, item.schedule.display_title())
+                    });
+                    let hot = resp.hovered() || resp.has_focus();
+                    if is_soonest || selected || hot {
                         ui.painter()
                             .circle_filled(center, 7.5, color.gamma_multiply(0.22));
                     }
-                    let radius = if resp.hovered() || selected { 5.0 } else if is_soonest { 4.5 } else { 3.5 };
+                    let radius = if hot || selected { 5.0 } else if is_soonest { 4.5 } else { 3.5 };
                     ui.painter().circle_filled(center, radius, color);
                     ui.painter()
                         .circle_stroke(center, radius, Stroke::new(1.0, p.surface1));

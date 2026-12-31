@@ -1062,6 +1062,12 @@ pub fn paint_focus_ring(ui: &Ui, p: &Palette, rect: Rect, resp: &Response) {
     }
 }
 
+/// Names a hand-painted button for screen readers and frames it while it has the keyboard focus.
+pub fn name_button(ui: &Ui, p: &Palette, resp: &Response, name: &str) {
+    paint_focus_ring(ui, p, resp.rect, resp);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+}
+
 /// Space inside a tooltip, on top of the margin every popup has.
 pub const TOOLTIP_PAD: egui::Margin = egui::Margin::symmetric(4, 0);
 
