@@ -205,6 +205,14 @@ With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
+TPUI carries out interface commands itself, without a turn of the Manager. Say e.g. “turn on Vibe mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”. While you speak, a line with a lightning icon shows the command it understood. The command runs when you release the keys. If you tapped to record, it runs after 0.8 seconds of silence. TPUI only does this when it understands every word. Questions, conditions and anything that stops, closes, archives or approves go to the Manager. Your next message tells the Manager what TPUI did. Turn this off with **Settings → Voice → Instant commands**.
+
+#### Find slow and failed requests
+
+`tpui --manager-log` reports how long `Ctrl+Space` requests took at each step, from the first word to the finished action. It lists the slowest requests, recent failures and simple requests that an instant command could cover. `tpui --manager-log --json` prints every record: the text, live-text corrections, model, effort, context size, reasoning time, each tool and window action with its result, and whether you asked again.
+
+TPUI keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in its state folder, at most about 8 MB, readable only by you. It never sends the log anywhere. Times to the Manager's reply need its row pinned or its chat open. Turn the log off with **Settings → Voice → Log Manager requests**.
+
 See [Review before sending and recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).

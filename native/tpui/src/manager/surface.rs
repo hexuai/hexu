@@ -905,6 +905,7 @@ impl AppState {
                 _ => self.toggle_vibe_mode(ctx),
             },
             "minimize_vibe" if self.vibe.active => self.minimize_vibe_mode(ctx),
+            "minimize_vibe" => self.dock_vibe_mode(ctx),
             "zen" => {
                 self.config.zen_mode = p["enabled"].as_bool().unwrap_or(!self.config.zen_mode);
                 self.commit_manager_config_change(ctx);

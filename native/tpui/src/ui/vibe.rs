@@ -369,7 +369,7 @@ impl VibeState {
     }
 
     /// Opens the view with the choices of the last time. Returns whether the microphone stays open.
-    pub fn enter(&mut self, ctx: &egui::Context, animated: bool) -> bool {
+    pub fn enter(&mut self, ctx: &egui::Context, animated: bool, docked: bool) -> bool {
         let now = ctx.input(|i| i.time);
         let prev_fading = self.fading_out.take();
         let dock_rect = self.dock_rect;
@@ -394,9 +394,10 @@ impl VibeState {
             (Arc::default(), None, false, None)
         };
 
-        let transition = animated.then_some(Transition::Enter { started: now });
+        let transition = (animated && !docked).then_some(Transition::Enter { started: now });
         *self = Self {
-            active: true,
+            active: !docked,
+            minimized: docked,
             was_fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             band,
             player,
@@ -419,6 +420,11 @@ impl VibeState {
         if want_music && !self.audio_enabled {
             self.band.set_fade(1.0);
             self.play(true);
+        }
+        if docked {
+            self.orb_started = motion::now();
+            ctx.request_repaint();
+            return false;
         }
         // Keys must not reach the message box behind.
         ctx.memory_mut(|m| {

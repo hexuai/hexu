@@ -1022,11 +1022,11 @@ fn show_section_body(
                 action.config_changed = true;
             }
             section_gap(ui);
-            let review_before = config.review_manager_dictation_before_send;
+            let before = (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
             let outcome = voice_settings::show(
                 ui,
                 p,
-                &mut config.review_manager_dictation_before_send,
+                config,
                 VoiceView {
                     connected: daemon.connected,
                     supported: voice.supported,
@@ -1035,7 +1035,7 @@ fn show_section_body(
                     drafts: voice.drafts,
                 },
             );
-            action.config_changed |= review_before != config.review_manager_dictation_before_send;
+            action.config_changed |= before != (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
             action.daemon_patch = outcome.daemon_patch;
             action.voice_action = outcome.action;
         }

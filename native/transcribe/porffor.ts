@@ -79,9 +79,13 @@ export class TranscribeModel {
   async transcribe(pcm, options = {}) {
     if (!this.#child) throw new Error("transcribe.cpp model is disposed");
     const text = this.#reply();
-    this.#child.stdin.write(`run ${pcm.length} ${options.language || "-"}\n`);
+    this.#child.stdin.write(`run ${pcm.length} ${options.language || "-"} ${options.nThreads || 0}\n`);
     this.#child.stdin.write(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
     return { text: await text };
+  }
+
+  createSession({ nThreads = 0 } = {}) {
+    return { run: (pcm, options) => this.transcribe(pcm, { ...options, nThreads }), dispose() {} };
   }
 
   dispose() {
