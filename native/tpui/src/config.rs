@@ -1,6 +1,7 @@
 use crate::host_layout::host_key;
 use crate::local_diff::is_local_daemon;
 use crate::theme::ThemeKind;
+use crate::theme_list::{ThemeChoice, read_auto_theme};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -1285,6 +1286,12 @@ pub struct AppConfig {
     /// The notices about updates that the user closed, by the names that `ui::update_toast` gives them.
     pub dismissed_updates: Vec<String>,
     pub theme: ThemeKind,
+    /// What Auto shows on a light system.
+    #[serde(deserialize_with = "read_auto_theme::<false, _>")]
+    pub auto_light_theme: ThemeChoice,
+    /// What Auto shows on a dark system.
+    #[serde(deserialize_with = "read_auto_theme::<true, _>")]
+    pub auto_dark_theme: ThemeChoice,
     #[serde(default)]
     pub agent_graph_mode: GraphMode,
     /// Window titlebar and frame decoration style.
@@ -1540,6 +1547,8 @@ impl Default for AppConfig {
             dismiss_self_install: false,
             dismissed_updates: Vec::new(),
             theme: ThemeKind::PaseoDark,
+            auto_light_theme: ThemeChoice::auto_default(false),
+            auto_dark_theme: ThemeChoice::auto_default(true),
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
             terminal_theme: TerminalTheme::Dark,

@@ -9,6 +9,7 @@ mod palette;
 mod preferences;
 mod split_panes;
 mod tab_actions;
+mod themes;
 mod titles;
 mod update_toast;
 mod window_controls;

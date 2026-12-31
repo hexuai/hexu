@@ -25,7 +25,7 @@ const GROUPS: &[Destination] = &[
     group(
         Appearance,
         "Theme",
-        "colors colours gallery auto system light dark zinc midnight claude ghostty nikus pure black antigravity afterburner vista aero liquid glass windows xp win2k winxp 2000 mac os 9 macos9 platinum classic-mac os9 plugin themes",
+        "colors colours gallery auto system light dark zinc midnight claude ghostty nikus pure black antigravity afterburner vista aero liquid glass windows xp win2k winxp 2000 mac os 9 macos9 platinum classic-mac os9 plugin themes retro accessibility pair",
     ),
     group(Appearance, "Window", "window titlebar title bar frame system custom native"),
     group(Appearance, "Density", "compact comfortable default spacing rows"),

@@ -1,5 +1,6 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::macos9;
+use crate::theme_list::ThemeGroup;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -238,7 +239,8 @@ impl ThemeKind {
         }
     }
 
-    /// Resolves `ThemeKind::Auto` into `PaseoDark` or `Light` based on system dark mode.
+    /// The default pair of Auto. The app resolves Auto with `AppConfig::auto_theme`, which knows the
+    /// chosen pair.
     pub const fn resolve(self, system_dark: bool) -> Self {
         match self {
             Self::Auto => {
@@ -262,6 +264,24 @@ impl ThemeKind {
                 | Self::WinXp
                 | Self::MacOs9
         )
+    }
+
+    /// The heading that every picker lists the theme under. Auto stands above them without one.
+    pub const fn group(self) -> Option<ThemeGroup> {
+        match self {
+            Self::Auto => None,
+            Self::Light | Self::AntigravityLight | Self::LiquidGlass => Some(ThemeGroup::Light),
+            Self::PaseoDark
+            | Self::Zinc
+            | Self::Midnight
+            | Self::Claude
+            | Self::Ghostty
+            | Self::Nikus
+            | Self::PureBlack
+            | Self::Antigravity
+            | Self::Afterburner => Some(ThemeGroup::Dark),
+            Self::VistaAero | Self::Windows2000 | Self::WinXp | Self::MacOs9 => Some(ThemeGroup::Retro),
+        }
     }
 }
 
@@ -358,7 +378,7 @@ impl GlassMaterial {
 }
 
 /// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub struct Palette {
     pub dark: bool,
     /// Draws bevels, square corners and pixel icons, see [`win2k`].

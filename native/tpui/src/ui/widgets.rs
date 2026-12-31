@@ -3744,6 +3744,9 @@ pub fn menu_opened(ui: &Ui) -> bool {
 /// What was typed into the filter above the rows of a menu.
 pub struct MenuFilter {
     words: Vec<String>,
+    pub query: String,
+    /// The field that is typed into.
+    pub field: Id,
     /// The menu opened in this pass.
     pub opened: bool,
     pub changed: bool,
@@ -3771,8 +3774,8 @@ pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
     ui.add_space(4.0);
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    ui.data_mut(|d| d.insert_temp(id, query));
-    MenuFilter { opened, changed: field.changed(), entered: enter && !words.is_empty(), words }
+    ui.data_mut(|d| d.insert_temp(id, query.clone()));
+    MenuFilter { query, field: field.id, opened, changed: field.changed(), entered: enter && !words.is_empty(), words }
 }
 
 /// A line in place of the rows of a menu.

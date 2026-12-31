@@ -352,7 +352,7 @@ impl Wizard {
         if d.active_plugin_theme.is_some() || d.theme == state.config.theme && state.config.active_plugin_theme.is_none() {
             return state.palette;
         }
-        Palette::for_theme_resolved(d.theme, ctx.system_theme() != Some(egui::Theme::Light))
+        state.drawn_theme(d.theme, ctx.system_theme() != Some(egui::Theme::Light)).palette()
     }
 
     fn select_preset(&mut self, preset: OnboardingPreset) {
@@ -1624,9 +1624,8 @@ fn theme_name(kind: ThemeKind, plugin: Option<&str>) -> &'static str {
 fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
     let light = Palette::for_theme(ThemeKind::Light);
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
-    let pair = [light, dark];
     let mut themes: Vec<(ThemeKind, Option<String>, Vec<Palette>)> = vec![
-        (ThemeKind::Auto, None, pair.to_vec()),
+        (ThemeKind::Auto, None, state.auto_palettes().to_vec()),
         (ThemeKind::Light, None, vec![light]),
         (ThemeKind::PaseoDark, None, vec![dark]),
     ];
@@ -1636,8 +1635,7 @@ fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
         themes.push((own.0, own.1, vec![state.palette]));
     }
     if d.active_plugin_theme.is_none() && themes.iter().all(|(kind, ..)| *kind != d.theme) {
-        let chosen = Palette::for_theme_resolved(d.theme, ui.ctx().system_theme() != Some(egui::Theme::Light));
-        themes.push((d.theme, None, vec![chosen]));
+        themes.push((d.theme, None, vec![Palette::for_theme(d.theme)]));
     }
     let count = themes.len() as f32;
     let width = ((ui.available_width() - 8.0 * (count - 1.0)) / count).floor();
