@@ -118,7 +118,16 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         return crate::releases::run(Command::new("ditto").arg(from).arg(to)).map_err(io::Error::other);
     }
     std::fs::copy(from, to)?;
-    File::options().append(true).open(to)?.sync_all()
+    // On Unix, fsync works on a read-only descriptor, so read-only (0555) binaries keep and
+    // restore cleanly. On Windows, FlushFileBuffers requires write access.
+    #[cfg(unix)]
+    {
+        File::open(to)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        File::options().append(true).open(to)?.sync_all()
+    }
 }
 
 impl Versions {
@@ -273,6 +282,10 @@ impl Versions {
     /// pending any more.
     pub fn go_back(&self, reason: &str) -> io::Result<Option<String>> {
         let _lock = self.lock()?;
+        self.go_back_locked(reason)
+    }
+
+    fn go_back_locked(&self, reason: &str) -> io::Result<Option<String>> {
         let Some(pending) = self.pending() else { return Ok(None) };
         let mut kept: Vec<Kept> = self.kept().into_iter().filter(|kept| kept.version != folder(&pending.tag)).collect();
         kept.sort_by_key(|kept| kept.version != pending.previous); // stable, so the others stay in order
@@ -355,15 +368,25 @@ impl Versions {
         }
     }
 
+    /// Returns the known-good previous executable to run as the rollback guard for a pending
+    /// launch, when one is kept on disk.
+    fn guard_binary_for_pending(&self) -> Option<PathBuf> {
+        let pending = self.pending()?;
+        let copy = self.kept().into_iter().find(|kept| kept.version == pending.previous && self.fits(kept))?;
+        let exe = program_in(&copy.path);
+        exe.is_file().then_some(exe)
+    }
+
     /// What to do about a pending build when `own` starts as the process `me`.
     fn at_start(&self, own: Option<&str>, me: u32) -> io::Result<Start> {
+        let _lock = self.lock()?;
         let Some(mut pending) = self.pending() else { return Ok(Start::Usual) };
         if own != Some(pending.tag.as_str()) {
             self.forget();
             return Ok(Start::Usual);
         }
         if pending.pid.is_some_and(|pid| pid != me && wait_for_end(pid, Duration::ZERO)) {
-            let back = self.go_back("its last start ended before its window was ready")?;
+            let back = self.go_back_locked("its last start ended before its window was ready")?;
             return Ok(if back.is_some() { Start::WentBack } else { Start::Usual });
         }
         pending.pid = Some(me);
@@ -420,8 +443,11 @@ pub fn begin() {
             if std::env::var_os(GUARD_ENV).is_some() {
                 return;
             }
-            let own = own_exe().ok_or(io::ErrorKind::NotFound.into());
-            match own.and_then(|own| versions.guard(own, std::process::id(), &args, |_| {})) {
+            let guard_exe = versions
+                .guard_binary_for_pending()
+                .or_else(|| own_exe().map(Path::to_owned))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound));
+            match guard_exe.and_then(|exe| versions.guard(&exe, std::process::id(), &args, |_| {})) {
                 // SAFETY: no other thread runs yet.
                 Ok(guard) => unsafe { std::env::set_var(GUARD_ENV, guard.id().to_string()) },
                 Err(err) => log::warn!("no way back if this build does not start: {err}"),
@@ -807,5 +833,27 @@ mod tests {
         assert_eq!(folder("tpui-v1.0.0"), "tpui-v1.0.0");
         assert_eq!(folder("../a b"), "-a-b");
         assert_eq!(folder("..."), "unknown");
+    }
+
+    #[test]
+    fn read_only_executable_can_be_kept_and_restored() {
+        let tpui = Installed::new("readonly");
+        tpui.script(&tpui.versions.program, "tpui-v1.0.0", WORKS);
+        std::fs::set_permissions(&tpui.versions.program, std::fs::Permissions::from_mode(0o555)).unwrap();
+        tpui.versions.expect("tpui-v1.1.0", "tpui-v1.0.0").expect("keep read-only executable");
+        tpui.script(&tpui.versions.program, "tpui-v1.1.0", FAILS);
+        assert_eq!(
+            tpui.versions.go_back("failed to start").expect("rollback").as_deref(),
+            Some("tpui-v1.0.0")
+        );
+        assert_eq!(tpui.on_disk(), "tpui-v1.0.0");
+    }
+
+    #[test]
+    fn guard_binary_for_pending_prefers_kept_previous_version() {
+        let tpui = Installed::new("guard-prev");
+        tpui.update("tpui-v1.0.0", "tpui-v1.1.0");
+        let chosen = tpui.versions.guard_binary_for_pending().expect("previous kept binary");
+        assert_eq!(chosen, tpui.versions.dir.join("tpui-v1.0.0/tpui"));
     }
 }

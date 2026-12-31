@@ -4,7 +4,7 @@
 use crate::known_good::Versions;
 use crate::session::{state_dir, write_private};
 use crate::update::Found;
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, Sender};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -12,9 +12,9 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The tag that this build was released with. Only the release workflow sets it, so that a build of
 /// one's own is never replaced.
@@ -26,8 +26,14 @@ const FIRST_CHECK: Duration = Duration::from_secs(10);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check that failed, for example without a network.
 const RETRY: Duration = Duration::from_secs(30 * 60);
+/// Floor for server-supplied rate-limit retry delays on background checks.
+const MIN_RETRY: Duration = Duration::from_secs(60);
 /// A server that says nothing for this long ends a download.
 const STALL: Duration = Duration::from_secs(30);
+/// Overall cap for metadata/API calls so a trickling server cannot stall checks indefinitely.
+const API_TIMEOUT: Duration = Duration::from_secs(60);
+/// Fetch up to 100 releases so dedicated `tpui-v*` builds are not crowded out by CLI/daemon tags.
+const RELEASES_PER_PAGE: usize = 100;
 /// How long `flatpak`, which may have to download a runtime, or a tool of macOS may take.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DOWNLOAD: u64 = 1 << 30;
@@ -82,6 +88,7 @@ pub(crate) fn tp_folder(path: &Path) -> Option<&Path> {
 
 pub(crate) fn is_in_tp_prefix(path: &Path) -> bool {
     tp_folder(path).is_some()
+        || path.canonicalize().ok().is_some_and(|real| tp_folder(&real).is_some())
 }
 
 /// The `opt/turbopaseo` folder of `tp` if it has installed this app.
@@ -167,8 +174,14 @@ impl Package {
         }
         if let Some(path) = appimage {
             // A `tp`-managed AppImage inside `opt/turbopaseo` is updated by `tp update`.
-            return (!is_in_tp_prefix(&path)).then_some(Self::File {
-                path,
+            if is_in_tp_prefix(&path) {
+                return None;
+            }
+            // If launched via a symlink, update the real target in place so the symlink stays
+            // intact and staging stays on the target's filesystem (avoiding EXDEV).
+            let resolved = path.canonicalize().unwrap_or(path);
+            return Some(Self::File {
+                path: resolved,
                 asset: "tpui-linux-x64.AppImage",
             });
         }
@@ -238,6 +251,7 @@ impl Package {
                     return Err("this Flatpak is installed for all users".into());
                 }
                 let folder = std::env::var_os("XDG_CACHE_HOME").ok_or("the Flatpak has no cache folder")?;
+                std::fs::create_dir_all(&folder).map_err(failed(Path::new(&folder).display()))?;
                 let file = Path::new(&folder).join("tpui-linux-x64.flatpak");
                 let done = download(base, tag, "tpui-linux-x64.flatpak", &file).and_then(|_| {
                     let mut flatpak = crate::host::command("flatpak", &[]);
@@ -256,9 +270,7 @@ impl Package {
                 let stage = stage.with_extension(crate::client::next_req_id("update"));
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
                 let done = install_app(base, tag, bundle, &target, &stage, keep);
-                if done.is_ok() {
-                    let _ = std::fs::remove_dir_all(&stage);
-                }
+                cleanup_mac_stage(&stage);
                 done
             }
         }
@@ -271,11 +283,25 @@ pub(crate) fn beside(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(format!(".{}.update", name.to_string_lossy())))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn cleanup_mac_stage(stage: &Path) {
+    let _ = std::fs::remove_dir_all(stage);
+}
+
 /// Puts the program `new` in place of `old`, if it starts. A process that runs from `old` keeps it.
 fn replace(old: &Path, new: &Path, keep: impl FnOnce() -> Result<()>) -> Result<()> {
     #[cfg(windows)]
     recover_executable(old).map_err(failed(old.display()))?;
-    let mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bits = mode.mode();
+        if bits & 0o100 == 0 {
+            mode.set_mode(bits | 0o100);
+        }
+    }
     std::fs::set_permissions(new, mode).map_err(failed(new.display()))?;
     crate::update::probe(new).map_err(failed("the download does not start"))?;
     keep()?;
@@ -295,7 +321,13 @@ pub(crate) fn swap_in(old: &Path, new: &Path) -> std::io::Result<()> {
 
 #[cfg(not(windows))]
 fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
-    std::fs::rename(new, old)
+    std::fs::rename(new, old)?;
+    if let Some(parent) = old.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Windows file attribute helpers using `kernel32` directly so `Cargo.lock` stays unchanged.
@@ -674,10 +706,28 @@ fn agent(base: &str, redirects: u32) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .https_only(base.starts_with("https://"))
         .max_redirects(redirects)
+        .max_redirects_will_error(false)
         .user_agent("tpui")
+        .timeout_resolve(Some(STALL))
         .timeout_connect(Some(STALL))
         .timeout_recv_response(Some(STALL))
         .timeout_per_read(Some(STALL))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+fn api_agent(base: &str, redirects: u32) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(base.starts_with("https://"))
+        .max_redirects(redirects)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .user_agent("tpui")
+        .timeout_resolve(Some(STALL))
+        .timeout_connect(Some(STALL))
+        .timeout_recv_response(Some(STALL))
+        .timeout_per_read(Some(STALL))
+        .timeout_global(Some(API_TIMEOUT))
         .build();
     ureq::Agent::new_with_config(config)
 }
@@ -693,6 +743,12 @@ fn api_base(base: &str) -> String {
 
 fn is_valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Whether `tag` belongs to a release track that can ship TPUI (`tpui-v*` or legacy `v*`),
+/// excluding CLI-only `tp-v*` tags.
+fn is_ui_tag(tag: &str) -> bool {
+    is_valid_tag(tag) && (tag.starts_with("tpui-v") || tag.starts_with('v'))
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -713,12 +769,60 @@ struct ApiAsset {
     name: String,
 }
 
-/// Picks the newest non-draft, non-prerelease release containing `asset`, supporting both
-/// `tpui-v*` and legacy `v*-tp-*` tags.
+#[derive(Default)]
+struct ApiCache {
+    etag: Option<String>,
+    releases: Vec<ApiRelease>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ApiError {
+    message: String,
+    retry_after: Option<Duration>,
+    rate_limited: bool,
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Parses `Retry-After` (delta seconds or RFC 2822 HTTP-date) or GitHub's `X-RateLimit-Reset`
+/// when `X-RateLimit-Remaining: 0` is reported.
+fn retry_delay_from_headers(
+    retry_after: Option<&str>,
+    ratelimit_remaining: Option<&str>,
+    ratelimit_reset: Option<&str>,
+    now_unix: u64,
+) -> Option<Duration> {
+    if let Some(raw) = retry_after.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(secs) = raw.parse::<u64>() {
+            return Some(Duration::from_secs(secs));
+        }
+        if let Ok(ts) = jiff::fmt::rfc2822::parse(raw) {
+            let target = u64::try_from(ts.timestamp().as_second()).unwrap_or(0);
+            return Some(Duration::from_secs(target.saturating_sub(now_unix)));
+        }
+    }
+    if ratelimit_remaining.map(str::trim) == Some("0")
+        && let Some(reset) = ratelimit_reset.and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(Duration::from_secs(reset.saturating_sub(now_unix)));
+    }
+    None
+}
+
+fn header_str<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// Picks the newest non-draft, non-prerelease UI release containing `asset`, supporting both
+/// `tpui-v*` and legacy `v*-tp-*` tags and excluding `tp-v*` CLI releases.
 fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> {
     let mut best: Option<&str> = None;
     for release in releases {
-        if release.draft || release.prerelease || !is_valid_tag(&release.tag_name) {
+        if release.draft || release.prerelease || !is_ui_tag(&release.tag_name) {
             continue;
         }
         if !release.assets.iter().any(|entry| entry.name == asset) {
@@ -731,13 +835,62 @@ fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> 
     best.map(str::to_owned)
 }
 
-fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
+fn fetch_releases_list_cached<'a>(
+    base: &str,
+    count: usize,
+    cache: &'a mut ApiCache,
+) -> std::result::Result<&'a [ApiRelease], ApiError> {
     let url = format!("{}/repos/{REPO}/releases?per_page={count}", api_base(base));
-    let response = agent(base, 5)
+    let mut request = api_agent(base, 5)
         .get(&url)
-        .header("accept", "application/vnd.github+json")
-        .call()
-        .map_err(failed(&url))?;
+        .header("accept", "application/vnd.github+json");
+    if let Some(etag) = cache.etag.as_deref()
+        && !cache.releases.is_empty()
+    {
+        request = request.header("if-none-match", etag);
+    }
+    let response = request.call().map_err(|err| ApiError {
+        message: format!("{url}: {err}"),
+        retry_after: None,
+        rate_limited: false,
+    })?;
+    let status = response.status().as_u16();
+    if status == 304 && !cache.releases.is_empty() {
+        return Ok(&cache.releases);
+    }
+    if status >= 400 {
+        let retry_after = retry_delay_from_headers(
+            header_str(response.headers(), "retry-after"),
+            header_str(response.headers(), "x-ratelimit-remaining"),
+            header_str(response.headers(), "x-ratelimit-reset"),
+            now_unix_secs(),
+        );
+        let rate_limited = status == 429
+            || (status == 403
+                && (retry_after.is_some()
+                    || header_str(response.headers(), "x-ratelimit-remaining")
+                        .map(str::trim)
+                        == Some("0")));
+        let message = if rate_limited {
+            match retry_after {
+                Some(delay) if delay.as_secs() >= 60 => {
+                    format!("GitHub API rate limit reached; retry in {} min", delay.as_secs().div_ceil(60))
+                }
+                Some(delay) if !delay.is_zero() => {
+                    format!("GitHub API rate limit reached; retry in {} s", delay.as_secs())
+                }
+                _ => "GitHub API rate limit reached; try again later".to_owned(),
+            }
+        } else {
+            format!("{url}: HTTP {status}")
+        };
+        return Err(ApiError {
+            message,
+            retry_after,
+            rate_limited,
+        });
+    }
+    let new_etag = header_str(response.headers(), "etag").map(str::to_owned);
     let mut text = String::new();
     response
         .into_body()
@@ -745,34 +898,93 @@ fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
         .limit(MAX_API_RESPONSE)
         .reader()
         .read_to_string(&mut text)
-        .map_err(failed(&url))?;
-    serde_json::from_str(&text).map_err(failed(&url))
+        .map_err(|err| ApiError {
+            message: format!("{url}: {err}"),
+            retry_after: None,
+            rate_limited: false,
+        })?;
+    let releases: Vec<ApiRelease> = serde_json::from_str(&text).map_err(|err| ApiError {
+        message: format!("{url}: {err}"),
+        retry_after: None,
+        rate_limited: false,
+    })?;
+    cache.etag = new_etag;
+    cache.releases = releases;
+    Ok(&cache.releases)
+}
+
+fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
+    let mut cache = ApiCache::default();
+    fetch_releases_list_cached(base, count, &mut cache)
+        .map(|list| list.to_vec())
+        .map_err(|err| err.message)
 }
 
 /// The tag of the newest release. Its page redirects there, without the request limit of the API.
 pub fn latest_tag(base: &str) -> Result<String> {
     let url = format!("{base}/{REPO}/releases/latest");
-    let response = agent(base, 0).get(&url).call().map_err(failed(&url))?;
-    let target = response.headers().get("location").and_then(|value| value.to_str().ok());
-    let tag = target.and_then(|url| url.rsplit_once("/releases/tag/")).map_or("", |(_, tag)| tag);
+    let response = api_agent(base, 0).get(&url).call().map_err(failed(&url))?;
+    let status = response.status().as_u16();
+    if status >= 400 {
+        return Err(format!("{url}: HTTP {status}"));
+    }
+    let target = header_str(response.headers(), "location");
+    let tag = target
+        .and_then(|location| location.rsplit_once("/releases/tag/"))
+        .map(|(_, rest)| rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/'))
+        .unwrap_or("");
     is_valid_tag(tag).then(|| tag.to_owned()).ok_or_else(|| format!("{url}: no release"))
+}
+
+struct AssetLookup {
+    tag: String,
+    /// Set when the releases API failed and `/releases/latest` was used as a fallback.
+    degraded: Option<ApiError>,
+}
+
+fn latest_ui_fallback(base: &str) -> Result<String> {
+    let tag = latest_tag(base)?;
+    is_ui_tag(&tag)
+        .then_some(tag)
+        .ok_or_else(|| format!("{base}/{REPO}/releases/latest: no compatible TPUI release"))
+}
+
+fn lookup_tag_for_asset(
+    base: &str,
+    asset: &str,
+    cache: &mut ApiCache,
+) -> std::result::Result<AssetLookup, ApiError> {
+    match fetch_releases_list_cached(base, RELEASES_PER_PAGE, cache) {
+        Ok(releases) => {
+            if let Some(tag) = select_latest_ui_tag(releases, asset) {
+                return Ok(AssetLookup { tag, degraded: None });
+            }
+            latest_ui_fallback(base)
+                .map(|tag| AssetLookup { tag, degraded: None })
+                .map_err(|message| ApiError {
+                    message,
+                    retry_after: None,
+                    rate_limited: false,
+                })
+        }
+        Err(api_err) => {
+            log::debug!("releases API lookup failed ({}); falling back to /releases/latest", api_err.message);
+            match latest_ui_fallback(base) {
+                Ok(tag) => Ok(AssetLookup { tag, degraded: Some(api_err) }),
+                Err(_) => Err(api_err),
+            }
+        }
+    }
 }
 
 /// Resolves the newest non-draft, non-prerelease release containing `asset` (supporting both
 /// `tpui-v*` and `v*-tp-*` tags), falling back to `/releases/latest` if the API is unavailable.
+#[allow(dead_code)]
 pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
-    match fetch_releases_list(base, 20) {
-        Ok(releases) => {
-            if let Some(tag) = select_latest_ui_tag(&releases, asset) {
-                return Ok(tag);
-            }
-            latest_tag(base)
-        }
-        Err(api_err) => {
-            log::debug!("releases API lookup failed ({api_err}); falling back to /releases/latest");
-            latest_tag(base)
-        }
-    }
+    let mut cache = ApiCache::default();
+    lookup_tag_for_asset(base, asset, &mut cache)
+        .map(|found| found.tag)
+        .map_err(|err| err.message)
 }
 
 /// Prefer the independent CLI track. macOS builds can still be on a combined release.
@@ -815,9 +1027,73 @@ pub fn is_newer(tag: &str, than: &str) -> bool {
     key(tag) > key(than)
 }
 
+/// Parses a 64-character SHA-256 hex digest from a single-asset `.sha256` file or a multi-entry
+/// `SHA256SUMS` manifest (normalizing hex to lowercase and handling BOM, `*`, and `./` prefixes).
+fn parse_checksum(text: &str, asset: &str, manifest: bool) -> Option<String> {
+    let cleaned = text.trim_start_matches('\u{feff}');
+    let is_sha256 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for line in cleaned.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hex) = parts.next() else { continue };
+        if !is_sha256(hex) {
+            continue;
+        }
+        if manifest {
+            let matches_asset = parts.next().is_some_and(|name| {
+                name.trim_start_matches('*').trim_start_matches("./") == asset
+            });
+            if !matches_asset {
+                continue;
+            }
+        }
+        return Some(hex.to_ascii_lowercase());
+    }
+    None
+}
+
+fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
+    let meta = api_agent(base, 10);
+    let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}.sha256");
+    let response = meta.get(&url).call().map_err(failed(&url))?;
+    let status = response.status().as_u16();
+    if status == 404 {
+        let sums_url = format!("{base}/{REPO}/releases/download/{tag}/SHA256SUMS");
+        let sums_resp = meta.get(&sums_url).call().map_err(failed(&sums_url))?;
+        let sums_status = sums_resp.status().as_u16();
+        if sums_status >= 400 {
+            return Err(format!("{url}: HTTP {status}"));
+        }
+        let mut text = String::new();
+        sums_resp
+            .into_body()
+            .into_with_config()
+            .limit(1 << 16)
+            .reader()
+            .read_to_string(&mut text)
+            .map_err(failed(&sums_url))?;
+        return parse_checksum(&text, asset, true)
+            .ok_or_else(|| format!("{sums_url}: missing valid SHA-256 sum for {asset}"));
+    }
+    if status >= 400 {
+        return Err(format!("{url}: HTTP {status}"));
+    }
+    let mut sum = String::new();
+    response
+        .into_body()
+        .into_with_config()
+        .limit(1024)
+        .reader()
+        .read_to_string(&mut sum)
+        .map_err(failed(&url))?;
+    parse_checksum(&sum, asset, false)
+        .ok_or_else(|| format!("{url}: invalid SHA-256 checksum for {asset}"))
+}
+
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
 /// and returns the verified SHA-256 hex digest.
 pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
+    // Fetch and validate the expected checksum before creating `to` or downloading the payload.
+    let expected = fetch_expected_sha256(base, tag, asset)?;
     let _ = std::fs::remove_file(to);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -827,42 +1103,31 @@ pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<
         win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY,
     );
     let mut out = options.open(to).map_err(failed(to.display()))?;
-    let agent = agent(base, 10);
     let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}");
-    let get = |url: &str, limit| {
-        let response = agent.get(url).call().map_err(failed(url))?;
-        Ok::<_, String>(response.into_body().into_with_config().limit(limit).reader())
-    };
-    let mut sum = String::new();
-    match get(&format!("{url}.sha256"), 1024) {
-        Ok(mut reader) => {
-            reader.read_to_string(&mut sum).map_err(failed(&url))?;
+    let done = (|| {
+        let response = agent(base, 10).get(&url).call().map_err(failed(&url))?;
+        let mut body = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
+        let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
+        loop {
+            let read = body.read(&mut buffer).map_err(failed(&url))?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            out.write_all(&buffer[..read]).map_err(failed(to.display()))?;
         }
-        Err(error) if tag.starts_with("tp-v") => {
-            let sums = format!("{base}/{REPO}/releases/download/{tag}/SHA256SUMS");
-            get(&sums, 1 << 16)?.read_to_string(&mut sum).map_err(failed(&sums))?;
-            sum = sum.lines().find(|line| {
-                line.split_whitespace().nth(1).is_some_and(|name| name.trim_start_matches('*') == asset)
-            }).ok_or(error)?.to_owned();
+        let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        if expected != found {
+            return Err(format!("{asset} does not match its SHA-256 sum"));
         }
-        Err(error) => return Err(error),
+        out.sync_all().map_err(failed(to.display()))?;
+        Ok(found)
+    })();
+    if done.is_err() {
+        drop(out);
+        let _ = std::fs::remove_file(to);
     }
-    let mut body = get(&url, MAX_DOWNLOAD)?;
-    let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
-    loop {
-        let read = body.read(&mut buffer).map_err(failed(&url))?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-        out.write_all(&buffer[..read]).map_err(failed(to.display()))?;
-    }
-    let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if sum.split_whitespace().next() != Some(found.as_str()) {
-        return Err(format!("{asset} does not match its SHA-256 sum"));
-    }
-    out.sync_all().map_err(failed(to.display()))?;
-    Ok(found)
+    done
 }
 
 /// The first 12 digits of the SHA-256 sum of `bytes`.
@@ -882,7 +1147,14 @@ pub(crate) fn note_return(program: &Path, version: &str) {
     let Some(state) = state_dir().filter(|_| !cfg!(test)) else { return };
     let Ok(text) = std::fs::read(state.join(INSTALLED)) else { return };
     let mut installed: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
-    if installed.remove(program.to_string_lossy().as_ref()).is_some()
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut removed = installed.remove(program.to_string_lossy().as_ref()).is_some();
+    #[cfg(target_os = "macos")]
+    {
+        let migrated = mac_app_target(program);
+        removed |= installed.remove(migrated.to_string_lossy().as_ref()).is_some();
+    }
+    if removed
         && let Ok(text) = serde_json::to_vec(&installed)
         && let Err(error) = write_private(&state, INSTALLED, &text)
     {
@@ -897,6 +1169,14 @@ enum CheckOutcome {
     Available { tag: String },
     Installed { tag: String },
     Busy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckError {
+    message: String,
+    retry_after: Option<Duration>,
+    /// True when `tell(ReleaseStatus::Failed(_))` was already emitted during install.
+    already_reported: bool,
 }
 
 /// Current state of standalone TPUI release checks, shown in Settings → Updates.
@@ -920,6 +1200,7 @@ impl ReleaseStatus {
 
 /// Checks for a new release and, when `install` is true, downloads and installs it. One that did not
 /// start here stays available.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn check_with(
     package: &Package,
@@ -930,8 +1211,43 @@ fn check_with(
     install: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> Result<CheckOutcome> {
-    let tag = latest_tag_for_asset(base, package.asset_name())?;
+    let mut cache = ApiCache::default();
+    check_with_cache(package, base, own, state, versions, install, &mut cache, false, tell)
+        .map_err(|err| err.message)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_with_cache(
+    package: &Package,
+    base: &str,
+    own: &str,
+    state: &Path,
+    versions: Option<&Versions>,
+    install: bool,
+    cache: &mut ApiCache,
+    strict_track_fallback: bool,
+    tell: impl Fn(ReleaseStatus),
+) -> std::result::Result<CheckOutcome, CheckError> {
+    let lookup = lookup_tag_for_asset(base, package.asset_name(), cache).map_err(|err| CheckError {
+        message: err.message,
+        retry_after: err.retry_after,
+        already_reported: false,
+    })?;
+    let tag = lookup.tag;
     if !is_newer(&tag, own) {
+        // When running a dedicated `tpui-v*` build, a degraded fallback to `/releases/latest`
+        // pointing at a legacy `v*` tag cannot prove no newer `tpui-v*` exists.
+        if strict_track_fallback
+            && let Some(api_err) = lookup.degraded
+            && own.starts_with("tpui-v")
+            && !tag.starts_with("tpui-v")
+        {
+            return Err(CheckError {
+                message: api_err.message,
+                retry_after: api_err.retry_after,
+                already_reported: false,
+            });
+        }
         return Ok(CheckOutcome::UpToDate { tag });
     }
     let text = std::fs::read(state.join(INSTALLED)).unwrap_or_default();
@@ -944,13 +1260,14 @@ fn check_with(
     if !install || is_skipped {
         return Ok(CheckOutcome::Available { tag });
     }
-    std::fs::create_dir_all(state).map_err(failed(state.display()))?;
+    let fail = |message: String| CheckError { message, retry_after: None, already_reported: false };
+    std::fs::create_dir_all(state).map_err(failed(state.display())).map_err(&fail)?;
     let mut lock_opts = File::options();
     lock_opts.create(true).truncate(false).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut lock_opts, 0o600);
     let lock = lock_opts.open(state.join(LOCK));
-    let lock = lock.map_err(failed(LOCK))?;
+    let lock = lock.map_err(failed(LOCK)).map_err(&fail)?;
     if lock.try_lock().is_err() {
         return Ok(CheckOutcome::Busy); // another window is at it, and this one will see the new build
     }
@@ -975,29 +1292,106 @@ fn check_with(
         }
         let message = format!("{tag} is available, but was not installed: {error}");
         tell(ReleaseStatus::Failed(message.clone()));
-        return Err(message);
+        return Err(CheckError { message, retry_after: None, already_reported: true });
     }
     log::info!("installed {tag}");
     installed.insert(package.key(), tag.clone());
-    let text = serde_json::to_vec(&installed).map_err(failed(INSTALLED))?;
-    write_private(state, INSTALLED, &text).map_err(failed(INSTALLED))?;
+    let text = serde_json::to_vec(&installed).map_err(failed(INSTALLED)).map_err(&fail)?;
+    write_private(state, INSTALLED, &text).map_err(failed(INSTALLED)).map_err(&fail)?;
     Ok(CheckOutcome::Installed { tag })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Wake {
-    Auto,
-    ManualCheck,
-    ManualInstall,
+    Auto = 0,
+    ManualCheck = 1,
+    ManualInstall = 2,
+}
+
+#[derive(Default)]
+struct WakeState {
+    pending: Option<(Wake, u64)>,
+    stopped: bool,
+}
+
+struct WakeHub {
+    state: Mutex<WakeState>,
+    cvar: Condvar,
+}
+
+impl WakeHub {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WakeState::default()),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn request(&self, wake: Wake, seq: u64) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending = Some(match guard.pending {
+            Some((prev, prev_seq)) => (prev.max(wake), prev_seq.max(seq)),
+            None => (wake, seq),
+        });
+        self.cvar.notify_one();
+    }
+
+    fn wait_next(&self, timeout: Duration) -> Option<(Wake, u64)> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + timeout;
+        loop {
+            if guard.stopped {
+                return None;
+            }
+            if let Some(item) = guard.pending.take() {
+                return Some(item);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Some((Wake::Auto, 0));
+            }
+            let (next, _) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        }
+    }
+
+    fn stop(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stopped = true;
+        self.cvar.notify_one();
+    }
+}
+
+/// Computes the next wait duration after a failed background check, honoring any server-supplied
+/// `Retry-After` / `X-RateLimit-Reset` delay and backing off exponentially up to [`INTERVAL`].
+fn backoff_delay(consecutive_failures: u32, retry_after: Option<Duration>) -> Duration {
+    if let Some(delay) = retry_after {
+        return delay.clamp(MIN_RETRY, INTERVAL);
+    }
+    let shift = consecutive_failures.saturating_sub(1).min(4);
+    let secs = RETRY.as_secs().saturating_mul(1u64 << shift);
+    Duration::from_secs(secs).min(INTERVAL)
 }
 
 /// Looks for new releases in the background, also when they are not to be installed.
 pub struct Releases {
     is_on: Arc<AtomicBool>,
-    wake: Sender<Wake>,
-    updates: Receiver<ReleaseStatus>,
+    alive: Arc<AtomicBool>,
+    wake: Arc<WakeHub>,
+    updates: Receiver<(u64, ReleaseStatus)>,
+    next_seq: u64,
+    min_seq: u64,
     /// Detailed status of release checks and downloads.
     pub status: ReleaseStatus,
+}
+
+impl Drop for Releases {
+    fn drop(&mut self) {
+        self.wake.stop();
+    }
 }
 
 fn watch_own_tag(tag: Option<&'static str>, stand_in: Option<&str>, scripted: bool) -> Option<&'static str> {
@@ -1017,11 +1411,33 @@ impl Releases {
         let own = watch_own_tag(TAG, stand_in.as_deref(), scripted)?;
         let base = stand_in.unwrap_or_else(|| "https://github.com".into());
         let (package, state) = (Package::of_this_process()?, state_dir()?);
+        Self::watch_with_config(package, base, own, state, is_on, FIRST_CHECK, found, ctx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn watch_with_config(
+        package: Package,
+        base: String,
+        own: &'static str,
+        state: PathBuf,
+        is_on: bool,
+        first_check: Duration,
+        found: Sender<Found>,
+        ctx: &egui::Context,
+    ) -> Option<Self> {
         let is_on = Arc::new(AtomicBool::new(is_on));
-        let (wake, woken) = crossbeam_channel::bounded(4);
+        let alive = Arc::new(AtomicBool::new(true));
+        let wake = Arc::new(WakeHub::new());
         let (tx, updates) = crossbeam_channel::unbounded();
-        let (on, ctx) = (is_on.clone(), ctx.clone());
+        let (on, worker_alive, hub, ctx) = (is_on.clone(), alive.clone(), wake.clone(), ctx.clone());
         let work = move || {
+            struct AliveGuard(Arc<AtomicBool>);
+            impl Drop for AliveGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _alive = AliveGuard(worker_alive);
             crate::perf::make_thread_idle();
             #[cfg(windows)]
             if let Package::File { path, .. } = &package {
@@ -1030,13 +1446,11 @@ impl Releases {
                     log::warn!("Could not recover or clean up {}: {err}", path.display());
                 }
             }
-            let mut wait = FIRST_CHECK;
-            loop {
-                let trigger = match woken.recv_timeout(wait) {
-                    Ok(trigger) => trigger,
-                    Err(RecvTimeoutError::Timeout) => Wake::Auto,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                };
+            let mut wait = first_check;
+            let mut failures = 0u32;
+            let mut cache = ApiCache::default();
+            let mut last_status = ReleaseStatus::Idle;
+            while let Some((trigger, seq)) = hub.wait_next(wait) {
                 #[cfg(windows)]
                 if let Package::File { path, .. } = &package {
                     // Those that still run stay.
@@ -1044,7 +1458,6 @@ impl Releases {
                         log::warn!("Could not recover or clean up {}: {err}", path.display());
                     }
                 }
-                wait = INTERVAL;
                 let manual = trigger != Wake::Auto;
                 let install = trigger == Wake::ManualInstall || on.load(Ordering::Relaxed);
                 let versions = Versions::of_this_process();
@@ -1055,73 +1468,115 @@ impl Releases {
                     versions.unskip();
                     let _ = found.send(Found::Skipped(None));
                 }
+                let emitted = std::cell::RefCell::new(last_status.clone());
                 let tell = |status: ReleaseStatus| {
-                    let _ = tx.send(status);
+                    *emitted.borrow_mut() = status.clone();
+                    let _ = tx.send((seq, status));
                     ctx.request_repaint();
                 };
                 if manual {
                     tell(ReleaseStatus::Checking);
                 }
-                match check_with(&package, &base, own, &state, versions.as_ref(), install, &tell) {
+                match check_with_cache(&package, &base, own, &state, versions.as_ref(), install, &mut cache, true, &tell) {
                     Ok(CheckOutcome::Installed { tag }) => {
+                        failures = 0;
+                        wait = INTERVAL;
                         let _ = found.send(Found::Ready(Some(tag.clone())));
                         tell(ReleaseStatus::Installed { latest: tag });
                         ctx.request_repaint();
                     }
                     Ok(CheckOutcome::Available { tag }) => {
+                        failures = 0;
+                        wait = INTERVAL;
                         tell(ReleaseStatus::Available { latest: tag });
                     }
                     Ok(CheckOutcome::UpToDate { tag }) => {
-                        if manual {
+                        failures = 0;
+                        wait = INTERVAL;
+                        let had_stale = matches!(
+                            last_status,
+                            ReleaseStatus::Failed(_)
+                                | ReleaseStatus::Available { .. }
+                                | ReleaseStatus::Downloading(_)
+                                | ReleaseStatus::Checking
+                        );
+                        if manual || had_stale {
                             tell(ReleaseStatus::UpToDate { latest: tag });
                         }
                     }
                     Ok(CheckOutcome::Busy) => {
+                        wait = INTERVAL;
                         if manual {
                             tell(ReleaseStatus::Idle);
                         }
                     }
                     Err(error) => {
-                        log::warn!("no update: {error}");
-                        if manual {
-                            tell(ReleaseStatus::Failed(error));
+                        log::warn!("no update: {}", error.message);
+                        failures = failures.saturating_add(1);
+                        wait = backoff_delay(failures, error.retry_after);
+                        if manual && !error.already_reported {
+                            tell(ReleaseStatus::Failed(error.message));
                         }
-                        wait = RETRY;
                     }
                 }
+                last_status = emitted.into_inner();
             }
         };
         std::thread::Builder::new().name("tpui-releases".into()).spawn(work).ok()?;
         Some(Self {
             is_on,
+            alive,
             wake,
             updates,
+            next_seq: 0,
+            min_seq: 0,
             status: ReleaseStatus::Idle,
         })
     }
 
     /// Triggers an immediate check on the background worker without waiting 6 hours.
     pub fn check_now(&mut self) {
-        if !self.status.is_busy() {
-            self.status = ReleaseStatus::Checking;
-            let _ = self.wake.try_send(Wake::ManualCheck);
+        if self.status.is_busy() {
+            return;
         }
+        if !self.alive.load(Ordering::Acquire) {
+            self.status = ReleaseStatus::Failed("Background update checker is not running".into());
+            return;
+        }
+        self.next_seq += 1;
+        self.min_seq = self.next_seq;
+        self.status = ReleaseStatus::Checking;
+        self.wake.request(Wake::ManualCheck, self.next_seq);
     }
 
     /// Downloads and installs the latest release immediately, even if automatic downloads are off.
     pub fn install_now(&mut self) {
-        if !self.status.is_busy() {
-            self.status = ReleaseStatus::Checking;
-            let _ = self.wake.try_send(Wake::ManualInstall);
+        if self.status.is_busy() {
+            return;
         }
+        if !self.alive.load(Ordering::Acquire) {
+            self.status = ReleaseStatus::Failed("Background update checker is not running".into());
+            return;
+        }
+        self.next_seq += 1;
+        self.min_seq = self.next_seq;
+        self.status = ReleaseStatus::Checking;
+        self.wake.request(Wake::ManualInstall, self.next_seq);
     }
 
     /// Takes the setting, which looks for a release at once when it was turned on, and the latest status.
     pub fn poll(&mut self, is_on: bool) {
-        if !self.is_on.swap(is_on, Ordering::Relaxed) && is_on {
-            let _ = self.wake.try_send(Wake::Auto);
+        if !self.is_on.swap(is_on, Ordering::Relaxed) && is_on && self.alive.load(Ordering::Acquire) {
+            self.wake.request(Wake::Auto, 0);
         }
-        while let Ok(status) = self.updates.try_recv() {
+        while let Ok((seq, status)) = self.updates.try_recv() {
+            // Drop stale statuses from an earlier auto check that finished after a manual request.
+            if seq < self.min_seq {
+                continue;
+            }
+            if !status.is_busy() {
+                self.min_seq = 0;
+            }
             self.status = status;
         }
     }
@@ -1831,5 +2286,416 @@ pub(crate) mod tests {
         assert_eq!(watch_own_tag(None, Some("http://127.0.0.1:9"), true), None);
         assert_eq!(watch_own_tag(Some(""), None, false), None);
         assert_eq!(watch_own_tag(None, None, false), None);
+    }
+
+    #[test]
+    fn latest_tag_for_asset_finds_tpui_release_beyond_first_20_and_rejects_cli_tags() {
+        // Server honors ?per_page=N so we prove the client requests more than 20 releases.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let mut all_releases = Vec::new();
+        for n in 1..=25 {
+            all_releases.push(serde_json::json!({
+                "tag_name": format!("tp-v1.0.{n}"),
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tp-linux-x64" }]
+            }));
+        }
+        all_releases.push(serde_json::json!({
+            "tag_name": "tpui-v1.2.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+        }));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.expect("a connection");
+                let mut lines = BufReader::new(stream.try_clone().expect("a copy")).lines();
+                let line = lines.next().expect("a request").expect("text");
+                let path = line.split(' ').nth(1).expect("a path").to_owned();
+                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let (head, body) = if path.starts_with(&format!("/repos/{REPO}/releases")) {
+                    let per_page = path
+                        .split("per_page=")
+                        .nth(1)
+                        .and_then(|s| s.split('&').next())
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(30);
+                    let slice = &all_releases[..all_releases.len().min(per_page)];
+                    (
+                        "200 OK\r\nContent-Type: application/json".to_owned(),
+                        serde_json::to_vec(slice).unwrap(),
+                    )
+                } else {
+                    (
+                        format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/tp-v1.0.25"),
+                        Vec::new(),
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        assert_eq!(latest_tag_for_asset(&base, "tpui"), Ok("tpui-v1.2.0".into()));
+
+        // When API is unavailable and /releases/latest points to a CLI-only tp-v* release,
+        // latest_tag_for_asset must reject it instead of treating it as a TPUI update.
+        let (cli_latest_base, _) = serve_custom("tp-v1.5.0", None, Vec::new());
+        assert!(
+            latest_tag_for_asset(&cli_latest_base, "tpui").is_err(),
+            "CLI tp-v* tag must never be returned as a TPUI release"
+        );
+    }
+
+    #[test]
+    fn download_accepts_uppercase_sha256_and_sha256sums_for_tpui_and_cleans_up_on_bad_sum() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-dl-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let upper_hex: String = Sha256::digest(NEW).iter().map(|b| format!("{b:02X}")).collect();
+        let (base_upper, _) = serve(
+            "tpui-v1.2.0",
+            vec![
+                ("tpui".into(), NEW.into()),
+                ("tpui.sha256".into(), format!("\u{feff}{upper_hex}  tpui\n").into_bytes()),
+            ],
+        );
+        let dest_upper = root.join("upper");
+        assert!(download(&base_upper, "tpui-v1.2.0", "tpui", &dest_upper).is_ok());
+        assert_eq!(std::fs::read(&dest_upper).unwrap(), NEW);
+
+        // SHA256SUMS fallback must work for tpui-v* releases too (including ./ and * prefixes).
+        let sums = format!("0000  other\n{upper_hex}  ./tpui\n").into_bytes();
+        let (base_sums, _) = serve(
+            "tpui-v1.2.1",
+            vec![("tpui".into(), NEW.into()), ("SHA256SUMS".into(), sums)],
+        );
+        let dest_sums = root.join("sums");
+        assert!(download(&base_sums, "tpui-v1.2.1", "tpui", &dest_sums).is_ok());
+        assert_eq!(std::fs::read(&dest_sums).unwrap(), NEW);
+
+        // Malformed checksum must fail before downloading the binary and leave no partial file.
+        let (base_bad, seen) = serve(
+            "tpui-v1.2.2",
+            vec![
+                ("tpui".into(), NEW.into()),
+                ("tpui.sha256".into(), b"<html>error</html>".to_vec()),
+            ],
+        );
+        let dest_bad = root.join("bad");
+        assert!(download(&base_bad, "tpui-v1.2.2", "tpui", &dest_bad).is_err());
+        assert!(!dest_bad.exists(), "failed download must not leave a stray file");
+        assert!(
+            !seen.lock().unwrap().iter().any(|p| p.ends_with("/tpui")),
+            "must not download binary when checksum is invalid"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn symlink_into_tp_prefix_is_tp_managed_and_standalone_symlink_preserves_link() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-sym-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let opt = root.join("opt/turbopaseo");
+        let rel = opt.join("paseo-1");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let tp_appimage = rel.join("tpui.AppImage");
+        std::fs::write(&tp_appimage, "tp-img").unwrap();
+        let current = opt.join("current");
+        std::os::unix::fs::symlink(&rel, &current).unwrap();
+        let bin_link = bin.join("tpui");
+        std::os::unix::fs::symlink(current.join("tpui.AppImage"), &bin_link).unwrap();
+
+        assert!(is_in_tp_prefix(&bin_link), "symlink pointing into opt/turbopaseo must be tp-managed");
+        assert_eq!(Package::for_linux(false, Some(bin_link), None), None);
+
+        // Standalone symlink outside opt/turbopaseo must resolve to real target so update preserves link.
+        let store = root.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let real_app = store.join("tpui.AppImage");
+        std::fs::write(&real_app, "old").unwrap();
+        std::fs::set_permissions(&real_app, Permissions::from_mode(0o750)).unwrap();
+        let standalone_link = bin.join("my-tpui.AppImage");
+        std::os::unix::fs::symlink(&real_app, &standalone_link).unwrap();
+
+        let pkg = Package::for_linux(false, Some(standalone_link.clone()), None).expect("standalone");
+        assert_eq!(
+            pkg,
+            Package::File {
+                path: real_app.canonicalize().unwrap(),
+                asset: "tpui-linux-x64.AppImage",
+            }
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retry_delay_from_headers_and_exponential_backoff() {
+        assert_eq!(
+            retry_delay_from_headers(Some("120"), None, None, 1000),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            retry_delay_from_headers(None, Some("0"), Some("1600"), 1000),
+            Some(Duration::from_secs(600))
+        );
+        // Non-zero remaining does not use X-RateLimit-Reset.
+        assert_eq!(
+            retry_delay_from_headers(None, Some("5"), Some("1600"), 1000),
+            None
+        );
+        // RFC 2822 HTTP-date Retry-After.
+        let now_ts = jiff::fmt::rfc2822::parse("Thu, 31 Dec 2026 10:00:00 GMT")
+            .unwrap()
+            .timestamp()
+            .as_second() as u64;
+        assert_eq!(
+            retry_delay_from_headers(Some("Thu, 31 Dec 2026 10:05:00 GMT"), None, None, now_ts),
+            Some(Duration::from_secs(300))
+        );
+
+        // Exponential backoff doubles from RETRY and caps at INTERVAL, while Retry-After clamps to [MIN_RETRY, INTERVAL].
+        assert_eq!(backoff_delay(1, None), RETRY);
+        assert_eq!(backoff_delay(2, None), RETRY * 2);
+        assert_eq!(backoff_delay(3, None), RETRY * 4);
+        assert_eq!(backoff_delay(10, None), INTERVAL);
+        assert_eq!(backoff_delay(1, Some(Duration::from_secs(5))), MIN_RETRY);
+        assert_eq!(backoff_delay(1, Some(Duration::from_secs(300))), Duration::from_secs(300));
+        assert_eq!(backoff_delay(1, Some(Duration::from_secs(999_999))), INTERVAL);
+    }
+
+    #[test]
+    fn fetch_releases_list_cached_uses_etag_and_surfaces_rate_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let saw_if_none_match = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_hdr = saw_if_none_match.clone();
+        let body_json = serde_json::json!([{
+            "tag_name": "tpui-v1.3.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [{ "name": "tpui" }]
+        }])
+        .to_string();
+        std::thread::spawn(move || {
+            for (idx, stream) in listener.incoming().take(4).enumerate() {
+                let mut stream = stream.expect("a connection");
+                let mut lines = BufReader::new(stream.try_clone().expect("a copy")).lines();
+                let _req = lines.next().expect("req").expect("text");
+                let mut inm = None;
+                while let Some(Ok(line)) = lines.next() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("if-none-match")
+                    {
+                        inm = Some(v.trim().to_owned());
+                    }
+                }
+                seen_hdr.lock().unwrap().push(inm);
+                let (head, body) = match idx {
+                    0 => ("200 OK\r\nContent-Type: application/json\r\nETag: \"v130\"".to_owned(), body_json.as_bytes()),
+                    1 => ("304 Not Modified\r\nETag: \"v130\"".to_owned(), &[][..]),
+                    2 => ("429 Too Many Requests\r\nRetry-After: 180".to_owned(), &[][..]),
+                    _ => ("403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 4102444800".to_owned(), &[][..]),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let mut cache = ApiCache::default();
+        let first = fetch_releases_list_cached(&base, 100, &mut cache).expect("first 200");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].tag_name, "tpui-v1.3.0");
+        assert_eq!(cache.etag.as_deref(), Some("\"v130\""));
+
+        // Second request sends If-None-Match and reuses cached releases on 304 Not Modified.
+        let second = fetch_releases_list_cached(&base, 100, &mut cache).expect("304 cached");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].tag_name, "tpui-v1.3.0");
+
+        // Third request returns 429 with Retry-After.
+        let err_429 = fetch_releases_list_cached(&base, 100, &mut cache).unwrap_err();
+        assert!(err_429.rate_limited);
+        assert_eq!(err_429.retry_after, Some(Duration::from_secs(180)));
+        assert!(err_429.message.contains("rate limit"), "{}", err_429.message);
+
+        // Fourth request returns 403 with X-RateLimit-Remaining: 0 and X-RateLimit-Reset.
+        let err_403 = fetch_releases_list_cached(&base, 100, &mut cache).unwrap_err();
+        assert!(err_403.rate_limited);
+        assert!(err_403.retry_after.is_some());
+
+        let headers = saw_if_none_match.lock().unwrap();
+        assert_eq!(headers[0], None);
+        assert_eq!(headers[1].as_deref(), Some("\"v130\""));
+    }
+
+    #[test]
+    fn strict_track_fallback_surfaces_rate_limit_instead_of_false_up_to_date() {
+        let (folder, package) = Folder::new("strict-rate-limit");
+        let state = folder.0.join("state");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.expect("a connection");
+                let mut lines = BufReader::new(stream.try_clone().expect("a copy")).lines();
+                let line = lines.next().expect("req").expect("text");
+                let path = line.split(' ').nth(1).expect("path").to_owned();
+                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let head = if path.starts_with(&format!("/repos/{REPO}/releases")) {
+                    "429 Too Many Requests\r\nRetry-After: 240".to_owned()
+                } else {
+                    format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/v0.23.2-tp-9")
+                };
+                let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let mut cache = ApiCache::default();
+        let err = check_with_cache(
+            &package,
+            &base,
+            "tpui-v1.1.11",
+            &state,
+            None,
+            false,
+            &mut cache,
+            true,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.retry_after, Some(Duration::from_secs(240)));
+        assert!(err.message.contains("rate limit"), "{}", err.message);
+    }
+
+    #[test]
+    fn releases_worker_clears_stale_failure_bypasses_backoff_and_guards_dead_worker() {
+        let (folder, package) = Folder::new("worker-lifecycle");
+        let state = folder.0.join("state");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let srv_mode = mode.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(10) {
+                let mut stream = stream.expect("a connection");
+                let mut lines = BufReader::new(stream.try_clone().expect("a copy")).lines();
+                let line = lines.next().expect("req").expect("text");
+                let path = line.split(' ').nth(1).expect("path").to_owned();
+                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let step = srv_mode.load(Ordering::SeqCst);
+                let (head, body) = match step {
+                    0 => ("500 Internal Server Error".to_owned(), Vec::new()),
+                    _ if path.starts_with(&format!("/repos/{REPO}/releases")) => (
+                        "200 OK\r\nContent-Type: application/json".to_owned(),
+                        serde_json::json!([{
+                            "tag_name": "tpui-v1.0.0",
+                            "draft": false,
+                            "prerelease": false,
+                            "assets": [{ "name": "tpui" }]
+                        }])
+                        .to_string()
+                        .into_bytes(),
+                    ),
+                    _ => (
+                        format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/tpui-v1.0.0"),
+                        Vec::new(),
+                    ),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let ctx = egui::Context::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        // Long initial wait (1h) proves manual check_now bypasses wait immediately.
+        let mut releases = Releases::watch_with_config(
+            package,
+            base,
+            "tpui-v1.0.0",
+            state,
+            false,
+            Duration::from_secs(3600),
+            tx,
+            &ctx,
+        )
+        .expect("worker spawned");
+
+        let wait_until = |releases: &mut Releases, pred: fn(&ReleaseStatus) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                releases.poll(false);
+                if pred(&releases.status) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for status, got {:?}", releases.status);
+        };
+
+        // 1. Manual check bypasses 1h wait and surfaces 500 error.
+        releases.check_now();
+        assert_eq!(releases.status, ReleaseStatus::Checking);
+        wait_until(&mut releases, |s| matches!(s, ReleaseStatus::Failed(_)));
+
+        // 2. When server recovers, even an automatic wake clears stale Failed -> UpToDate.
+        mode.store(1, Ordering::SeqCst);
+        releases.wake.request(Wake::Auto, 0);
+        wait_until(&mut releases, |s| matches!(s, ReleaseStatus::UpToDate { latest } if latest == "tpui-v1.0.0"));
+
+        // 3. Stale auto update with seq=0 is ignored after a newer manual check_now (seq > 0).
+        releases.min_seq = 5;
+        releases.status = ReleaseStatus::Checking;
+        releases.poll(false);
+        assert_eq!(releases.status, ReleaseStatus::Checking);
+
+        // 4. Stopped worker immediately reports Failed instead of getting stuck in Checking.
+        releases.alive.store(false, Ordering::Release);
+        releases.status = ReleaseStatus::Idle;
+        releases.check_now();
+        assert!(matches!(releases.status, ReleaseStatus::Failed(_)));
+    }
+
+    #[test]
+    fn replace_ensures_owner_executable_bit_and_mac_stage_cleans_up_on_failure() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("tpui");
+        let new = root.join(".tpui.update");
+        std::fs::write(&old, "old").unwrap();
+        // Simulate an executable missing owner-exec bit on disk.
+        std::fs::set_permissions(&old, Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&new, NEW).unwrap();
+        replace(&old, &new, || Ok(())).expect("replace sets owner exec bit before probe");
+        let mode = std::fs::metadata(&old).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o744);
+
+        let stage = root.join(".TurboPaseo.app.update-1");
+        std::fs::create_dir_all(stage.join("TurboPaseo.app")).unwrap();
+        cleanup_mac_stage(&stage);
+        assert!(!stage.exists(), "macOS staging dir must be removed on failure too");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
