@@ -1,0 +1,10 @@
+{
+  "id": "paseo-notes",
+  "name": "Paseo Notes",
+  "description": "Example plugin written for Paseo.",
+  "managerActions": {
+    "notes.list": { "description": "List notes.", "effect": "read" },
+    "notes.clear": { "description": "Delete all notes." }
+  },
+  "requirements": { "paseo": ">=0.22.4" }
+}

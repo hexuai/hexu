@@ -1,8 +1,6 @@
 # TPUI plugin interface
 
-TPUI runs a plugin against an interface of its own. An adapter translates the SDK that a plugin was written for into that interface, so the window and the Manager do not know which SDK it was. The Paseo SDK is the only adapter in this build.
-
-To write or port a plugin, use the [plugin UI guide](../../native/tpui/skills/tpui-plugin/SKILL.md). This reference is for work on TPUI itself.
+TPUI runs a plugin against an interface of its own. An adapter translates the SDK that a plugin was written for into that interface, so the window and the Manager do not know which SDK it was. To write or port a plugin, use the [plugin UI guide](../../native/tpui/skills/tpui-plugin/SKILL.md) or copy an [example](../../examples/plugins/README.md). This reference is for work on TPUI itself.
 
 ## Parts
 
@@ -20,10 +18,34 @@ flowchart LR
 | State of a run, hooks, places, requests, actions | [runtime.js](../../scripts/plugin-host/runtime.js) |
 | Elements and styles, React Native names | [elements.js](../../scripts/plugin-host/elements.js) |
 | TanStack Query and zod stand-ins | [query.js](../../scripts/plugin-host/query.js), [zod.js](../../scripts/plugin-host/zod.js) |
-| Paseo adapter | [paseo.js](../../scripts/plugin-host/paseo.js) |
+| Adapters | [tpui.js](../../scripts/plugin-host/tpui.js), [paseo.js](../../scripts/plugin-host/paseo.js), [dsh.js](../../scripts/plugin-host/dsh.js) |
 | The functions that TPUI calls | [main.js](../../scripts/plugin-host/main.js) |
 
 [build-porffor-plugin-so.mjs](../../scripts/build-porffor-plugin-so.mjs) bundles these files with the plugin and compiles them. [plugin_aot.rs](../../native/tpui/src/plugin_aot.rs) loads the library and holds the Rust types of the JSON.
+
+## Adapters
+
+TPUI compiles the first of these that a plugin folder has:
+
+| File | Adapter | SDK |
+| --- | --- | --- |
+| `index.tpui.tsx` or `.ts` | `tpui.js` | `tpui/plugin`, with the types in [tpui.d.ts](../../scripts/plugin-host/tpui.d.ts) |
+| `index.client.tsx`, `.ts`, `.jsx` or `.js` | `paseo.js` | `@getpaseo/plugin/client` and React Native |
+| `exports["./client"]` of a `package.json` with `dsh.client` | `dsh.js` | DeepSeek Harness (DSH), React with HTML |
+
+Every plugin needs a `paseo-plugin.json` and is installed on the Paseo daemon, which also runs its `index.server.ts`.
+
+### DSH plugins
+
+Only the browser half of a DSH plugin runs. TPUI starts no DSH host, so the plugin's Paseo server code has to answer these requests:
+
+| Request | From |
+| --- | --- |
+| `dsh.fetch` with `url`, `method`, `body`; answers `status`, `json` | `fetch` |
+| `dsh.settings.read` with `id`; answers `value`, `revision` | `ctx.configForms.get(id)` |
+| `dsh.settings.mutate` with `id`, `ops`; answers like `read` | A change of a setting |
+
+The slots `main`, `sidebar.panellist`, `conversation.composer.dock` and `plugins.row.config` show. Entries for other slots are dropped, and a plugin with no other entries is an error. A plugin that asks for another service or module is an error that names it. Stylesheets count for rules with one class: colors, sizes of text and gaps, corners, weight and flex direction.
 
 ## A run
 
@@ -43,7 +65,7 @@ An adapter is a module that main.js imports as `plugin-adapter`.
 3. Turn requests to the server into `__call(name, input)`.
 4. Offer everything that the plugin can do with `__offerAction`. The Manager then needs no code for the new kind of plugin.
 5. Export `createPluginContext()`, `listCommands()` and `surfaceProps(input)`.
-6. Choose the adapter by the plugin's kind in `build-porffor-plugin-so.mjs`, which always takes `paseo.js` today.
+6. Choose the adapter in `build-porffor-plugin-so.mjs`, and its entry file in `find_client_entry` of `plugin_aot.rs`.
 
 ## Actions
 
@@ -56,13 +78,15 @@ An action is something that the plugin can do for the Manager. The Manager's too
 | `effect` | `read`, or `change` for everything that is not known to only read |
 | `input` | JSON Schema of the input |
 
-The Paseo adapter offers these without changes to the plugin:
+A direct plugin registers its actions with `tpui.action`. The Paseo adapter offers these without changes to the plugin:
 
 | In the plugin | Action |
 | --- | --- |
 | `defineRpc` in code that the client imports | The request, with its zod input as the schema |
 | `defineSettings`, except device settings | `settings.ID.read` and `settings.ID.change`, which keeps the fields that are left out |
 | Commands and slash commands | The command, with its arguments as text |
+
+The DSH adapter offers the settings in the same way. The routes of a DSH plugin show nowhere in its code, so `managerActions` names them: `"route": "POST /notes"` with `title` and `input`.
 
 `managerActions` in `paseo-plugin.json` adds what the code does not say. Paseo ignores the field.
 

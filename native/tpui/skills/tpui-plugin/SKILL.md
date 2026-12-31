@@ -104,6 +104,8 @@ Lines with `->` are what the plugin asks of tpui, such as requests, toasts and o
 2. Ask the user to turn on **Settings → Plugins → Run compiled plugins** in tpui, open the plugin's row and choose **Compile**.
 3. After each change to client code, the user chooses **Recompile** there. For tpui, `paseo plugin reload` updates only the server code.
 
+To write a UI for tpui alone, name it `index.tpui.tsx` and import `tpui/plugin`. `examples/plugins/` in the TurboPaseo checkout has one plugin for each SDK that tpui runs.
+
 To check the native build without tpui, run the compiler script yourself. A small plugin takes about 10 seconds:
 
 ```bash
