@@ -2342,6 +2342,8 @@ fn theme_words(kind: ThemeKind) -> &'static str {
         ThemeKind::Auto => "dark light theme system",
         ThemeKind::VistaAero => "dark theme windows vista aero glass aurora",
         ThemeKind::LiquidGlass => "light theme macos liquid glass tahoe frosted",
+        ThemeKind::RosePine => "dark theme rose pine",
+        ThemeKind::RosePineDawn => "light theme rose pine dawn",
         ThemeKind::WinXp => "light theme windows xp luna bliss classic",
         ThemeKind::MacOs9 => "light theme macos9 macos-9 mac-os-9 platinum classic-mac os9",
         _ if kind.is_dark() => "dark theme",

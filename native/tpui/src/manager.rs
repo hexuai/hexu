@@ -801,7 +801,10 @@ fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
             Some(TerminalTheme::CatppuccinLatte)
         }
         "gruvbox_light" | "gruvbox-light" | "gruvboxlight" => Some(TerminalTheme::GruvboxLight),
-        _ => None,
+        _ => match crate::rose_pine::from_name(raw.trim())? {
+            ThemeKind::RosePineDawn => Some(TerminalTheme::RosePineDawn),
+            _ => Some(TerminalTheme::RosePine),
+        },
     }
 }
 

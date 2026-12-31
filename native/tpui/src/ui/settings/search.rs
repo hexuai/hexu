@@ -32,7 +32,7 @@ const GROUPS: &[Destination] = &[
     group(
         Appearance,
         "Terminal style",
-        "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord catppuccin mocha latte",
+        "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord catppuccin mocha latte rose rosé pine dawn",
     ),
     group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
     group(Animations, "Animations & effects", "motion animate animation reduced motion"),

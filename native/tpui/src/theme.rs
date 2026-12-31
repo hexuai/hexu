@@ -4,6 +4,7 @@ use crate::gruvbox;
 use crate::macos9;
 use crate::theme_list::ThemeGroup;
 use crate::tokyo_night;
+use crate::rose_pine;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -111,6 +112,10 @@ pub enum ThemeKind {
     GruvboxDark,
     #[serde(alias = "gruvbox-light")]
     GruvboxLight,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
 }
 
 impl ThemeKind {
@@ -138,6 +143,8 @@ impl ThemeKind {
         Self::CatppuccinLatte,
         Self::GruvboxDark,
         Self::GruvboxLight,
+        Self::RosePine,
+        Self::RosePineDawn,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -164,6 +171,8 @@ impl ThemeKind {
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::GruvboxDark => "Gruvbox Dark",
             Self::GruvboxLight => "Gruvbox Light",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
         }
     }
 
@@ -220,7 +229,7 @@ impl ThemeKind {
             "catppuccin latte" | "catppuccin-latte" | "catppuccinlatte" => Some(Self::CatppuccinLatte),
             "gruvbox" | "gruvbox-dark" | "gruvboxdark" | "gruvbox dark" => Some(Self::GruvboxDark),
             "gruvbox-light" | "gruvboxlight" | "gruvbox light" => Some(Self::GruvboxLight),
-            _ => None,
+            _ => rose_pine::from_name(s),
         }
     }
 
@@ -254,6 +263,8 @@ impl ThemeKind {
             Self::CatppuccinLatte => catppuccin::LATTE_MAUVE,
             Self::GruvboxDark => gruvbox::BRIGHT_ORANGE,
             Self::GruvboxLight => gruvbox::FADED_ORANGE,
+            Self::RosePine => Color32::from_rgb(0xEB, 0xBC, 0xBA),
+            Self::RosePineDawn => Color32::from_rgb(0xD7, 0x82, 0x7E),
         }
     }
 
@@ -283,6 +294,7 @@ impl ThemeKind {
                 | Self::MacOs9
                 | Self::CatppuccinLatte
                 | Self::GruvboxLight
+                | Self::RosePineDawn
         )
     }
 
@@ -413,6 +425,8 @@ pub struct Palette {
     pub catppuccin: bool,
     /// Colors code and a matching terminal as Gruvbox does, see [`gruvbox`]. Never set for a plugin theme.
     pub gruvbox: bool,
+    /// Colors code and terminals as [`rose_pine`] does.
+    pub rose_pine: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -568,6 +582,9 @@ impl Palette {
                 Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
             ];
         }
+        if self.rose_pine {
+            return rose_pine::ansi(self.dark);
+        }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
             (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
@@ -623,6 +640,8 @@ impl Palette {
             ThemeKind::CatppuccinLatte => catppuccin::latte(Self::light()),
             ThemeKind::GruvboxDark => gruvbox::dark(Self::dark_base()),
             ThemeKind::GruvboxLight => gruvbox::light(Self::light()),
+            ThemeKind::RosePine => rose_pine::main(Self::dark_base()),
+            ThemeKind::RosePineDawn => rose_pine::dawn(Self::light()),
         }
     }
 
@@ -948,6 +967,7 @@ impl Palette {
             tokyo_night: false,
             catppuccin: false,
             gruvbox: false,
+            rose_pine: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1461,6 +1481,7 @@ impl Palette {
             tokyo_night: false,
             catppuccin: false,
             gruvbox: false,
+            rose_pine: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -2078,7 +2099,10 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+        assert_eq!(
+            underlined,
+            [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000, ThemeKind::RosePineDawn]
+        );
     }
 
     #[test]
@@ -2405,6 +2429,8 @@ impl TerminalPalette {
             TerminalTheme::CatppuccinMocha => catppuccin::MOCHA_TERMINAL,
             TerminalTheme::CatppuccinLatte => catppuccin::LATTE_TERMINAL,
             TerminalTheme::GruvboxLight => gruvbox::light_terminal(),
+            TerminalTheme::RosePine => rose_pine::terminal(true),
+            TerminalTheme::RosePineDawn => rose_pine::terminal(false),
         }
     }
 

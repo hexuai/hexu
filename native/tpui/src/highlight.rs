@@ -64,6 +64,8 @@ impl Token {
             return crate::catppuccin::code(self, p);
         if p.gruvbox {
             return crate::gruvbox::code(self, p);
+        if p.rose_pine {
+            return crate::rose_pine::token_color(self, p.dark);
         }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,

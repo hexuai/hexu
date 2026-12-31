@@ -288,6 +288,10 @@ pub enum TerminalTheme {
     CatppuccinLatte,
     #[serde(alias = "gruvbox-light")]
     GruvboxLight,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
     #[default]
     #[serde(other)]
     Dark,
@@ -306,6 +310,8 @@ impl TerminalTheme {
         Self::CatppuccinMocha,
         Self::CatppuccinLatte,
         Self::GruvboxLight,
+        Self::RosePine,
+        Self::RosePineDawn,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -321,6 +327,8 @@ impl TerminalTheme {
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::GruvboxLight => "Gruvbox Light",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
         }
     }
 
@@ -337,6 +345,8 @@ impl TerminalTheme {
             Self::CatppuccinMocha => "Pastel Catppuccin colors on a dark blue canvas.",
             Self::CatppuccinLatte => "Catppuccin colors on a pale gray canvas.",
             Self::GruvboxLight => "Warm paper canvas with earthy Gruvbox hues.",
+            Self::RosePine => "Muted violet canvas with rose, gold and pine.",
+            Self::RosePineDawn => "Warm cream canvas with rose, gold and pine.",
         }
     }
 }

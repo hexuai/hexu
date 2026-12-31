@@ -534,6 +534,7 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | Tokyo Night ([folke](https://github.com/folke/tokyonight.nvim)'s dark "Night" colors) | `tpui --theme tokyo-night` |
 | [Catppuccin](https://catppuccin.com) Mocha (dark) / Latte (light) | `tpui --theme catppuccin-mocha` / `tpui --theme catppuccin-latte` |
 | [Gruvbox](https://github.com/morhetz/gruvbox) Dark / Light (warm paper) | `tpui --theme gruvbox` / `tpui --theme gruvbox-light` |
+| [Rosé Pine](https://rosepinetheme.com/palette) (dark) / Rosé Pine Dawn (light) | `tpui --theme rose-pine` / `tpui --theme rose-pine-dawn` |
 
 | Windows 2000 | Windows XP |
 | --- | --- |
