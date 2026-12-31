@@ -9,6 +9,7 @@ type Step = {
   | { shot: string; alt: string; gallery?: true }
   | { demo: Demo }
   | { vibe: "full" | "dock" | "menu" | "restore" | "end" }
+  | { visualAsk: true }
   | { chart: true }
 );
 
@@ -35,6 +36,16 @@ export const tour: Chapter[] = [
       { label: "Organize tabs by voice", slug: "organize-tabs-by-voice", seconds: 14, demo: "organize-tabs" },
       { label: "Find a past chat", slug: "find-a-past-chat", seconds: 12, demo: "past-chat" },
       { label: "Installed plugins", slug: "installed-plugins", seconds: 5, shot: "tpui-plugins", gallery: true, alt: "User asks pinned Manager to show installed plugins, and Manager lists four enabled plugins with descriptions" },
+    ],
+  },
+  {
+    label: "Visual Ask",
+    slug: "visual-ask",
+    title: "Visual Ask widgets",
+    summary: "Coding agents can ask questions visually with seven native TPUI widgets: Circle & Point annotation, Layout Nudger, 2D Tradeoff Pad, Swipe Diff & Variants, Flow Sketchpad, Priority Board, and Motion Curve.",
+    guide: "plugins/paseo-visual-ask/README.md#supported-widgets",
+    steps: [
+      { label: "All 7 native widgets", slug: "visual-ask-widgets", seconds: 10, visualAsk: true },
     ],
   },
   {

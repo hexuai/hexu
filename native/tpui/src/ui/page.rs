@@ -10,7 +10,7 @@ use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
     CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, find,
     new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import, skills,
-    split, spydr, statistics, sweep, tab_drag, terminal, timeline, widgets, workspace_map,
+    split, spydr, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets, workspace_map,
 };
 use crate::win2k::{self, Edge};
 use crate::{flow, winxp};
@@ -282,6 +282,7 @@ fn page_key(state: &AppState) -> u64 {
     }
     state.processes.revision.hash(&mut h);
     state.bug_reports.revision.hash(&mut h);
+    state.visual_ask.revision.hash(&mut h);
     state.session_import.generation.hash(&mut h);
     state.explorer.diff_version.hash(&mut h);
     state.browser.selected_tab_id.hash(&mut h);
@@ -495,6 +496,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                     ActiveView::Sweep => sweep::show(ui, state),
                     ActiveView::ImportSessions => session_import::show(ui, state),
                     ActiveView::BugReports => bug_reports::show(ui, state),
+                    ActiveView::VisualAsk => visual_ask::show_playground(ui, state),
                     ActiveView::Settings => show_settings(ui, state, p),
                     ActiveView::AgentGraph
                     | ActiveView::AotPlugin

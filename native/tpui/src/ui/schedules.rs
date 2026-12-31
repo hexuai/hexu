@@ -865,6 +865,11 @@ fn local_zone() -> String {
     jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").to_owned()
 }
 
+/// Opens the schedule creation editor with focus on its first field.
+pub(super) fn open_new_editor(state: &mut AppState) {
+    state.schedules.editor = Some(ScheduleDraft { wants_focus: true, ..new_draft(state) });
+}
+
 fn new_draft(state: &AppState) -> ScheduleDraft {
     ScheduleDraft {
         picked: Picked { repeat: Repeat::Weekly, ..Picked::default() },

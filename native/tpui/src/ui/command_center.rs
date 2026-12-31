@@ -143,6 +143,7 @@ pub(super) enum Page {
     Sweep,
     ImportSessions,
     BugReports,
+    VisualAsk,
 }
 
 impl Page {
@@ -158,6 +159,7 @@ impl Page {
         match self {
             Self::Map => "Map",
             Self::Sweep => "Sweep",
+            Self::VisualAsk => "Visual Ask",
             _ => Command::Open(self).label(),
         }
     }
@@ -184,6 +186,7 @@ impl Page {
             Self::Sweep => ActiveView::Sweep,
             Self::ImportSessions => ActiveView::ImportSessions,
             Self::BugReports => ActiveView::BugReports,
+            Self::VisualAsk => ActiveView::VisualAsk,
         }
     }
 
@@ -210,6 +213,7 @@ impl Page {
             Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
             Self::BugReports => state.config.builtin_plugin_uis.use_bug_reports(),
+            Self::VisualAsk => state.config.builtin_plugin_uis.enabled,
         }
     }
 }
@@ -298,7 +302,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 87] = [
+    const ALL: [Self; 88] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -328,6 +332,7 @@ impl Command {
         Self::Open(Page::Tasks),
         Self::Open(Page::Schedules),
         Self::Open(Page::Spydr),
+        Self::Open(Page::VisualAsk),
         Self::Open(Page::Arena),
         Self::Open(Page::Skills),
         Self::Open(Page::Aliases),
@@ -556,6 +561,7 @@ impl Command {
             Self::StepWorkspace { back: false } => "Forward to next workspace",
             Self::NextFocusSet => "Next focus set",
             Self::Open(Page::BugReports) => "Bug reports",
+            Self::Open(Page::VisualAsk) => "Visual Ask Playground",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Tasks) => "Explorer: tasks",
@@ -665,6 +671,7 @@ impl Command {
             Self::StepWorkspace { back: false } => "next history navigate",
             Self::NextFocusSet => "group limit switch projects sidebar",
             Self::Open(Page::BugReports) => "report a bug crash log problem issue pull request fix broken",
+            Self::Open(Page::VisualAsk) => "visual ask playground annotator circle point nudger spacing tradeoff pad swipe diff ab variants sketchpad priority board motion curve bezier interactive widgets",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Tasks) => "tasks todo checklist plan steps progress",
@@ -762,6 +769,7 @@ impl Command {
             Self::StepWorkspace { back: false } => Icon::ArrowRight,
             Self::NextFocusSet => Icon::Group,
             Self::Open(Page::BugReports) => Icon::Bug,
+            Self::Open(Page::VisualAsk) => Icon::Sparkles,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Tasks) => Icon::ListChecks,

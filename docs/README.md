@@ -46,9 +46,11 @@ Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
 - [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
+- [Visual Ask](../plugins/paseo-visual-ask/README.md): interactive native visual widgets for coding agents
 - [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)
+- [Plugin interface](reference/plugin-interface.md): what TPUI runs, adapters, Manager actions
 - [Node-less server plugins](guides/porffor-port.md#external-plugins-without-nodejs): compiler, cache
 
 ## Performance and benchmarks

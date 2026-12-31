@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BUNDLED_SERVER_PLUGINS = ["cua-driver", "paseo-manager", "sortie"];
+const BUNDLED_SERVER_PLUGINS = ["cua-driver", "paseo-manager", "paseo-visual-ask", "sortie"];
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {

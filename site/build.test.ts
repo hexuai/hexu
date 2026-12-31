@@ -18,6 +18,7 @@ import {
   renderLooks,
   renderSlices,
   renderTour,
+  renderVisualAsk,
   selectLatestReleases,
   themeNote,
   tryInBrowser,
@@ -27,7 +28,7 @@ import {
   type Release,
 } from "./build.ts";
 import { detectSystem, macChip } from "./assets/install.js";
-import { demos, looks, slices } from "./scenes.ts";
+import { demos, looks, slices, visualAskWidgets } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -122,10 +123,10 @@ test("every featured recording opens its chapter on a video", () => {
   ]);
 });
 
-test("the tour has 62 stops on one stage and no recording loads by itself", () => {
+test("the tour has 63 stops on one stage and no recording loads by itself", () => {
   const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
   const steps = tour.flatMap(chapter => chapter.steps);
-  expect(steps.length).toBe(62);
+  expect(steps.length).toBe(63);
   expect(html).toContain(`Stop <b>1</b> of ${steps.length}`);
   expect(html.match(/data-seconds="/g)?.length).toBe(steps.length);
   expect(html.match(/class="stage"/g)?.length).toBe(1);
@@ -135,6 +136,30 @@ test("the tour has 62 stops on one stage and no recording loads by itself", () =
   expect(html).not.toMatch(/<video[^>]* src=/);
   expect(html).not.toContain("autoplay");
   expect(html).toContain('poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm"');
+});
+
+test("Visual Ask highlights all 7 interactive widgets with Liquid Glass, Dark, Light, and reduced motion", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
+  expect(html).toContain('id="visual-ask"');
+  expect(html).toContain("{{visual-ask}}");
+  expect(html).toContain("doc:plugins/paseo-visual-ask/README.md#supported-widgets");
+  expect(visualAskWidgets.length).toBe(7);
+
+  const rendered = renderVisualAsk();
+  for (const widget of visualAskWidgets) {
+    expect(rendered).toContain(`data-va-widget="${widget.id}"`);
+    expect(rendered).toContain(widget.name.replaceAll("&", "&amp;"));
+  }
+  expect(rendered).toContain('data-va-theme="glass"');
+  expect(rendered).toContain('data-va-theme="dark"');
+  expect(rendered).toContain('data-va-theme="light"');
+  expect(css).toContain(".va-theme-glass");
+  expect(css).toContain(".va-theme-dark");
+  expect(css).toContain(".va-theme-light");
+  expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  const chapter = tour.find(c => c.slug === "visual-ask");
+  expect(chapter?.guide).toBe("plugins/paseo-visual-ask/README.md#supported-widgets");
 });
 
 test("the advertised theme count follows the desktop picker, excluding Auto", () => {

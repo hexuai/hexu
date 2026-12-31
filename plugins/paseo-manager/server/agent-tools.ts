@@ -115,7 +115,7 @@ export function buildManagerSystemPrompt(
     "Settings levels are Simple, Standard, Expert and Experimental. Look under Appearance for themes and Zen, Voice for hold-Space dictation, Git for configured and effective ugit, Plugins and Updates for maintenance. Vibe is a separate mode.",
     "",
     "Other controls",
-    "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action, manager_plugin_summaries.",
+    "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action, manager_plugin_summaries, manager_plugin_actions.",
     "manager_statistics, manager_model_benchmarks, manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
   ];
 

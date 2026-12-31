@@ -23,6 +23,18 @@ export const uiReply = defineRpc({
   input: z.object({ id, result: surfaceResult }),
   output: z.object({ accepted: z.boolean() }),
 });
+export const pluginActions = defineRpc({
+  name: "manager.plugins.actions",
+  input: z.object({
+    ...guardFields,
+    action: z.enum(["list", "describe", "run"]),
+    pluginId: id.optional(),
+    actionId: id.optional(),
+    query: id.optional(),
+    input: data.optional(),
+  }),
+  output: surfaceResult,
+});
 export const terminalAction = defineRpc({
   name: "manager.terminals.action",
   input: z.object({

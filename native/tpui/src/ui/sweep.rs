@@ -98,6 +98,11 @@ impl Sweep {
         }
     }
 
+    /// Forces the quiet-workspace queue to rebuild on the next frame.
+    pub(crate) fn refresh(&mut self) {
+        self.key = None;
+    }
+
     pub(crate) fn finish_archive(&mut self, id: &str, success: bool) {
         if self.pending.remove(id) && success {
             self.archived += 1;

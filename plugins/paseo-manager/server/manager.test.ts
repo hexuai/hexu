@@ -1424,6 +1424,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(handlers.has("manager.resources.action")).toBe(true);
     expect(handlers.has("manager.ui.reply")).toBe(true);
     expect(handlers.has("manager.microvm.action")).toBe(true);
+    expect(handlers.has("manager.plugins.actions")).toBe(true);
     expect(handlers.has("manager.inbox.list")).toBe(true);
     expect(handlers.has("manager.inbox.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);

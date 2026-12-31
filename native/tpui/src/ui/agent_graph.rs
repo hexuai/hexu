@@ -434,6 +434,23 @@ impl Default for View {
 }
 
 impl View {
+    /// Resets the camera framing and clears the active selection or timeline replay.
+    pub(crate) fn reset_view(&mut self) {
+        self.moved = false;
+        self.follows = false;
+        self.selected = None;
+        self.time = None;
+        self.playing = false;
+    }
+
+    pub(crate) const fn is_flat(&self) -> bool {
+        self.is_flat
+    }
+
+    pub(crate) fn set_flat(&mut self, flat: bool) {
+        self.is_flat = flat;
+    }
+
     /// Leaves the past or the chosen agent. Returns whether there was one.
     pub fn step_back(&mut self) -> bool {
         if self.time.take().is_some() {
