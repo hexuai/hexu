@@ -211,21 +211,30 @@ export function findWebAppDir(root: string = ROOT, env: Record<string, string | 
 /** Copies the prebuilt TPUI Web (WASM) bundle into `<out>/app/`. */
 export function copyWebApp(
   outDir: string = OUT,
-  sourceDir: string | undefined = findWebAppDir(),
-  { required = false }: { required?: boolean } = {},
+  sourceDir?: string | null,
+  {
+    required = false,
+    root = ROOT,
+    env = process.env,
+  }: {
+    required?: boolean;
+    root?: string;
+    env?: Record<string, string | undefined>;
+  } = {},
 ): boolean {
-  if (!sourceDir) {
+  const resolved = sourceDir === undefined ? findWebAppDir(root, env) : (sourceDir ?? undefined);
+  if (!resolved) {
     if (required) throw new Error("Missing TPUI Web bundle. Run `make tpui-web` before building the site.");
     return false;
   }
   for (const name of WEB_APP_FILES) {
-    const file = join(sourceDir, name);
+    const file = join(resolved, name);
     if (!existsSync(file)) throw new Error(`Missing TPUI Web asset: ${file}`);
   }
   const destDir = join(outDir, "app");
   mkdirSync(destDir, { recursive: true });
   for (const name of WEB_APP_FILES) {
-    cpSync(join(sourceDir, name), join(destDir, name));
+    cpSync(join(resolved, name), join(destDir, name));
   }
   return true;
 }

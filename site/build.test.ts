@@ -381,8 +381,9 @@ test("copyWebApp copies the bundled WASM app and validates required assets", () 
   const emptyDir = mkdtempSync(join(tmpdir(), "turbopaseo-web-empty-"));
   try {
     expect(findWebAppDir(emptyDir, {})).toBeUndefined();
-    expect(copyWebApp(outDir, undefined, { required: false })).toBe(false);
-    expect(() => copyWebApp(outDir, undefined, { required: true })).toThrow("Missing TPUI Web bundle");
+    expect(copyWebApp(outDir, null, { required: false })).toBe(false);
+    expect(copyWebApp(outDir, undefined, { required: false, root: emptyDir, env: {} })).toBe(false);
+    expect(() => copyWebApp(outDir, undefined, { required: true, root: emptyDir, env: {} })).toThrow("Missing TPUI Web bundle");
 
     writeFileSync(join(srcDir, "index.html"), "<!doctype html>");
     writeFileSync(join(srcDir, "tpui_web.js"), "export default function init() {}");
