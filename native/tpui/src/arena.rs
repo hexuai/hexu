@@ -44,6 +44,8 @@ impl Theme {
 pub struct ModelChoice {
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
 }
 
 impl ModelChoice {
@@ -545,7 +547,7 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             workspace_id: Some(round.workspace.clone()),
             model: role.choice.model.clone(),
             mode_id: None,
-            thinking_option_id: None,
+            thinking_option_id: role.choice.thinking_option_id.clone(),
             provider_options: serde_json::Map::new(),
             subscription_account_id: None,
             daybreak: None,
@@ -765,6 +767,7 @@ mod tests {
         session.choices = std::array::from_fn(|_| ModelChoice {
             provider: "codex".into(),
             model: None,
+            thinking_option_id: None,
         });
         start(&mut state);
         (state, sent)
@@ -942,7 +945,11 @@ mod tests {
     #[test]
     fn a_new_arena_starts_with_the_last_setup() {
         let choices = |names: [&str; 3]| {
-            names.map(|name| ModelChoice { provider: name.into(), model: Some(format!("{name}-model")) })
+            names.map(|name| ModelChoice {
+                provider: name.into(),
+                model: Some(format!("{name}-model")),
+                thinking_option_id: None,
+            })
         };
         let first = choices(["codex", "claude", "gemini"]);
         let mut arena = Arena::default();
@@ -1033,5 +1040,35 @@ mod tests {
         assert_eq!(data["question"], "question");
         assert_eq!(data["A"], "First\nproposal");
         assert_eq!(data["B"], "Second proposal");
+    }
+
+    #[test]
+    fn model_choice_thinking_option_is_backward_compatible_and_forwarded() {
+        let legacy: ModelChoice =
+            serde_json::from_str(r#"{"provider":"claude","model":"opus"}"#).unwrap();
+        assert_eq!(legacy.provider, "claude");
+        assert_eq!(legacy.model.as_deref(), Some("opus"));
+        assert_eq!(legacy.thinking_option_id, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("thinking_option_id").is_none());
+
+        let with_thinking = ModelChoice {
+            provider: "claude".into(),
+            model: Some("opus".into()),
+            thinking_option_id: Some("high".into()),
+        };
+        let round_trip: ModelChoice =
+            serde_json::from_str(&serde_json::to_string(&with_thinking).unwrap()).unwrap();
+        assert_eq!(round_trip, with_thinking);
+
+        let (mut state, mut sent) = started();
+        while sent.try_recv().is_ok() {}
+        state.arena.session_mut(Some("ws")).round = None;
+        state.arena.session_mut(Some("ws")).choices[0].thinking_option_id = Some("xhigh".into());
+        start(&mut state);
+        let UiCommand::ArenaCreate { params, .. } = sent.try_recv().unwrap() else {
+            panic!("expected proposal creation");
+        };
+        assert_eq!(params.thinking_option_id.as_deref(), Some("xhigh"));
     }
 }
