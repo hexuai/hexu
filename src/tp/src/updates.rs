@@ -36,9 +36,20 @@ fn safe(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 fn tp_tag(s: &str) -> bool {
-    static PAT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$").unwrap());
-    PAT.is_match(s)
+    let Some(rest) = s.strip_prefix("tp-v") else {
+        return false;
+    };
+    let (ver, suffix) = rest.split_once('-').map_or((rest, None), |(a, b)| (a, Some(b)));
+    let mut parts = ver.split('.');
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let ok_ver = parts.next().is_some_and(digits)
+        && parts.next().is_some_and(digits)
+        && parts.next().is_some_and(digits)
+        && parts.next().is_none();
+    ok_ver
+        && suffix.is_none_or(|n| {
+            !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 fn rank(s: &str) -> (bool, Vec<u64>) {
     (

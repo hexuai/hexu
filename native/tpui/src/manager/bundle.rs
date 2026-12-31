@@ -10,9 +10,16 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 const BUNDLE_ZLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/manager.zlib"));
 const MARKER: &str = ".turbopaseo-bundled";
 
+#[cfg(target_arch = "wasm32")]
+fn bundled_files() -> Vec<(String, Vec<u8>)> {
+    Vec::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn bundled_files() -> Vec<(String, Vec<u8>)> {
     use std::io::Read as _;
     let mut raw = Vec::new();
@@ -64,17 +71,24 @@ impl AppState {
     }
 
     fn bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {
-        let ConnectionState::Connected(info) = &self.connection else {
+        #[cfg(target_arch = "wasm32")]
+        {
             return None;
-        };
-        let url = self.daemon_url.trim();
-        let local = crate::local_diff::is_local_daemon(url)
-            || url.starts_with("tp3+unix://")
-            || url.starts_with("tp3+shm://");
-        (local
-            && !info.server_id.is_empty()
-            && self.features().plugin_source_installation)
-            .then_some(info)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ConnectionState::Connected(info) = &self.connection else {
+                return None;
+            };
+            let url = self.daemon_url.trim();
+            let local = crate::local_diff::is_local_daemon(url)
+                || url.starts_with("tp3+unix://")
+                || url.starts_with("tp3+shm://");
+            (local
+                && !info.server_id.is_empty()
+                && self.features().plugin_source_installation)
+                .then_some(info)
+        }
     }
 
     fn manual_bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {

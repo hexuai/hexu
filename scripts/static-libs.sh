@@ -13,7 +13,8 @@ sources=$(dirname "$prefix")/sources
 rm -rf "$prefix" "$work"
 mkdir -p "$prefix/lib/pkgconfig" "$prefix/include" "$prefix/licenses" "$work" "$sources"
 prefix=$(cd "$prefix" && pwd)
-export CC=${CC:-cc} CFLAGS="-O2 -ffunction-sections -fdata-sections"
+export CC=${CC:-cc} CFLAGS="-O2 -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident"
+export CXXFLAGS="$CFLAGS"
 jobs=${JOBS:-4}
 
 # Downloads the one source whose address contains the text. Prints its path.
@@ -89,7 +90,8 @@ build() {
     openssl)
       # Certificates come from /etc/ssl, as with the OpenSSL of most distributions.
       ./Configure "linux-$(uname -m)" no-shared no-tests no-docs no-apps no-module no-dso \
-        --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl
+        --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl \
+        -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident
       make -j "$jobs" build_libs
       make install_dev
       ;;

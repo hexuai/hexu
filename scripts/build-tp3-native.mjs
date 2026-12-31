@@ -45,15 +45,45 @@ if (!cc) {
   }
 }
 
-function baseFlags() {
-  const flags = ["-O3", "-fPIC", "-pthread"];
+let useLld = false;
+if (process.platform === "linux") {
+  try {
+    execFileSync(cc, ["-fuse-ld=lld", "-Wl,--version", "-o", "/dev/null"], { stdio: "ignore" });
+    useLld = true;
+  } catch {}
+}
+
+function baseFlags({ strip = true } = {}) {
+  const flags = [
+    "-O3",
+    "-fPIC",
+    "-pthread",
+    "-fvisibility=hidden",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-fno-ident",
+  ];
   if (useNativeArch) {
     flags.push(process.platform === "darwin" && process.arch === "arm64" ? "-mcpu=native" : "-march=native");
   }
   if (process.platform === "darwin") {
-    flags.push("-dynamiclib", "-undefined", "dynamic_lookup");
+    flags.push("-dynamiclib", "-undefined", "dynamic_lookup", "-Wl,-dead_strip");
+    if (strip) flags.push("-Wl,-x");
   } else {
-    flags.push("-shared", "-Wall", "-Wextra");
+    flags.push(
+      "-shared",
+      "-Wall",
+      "-Wextra",
+      "-fno-unwind-tables",
+      "-fno-asynchronous-unwind-tables",
+      "-Wl,--gc-sections",
+      "-Wl,--as-needed",
+    );
+    if (useLld) {
+      flags.push("-fuse-ld=lld", "-Wl,--hash-style=gnu");
+      if (strip) flags.push("-Wl,--icf=safe");
+    }
+    if (strip) flags.push("-s");
   }
   flags.push(`-I${includeDir}`);
   return flags;
@@ -176,7 +206,7 @@ try {
   const genFlags = isClang
     ? [`-fprofile-instr-generate=${join(profDir, "tp3.profraw")}`]
     : [`-fprofile-generate=${profDir}`];
-  const stage1Args = [...baseFlags(), ...genFlags, src, "-o", out];
+  const stage1Args = [...baseFlags({ strip: false }), ...genFlags, src, "-o", out];
   console.log(`[PGO 1/3] Compiling instrumented addon: ${cc} ${stage1Args.join(" ")}`);
   execFileSync(cc, stage1Args, { stdio: "inherit" });
 
