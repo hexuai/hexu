@@ -611,10 +611,24 @@ export class ManagerStore {
   }
 }
 
+function formatSummaryTimestamp(raw: string): string {
+  const trimmed = sanitizeInline(raw);
+  if (!trimmed) return "";
+  const ms = Date.parse(trimmed);
+  if (Number.isNaN(ms)) return trimmed;
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")}Z`;
+}
+
 function formatMemoryHeader(item: MemoryEntry): string {
   const safeCategory = sanitizeInline(item.category);
   const safeKey = sanitizeInline(item.key);
   const safeTags = item.tags.map(sanitizeInline).filter(Boolean);
   const tagText = safeTags.length > 0 ? ` [${safeTags.join(", ")}]` : "";
-  return `- (${safeCategory}) ${safeKey}${tagText}:`;
+  const updated = formatSummaryTimestamp(item.updatedAt);
+  const created = formatSummaryTimestamp(item.createdAt);
+  const metaParts: string[] = [];
+  if (updated) metaParts.push(`updated ${updated}`);
+  if (created && created !== updated) metaParts.push(`created ${created}`);
+  const metaText = metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
+  return `- (${safeCategory}) ${safeKey}${tagText}${metaText}:`;
 }

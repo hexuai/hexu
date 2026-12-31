@@ -42,6 +42,8 @@ const FINALIZE_GRACE: Duration = Duration::from_secs(3);
 const DAEMON_FINALIZE_CEILING: Duration = Duration::from_secs(30 * 60);
 /// Fallback timeout if the daemon does not finalize a finished stream.
 const FINALIZE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Safety timeout if `Transcribing` ever loses its stream without transitioning phase.
+const ORPHAN_TRANSCRIBING_TIMEOUT: Duration = Duration::from_secs(3);
 
 static NEXT_DICTATION_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_MUTE_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -852,6 +854,7 @@ struct ActiveStream {
     reached_limit: bool,
     manual: bool,
     finalizing_since: Option<Instant>,
+    finalize_started_at: Option<Instant>,
     finalize_timeout: Duration,
 }
 
@@ -878,6 +881,7 @@ pub struct DictationController {
     /// Rolling pre-roll PCM frames so hands-free speech never loses its first syllables.
     pre_roll: VecDeque<Vec<u8>>,
     stream: Option<ActiveStream>,
+    orphan_transcribing_since: Option<Instant>,
     last_poll: Option<Instant>,
     /// Whether to mute system audio output while actively recording dictation.
     mute_output_while_dictating: bool,
@@ -911,6 +915,7 @@ impl DictationController {
             noise_floor: 0.04,
             pre_roll: VecDeque::with_capacity(PRE_ROLL_FRAMES),
             stream: None,
+            orphan_transcribing_since: None,
             last_poll: None,
             mute_output_while_dictating,
             output_mute_driver: default_output_mute_driver(),
@@ -1002,22 +1007,27 @@ impl DictationController {
         if !connected {
             return Vec::new();
         }
+        let mut actions = if self.stream.is_some() {
+            self.cancel_current()
+        } else {
+            Vec::new()
+        };
         self.keep_mic_warm = false;
         self.pre_roll.clear();
         self.partial_text.clear();
+        self.orphan_transcribing_since = None;
         self.last_poll = Some(Instant::now());
         if self.capture.is_none() {
             self.capture = Some(MicCapture::start(ctx));
         }
-        if self.stream.is_some() {
-            return Vec::new();
-        }
-        self.begin_recording(true)
+        actions.extend(self.begin_recording(true));
+        actions
     }
 
     /// Stops microphone capture and cancels any active dictation stream.
     pub fn stop_all(&mut self) -> Vec<DictationAction> {
         self.keep_mic_warm = false;
+        self.orphan_transcribing_since = None;
         self.release_output_mute();
         let mut actions = Vec::new();
         if let Some(stream) = self.stream.take() {
@@ -1037,6 +1047,48 @@ impl DictationController {
         self.last_poll = None;
         self.phase = DictationPhase::Muted;
         actions
+    }
+
+    /// Aborts any in-flight dictation stream after a daemon disconnect, reconnect, or host switch.
+    /// Preserves any partial transcript as a draft without sending cancel to the dead connection.
+    pub fn on_disconnected(&mut self) -> Option<DictationAction> {
+        self.orphan_transcribing_since = None;
+        let had_stream = self.stream.take().is_some();
+        let was_in_flight = matches!(
+            self.phase,
+            DictationPhase::Recording | DictationPhase::Transcribing
+        );
+        if !had_stream && !was_in_flight {
+            return None;
+        }
+        let partial = std::mem::take(&mut self.partial_text).trim().to_owned();
+        self.finish_session_state();
+        (!partial.is_empty()).then_some(DictationAction::DraftTranscript(partial))
+    }
+
+    /// Remaining time until the active finalization safety timeout fires, if any.
+    pub fn next_timeout_in(&self) -> Option<Duration> {
+        if self.phase != DictationPhase::Transcribing {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some(ref stream) = self.stream {
+            let idle_left = stream.finalizing_since.map_or(Duration::ZERO, |since| {
+                stream
+                    .finalize_timeout
+                    .saturating_sub(now.saturating_duration_since(since))
+            });
+            let ceiling = DAEMON_FINALIZE_CEILING.saturating_add(FINALIZE_GRACE);
+            let ceiling_left = stream.finalize_started_at.map_or(ceiling, |start| {
+                ceiling.saturating_sub(now.saturating_duration_since(start))
+            });
+            Some(idle_left.min(ceiling_left))
+        } else {
+            let left = self.orphan_transcribing_since.map_or(ORPHAN_TRANSCRIBING_TIMEOUT, |since| {
+                ORPHAN_TRANSCRIBING_TIMEOUT.saturating_sub(now.saturating_duration_since(since))
+            });
+            Some(left)
+        }
     }
 
     /// Releases mic unless `keep_mic_warm`.
@@ -1099,6 +1151,7 @@ impl DictationController {
 
     pub fn cancel_current(&mut self) -> Vec<DictationAction> {
         self.release_output_mute();
+        self.orphan_transcribing_since = None;
         let mut actions = Vec::new();
         if let Some(stream) = self.stream.take() {
             actions.push(DictationAction::SendCommand(
@@ -1116,7 +1169,12 @@ impl DictationController {
 
     pub fn finish_recording(&mut self) -> Vec<DictationAction> {
         let mut actions = Vec::new();
-        if self.phase != DictationPhase::Recording || self.stream.is_none() {
+        if self.phase != DictationPhase::Recording {
+            return actions;
+        }
+        if self.stream.is_none() {
+            self.partial_text.clear();
+            self.finish_session_state();
             return actions;
         }
         // Recording has stopped; restore speaker output immediately while transcribing.
@@ -1159,8 +1217,11 @@ impl DictationController {
         if !self.keep_mic_warm && let Some(cap) = &self.capture {
             cap.stop.store(true, Ordering::Release);
         }
+        let now = Instant::now();
         self.phase = DictationPhase::Transcribing;
-        stream.finalizing_since = Some(Instant::now());
+        self.orphan_transcribing_since = None;
+        stream.finalizing_since = Some(now);
+        stream.finalize_started_at = Some(now);
         // Older daemons and cold starts can delay the finish acknowledgement.
         let recorded_secs = stream.recorded_frames.div_ceil(FRAMES_PER_SECOND) as u64;
         stream.finalize_timeout = (FINALIZE_TIMEOUT + Duration::from_secs(recorded_secs))
@@ -1190,6 +1251,7 @@ impl DictationController {
             self.pre_roll.clear();
         }
         self.partial_text.clear();
+        self.orphan_transcribing_since = None;
         self.messages += 1;
         self.phase = DictationPhase::Recording;
         self.acquire_output_mute_if_enabled();
@@ -1207,6 +1269,7 @@ impl DictationController {
             reached_limit: false,
             manual,
             finalizing_since: None,
+            finalize_started_at: None,
             finalize_timeout: FINALIZE_TIMEOUT,
         });
         vec![DictationAction::SendCommand(
@@ -1274,24 +1337,61 @@ impl DictationController {
             }
         }
 
-        // Safety timeout if daemon never replies to finish.
-        if self.phase == DictationPhase::Transcribing
-            && let Some(ref stream) = self.stream
-            && let Some(since) = stream.finalizing_since
-            && now.saturating_duration_since(since) > stream.finalize_timeout
-        {
-            let fallback = self.partial_text.trim().to_owned();
-            let id = stream.id.clone();
-            self.stream = None;
+        if !connected && self.stream.is_some() {
+            if let Some(draft) = self.on_disconnected() {
+                actions.push(draft);
+            }
+            self.phase = DictationPhase::Error("The daemon is not connected".into());
+            return actions;
+        }
+
+        if self.phase == DictationPhase::Recording && self.stream.is_none() {
             self.partial_text.clear();
             self.finish_session_state();
-            actions.push(DictationAction::SendCommand(
-                UiCommand::DictationStreamCancel { dictation_id: id },
-            ));
-            self.phase = DictationPhase::Error("Timed out waiting for transcription".into());
-            if !fallback.is_empty() {
-                actions.push(DictationAction::DraftTranscript(fallback));
+        }
+
+        // Safety timeout if daemon never replies to finish, or if Transcribing lost its stream.
+        if self.phase == DictationPhase::Transcribing {
+            if let Some(ref stream) = self.stream {
+                self.orphan_transcribing_since = None;
+                let idle_expired = stream.finalizing_since.is_none_or(|since| {
+                    now.saturating_duration_since(since) > stream.finalize_timeout
+                });
+                let hard_ceiling = DAEMON_FINALIZE_CEILING.saturating_add(FINALIZE_GRACE);
+                let ceiling_expired = stream.finalize_started_at.is_some_and(|start| {
+                    now.saturating_duration_since(start) > hard_ceiling
+                });
+                if idle_expired || ceiling_expired {
+                    let fallback = self.partial_text.trim().to_owned();
+                    let id = stream.id.clone();
+                    self.stream = None;
+                    self.partial_text.clear();
+                    self.finish_session_state();
+                    actions.push(DictationAction::SendCommand(
+                        UiCommand::DictationStreamCancel { dictation_id: id },
+                    ));
+                    self.phase =
+                        DictationPhase::Error("Timed out waiting for transcription".into());
+                    if !fallback.is_empty() {
+                        actions.push(DictationAction::DraftTranscript(fallback));
+                    }
+                }
+            } else {
+                let since = *self.orphan_transcribing_since.get_or_insert(now);
+                if now.saturating_duration_since(since) > ORPHAN_TRANSCRIBING_TIMEOUT {
+                    self.orphan_transcribing_since = None;
+                    let fallback = self.partial_text.trim().to_owned();
+                    self.partial_text.clear();
+                    self.finish_session_state();
+                    self.phase =
+                        DictationPhase::Error("Timed out waiting for transcription".into());
+                    if !fallback.is_empty() {
+                        actions.push(DictationAction::DraftTranscript(fallback));
+                    }
+                }
             }
+        } else {
+            self.orphan_transcribing_since = None;
         }
 
         actions
@@ -1399,35 +1499,50 @@ impl DictationController {
 
     pub fn on_ack(&mut self, dictation_id: &str, _ack_seq: i64) -> Vec<DictationAction> {
         let mut actions = Vec::new();
-        let Some(stream) = self.stream.as_mut() else {
-            return actions;
-        };
-        if stream.id != dictation_id {
-            return actions;
+        let mut cancel_empty_id = None;
+        if let Some(stream) = self.stream.as_mut() {
+            if stream.id != dictation_id {
+                return actions;
+            }
+            if !stream.acked {
+                stream.acked = true;
+                while let Some((seq, encoded)) = stream.queued_chunks.pop_front() {
+                    actions.push(DictationAction::SendCommand(
+                        UiCommand::DictationStreamChunk {
+                            dictation_id: stream.id.clone(),
+                            seq,
+                            audio_base64: encoded,
+                            format: DICTATION_AUDIO_FORMAT.to_owned(),
+                        },
+                    ));
+                }
+                if stream.finish_when_acked {
+                    stream.finish_when_acked = false;
+                    if stream.next_seq > 0 {
+                        let now = Instant::now();
+                        stream.finalizing_since = Some(now);
+                        stream.finalize_started_at.get_or_insert(now);
+                        let final_seq = stream.next_seq - 1;
+                        actions.push(DictationAction::SendCommand(
+                            UiCommand::DictationStreamFinish {
+                                dictation_id: stream.id.clone(),
+                                final_seq,
+                            },
+                        ));
+                    } else {
+                        cancel_empty_id = Some(stream.id.clone());
+                    }
+                }
+            }
         }
-        if !stream.acked {
-            stream.acked = true;
-            while let Some((seq, encoded)) = stream.queued_chunks.pop_front() {
-                actions.push(DictationAction::SendCommand(
-                    UiCommand::DictationStreamChunk {
-                        dictation_id: stream.id.clone(),
-                        seq,
-                        audio_base64: encoded,
-                        format: DICTATION_AUDIO_FORMAT.to_owned(),
-                    },
-                ));
-            }
-            if stream.finish_when_acked && stream.next_seq > 0 {
-                stream.finish_when_acked = false;
-                stream.finalizing_since = Some(Instant::now());
-                let final_seq = stream.next_seq - 1;
-                actions.push(DictationAction::SendCommand(
-                    UiCommand::DictationStreamFinish {
-                        dictation_id: stream.id.clone(),
-                        final_seq,
-                    },
-                ));
-            }
+        if let Some(id) = cancel_empty_id {
+            self.stream = None;
+            self.partial_text.clear();
+            self.orphan_transcribing_since = None;
+            self.finish_session_state();
+            actions.push(DictationAction::SendCommand(
+                UiCommand::DictationStreamCancel { dictation_id: id },
+            ));
         }
         actions
     }
@@ -1437,16 +1552,24 @@ impl DictationController {
             && stream.id == dictation_id
             && stream.finalizing_since.is_some()
         {
-            stream.finalizing_since = Some(Instant::now());
-            stream.finalize_timeout = DAEMON_FINALIZE_CEILING
-                .max(Duration::from_millis(timeout_ms))
+            let now = Instant::now();
+            stream.finalizing_since = Some(now);
+            stream.finalize_started_at.get_or_insert(now);
+            stream.finalize_timeout = Duration::from_millis(timeout_ms)
+                .clamp(FINALIZE_TIMEOUT, DAEMON_FINALIZE_CEILING)
                 .saturating_add(FINALIZE_GRACE);
         }
     }
 
     pub fn on_partial(&mut self, dictation_id: &str, text: String) {
-        if self.stream.as_ref().is_some_and(|s| s.id == dictation_id) {
+        if let Some(stream) = self.stream.as_mut()
+            && stream.id == dictation_id
+        {
+            let progressed = text != self.partial_text && !text.trim().is_empty();
             self.partial_text = text;
+            if progressed && stream.finalizing_since.is_some() {
+                stream.finalizing_since = Some(Instant::now());
+            }
         }
     }
 
@@ -1459,6 +1582,7 @@ impl DictationController {
             text.trim().to_owned()
         };
         self.stream = None;
+        self.orphan_transcribing_since = None;
         self.partial_text.clear();
         self.finish_session_state();
         (!trimmed.is_empty()).then(|| {
@@ -1476,6 +1600,7 @@ impl DictationController {
             return None;
         }
         self.stream = None;
+        self.orphan_transcribing_since = None;
         let partial = std::mem::take(&mut self.partial_text).trim().to_owned();
         self.release_output_mute();
         if retryable && self.keep_mic_warm && self.capture.is_some() && self.listen_mode == ListenMode::HandsFree {
@@ -2099,5 +2224,168 @@ mod tests {
         assert_eq!(parse_macos_muted("true\n"), Some(true));
         assert_eq!(parse_macos_muted("false\n"), Some(false));
         assert_eq!(parse_macos_muted("missing value"), None);
+    }
+
+    #[test]
+    fn finish_accepted_uses_daemon_timeout_and_resets_on_partial_progress() {
+        let mut ctrl = DictationController::with_mute_output(false);
+        let _ = ctrl.begin_recording(true);
+        let id = ctrl.stream_id().unwrap().to_owned();
+        let _ = ctrl.on_ack(&id, -1);
+        let _ = ctrl.ingest_frame(synthetic_frame(0.35, 440.0), true);
+        let _ = ctrl.finish_recording();
+        assert!(ctrl.is_transcribing());
+
+        // Short utterance: daemon advertises 90s idle timeout. TPUI must not inflate it to 30m.
+        ctrl.on_finish_accepted(&id, 90_000);
+        let since = ctrl.stream.as_ref().unwrap().finalizing_since.unwrap();
+        assert!(ctrl.poll_at(0.0, true, since + Duration::from_secs(92)).is_empty());
+        assert!(ctrl.is_transcribing());
+
+        // New partial progress refreshes the idle deadline.
+        ctrl.on_partial(&id, "hi".to_owned());
+        let refreshed = ctrl.stream.as_ref().unwrap().finalizing_since.unwrap();
+        assert!(ctrl.poll_at(0.0, true, refreshed + Duration::from_secs(92)).is_empty());
+        assert!(ctrl.is_transcribing());
+
+        // Past daemon timeout + grace without further progress times out and preserves partial.
+        let acts = ctrl.poll_at(0.0, true, refreshed + Duration::from_secs(94));
+        assert!(!ctrl.is_transcribing());
+        assert!(ctrl.stream.is_none());
+        assert!(matches!(ctrl.phase, DictationPhase::Error(_)));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::SendCommand(UiCommand::DictationStreamCancel { dictation_id })
+            if dictation_id == &id
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::DraftTranscript(text) if text == "hi"
+        )));
+    }
+
+    #[test]
+    fn finish_before_ack_times_out_when_ack_never_arrives() {
+        let mut ctrl = DictationController::with_mute_output(false);
+        let _ = ctrl.begin_recording(true);
+        let id = ctrl.stream_id().unwrap().to_owned();
+        // Record audio and finish BEFORE any DictationStreamAck arrives.
+        let _ = ctrl.ingest_frame(synthetic_frame(0.35, 440.0), true);
+        let finish_acts = ctrl.finish_recording();
+        assert!(finish_acts.is_empty(), "finish defers until start ack");
+        assert!(ctrl.is_transcribing());
+        assert!(ctrl.stream.as_ref().unwrap().finish_when_acked);
+
+        let since = ctrl.stream.as_ref().unwrap().finalizing_since.unwrap();
+        let timeout = ctrl.stream.as_ref().unwrap().finalize_timeout;
+        assert!(timeout <= Duration::from_secs(20));
+
+        let acts = ctrl.poll_at(0.0, true, since + timeout + Duration::from_secs(1));
+        assert!(!ctrl.is_transcribing());
+        assert!(ctrl.stream.is_none());
+        assert!(matches!(ctrl.phase, DictationPhase::Error(_)));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::SendCommand(UiCommand::DictationStreamCancel { dictation_id })
+            if dictation_id == &id
+        )));
+    }
+
+    #[test]
+    fn orphan_transcribing_without_stream_recovers_via_cancel_and_timeout() {
+        // 1. Explicit cancel clears Transcribing even when stream is None.
+        let mut ctrl = DictationController::with_mute_output(false);
+        ctrl.phase = DictationPhase::Transcribing;
+        ctrl.partial_text = "hi".to_owned();
+        let acts = ctrl.cancel_current();
+        assert!(acts.is_empty());
+        assert_eq!(ctrl.phase, DictationPhase::Muted);
+        assert!(ctrl.partial_text.is_empty());
+        assert!(!ctrl.is_active());
+
+        // 2. Safety poll timeout also clears orphan Transcribing and keeps partial as draft.
+        ctrl.phase = DictationPhase::Transcribing;
+        ctrl.partial_text = "hi".to_owned();
+        let t0 = Instant::now();
+        assert!(ctrl.poll_at(0.0, true, t0).is_empty());
+        assert!(ctrl.is_transcribing());
+        let acts = ctrl.poll_at(0.0, true, t0 + ORPHAN_TRANSCRIBING_TIMEOUT + Duration::from_secs(1));
+        assert!(!ctrl.is_transcribing());
+        assert!(matches!(ctrl.phase, DictationPhase::Error(_)));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::DraftTranscript(text) if text == "hi"
+        )));
+    }
+
+    #[test]
+    fn disconnect_and_offline_poll_clear_recording_and_transcribing_streams() {
+        let (mut ctrl, mock) = controller_with_mock_mute(true, false);
+
+        // 1. Disconnect during Recording releases mute, clears stream, preserves partial.
+        let _ = ctrl.begin_recording(true);
+        let id = ctrl.stream_id().unwrap().to_owned();
+        assert!(mock.lock().unwrap().muted);
+        ctrl.on_partial(&id, "hello".to_owned());
+        let draft = ctrl.on_disconnected();
+        assert!(matches!(draft, Some(DictationAction::DraftTranscript(ref s)) if s == "hello"));
+        assert!(!ctrl.is_active());
+        assert_eq!(ctrl.phase, DictationPhase::Muted);
+        assert!(!mock.lock().unwrap().muted);
+
+        // 2. Disconnect during Transcribing (even after finish_accepted) clears immediately.
+        let _ = ctrl.begin_recording(true);
+        let id = ctrl.stream_id().unwrap().to_owned();
+        let _ = ctrl.on_ack(&id, -1);
+        let _ = ctrl.ingest_frame(synthetic_frame(0.35, 440.0), true);
+        let _ = ctrl.finish_recording();
+        ctrl.on_finish_accepted(&id, 90_000);
+        ctrl.on_partial(&id, "hi".to_owned());
+        let draft = ctrl.on_disconnected();
+        assert!(matches!(draft, Some(DictationAction::DraftTranscript(ref s)) if s == "hi"));
+        assert!(!ctrl.is_transcribing());
+        assert!(!ctrl.is_active());
+        assert!(ctrl.stream.is_none());
+
+        // 3. Polling with connected=false while a stream is open aborts immediately.
+        let _ = ctrl.begin_recording(true);
+        let id = ctrl.stream_id().unwrap().to_owned();
+        let _ = ctrl.on_ack(&id, -1);
+        let _ = ctrl.ingest_frame(synthetic_frame(0.35, 440.0), true);
+        let _ = ctrl.finish_recording();
+        ctrl.on_partial(&id, "offline partial".to_owned());
+        let acts = ctrl.poll_at(0.0, false, Instant::now());
+        assert!(!ctrl.is_transcribing());
+        assert!(ctrl.stream.is_none());
+        assert!(matches!(ctrl.phase, DictationPhase::Error(_)));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::DraftTranscript(text) if text == "offline partial"
+        )));
+    }
+
+    #[test]
+    fn start_one_shot_replaces_stale_stream_and_finish_without_stream_recovers() {
+        let mut ctrl = DictationController::with_mute_output(false);
+        ctrl.phase = DictationPhase::Recording;
+        let acts = ctrl.finish_recording();
+        assert!(acts.is_empty());
+        assert_eq!(ctrl.phase, DictationPhase::Muted);
+
+        let _ = ctrl.begin_recording(true);
+        let old_id = ctrl.stream_id().unwrap().to_owned();
+        let acts = ctrl.start_one_shot(None, true);
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::SendCommand(UiCommand::DictationStreamCancel { dictation_id })
+            if dictation_id == &old_id
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            DictationAction::SendCommand(UiCommand::DictationStreamStart { dictation_id, .. })
+            if dictation_id != &old_id
+        )));
+        assert!(ctrl.is_recording());
+        assert_ne!(ctrl.stream_id(), Some(old_id.as_str()));
     }
 }

@@ -1152,7 +1152,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::ImageOff => W::ImageMissing,
         Icon::Import => W::CopyToFolder,
         Icon::Info => W::Info,
-        Icon::Issue => W::Flag,
+        Icon::Issue | Icon::Target => W::Flag,
         Icon::KeyRound => W::Key,
         Icon::Keyboard => W::Keyboard,
         Icon::LayoutGrid => W::ViewIcons,

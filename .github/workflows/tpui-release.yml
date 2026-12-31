@@ -100,7 +100,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: builds/tpui-target
-          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts') }}
+          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts', 'scripts/tpui-link.ts') }}
           restore-keys: |
             tpui-release-${{ matrix.host }}-1.101.0-
       # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
@@ -116,7 +116,7 @@ jobs:
         if: matrix.host == 'linux-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb
+          sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb weston
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -151,17 +151,22 @@ jobs:
           test "$(flatpak run io.github.maci0.tpui --version)" = "tpui $version"
           # A program that cannot open a window ends with an error, so staying up is the check.
           stays_up() {
+            local display="$1"
+            shift
             local status=0
-            LIBGL_ALWAYS_SOFTWARE=1 timeout 20 xvfb-run -n "$1" "${@:2}" --url ws://127.0.0.1:1/ws || status=$?
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -n "$display" bash -c '
+              sock="/tmp/.X11-unix/X${DISPLAY#:}"
+              for _ in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
+              test -S "$sock"
+              timeout 20 "$@" --url ws://127.0.0.1:1/ws
+            ' _ "$@" || status=$?
             test "$status" -eq 124
           }
           binary_home=$(mktemp -d)
           appimage_home=$(mktemp -d)
-          stays_up 101 env HOME="$binary_home" XDG_RUNTIME_DIR="$binary_home" dist/tpui-linux-x64 & binary=$!
-          stays_up 102 env HOME="$appimage_home" XDG_RUNTIME_DIR="$appimage_home" APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage & appimage=$!
+          stays_up 101 env HOME="$binary_home" XDG_RUNTIME_DIR="$binary_home" dist/tpui-linux-x64
+          stays_up 102 env HOME="$appimage_home" XDG_RUNTIME_DIR="$appimage_home" APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage
           stays_up 103 dbus-run-session flatpak run io.github.maci0.tpui
-          wait "$binary"
-          wait "$appimage"
       - name: Verify that the AppImage and the Flatpak update themselves
         if: matrix.host == 'linux-x64'
         env:

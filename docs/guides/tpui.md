@@ -370,7 +370,7 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 ## Budgets and voice
 
-Hold `Space` in an empty chat composer and release to send after transcription. TPUI sends to the chat where you started recording and uses its usual Enter send behavior. If that chat's draft has text or attachments when transcription finishes, TPUI adds the transcript to the draft. Press `Esc` to cancel before sending. On the **New workspace** page, release inserts the transcript. In chat, `Ctrl+D` toggles recording and inserts the transcript for you to send.
+Hold `Space` in an empty chat or **New workspace** composer and release to send after transcription. TPUI sends to the chat or new-chat target where you started recording and uses its usual Enter send behavior. If that draft has text or attachments when transcription finishes, TPUI adds the transcript to the draft. Press `Esc` to cancel before sending. In chat or on **New workspace**, `Ctrl+D` toggles recording and inserts the transcript for you to send.
 
 Turn on **Review before sending** under **Settings → Voice → Dictation** to keep chat hold-`Space` and Manager `Ctrl+Space` dictation in a draft until you send it. Manager keeps the remaining attachments with its draft.
 

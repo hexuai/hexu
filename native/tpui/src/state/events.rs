@@ -270,6 +270,7 @@ impl AppState {
                     self.reconnecting = false;
                     self.host_presence.clear();
                     self.pairing.hide();
+                    self.abort_dictation_on_connection_change(Some(ctx), None);
                     if self.last_connected_hostname.is_some() {
                         self.processes.recover_qos(ctx);
                     }
@@ -436,6 +437,7 @@ impl AppState {
                     self.cua.disconnect();
                     self.schedule_compression_disconnected();
                     self.manager.disconnect();
+                    self.abort_dictation_on_connection_change(Some(ctx), Some("The connection dropped"));
                     self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
                     self.graph.disconnected();
@@ -2611,10 +2613,20 @@ impl AppState {
                     if self.dictation.stream_id() == Some(&dictation_id) {
                         self.manager.dictation.auto_send_on_final = false;
                         let action = self.dictation.on_error(&dictation_id, error.clone(), retryable);
+                        if !self.vibe.active
+                            && matches!(
+                                self.dictation.phase,
+                                crate::dictation::DictationPhase::Error(_)
+                            )
+                        {
+                            self.dictation.phase = crate::dictation::DictationPhase::Muted;
+                        }
                         self.apply_dictation_actions(ctx, action.into_iter().collect());
-                    }
-                    if !self.vibe.active {
-                        self.show_toast(Toast::failed("Dictation stopped").detail(error));
+                        if !self.vibe.active {
+                            self.show_toast(Toast::failed("Dictation stopped").detail(error));
+                        }
+                        self.changes.everything();
+                        ctx.request_repaint();
                     }
                 }
                 DaemonEvent::BrowserHostRegistered { label } => {
@@ -2631,6 +2643,7 @@ impl AppState {
                         self.forget_manager_prompt(&client_message_id);
                     }
                     self.finish_manager_message(ctx, &client_message_id, error.as_deref());
+                    self.finish_goal_request(&client_message_id, error.as_deref());
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {

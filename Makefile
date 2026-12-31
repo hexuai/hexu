@@ -128,6 +128,8 @@ help:
 	@echo "make tp               Rust install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
 	@echo "make tpui             desktop client (Rust 1.98 or newer), TPUI_PGO=1 for a faster one in two builds"
 	@echo "make tpui-check       its tests"
+	@echo "make tpui-web         experimental WebAssembly browser client in $(BUILD_DIR)/tpui-web (needs wasm32 target, wasm-bindgen, bun)"
+	@echo "make tpui-web-check   host unit tests for the experimental WebAssembly client"
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
@@ -575,7 +577,7 @@ endif
 TPUI_CODEGEN_UNITS ?= $(or $(CARGO_PROFILE_RELEASE_CODEGEN_UNITS),$(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$${NUMBER_OF_PROCESSORS:-16}"))
 TPUI_CARGO_ENV += CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$(TPUI_CODEGEN_UNITS)"
 
-.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe
+.PHONY: tpui-ghostty tpui tpui-check tpui-web tpui-web-check tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe
 # Named by what it was built from, so that another revision or target replaces it.
 TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
 tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/$(if $(EXE),ghostty-vt-static.lib,libghostty-vt.a))
@@ -590,6 +592,7 @@ $(TPUI_GHOSTTY_SOURCE)/.ready:
 # The source is fetched only for a build.
 $(TPUI_GHOSTTY_BUILT):
 	$(MAKE) "$(TPUI_GHOSTTY_SOURCE)/.ready"
+	cd "$(TPUI_GHOSTTY_SOURCE)" && bash "$(ROOT)/native/ghostty/prefetch-arocc.sh" "$(ZIG)"
 	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast \
 	  $(addprefix -Dtarget=,$(TPUI_ZIG_TARGET)) --prefix "$(TPUI_GHOSTTY_PREFIX)"
 	rm -f "$(TPUI_GHOSTTY_PREFIX)"/.built-*
@@ -630,6 +633,13 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
 	cd "$(ROOT)/native/tpui/mobile" && CARGO_TARGET_DIR="$(TPUI_TARGET)/mobile" $(CARGO) test --locked
+
+# Experimental WebAssembly browser target (not part of default desktop builds or CI).
+tpui-web:
+	CARGO_TARGET_DIR="$(TPUI_TARGET)/web" bun "$(ROOT)/native/tpui/web/build.ts" --out "$(BUILD_DIR)/tpui-web"
+
+tpui-web-check:
+	cd "$(ROOT)/native/tpui/web" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked
 
 TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
 tpui-wire-check: tpui-ghostty

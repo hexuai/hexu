@@ -194,6 +194,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let (aliases, draft) = (&state.aliases.aliases, &state.new_workspace.prompt);
     let alias_preview = use_aliases.then(|| expand_draft_alias(aliases, draft)).flatten();
     let mut create = focused && !creating && take_send_key(ui, state.config.send_shortcut);
+    let mut clicked_send = false;
 
     let column = composer_column(ui, state);
     let layout = Layout::top_down(Align::Min);
@@ -239,18 +240,26 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 attach_button(ui, state, p, bar, id);
             }
             let empty = state.new_workspace.prompt.trim().is_empty() && state.new_workspace_images.is_empty();
-            let label = lack.unwrap_or(match (new_agent, empty) {
-                (true, true) => "Start agent without a message",
-                (true, false) => "Start agent",
-                (false, true) => "Create workspace without a message",
-                (false, false) => "Create workspace",
+            let waiting_for_dictation = state.dictation.is_transcribing()
+                && !state.space_dictation_targets_other_composer();
+            let send_blocked_empty = waiting_for_dictation && empty;
+            let label = lack.unwrap_or(if send_blocked_empty {
+                "Waiting for transcription"
+            } else {
+                match (new_agent, empty) {
+                    (true, true) => "Start agent without a message",
+                    (true, false) => "Start agent",
+                    (false, true) => "Create workspace without a message",
+                    (false, false) => "Create workspace",
+                }
             });
             let keys = state.config.send_shortcut.label();
             let disc_at = Pos2::new(bar.right() - DISC * 0.5, bar.center().y);
             if creating {
                 busy_disc(ui, p, disc_at, id, new_agent);
-            } else {
-                create |= send_disc(ui, p, disc_at, id, label, keys, lack.is_none());
+            } else if send_disc(ui, p, disc_at, id, label, keys, lack.is_none() && !send_blocked_empty) {
+                clicked_send = true;
+                create = true;
             }
 
             let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, bar.center().y);
@@ -271,11 +280,32 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         }
     });
     space_below_composer(ui, state);
+    let dictation_other = state.space_dictation_targets_other_composer();
     if create && state.dictation.is_recording() {
         state.finish_dictation(ui.ctx());
         return false;
     }
-    create && !state.dictation.is_transcribing()
+    if create && state.has_space_transcript() && !dictation_other {
+        return false;
+    }
+    if create && state.dictation.is_transcribing() && !dictation_other {
+        if clicked_send {
+            state.cancel_dictation(ui.ctx());
+            return true;
+        }
+        if lack.is_none() {
+            let empty = state.new_workspace.prompt.trim().is_empty()
+                && state.new_workspace_images.is_empty();
+            let detail = if empty {
+                "Press Esc to cancel"
+            } else {
+                "Press Esc to cancel, or click Send to send now"
+            };
+            state.show_toast(crate::toast::Toast::note("Waiting for transcription").detail(detail));
+        }
+        return false;
+    }
+    create
 }
 
 fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
@@ -938,6 +968,20 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(pill(Icon::Brain, None, text.clone(), format!("Thinking: {text}")));
         pills.len() - 1
     });
+    let modes = entry.and_then(|e| e.modes.as_deref()).unwrap_or(&[]);
+    let selected_mode_id = draft
+        .mode_id
+        .as_deref()
+        .or_else(|| entry.and_then(|e| e.default_mode_id.as_deref()))
+        .map(str::to_owned);
+    let mode_at = (!modes.is_empty()).then(|| {
+        let pill = super::composer::permission_mode_pill(p, modes, selected_mode_id.as_deref());
+        pills.push(Pill {
+            text: std::borrow::Cow::Owned(pill.text.into_owned()),
+            ..pill
+        });
+        pills.len() - 1
+    });
     let resolved_model_id = selected_model
         .map(|m| m.id.as_str())
         .or(draft.model.as_deref())
@@ -1016,6 +1060,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
+    let mut picked_mode: Option<String> = None;
     let mut picked_option: Option<(String, String, serde_json::Value)> = None;
     let mut picked_account: Option<Option<String>> = None;
     let mut refresh_usage = false;
@@ -1051,6 +1096,31 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             let selected = draft.thinking_option_id.as_deref();
             if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking_options, selected, &draft.provider, id) {
                 picked_thinking = Some(Some(choice));
+            }
+        });
+    }
+    if let Some(i) = mode_at {
+        let mut mode_style = style(i, 220.0);
+        let mode_popup_id = ui.make_persistent_id("new_ws_mode");
+        if egui::Popup::is_id_open(ui.ctx(), mode_popup_id) || may_open_menu {
+            mode_style.menu_width = super::composer::permission_mode_menu_width(
+                ui,
+                &draft.provider,
+                resolved_model_id,
+                modes,
+                220.0,
+            );
+        }
+        select(ui, p, "new_ws_mode", text(i), mode_style, |ui| {
+            if let Some(choice) = super::composer::permission_mode_menu_rows(
+                ui,
+                p,
+                &draft.provider,
+                resolved_model_id,
+                modes,
+                selected_mode_id.as_deref(),
+            ) {
+                picked_mode = Some(choice);
             }
         });
     }
@@ -1125,6 +1195,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     }
     if let Some(thinking) = picked_thinking {
         draft.thinking_option_id = thinking;
+        controls_input_changed = true;
+    }
+    if let Some(mode_id) = picked_mode {
+        draft.mode_id = Some(mode_id);
         controls_input_changed = true;
     }
     if let Some((key, _, value)) = picked_option {
@@ -1224,5 +1298,98 @@ mod tests {
         assert_eq!(short_path("~/work/acme-web/services", 20), "…/acme-web/services");
         assert_eq!(short_path("~/work/acme-web", 5), "…/acme-web");
         assert_eq!(short_path("acme-web", 5), "acme-web");
+    }
+
+    #[test]
+    fn new_workspace_renders_mode_selector_and_updates_draft_mode_id() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let modes: Vec<crate::protocol::AgentMode> = serde_json::from_value(serde_json::json!([
+            { "id": "default", "label": "Default", "description": "Ask first", "icon": "Shield", "permissionTier": "safe" },
+            { "id": "plan", "label": "Plan", "description": "Plan before acting", "icon": "ShieldEllipsis", "permissionTier": "safe" },
+            { "id": "full-access", "label": "Full access", "description": "No prompts", "icon": "ShieldOff", "permissionTier": "dangerous", "colorTier": "dangerous", "isUnattended": true }
+        ]))
+        .unwrap();
+        state.providers = vec![ProviderSnapshotEntry {
+            provider: "antigravity".into(),
+            label: Some("Antigravity".into()),
+            enabled: Some(true),
+            default_mode_id: Some("full-access".into()),
+            modes: Some(modes),
+            ..Default::default()
+        }];
+        state.new_workspace.provider = "antigravity".into();
+        state.new_workspace.mode_id = None;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(960.0, 400.0));
+        let run = |ctx: &egui::Context, state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::show_pills(ui, &state.palette.clone(), state);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let _ = run(&ctx, &mut state, Vec::new());
+        let out = run(&ctx, &mut state, Vec::new());
+        let pill_pos = out
+            .shapes
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Full access" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("NewWorkspace should render default mode pill");
+
+        let click = |ctx: &egui::Context, state: &mut crate::state::AppState, pos: egui::Pos2| {
+            let _ = run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+        };
+
+        let _ = click(&ctx, &mut state, pill_pos);
+        let menu = run(&ctx, &mut state, Vec::new());
+        let plan_pos = menu
+            .shapes
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Plan" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("NewWorkspace mode menu should list Plan");
+        let _ = click(&ctx, &mut state, plan_pos);
+        assert_eq!(state.new_workspace.mode_id.as_deref(), Some("plan"));
     }
 }

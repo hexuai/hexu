@@ -27,6 +27,8 @@ const SIGNALS: [(libc::c_int, &str); 5] = [
 
 static FILE: AtomicI32 = AtomicI32::new(-1);
 static HANDLED: AtomicBool = AtomicBool::new(false);
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+static BACKTRACE_READY: AtomicBool = AtomicBool::new(false);
 /// The handlers from before, in the order of [`SIGNALS`]. They are never freed.
 static BEFORE: [AtomicPtr<libc::sigaction>; SIGNALS.len()] = [const { AtomicPtr::new(std::ptr::null_mut()) }; SIGNALS.len()];
 
@@ -56,13 +58,17 @@ pub fn open(dir: &Path, template: &CrashLog) -> Option<String> {
             return None;
         }
     }
-    // The first call loads a library, which must not happen in the handler.
+    // The first call loads a library, which must not happen in the handler. It also reads the unwind
+    // tables of the app, which the start does not wait for.
     #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
-    // SAFETY: the array has room for the one frame that is asked for.
-    unsafe {
-        let mut frame = [std::ptr::null_mut(); 1];
-        backtrace(frame.as_mut_ptr(), 1);
-    }
+    let _ = std::thread::Builder::new().name("tpui-init-trace".into()).spawn(|| {
+        // SAFETY: the array has room for the one frame that is asked for.
+        unsafe {
+            let mut frame = [std::ptr::null_mut(); 1];
+            backtrace(frame.as_mut_ptr(), 1);
+        }
+        BACKTRACE_READY.store(true, std::sync::atomic::Ordering::Release);
+    });
     for (at, (signal, _)) in SIGNALS.iter().enumerate() {
         // SAFETY: both actions are valid for the calls, and the old one is leaked so that the handler
         // can use it at any time.
@@ -143,12 +149,15 @@ extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_
         }
         write(file, b"\nframes\n");
         #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
-        // SAFETY: the array has the length that is passed. Neither function allocates after the first
-        // call. If the stack is broken this can fault, and the default action ends the app.
-        unsafe {
-            let mut frames = [std::ptr::null_mut(); DEPTH];
-            let count = backtrace(frames.as_mut_ptr(), DEPTH as libc::c_int);
-            backtrace_symbols_fd(frames.as_ptr(), count, file);
+        if BACKTRACE_READY.load(std::sync::atomic::Ordering::Acquire) {
+            // SAFETY: the array has the length that is passed. Neither function allocates after the
+            // first call finished in `tpui-init-trace`. If the stack is broken this can fault, and
+            // the default action ends the app.
+            unsafe {
+                let mut frames = [std::ptr::null_mut(); DEPTH];
+                let count = backtrace(frames.as_mut_ptr(), DEPTH as libc::c_int);
+                backtrace_symbols_fd(frames.as_ptr(), count, file);
+            }
         }
     }
     // SAFETY: the system passes valid information. An action of zeros is the default one, and `raise`
@@ -364,6 +373,15 @@ mod tests {
         // SAFETY: the limit is valid for the call. No core dumps are wanted.
         unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
         open(Path::new(dir), &CrashLog { version: "test".into(), ..CrashLog::default() }).expect("a file");
+        #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+        {
+            let ready_by = std::time::Instant::now() + Duration::from_secs(5);
+            while !BACKTRACE_READY.load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < ready_by
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         match way {
             // SAFETY: it is not. The process is to end.
             "null" => unsafe {

@@ -98,6 +98,7 @@ use egui::Vec2;
 
 pub use app_frame::render_app;
 pub use input::accept_slow_clicks;
+pub(crate) use notifications::{compact_markdown_preview, plain_markdown_text};
 pub(crate) use input::SpaceHold;
 use page::paint_sheet;
 use settings_view::dispatch_settings;

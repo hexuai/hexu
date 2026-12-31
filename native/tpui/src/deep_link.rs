@@ -3,7 +3,7 @@
 //! All incoming URLs are scheme-checked, length-capped, and sanitized before routing.
 //! Deep links never execute shell commands or open arbitrary external schemes.
 
-use crate::connection::Connection;
+use crate::client::check_address;
 use percent_encoding::percent_decode_str;
 use std::fmt;
 #[cfg(any(unix, windows, test))]
@@ -228,7 +228,7 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
         if !matches!(route.as_str(), "" | "pair" | "connect") || !raw_segments.is_empty() {
             return Err(DeepLinkError::UnsupportedRoute(route));
         }
-        Connection::parse(trimmed).map_err(DeepLinkError::InvalidPairingLink)?;
+        check_address(trimmed).map_err(DeepLinkError::InvalidPairingLink)?;
         return Ok(DeepLink::Pair {
             link: trimmed.to_owned(),
         });
@@ -243,7 +243,7 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
         }
         "pair" | "connect" => {
             if let Some(target) = q_url {
-                Connection::parse(&target).map_err(DeepLinkError::InvalidPairingLink)?;
+                check_address(&target).map_err(DeepLinkError::InvalidPairingLink)?;
                 Ok(DeepLink::Pair { link: target })
             } else if raw_segments.is_empty() {
                 Ok(DeepLink::Settings {

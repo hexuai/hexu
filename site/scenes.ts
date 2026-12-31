@@ -86,6 +86,13 @@ export const looks = [
   },
 ];
 
+/** The strips of the hero from left to right. Their screenshots show the same conversation at the same size. */
+export const slices = [
+  { id: "liquid-glass", short: "Glass" },
+  { id: "dark", short: "Dark" },
+  { id: "light", short: "Light" },
+];
+
 export const vibe = `<div class="vibe" data-mode="full" hidden>
   <div class="vibe-frame">
     <div class="disc">

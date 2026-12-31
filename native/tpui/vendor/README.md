@@ -1,6 +1,7 @@
-# Vendored egui and wgpu-core
+# Vendored egui, wgpu-core and sctk-adwaita
 
-`eframe`, `egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
+`eframe`, `egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1, `wgpu-core` 30.0.2 and `sctk-adwaita` 0.10.1
+from crates.io, with [`local.patch`](local.patch):
 - `eframe` checks the app’s redraw deadline before taking queued input for a native redraw. A deferred redraw is retried by the event loop.
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
@@ -46,6 +47,17 @@
   ([`damage.rs`](egui-wgpu/src/damage.rs)), on Linux with the Vulkan drivers of Mesa. A paint callback takes part when it has
   `CallbackTrait::note`. Without it, each frame that has the callback is drawn whole, and so is one with
   another size, scale or background, or with a new picture. So is one that changes much of the window. `TPUI_DAMAGE=0` draws every frame whole.
+- `egui-wgpu` can set up the GPU on a thread of its own while the window is made
+  ([`early.rs`](egui-wgpu/src/early.rs)). `main.rs` starts that on Linux. It guesses the format of the
+  surface. With another format the pipelines are made again, and if the surface does not work with the
+  adapter, the window sets up its own GPU as before. `RendererOptions` can be compared for this.
+- `eframe` makes the clipboard and the accessibility adapter before the renderer, so that they do not wait
+  for the GPU.
+- `egui` can hand the loaded fonts of one context to another (`Context::take_fonts`, `Context::give_fonts`),
+  so that a thread can load them before the window exists.
+- `sctk-adwaita`, which draws the title bar of a Wayland window without one from the compositor, asks the
+  desktop for colors, buttons and font only when it draws a title bar. It would otherwise run three programs
+  at each start.
 - `wgpu-core` keeps what was drawn on an image of the swapchain. It would otherwise clear each image that it
   acquires. `present.rs` remembers the images until the surface is configured again.
 
@@ -61,4 +73,5 @@ bun native/tpui/vendor/vendor.ts          # writes the crates
 bun native/tpui/vendor/vendor.ts --check  # compares them with the pinned crates and local.patch
 ```
 
-All are licensed MIT OR Apache-2.0, see [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
+`sctk-adwaita` is licensed [MIT](sctk-adwaita/LICENSE). The others are licensed MIT OR Apache-2.0, see
+[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).

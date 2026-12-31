@@ -1,20 +1,38 @@
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{Palette, ui_font, ui_row};
-use crate::toast::Kind;
+use crate::theme::{Palette, ui_font, ui_px, ui_row};
+use crate::toast::{Kind, Toast};
 use crate::ui::glass;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_focus_ring, paint_hover, paint_icon,
-    paint_meter, paint_spinner, paint_waiting_ring, row_galley_top,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, elided_galley,
+    frame_render_metrics, key_cap, label_at, lines_galley, paint_focus_ring, paint_hover,
+    paint_icon, paint_meter, paint_spinner, paint_waiting_ring, row_galley_top,
 };
 use crate::{motion, win2k, winxp};
 use egui::accesskit::{Live, Role};
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align2, Color32, CornerRadius, Galley, Margin, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The widest text of a toast.
 const TOAST_WIDTH: f32 = 400.0;
+/// Most lines a toast title may span.
+const TOAST_TITLE_MAX_LINES: usize = 2;
+/// Most lines a toast detail may span when not an actionable single-line preview.
+const TOAST_DETAIL_MAX_LINES: usize = 6;
+/// Most lines an actionable toast detail may span.
+const TOAST_ACTION_DETAIL_MAX_LINES: usize = 1;
+/// Upper bound on markdown bytes fed into the toast parser.
+const MAX_TOAST_MARKDOWN_BYTES: usize = 4096;
+/// Upper bound on visible characters rendered inside a single toast text block.
+const MAX_TOAST_VISIBLE_CHARS: usize = 600;
+/// Most shaped toast markdown galleys retained in the per-thread cache.
+const TOAST_GALLEY_CACHE_CAP: usize = 16;
 /// The disc of the icon with the space after it.
 pub(super) const MARK: f32 = 31.0;
 /// The space between two groups of a toast.
@@ -23,6 +41,624 @@ const TOAST_GAP: f32 = 12.0;
 pub(super) const TOAST_PAD: i8 = 9;
 /// The space before the icon of a toast.
 pub(super) const TOAST_LEFT: i8 = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct ToastStyle {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+    link: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToastSpan {
+    text: String,
+    style: ToastStyle,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToastGalleyKey {
+    text: String,
+    base_weight: u8,
+    bold_weight: u8,
+    size_bits: u32,
+    base_color: u32,
+    bold_color: u32,
+    code_fill: u32,
+    code_fg: u32,
+    link_color: u32,
+    win2k: bool,
+    max_width_q: u32,
+    max_rows: usize,
+    ppp_bits: u32,
+    atlas_resets: u32,
+}
+
+#[derive(Default)]
+struct ToastGalleyCache {
+    entries: VecDeque<(ToastGalleyKey, Arc<Galley>)>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl ToastGalleyCache {
+    fn get(&mut self, key: &ToastGalleyKey) -> Option<Arc<Galley>> {
+        let hit = self.entries.iter().find(|(k, _)| k == key).map(|(_, g)| Arc::clone(g));
+        #[cfg(test)]
+        if hit.is_some() {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        hit
+    }
+
+    fn insert(&mut self, key: ToastGalleyKey, galley: Arc<Galley>) {
+        if self.entries.len() >= TOAST_GALLEY_CACHE_CAP {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, galley));
+    }
+}
+
+thread_local! {
+    static TOAST_GALLEY_CACHE: RefCell<ToastGalleyCache> = RefCell::default();
+}
+
+fn color_bits(color: Color32) -> u32 {
+    u32::from_le_bytes(color.to_array())
+}
+
+fn weight_id(weight: Weight) -> u8 {
+    match weight {
+        Weight::Regular => 0,
+        Weight::Medium => 1,
+        Weight::SemiBold => 2,
+        Weight::Bold => 3,
+    }
+}
+
+/// Fast check to skip `pulldown-cmark` for ordinary plain-text toasts.
+fn has_toast_markdown(text: &str) -> bool {
+    if text.bytes().any(|b| matches!(b, b'*' | b'_' | b'`' | b'~' | b'[' | b']' | b'#' | b'>' | b'\n' | b'\r' | b'|' | b'\\' | b'<')) {
+        return true;
+    }
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("- ") || trimmed.starts_with("+ ") {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && matches!(bytes.get(digits), Some(b'.' | b')')) && bytes.get(digits + 1) == Some(&b' ')
+}
+
+struct ToastSpanBuilder {
+    spans: Vec<ToastSpan>,
+    pending_sep: Option<&'static str>,
+    visible_chars: usize,
+    truncated: bool,
+}
+
+impl ToastSpanBuilder {
+    fn new() -> Self {
+        Self {
+            spans: Vec::new(),
+            pending_sep: None,
+            visible_chars: 0,
+            truncated: false,
+        }
+    }
+
+    fn set_sep(&mut self, sep: &'static str) {
+        if self.spans.is_empty() || self.truncated {
+            return;
+        }
+        // Prefer stronger structural separators (" · ", " | ") over plain space.
+        self.pending_sep = match (self.pending_sep, sep) {
+            (Some(" · " | " | "), " ") => self.pending_sep,
+            _ => Some(sep),
+        };
+    }
+
+    fn push_raw(&mut self, text: &str, style: ToastStyle) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.spans.last_mut()
+            && last.style == style
+        {
+            last.text.push_str(text);
+        } else {
+            self.spans.push(ToastSpan { text: text.to_owned(), style });
+        }
+    }
+
+    fn ends_with_space(&self) -> bool {
+        self.spans.last().is_some_and(|s| s.text.ends_with(' '))
+    }
+
+    fn push_text(&mut self, input: &str, style: ToastStyle) {
+        if self.truncated {
+            return;
+        }
+        let mut buf = String::new();
+        let mut last_ws = self.spans.is_empty() || self.ends_with_space() || self.pending_sep.is_some();
+        for ch in input.chars() {
+            if ch.is_whitespace() {
+                if !last_ws {
+                    buf.push(' ');
+                    last_ws = true;
+                }
+            } else {
+                buf.push(ch);
+                last_ws = false;
+            }
+        }
+        if buf.is_empty() || (self.spans.is_empty() && buf.trim().is_empty()) {
+            return;
+        }
+        if self.pending_sep.is_some() && buf.trim().is_empty() {
+            return;
+        }
+        if let Some(sep) = self.pending_sep.take() {
+            let trimmed_buf = buf.trim_start();
+            if sep == " " {
+                if !self.ends_with_space() {
+                    let sep_style = if style.code { ToastStyle::default() } else { style };
+                    self.push_raw(" ", sep_style);
+                    self.visible_chars += 1;
+                }
+            } else {
+                if let Some(last) = self.spans.last_mut() {
+                    let before = last.text.len();
+                    while last.text.ends_with(' ') {
+                        last.text.pop();
+                    }
+                    self.visible_chars = self.visible_chars.saturating_sub(before - last.text.len());
+                }
+                self.push_raw(sep, ToastStyle::default());
+                self.visible_chars += sep.chars().count();
+            }
+            if trimmed_buf.len() != buf.len() {
+                buf = trimmed_buf.to_owned();
+            }
+        }
+        let text = buf.as_str();
+        let remaining = MAX_TOAST_VISIBLE_CHARS.saturating_sub(self.visible_chars);
+        let count = text.chars().count();
+        if count <= remaining {
+            self.push_raw(text, style);
+            self.visible_chars += count;
+        } else {
+            let take: String = text.chars().take(remaining).collect();
+            self.push_raw(take.trim_end(), style);
+            self.push_raw("…", ToastStyle::default());
+            self.visible_chars = MAX_TOAST_VISIBLE_CHARS;
+            self.truncated = true;
+        }
+    }
+
+    fn finish(mut self) -> Vec<ToastSpan> {
+        while let Some(last) = self.spans.last_mut() {
+            let trimmed_len = last.text.trim_end().len();
+            last.text.truncate(trimmed_len);
+            if last.text.is_empty() {
+                self.spans.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(first) = self.spans.first_mut() {
+            let trimmed = first.text.trim_start();
+            if trimmed.len() != first.text.len() {
+                first.text = trimmed.to_owned();
+            }
+        }
+        self.spans.retain(|s| !s.text.is_empty());
+        self.spans
+    }
+}
+
+/// Parses inline markdown while flattening every block-level construct into compact single-line
+/// runs so toasts cannot expand vertically with headings, fenced blocks, lists, images, or tables.
+fn parse_toast_spans(input: &str) -> Vec<ToastSpan> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    if !has_toast_markdown(input) {
+        let mut out = ToastSpanBuilder::new();
+        out.push_text(input, ToastStyle::default());
+        return out.finish();
+    }
+    let slice = &input[..input.floor_char_boundary(input.len().min(MAX_TOAST_MARKDOWN_BYTES))];
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(slice, opts);
+
+    let mut out = ToastSpanBuilder::new();
+    let mut bold_depth: usize = 0;
+    let mut italic_depth: usize = 0;
+    let mut strike_depth: usize = 0;
+    let mut link_depth: usize = 0;
+    let mut in_code_block = false;
+    let mut code_buf = String::new();
+    let mut list_items: Vec<usize> = Vec::new();
+    let mut table_rows: usize = 0;
+    let mut row_cells: usize = 0;
+
+    let current_style = |bold: usize, italic: usize, strike: usize, link: usize, code: bool| ToastStyle {
+        bold: bold > 0,
+        italic: italic > 0,
+        strike: strike > 0,
+        code,
+        link: link > 0,
+    };
+
+    for event in parser {
+        if out.truncated {
+            break;
+        }
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Heading { .. } | Tag::Paragraph | Tag::BlockQuote(_) => out.set_sep(" "),
+                Tag::List(_) => {
+                    out.set_sep(" ");
+                    list_items.push(0);
+                }
+                Tag::Item => {
+                    if let Some(count) = list_items.last_mut() {
+                        *count += 1;
+                        out.set_sep(if *count > 1 { " · " } else { " " });
+                    } else {
+                        out.set_sep(" ");
+                    }
+                }
+                Tag::CodeBlock(_) => {
+                    out.set_sep(" ");
+                    in_code_block = true;
+                    code_buf.clear();
+                }
+                Tag::Table(_) => {
+                    out.set_sep(" ");
+                    table_rows = 0;
+                }
+                Tag::TableHead | Tag::TableRow => {
+                    if table_rows > 0 {
+                        out.set_sep(" · ");
+                    }
+                    table_rows += 1;
+                    row_cells = 0;
+                }
+                Tag::TableCell => {
+                    if row_cells > 0 {
+                        out.set_sep(" | ");
+                    }
+                    row_cells += 1;
+                }
+                Tag::Strong => bold_depth += 1,
+                Tag::Emphasis => italic_depth += 1,
+                Tag::Strikethrough => strike_depth += 1,
+                Tag::Link { .. } => link_depth += 1,
+                Tag::Image { .. } => {}
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::BlockQuote(_) | TagEnd::Item => {
+                    out.set_sep(" ");
+                }
+                TagEnd::List(_) => {
+                    list_items.pop();
+                    out.set_sep(" ");
+                }
+                TagEnd::CodeBlock => {
+                    in_code_block = false;
+                    let trimmed = code_buf.trim();
+                    if !trimmed.is_empty() {
+                        out.push_text(trimmed, ToastStyle { code: true, ..ToastStyle::default() });
+                    }
+                    code_buf.clear();
+                    out.set_sep(" ");
+                }
+                TagEnd::Table => out.set_sep(" "),
+                TagEnd::Strong => bold_depth = bold_depth.saturating_sub(1),
+                TagEnd::Emphasis => italic_depth = italic_depth.saturating_sub(1),
+                TagEnd::Strikethrough => strike_depth = strike_depth.saturating_sub(1),
+                TagEnd::Link => link_depth = link_depth.saturating_sub(1),
+                TagEnd::Image => {}
+                _ => {}
+            },
+            Event::Text(text) => {
+                if in_code_block {
+                    code_buf.push_str(&text);
+                } else {
+                    out.push_text(&text, current_style(bold_depth, italic_depth, strike_depth, link_depth, false));
+                }
+            }
+            Event::Code(text) => {
+                let style = current_style(bold_depth, italic_depth, strike_depth, link_depth, true);
+                out.push_text(&text, style);
+            }
+            Event::InlineHtml(html) => {
+                if in_code_block {
+                    code_buf.push_str(&html);
+                } else {
+                    out.push_text(&html, current_style(bold_depth, italic_depth, strike_depth, link_depth, false));
+                }
+            }
+            Event::Html(_) | Event::Rule => out.set_sep(" "),
+            Event::SoftBreak | Event::HardBreak => {
+                if in_code_block {
+                    code_buf.push(' ');
+                } else {
+                    out.set_sep(" ");
+                }
+            }
+            Event::TaskListMarker(_) | Event::FootnoteReference(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {}
+        }
+    }
+    if in_code_block {
+        let trimmed = code_buf.trim();
+        if !trimmed.is_empty() {
+            out.push_text(trimmed, ToastStyle { code: true, ..ToastStyle::default() });
+        }
+    }
+    out.finish()
+}
+
+/// Returns plain, single-line text with inline and block markdown markers removed for spoken
+/// accessibility labels and desktop notifications.
+pub(crate) fn plain_markdown_text(input: &str) -> String {
+    if !has_toast_markdown(input) {
+        return input.to_owned();
+    }
+    let spans = parse_toast_spans(input);
+    let len = spans.iter().map(|s| s.text.len()).sum();
+    let mut out = String::with_capacity(len);
+    for span in spans {
+        out.push_str(&span.text);
+    }
+    out
+}
+
+fn toast_plain_label(toast: &Toast) -> String {
+    let title = plain_markdown_text(&toast.title);
+    if toast.detail.is_empty() {
+        return title;
+    }
+    let detail = plain_markdown_text(&toast.detail);
+    if detail.is_empty() { title } else { format!("{title}: {detail}") }
+}
+
+/// Collapses multi-line block markdown into a single line while preserving inline markers
+/// (`**`, `*`, `` ` ``, `~~`, `[label](url)`) so toasts can style them compactly.
+pub(crate) fn compact_markdown_preview(input: &str, max_bytes: usize) -> String {
+    if !input.contains('\n') && !input.contains('\r') {
+        return crate::display::single_line_summary(input, max_bytes);
+    }
+    let mut out = String::with_capacity(input.len().min(max_bytes));
+    let mut in_fence = false;
+    let mut fence_buf = String::new();
+    let mut prev_list_item = false;
+    let mut is_cut = false;
+    let flush_fence = |out: &mut String, buf: &mut String| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            if !trimmed.contains('`') {
+                out.push('`');
+                out.push_str(trimmed);
+                out.push('`');
+            } else {
+                out.push_str(trimmed);
+            }
+        }
+        buf.clear();
+    };
+    for raw_line in input.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            prev_list_item = false;
+            continue;
+        }
+        if line.starts_with("```") || line.starts_with("~~~") {
+            if in_fence {
+                flush_fence(&mut out, &mut fence_buf);
+            }
+            in_fence = !in_fence;
+            prev_list_item = false;
+            continue;
+        }
+        if in_fence {
+            if !fence_buf.is_empty() {
+                fence_buf.push(' ');
+            }
+            fence_buf.push_str(line);
+            if out.len() + fence_buf.len() >= max_bytes {
+                flush_fence(&mut out, &mut fence_buf);
+                is_cut = true;
+                break;
+            }
+            continue;
+        } else if is_markdown_rule_or_table_sep(line) {
+            prev_list_item = false;
+            continue;
+        } else {
+            let (content, is_list_item) = strip_leading_block_prefix(line);
+            let content = content.trim();
+            if content.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push_str(if is_list_item && prev_list_item { " · " } else { " " });
+            }
+            out.push_str(content);
+            prev_list_item = is_list_item;
+        }
+        if out.len() >= max_bytes {
+            is_cut = true;
+            break;
+        }
+    }
+    if in_fence {
+        flush_fence(&mut out, &mut fence_buf);
+    }
+    let mut summary = crate::display::single_line_summary(&out, max_bytes);
+    if is_cut && !summary.ends_with('…') {
+        summary.push('…');
+    }
+    summary
+}
+
+fn is_markdown_rule_or_table_sep(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.len() >= 3 && (chars.iter().all(|&c| c == '-') || chars.iter().all(|&c| c == '*') || chars.iter().all(|&c| c == '_')) {
+        return true;
+    }
+    line.starts_with('|') && chars.iter().all(|c| matches!(c, '|' | '-' | ':'))
+}
+
+fn strip_leading_block_prefix(mut line: &str) -> (&str, bool) {
+    while let Some(rest) = line.strip_prefix('>').map(str::trim_start) {
+        line = rest;
+    }
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+        return (line[hashes + 1..].trim_start(), false);
+    }
+    if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or_else(|| line.strip_prefix("+ ")) {
+        let rest = rest
+            .strip_prefix("[ ] ")
+            .or_else(|| rest.strip_prefix("[x] "))
+            .or_else(|| rest.strip_prefix("[X] "))
+            .unwrap_or(rest);
+        return (rest, true);
+    }
+    let bytes = line.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && matches!(bytes.get(digits), Some(b'.' | b')')) && bytes.get(digits + 1) == Some(&b' ') {
+        return (line[digits + 2..].trim_start(), true);
+    }
+    (line, false)
+}
+
+fn toast_code_fill(p: &Palette) -> Color32 {
+    if p.dark || p.glass.is_some() { p.surface3 } else { p.surface2 }
+}
+
+fn toast_layout_job(
+    spans: &[ToastSpan],
+    p: &Palette,
+    base_weight: Weight,
+    bold_weight: Weight,
+    size: f32,
+    base_color: Color32,
+    bold_color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) -> LayoutJob {
+    let px = ui_px(size);
+    let lh = Some(crate::markdown::line_height(px, 1.4));
+    let code_fill = toast_code_fill(p);
+    let code_corner = CornerRadius::same(if p.win2k { 0 } else { 3 });
+    let link_color = p.accent_text();
+    let mut job = LayoutJob::default();
+    for span in spans {
+        let s = span.style;
+        let color = if s.link {
+            link_color
+        } else if s.code {
+            p.foreground
+        } else if s.bold {
+            bold_color
+        } else {
+            base_color
+        };
+        let mut format = TextFormat {
+            font_id: if s.code {
+                crate::markdown::inline_code_font(px)
+            } else if s.bold {
+                bold_weight.font_id(px)
+            } else {
+                base_weight.font_id(px)
+            },
+            color,
+            line_height: lh,
+            italics: s.italic,
+            strikethrough: if s.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
+            underline: if s.link { Stroke::new(1.0, link_color.gamma_multiply(0.5)) } else { Stroke::NONE },
+            ..Default::default()
+        };
+        if s.code {
+            format.background = code_fill;
+            format.background_margin = Margin::symmetric(3, 0);
+            format.background_corner_radius = code_corner;
+            format.expand_bg = 0.0;
+            format.valign = egui::Align::Center;
+        }
+        job.append(&span.text, 0.0, format);
+    }
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = max_rows;
+    job
+}
+
+#[expect(clippy::too_many_arguments, reason = "keys every font, color, and layout input to the cached galley")]
+fn toast_markdown_galley(
+    ui: &Ui,
+    p: &Palette,
+    text: &str,
+    base_weight: Weight,
+    bold_weight: Weight,
+    size: f32,
+    base_color: Color32,
+    bold_color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) -> Option<Arc<Galley>> {
+    if text.is_empty() {
+        return None;
+    }
+    if !has_toast_markdown(text) {
+        return Some(lines_galley(ui, text, ui_font(base_weight, size), base_color, max_width, max_rows));
+    }
+    let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
+    let key = ToastGalleyKey {
+        text: text.to_owned(),
+        base_weight: weight_id(base_weight),
+        bold_weight: weight_id(bold_weight),
+        size_bits: ui_px(size).to_bits(),
+        base_color: color_bits(base_color),
+        bold_color: color_bits(bold_color),
+        code_fill: color_bits(toast_code_fill(p)),
+        code_fg: color_bits(p.foreground),
+        link_color: color_bits(p.accent_text()),
+        win2k: p.win2k,
+        max_width_q: if max_width.is_finite() {
+            (max_width.max(0.0) * 2.0).round() as u32
+        } else {
+            u32::MAX
+        },
+        max_rows,
+        ppp_bits,
+        atlas_resets,
+    };
+    if let Some(hit) = TOAST_GALLEY_CACHE.with_borrow_mut(|cache| cache.get(&key)) {
+        return Some(hit);
+    }
+    let spans = parse_toast_spans(text);
+    if spans.is_empty() {
+        return None;
+    }
+    let job = toast_layout_job(&spans, p, base_weight, bold_weight, size, base_color, bold_color, max_width, max_rows);
+    let mut galley = elided_galley(ui.painter(), job);
+    crate::markdown::align_filled_rows(&mut galley);
+    TOAST_GALLEY_CACHE.with_borrow_mut(|cache| cache.insert(key, Arc::clone(&galley)));
+    Some(galley)
+}
 
 fn toast_area() -> egui::Id {
     egui::Id::unique("paseo_toast")
@@ -88,10 +724,30 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 // Its icon, its buttons and the space beside it take the rest.
                 let half = anchor.x.min(ctx.content_rect().right() - anchor.x);
                 let room = (2.0 * half - 110.0).clamp(160.0, TOAST_WIDTH);
-                let title = lines_galley(ui, &toast.title, ui_font(Weight::Medium, 13.0), p.foreground, room, 4);
-                let detail = (!toast.detail.is_empty()).then(|| {
-                    lines_galley(ui, &toast.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, room, if actionable { 1 } else { 6 })
-                });
+                let title = toast_markdown_galley(
+                    ui,
+                    &p,
+                    &toast.title,
+                    Weight::Medium,
+                    Weight::Bold,
+                    13.0,
+                    p.foreground,
+                    p.foreground,
+                    room,
+                    TOAST_TITLE_MAX_LINES,
+                );
+                let detail = toast_markdown_galley(
+                    ui,
+                    &p,
+                    &toast.detail,
+                    Weight::Regular,
+                    Weight::SemiBold,
+                    12.5,
+                    p.foreground_muted,
+                    p.foreground,
+                    room,
+                    if actionable { TOAST_ACTION_DETAIL_MAX_LINES } else { TOAST_DETAIL_MAX_LINES },
+                );
                 let done = toast.share.map(|share| format!("{}%", (share * 100.0).round()));
                 // As wide as the last one, or the toast would grow while it counts.
                 let percent = |text: &str| cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Regular, 12.5), p.foreground_muted);
@@ -100,10 +756,11 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 let is_classic = p.classic_controls();
                 let bar_height = if is_classic { 8.0 } else { 4.0 };
 
-                let row = title.rows.first().map_or(18.0, |row| row.size.y);
-                let mut text = title.size();
+                let row = title.as_ref().and_then(|g| g.rows.first()).map_or(18.0, |row| row.size.y);
+                let mut text = title.as_ref().map_or(Vec2::ZERO, |g| g.size());
                 if let Some(detail) = &detail {
-                    text = Vec2::new(text.x.max(detail.size().x), text.y + 1.0 + detail.size().y);
+                    let gap = if title.is_some() { 1.0 } else { 0.0 };
+                    text = Vec2::new(text.x.max(detail.size().x), text.y + gap + detail.size().y);
                 }
                 if let Some((_, width)) = &count {
                     text = Vec2::new((text.x + TOAST_GAP + width).max(220.0), text.y + 5.0 + bar_height);
@@ -122,7 +779,7 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                     let action = ui.interact(hit, ui.scope_id().with("open_manager"), Sense::click());
                     let action = action.on_hover_cursor(egui::CursorIcon::PointingHand);
                     action.widget_info(|| egui::WidgetInfo::labeled(
-                        Role::Button, ui.is_enabled(), format!("Open Manager chat. {}", toast.text()),
+                        Role::Button, ui.is_enabled(), format!("Open Manager chat. {}", toast_plain_label(toast)),
                     ));
                     paint_hover(ui, &p, action.id, hit, toast_radius(&p), action.contains_pointer());
                     paint_focus_ring(ui, &p, hit.shrink(3.0), &action);
@@ -140,11 +797,15 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                         label_at(ui, pos, galley);
                     }
                 };
-                let end = title.size().y;
-                show_text(Pos2::new(left, top), title);
-                top += end;
+                let had_title = title.is_some();
+                if let Some(title) = title {
+                    let end = title.size().y;
+                    show_text(Pos2::new(left, top), title);
+                    top += end;
+                }
                 if let Some(detail) = detail {
-                    show_text(Pos2::new(left, top + 1.0), detail);
+                    let gap = if had_title { 1.0 } else { 0.0 };
+                    show_text(Pos2::new(left, top + gap), detail);
                 }
                 if let Some(((count, width), share)) = count.zip(toast.share) {
                     let at = Pos2::new(left + text.x - width, row_galley_top(ui.painter(), first, &count));
@@ -169,7 +830,7 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
             ctx.accesskit_node_builder(card.id, |node| {
                 node.set_role(if is_problem { Role::Alert } else { Role::Status });
                 node.set_live(if is_problem { Live::Assertive } else { Live::Polite });
-                node.set_label(toast.text());
+                node.set_label(toast_plain_label(toast));
             });
         });
     if open {
@@ -470,5 +1131,220 @@ mod tests {
             let place = ctx.memory(|m| m.area_rect(toast_area())).unwrap();
             assert!(place.left() >= 8.0 && place.right() <= 892.0, "{place:?}");
         }
+    }
+
+    fn galleys(ctx: &egui::Context, state: &mut AppState) -> Vec<Arc<Galley>> {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0)));
+        let input = egui::RawInput { screen_rect, ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            show_toast(ui.ctx(), state, Pos2::new(450.0, 500.0), Align2::CENTER_BOTTOM);
+        });
+        let found = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(Arc::clone(&text.galley)),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        found
+    }
+
+    fn section_slice<'a>(galley: &'a Galley, idx: usize) -> (&'a str, &'a TextFormat) {
+        let section = &galley.job.sections[idx];
+        (&galley.job.text[section.byte_range.start.0..section.byte_range.end.0], &section.format)
+    }
+
+    #[test]
+    fn inline_markdown_bold_renders_without_literal_stars_and_cleans_spoken_label() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        let raw = "**Octobop**, with a built-in assistant called **Inky**";
+        state.show_toast(Toast::done("Tally replied").detail(raw));
+        frame(&ctx, &mut state, vec![]);
+        let seen = frame(&ctx, &mut state, vec![]);
+        let found = galleys(&ctx, &mut state);
+        let detail = found
+            .iter()
+            .find(|g| g.text().contains("Octobop"))
+            .unwrap_or_else(|| panic!("no detail galley in {found:?}"));
+        assert_eq!(detail.text(), "Octobop, with a built-in assistant called Inky");
+        assert!(!detail.text().contains('*'));
+        assert_eq!(detail.job.sections.len(), 3);
+        let (s0, f0) = section_slice(detail, 0);
+        let (s1, f1) = section_slice(detail, 1);
+        let (s2, f2) = section_slice(detail, 2);
+        assert_eq!(s0, "Octobop");
+        assert_eq!(s1, ", with a built-in assistant called ");
+        assert_eq!(s2, "Inky");
+        assert_eq!(f0.font_id, ui_font(Weight::SemiBold, 12.5));
+        assert_eq!(f0.color, state.palette.foreground);
+        assert_eq!(f1.font_id, ui_font(Weight::Regular, 12.5));
+        assert_eq!(f1.color, state.palette.foreground_muted);
+        assert_eq!(f2.font_id, ui_font(Weight::SemiBold, 12.5));
+        assert_eq!(f2.color, state.palette.foreground);
+        assert!(seen.spoken.iter().any(|(_, _, label)| {
+            label == "Tally replied: Octobop, with a built-in assistant called Inky"
+        }), "{:?}", seen.spoken);
+    }
+
+    #[test]
+    fn inline_markdown_formats_bold_italic_code_strike_and_links() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let raw = "__bold__ *it* _em_ `cargo test` ~~old~~ [the docs](https://example.com/guide)";
+        state.show_toast(Toast::note("Hint").detail(raw));
+        galleys(&ctx, &mut state);
+        let found = galleys(&ctx, &mut state);
+        let detail = found.iter().find(|g| g.text().contains("cargo test")).unwrap();
+        assert_eq!(detail.text(), "bold it em cargo test old the docs");
+        for bad in ["__", "*", "`", "~~", "[", "]", "https://"] {
+            assert!(!detail.text().contains(bad), "unexpected {bad:?} in {:?}", detail.text());
+        }
+        let find_fmt = |needle: &str| {
+            detail
+                .job
+                .sections
+                .iter()
+                .find(|sec| &detail.job.text[sec.byte_range.start.0..sec.byte_range.end.0] == needle)
+                .map(|sec| &sec.format)
+                .unwrap_or_else(|| panic!("no section {needle:?} in {:?}", detail.job.sections))
+        };
+        let bold_fmt = find_fmt("bold");
+        let it_fmt = find_fmt("it");
+        let em_fmt = find_fmt("em");
+        let code_fmt = find_fmt("cargo test");
+        let strike_fmt = find_fmt("old");
+        let link_fmt = find_fmt("the docs");
+        assert_eq!(bold_fmt.font_id, ui_font(Weight::SemiBold, 12.5));
+        assert!(it_fmt.italics);
+        assert!(em_fmt.italics);
+        assert_eq!(code_fmt.font_id, crate::markdown::inline_code_font(ui_px(12.5)));
+        assert_eq!(code_fmt.background, toast_code_fill(&state.palette));
+        assert_eq!(code_fmt.line_height, bold_fmt.line_height);
+        assert_ne!(strike_fmt.strikethrough, Stroke::NONE);
+        assert_eq!(link_fmt.color, state.palette.accent_text());
+        assert_ne!(link_fmt.underline, Stroke::NONE);
+    }
+
+    #[test]
+    fn inline_markdown_preserves_inline_code_line_height() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_toast(Toast::note("Hint").detail("Plain text line"));
+        galleys(&ctx, &mut state);
+        galleys(&ctx, &mut state);
+        let plain_height = ctx.memory(|m| m.area_rect(toast_area())).unwrap().height();
+
+        state.show_toast(Toast::note("Hint").detail("Run `cargo check` now"));
+        galleys(&ctx, &mut state);
+        galleys(&ctx, &mut state);
+        let code_height = ctx.memory(|m| m.area_rect(toast_area())).unwrap().height();
+        assert_eq!(plain_height, code_height);
+    }
+
+    #[test]
+    fn inline_markdown_leaves_snake_case_arithmetic_and_unclosed_markers_intact() {
+        let input = "Check foo_bar_baz and 2 * 3 * 4 with **unclosed and __also_open";
+        assert_eq!(plain_markdown_text(input), input);
+        let spans = parse_toast_spans(input);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, input);
+        assert_eq!(spans[0].style, ToastStyle::default());
+        assert_eq!(plain_markdown_text("foo__bar__baz"), "foo__bar__baz");
+        assert_eq!(plain_markdown_text("2 * 3"), "2 * 3");
+    }
+
+    #[test]
+    fn block_markdown_is_flattened_and_stays_within_compact_toast_height() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let huge = "\
+# Massive Heading That Should Flatten
+
+> Quoted line with extra context
+
+- First bullet item
+- **Second** bullet item
+- [x] Third task item
+
+```rust
+fn main() {
+    let a = 1;
+    let b = 2;
+    println!(\"{} {}\", a, b);
+}
+```
+
+![huge banner](https://example.com/banner.png)
+
+| Column One | Column Two |
+| --- | --- |
+| Alpha | Beta |
+| Gamma | Delta |
+
+---
+
+And even more text repeated many times.\n\n".repeat(10);
+        let plain = plain_markdown_text(&huge);
+        assert!(!plain.contains('\n'));
+        assert!(!plain.contains("```"));
+        assert!(!plain.contains("# "));
+        assert!(!plain.contains("https://example.com/banner.png"));
+        assert!(!plain.contains("---"));
+        assert!(plain.contains("Massive Heading That Should Flatten"));
+        assert!(plain.contains("Second"));
+        assert!(plain.contains("huge banner"));
+        assert!(plain.contains("Alpha | Beta"));
+
+        state.show_toast(Toast::done("Big reply").detail(huge));
+        galleys(&ctx, &mut state);
+        galleys(&ctx, &mut state);
+        let place = ctx.memory(|m| m.area_rect(toast_area())).unwrap();
+        assert!(place.width() <= TOAST_WIDTH + 80.0, "{place:?}");
+        assert!(place.height() < 160.0, "toast grew too tall: {place:?}");
+    }
+
+    #[test]
+    fn compact_markdown_preview_preserves_inline_styles_across_blocks() {
+        let reply = "# Status\n\n- **Octobop** is ready\n- Run `cargo test`\n\n```rust\nfn main() {}\n```";
+        let preview = compact_markdown_preview(reply, 140);
+        assert!(!preview.contains('\n'));
+        assert!(!preview.contains("# "));
+        assert!(!preview.contains("```"));
+        assert!(preview.contains("**Octobop** is ready · Run `cargo test`"));
+        assert!(preview.contains("`fn main() {}`"));
+        assert_eq!(
+            plain_markdown_text(&preview),
+            "Status Octobop is ready · Run cargo test fn main() {}"
+        );
+    }
+
+    #[test]
+    fn toast_markdown_galley_cache_hits_and_keys_theme_and_width() {
+        let (ctx, mut state) = test_ctx_and_state();
+        TOAST_GALLEY_CACHE.with_borrow_mut(|c| {
+            c.entries.clear();
+            c.hits = 0;
+            c.misses = 0;
+        });
+        state.show_toast(Toast::done("Tally replied").detail("**Octobop** and **Inky**"));
+        frame_at(&ctx, &mut state, 450.0, vec![]);
+        let (hits1, misses1) = TOAST_GALLEY_CACHE.with_borrow(|c| (c.hits, c.misses));
+        assert_eq!((hits1, misses1), (0, 1));
+
+        // Same inputs hit cache on next frame.
+        frame_at(&ctx, &mut state, 450.0, vec![]);
+        let (hits2, misses2) = TOAST_GALLEY_CACHE.with_borrow(|c| (c.hits, c.misses));
+        assert_eq!((hits2, misses2), (1, 1));
+
+        // Changing palette invalidates the cached galley.
+        state.palette = Palette::for_theme(crate::theme::ThemeKind::Light);
+        frame_at(&ctx, &mut state, 450.0, vec![]);
+        let (hits3, misses3) = TOAST_GALLEY_CACHE.with_borrow(|c| (c.hits, c.misses));
+        assert_eq!((hits3, misses3), (1, 2));
+
+        // Changing available width near window edge invalidates the cached galley.
+        frame_at(&ctx, &mut state, 160.0, vec![]);
+        let (hits4, misses4) = TOAST_GALLEY_CACHE.with_borrow(|c| (c.hits, c.misses));
+        assert_eq!((hits4, misses4), (1, 3));
     }
 }

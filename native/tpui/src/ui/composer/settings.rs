@@ -6,7 +6,8 @@ use super::plugins::{aot_select_tooltip, parse_max_percent, parse_trailing_perce
 use super::usage::{account_gauge, api_session_metrics, show_api_session_summary};
 use super::{
     Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_account_pills,
-    model_usage_row_height, option_control_pill, picker_summary, quota_gauge,
+    model_usage_row_height, option_control_pill, permission_mode_menu_rows,
+    permission_mode_menu_width, permission_mode_pill, picker_summary, quota_gauge,
     show_model_usage_submenu, show_option_control, show_subscription_usage_card, usage_tone,
 };
 use crate::display::{is_cloud_provider, provider_entry_name, provider_name, unlisted_model_name};
@@ -249,20 +250,7 @@ pub(super) fn show_agent_settings(
         pills.len() - 1
     });
     let mode_at = (!agent.modes.is_empty()).then(|| {
-        let text = agent
-            .mode
-            .and_then(|id| agent.modes.iter().find(|m| m.id == id))
-            .map(|m| m.label.as_str())
-            .or(agent.mode)
-            .unwrap_or("Default");
-        pills.push(Pill {
-            icon: crate::ui::widgets::permission_mode_icon(agent.mode.unwrap_or_default()),
-            brand: None,
-            text: std::borrow::Cow::Borrowed(text),
-            tooltip: format!("Mode: {text}"),
-            tint: None,
-            gauge: None,
-        });
+        pills.push(permission_mode_pill(p, agent.modes, agent.mode));
         pills.len() - 1
     });
     let resolved_model_id = model.map(|m| m.id.as_str()).or(agent.model).unwrap_or("");
@@ -421,11 +409,20 @@ pub(super) fn show_agent_settings(
     }
     if let Some(i) = mode_at {
         let mut mode_style = style(i);
-        if agent.provider == "codex" && agent.daybreak.is_some() {
-            mode_style.menu_width = 252.0;
+        let min_w = if agent.provider == "codex" && agent.daybreak.is_some() {
+            252.0
+        } else {
+            220.0
+        };
+        let mode_popup_id = ui.make_persistent_id("composer_mode");
+        let id = model.map_or("", |m| m.id.as_str());
+        if egui::Popup::is_id_open(ui.ctx(), mode_popup_id) || may_open_menu {
+            mode_style.menu_width =
+                permission_mode_menu_width(ui, agent.provider, id, agent.modes, min_w);
+        } else {
+            mode_style.menu_width = min_w;
         }
         select(ui, p, "composer_mode", text(i), mode_style, |ui| {
-            let id = model.map_or("", |m| m.id.as_str());
             if let Some(picked) = composer_mode_menu(ui, p, agent, id, toggle_daybreak) {
                 *new_mode = Some(picked);
             }
@@ -701,21 +698,7 @@ fn composer_mode_menu(
     model_id: &str,
     toggle_daybreak: &mut Option<bool>,
 ) -> Option<String> {
-    let mut picked = None;
-    for mode in agent.modes {
-        let (detail, usage_note) = crate::ui::mode_rates::agent_mode(agent.provider, model_id, &mode.id);
-        let row = MenuRow {
-            icon: Some(crate::ui::widgets::permission_mode_icon(&mode.id)),
-            label: &mode.label,
-            detail,
-            usage_note,
-            selected: agent.mode == Some(mode.id.as_str()),
-            ..Default::default()
-        };
-        if menu_row(ui, p, row).clicked() {
-            picked = Some(mode.id.clone());
-        }
-    }
+    let picked = permission_mode_menu_rows(ui, p, agent.provider, model_id, agent.modes, agent.mode);
     if agent.provider == "codex"
         && let Some(db) = agent.daybreak
     {
@@ -753,8 +736,8 @@ mod tests {
     fn mode_menu_hides_daybreak_when_plugin_absent_or_non_codex() {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let modes = vec![
-            AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false },
-            AgentMode { id: "plan".into(), label: "Plan".into(), description: None, is_unattended: false },
+            AgentMode { id: "default".into(), label: "Default".into(), ..Default::default() },
+            AgentMode { id: "plan".into(), label: "Plan".into(), ..Default::default() },
         ];
         let hidden_cases = [
             ("codex", None),
@@ -829,8 +812,8 @@ mod tests {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let p = &state.palette;
         let modes = vec![
-            AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false },
-            AgentMode { id: "plan".into(), label: "Plan".into(), description: None, is_unattended: false },
+            AgentMode { id: "default".into(), label: "Default".into(), ..Default::default() },
+            AgentMode { id: "plan".into(), label: "Plan".into(), ..Default::default() },
         ];
         let empty_options = serde_json::Map::new();
         let blocked_cases = [
@@ -976,7 +959,7 @@ mod tests {
     fn mode_menu_renders_interactive_daybreak_toggle_with_blue_vs_red_indicator() {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let p = &state.palette;
-        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false }];
+        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), ..Default::default() }];
 
         let empty_options = serde_json::Map::new();
         let run_case = |db: DaybreakState<'_>, click: bool| {
@@ -1098,7 +1081,7 @@ mod tests {
     fn composer_settings_hides_daybreak_pill_when_ineligible_and_shows_blue_vs_red_when_eligible() {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let p = &state.palette;
-        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false }];
+        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), ..Default::default() }];
 
         let empty_options = serde_json::Map::new();
         let render_bar = |daybreak: Option<DaybreakState<'_>>| {

@@ -2999,16 +2999,16 @@ fn connection_target(draft: &str) -> Result<&str, &'static str> {
         "" => DEFAULT_DAEMON_URL,
         url => url,
     };
-    parse_connection(url)?;
+    check_connection(url)?;
     Ok(url)
 }
 
-fn parse_connection(url: &str) -> Result<crate::connection::Connection, &'static str> {
-    let parsed = crate::connection::Connection::parse(url)?;
-    if parsed.url.port() == Some(0) {
+fn check_connection(url: &str) -> Result<(), &'static str> {
+    crate::client::check_address(url)?;
+    if crate::connection::Connection::parse(url).is_ok_and(|parsed| parsed.url.port() == Some(0)) {
         return Err("Use a port from 1 to 65535.");
     }
-    Ok(parsed)
+    Ok(())
 }
 
 #[test]
@@ -3544,16 +3544,17 @@ fn show_connection_section(
             .clicked()
         {
             let url = lan_view.state.manual_url.trim().to_owned();
-            match parse_connection(&url) {
-                Ok(parsed) => {
-                    let is_relay = parsed.relay.is_some()
+            match check_connection(&url) {
+                Ok(()) => {
+                    let parsed = crate::connection::Connection::parse(&url).ok();
+                    let is_relay = parsed.as_ref().is_some_and(|parsed| parsed.relay.is_some())
                         && !(url.starts_with("relay://") && url.contains("ssl=false"));
                     let label = {
                         let trimmed = lan_view.state.manual_label.trim();
                         if trimmed.is_empty() {
                             parsed
-                                .url
-                                .host_str()
+                                .as_ref()
+                                .and_then(|parsed| parsed.url.host_str())
                                 .unwrap_or("Remote daemon")
                                 .to_owned()
                         } else {

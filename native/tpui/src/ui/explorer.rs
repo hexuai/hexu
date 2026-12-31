@@ -297,7 +297,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             };
             shown.clone().map(|(tab, label, count, _)| width(tab, label, count)).sum::<f32>() <= room
         };
-        // Where not all names fit, no tab has one.
+        // Show icons with names when all fit; otherwise names only, or icons only.
         let style = TabStyle::ALL.into_iter().find(fits);
         ui.spacing_mut().item_spacing.x = style.map_or(TabStyle::TIGHT_GAP, |style| style.gap);
         let icons = shown.clone().count() as f32;
@@ -323,7 +323,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             let draggable = tab == ExplorerTab::Cua && state.cua_available();
             let response = if let Some(style) = style {
                 let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
-                let button = tab_button(ui, p, &pill, style, label, count, unread, active, sense);
+                let button = tab_button(ui, p, &pill, style, icon, label, count, unread, active, sense);
                 if matches!(
                     tab,
                     ExplorerTab::Tasks | ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua
@@ -476,28 +476,59 @@ fn show_bar(ui: &mut Ui, height: f32, content: impl FnOnce(&mut Ui)) {
 }
 
 const UNREAD_HEIGHT: f32 = 16.0;
+const TAB_ICON_SIZE: f32 = 14.0;
 
 /// How much room the tabs take.
 #[derive(Clone, Copy)]
 struct TabStyle {
     font_size: f32,
-    /// The room beside the text of a tab.
+    /// The room beside the content of a tab.
     pad: f32,
+    /// The room between the icon and the name of a tab, when icons are shown.
+    icon_gap: f32,
     /// The room between the name of a tab and its count.
     count_gap: f32,
     /// The room between two tabs.
     gap: f32,
+    has_icons: bool,
     has_counts: bool,
 }
 
 impl TabStyle {
     const TIGHT_GAP: f32 = 2.0;
-    const WIDE: Self = Self { font_size: 13.0, pad: 10.0, count_gap: 6.0, gap: 4.0, has_counts: true };
+    const ICONS_WIDE: Self = Self {
+        font_size: 13.0,
+        pad: 10.0,
+        icon_gap: 6.0,
+        count_gap: 6.0,
+        gap: 4.0,
+        has_icons: true,
+        has_counts: true,
+    };
+    const ICONS_COMPACT: Self = Self {
+        pad: 7.0,
+        icon_gap: 5.0,
+        count_gap: 4.0,
+        gap: Self::TIGHT_GAP,
+        ..Self::ICONS_WIDE
+    };
+    const WIDE: Self = Self { has_icons: false, icon_gap: 0.0, ..Self::ICONS_WIDE };
     const COMPACT: Self = Self { pad: 6.0, count_gap: 4.0, gap: Self::TIGHT_GAP, ..Self::WIDE };
     const NO_COUNTS: Self = Self { has_counts: false, ..Self::COMPACT };
     const SMALL: Self = Self { font_size: 12.0, pad: 3.5, ..Self::NO_COUNTS };
     /// From the widest to the narrowest.
-    const ALL: [Self; 4] = [Self::WIDE, Self::COMPACT, Self::NO_COUNTS, Self::SMALL];
+    const ALL: [Self; 6] = [
+        Self::ICONS_WIDE,
+        Self::ICONS_COMPACT,
+        Self::WIDE,
+        Self::COMPACT,
+        Self::NO_COUNTS,
+        Self::SMALL,
+    ];
+
+    fn icon_width(self) -> f32 {
+        if self.has_icons { TAB_ICON_SIZE + self.icon_gap } else { 0.0 }
+    }
 }
 
 /// The name of a tab, and its count or the number of its new messages.
@@ -524,7 +555,11 @@ impl TabText {
     fn width(&self, style: TabStyle) -> f32 {
         let count = self.count.as_ref().map(|galley| galley.size().x);
         let unread = self.unread.as_ref().map(|galley| unread_width(galley, UNREAD_HEIGHT));
-        (self.name.size().x + count.or(unread).map_or(0.0, |width| width + style.count_gap) + style.pad * 2.0).ceil()
+        (style.icon_width()
+            + self.name.size().x
+            + count.or(unread).map_or(0.0, |width| width + style.count_gap)
+            + style.pad * 2.0)
+            .ceil()
     }
 }
 
@@ -573,6 +608,7 @@ fn tab_button(
     p: &Palette,
     pill: &Pill,
     style: TabStyle,
+    icon: Icon,
     label: &str,
     count: usize,
     unread: usize,
@@ -592,6 +628,7 @@ fn tab_button(
     } else {
         let bare = !active || pill.select(ui, resp.id, rect);
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered && bare);
+        paint_focus_ring(ui, p, rect, &resp);
     }
     let color = if active || hovered {
         p.foreground
@@ -599,11 +636,16 @@ fn tab_button(
         p.foreground_muted
     };
     let cy = rect.center().y;
-    let left = rect.left() + style.pad;
+    let mut left = rect.left() + style.pad;
+    if style.has_icons {
+        let icon_center = Pos2::new(left + TAB_ICON_SIZE * 0.5, cy);
+        paint_icon(ui, icon, icon_center, TAB_ICON_SIZE, color);
+        left += style.icon_width();
+    }
     let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &text.name));
     ui.painter()
         .galley_with_override_text_color(at, text.name, color);
-    let left = left + label_w + style.count_gap;
+    left += label_w + style.count_gap;
     if let Some(galley) = text.unread {
         let size = Vec2::new(unread_width(&galley, UNREAD_HEIGHT), UNREAD_HEIGHT);
         let rect = Rect::from_min_size(Pos2::new(left, (cy - UNREAD_HEIGHT * 0.5).round()), size);
@@ -4645,6 +4687,300 @@ mod tests {
             }
             assert!(saw_board, "width={width}: missing accessible Board unread tab");
             assert!(saw_refresh, "width={width}: missing Refresh button");
+        }
+    }
+
+    #[test]
+    fn explorer_tab_strip_wide_medium_and_narrow_tiers() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+
+        // Make all 10 tabs visible with count badges and a Board unread badge.
+        let plugin = |id: &str| crate::plugins::PluginListItem {
+            id: id.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        };
+        let worker = crate::protocol::ProviderSubagentDescriptor {
+            parent_agent_id: "agent-0".into(),
+            ..Default::default()
+        };
+        state.active_view = ActiveView::Conversation;
+        state.manager.agent_id = Some("agent-0".into());
+        state.manager.memory_count = 3;
+        state.selected_agent_id = Some("agent-0".into());
+        state.selected_workspace_id = Some("w".into());
+        state.provider_subagents.insert("agent-0".into(), vec![worker; 4]);
+        state.plugins = ["sortie", crate::cua::PLUGIN].map(plugin).into();
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(serde_json::json!({
+                "features": { "workspaceBoard": true }
+            }))
+            .unwrap(),
+        );
+        state.sync_board(true);
+        let watch = state.board.watch();
+        state.board.receive(
+            watch,
+            Ok(serde_json::from_value(serde_json::json!({
+                "posts": [{ "id": 1, "author": "Tests", "text": "Initial" }],
+                "members": []
+            }))
+            .unwrap()),
+        );
+        state.board.mark_read();
+        let watch = state.board.watch();
+        state.board.receive(
+            watch,
+            Ok(serde_json::from_value(serde_json::json!({
+                "posts": [
+                    { "id": 1, "author": "Tests", "text": "Initial" },
+                    { "id": 2, "author": "Tests", "text": "Unread 1" },
+                    { "id": 3, "author": "Tests", "text": "Unread 2" }
+                ],
+                "members": []
+            }))
+            .unwrap()),
+        );
+        state.explorer.active_tab = ExplorerTab::Files;
+
+        let tabs = [
+            ("Memory", 3usize, 0usize),
+            ("Files", 0, 0),
+            ("Changes", 0, 0),
+            ("Tasks", 0, 0),
+            ("Disk", 0, 0),
+            ("Processes", 0, 0),
+            ("Agents", 4, 0),
+            ("Board", 0, 2),
+            ("Sortie", 0, 0),
+            ("Computer Use", 0, 0),
+        ];
+
+        let mut tier_widths = [0.0_f32; TabStyle::ALL.len()];
+        let measure_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(measure_input, |ui| {
+            for (idx, style) in TabStyle::ALL.into_iter().enumerate() {
+                let sum: f32 = tabs
+                    .iter()
+                    .map(|(label, count, unread)| {
+                        TabText::new(ui, &p, style, label, *count, *unread).width(style) + style.gap
+                    })
+                    .sum();
+                // show_bar subtracts 2 * MARGIN, show_tabs subtracts CONTROL_HEIGHT for Refresh.
+                tier_widths[idx] = sum + 2.0 * MARGIN + CONTROL_HEIGHT;
+            }
+        });
+        out.textures_delta.clear();
+
+        // Style widths strictly descend from icon+label wide to label-only small.
+        assert!(
+            tier_widths.windows(2).all(|pair| pair[0] > pair[1]),
+            "expected strictly decreasing tier widths: {tier_widths:?}"
+        );
+        let [icons_wide_w, icons_compact_w, wide_w, _compact_w, _no_counts_w, _small_w] = tier_widths;
+
+        let icon_rects = |shapes: &[egui::epaint::ClippedShape]| -> Vec<Rect> {
+            shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let text_items = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(String, Rect)> {
+            shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        let expected_spoken = |label: &str, unread: usize| -> String {
+            if unread > 0 {
+                format!("{label}, {unread} new messages")
+            } else {
+                label.to_owned()
+            }
+        };
+
+        let check_tier = |state: &mut AppState, width: f32, active_label: &str, expect_icons: bool, expect_labels: bool, expect_counts: bool| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 200.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = show_tabs(ui, state, &p));
+            out.textures_delta.clear();
+            let tree = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accessibility tree");
+            let icons = icon_rects(&out.shapes);
+            let texts = text_items(&out.shapes);
+
+            let refresh_bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Refresh"))
+                .and_then(|(_, node)| node.bounds())
+                .expect("Refresh button bounds");
+
+            let mut tab_spans: Vec<(String, Rect)> = Vec::new();
+            for (label, count, unread) in tabs {
+                let spoken = expected_spoken(label, unread);
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::RadioButton
+                            && node.label() == Some(spoken.as_str())
+                    })
+                    .unwrap_or_else(|| panic!("width={width}: missing tab node {spoken:?}"));
+                let selected = node.is_selected() == Some(true)
+                    || node.toggled() == Some(egui::accesskit::Toggled::True);
+                assert_eq!(
+                    selected,
+                    label == active_label,
+                    "width={width}: wrong selected state for {spoken:?}"
+                );
+                let bounds = node.bounds().expect("tab bounds");
+                let rect = Rect::from_min_max(
+                    Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                    Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                );
+                assert!(
+                    (rect.width() - rect.width().round()).abs() < 0.01,
+                    "width={width}: tab {label:?} width is not whole-pixel: {}",
+                    rect.width()
+                );
+                assert!(
+                    bounds.x0 >= f64::from(screen.left()) - 0.5,
+                    "width={width}: tab {label:?} overflowed left edge: {bounds:?}"
+                );
+                assert!(
+                    bounds.x1 <= refresh_bounds.x0 + 0.5,
+                    "width={width}: tab {label:?} overlapped Refresh: {bounds:?} vs {refresh_bounds:?}"
+                );
+                tab_spans.push((label.to_owned(), rect));
+
+                let tab_icons: Vec<Rect> = icons
+                    .iter()
+                    .copied()
+                    .filter(|r| rect.expand(1.0).contains(r.center()))
+                    .collect();
+                let label_rect = texts
+                    .iter()
+                    .find(|(text, r)| text == label && rect.expand(1.0).contains(r.center()))
+                    .map(|(_, r)| *r);
+
+                if expect_icons {
+                    assert_eq!(
+                        tab_icons.len(),
+                        1,
+                        "width={width}: expected 1 icon for {label:?}, got {tab_icons:?}"
+                    );
+                } else {
+                    assert!(
+                        tab_icons.is_empty(),
+                        "width={width}: expected no icon for {label:?}, got {tab_icons:?}"
+                    );
+                }
+
+                if expect_labels {
+                    let lrect = label_rect.unwrap_or_else(|| {
+                        panic!("width={width}: expected label {label:?} inside {rect:?}")
+                    });
+                    if expect_icons {
+                        let irect = tab_icons[0];
+                        assert!(
+                            irect.right() <= lrect.left() + 0.5,
+                            "width={width}: icon {irect:?} overlapped label {lrect:?} on {label:?}"
+                        );
+                    }
+                    if expect_counts && count > 0 {
+                        let count_str = count.to_string();
+                        let crect = texts
+                            .iter()
+                            .find(|(text, r)| text == &count_str && rect.expand(1.0).contains(r.center()))
+                            .map(|(_, r)| *r)
+                            .unwrap_or_else(|| {
+                                panic!("width={width}: expected count {count_str:?} on {label:?}")
+                            });
+                        assert!(
+                            lrect.right() <= crect.left() + 0.5,
+                            "width={width}: label {lrect:?} overlapped count {crect:?} on {label:?}"
+                        );
+                    }
+                    if unread > 0 {
+                        let unread_str = unread.to_string();
+                        let urect = texts
+                            .iter()
+                            .find(|(text, r)| text == &unread_str && rect.expand(1.0).contains(r.center()))
+                            .map(|(_, r)| *r)
+                            .unwrap_or_else(|| {
+                                panic!("width={width}: expected unread badge {unread_str:?} on {label:?}")
+                            });
+                        assert!(
+                            lrect.right() <= urect.left() + 0.5,
+                            "width={width}: label {lrect:?} overlapped unread badge {urect:?} on {label:?}"
+                        );
+                    }
+                } else {
+                    assert!(
+                        label_rect.is_none(),
+                        "width={width}: expected icon-only without label {label:?}"
+                    );
+                    if unread > 0 {
+                        let unread_str = unread.to_string();
+                        let has_corner_badge = texts.iter().any(|(text, r)| {
+                            text == &unread_str && rect.expand(6.0).contains(r.center())
+                        });
+                        assert!(
+                            has_corner_badge,
+                            "width={width}: expected corner unread badge {unread_str:?} on {label:?}"
+                        );
+                    }
+                }
+            }
+
+            tab_spans.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+            for pair in tab_spans.windows(2) {
+                assert!(
+                    pair[0].1.right() <= pair[1].1.left() + 0.01,
+                    "width={width}: tabs {:?} and {:?} overlapped: {:?} vs {:?}",
+                    pair[0].0,
+                    pair[1].0,
+                    pair[0].1,
+                    pair[1].1
+                );
+            }
+        };
+
+        for (tab, active_label) in [
+            (ExplorerTab::Files, "Files"),
+            (ExplorerTab::Changes, "Changes"),
+        ] {
+            state.explorer.active_tab = tab;
+            // Wide tier: icons + labels + counts + unread badge.
+            check_tier(&mut state, icons_wide_w + 80.0, active_label, true, true, true);
+            // Compact wide tier: 1 px below ICONS_WIDE still shows icons + labels.
+            check_tier(&mut state, icons_wide_w - 1.0, active_label, true, true, true);
+            // Medium tier: 1 px below ICONS_COMPACT falls back to text-only labels.
+            check_tier(&mut state, icons_compact_w - 1.0, active_label, false, true, true);
+            // Exact WIDE boundary also stays clean text-only with counts.
+            check_tier(&mut state, wide_w, active_label, false, true, true);
+            // Narrow tier: icon-only fallback with no overflow and corner unread badge.
+            check_tier(&mut state, MIN_WIDTH, active_label, true, false, false);
         }
     }
 }

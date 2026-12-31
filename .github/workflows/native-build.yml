@@ -57,7 +57,7 @@ jobs:
           common=(.github/workflows/native-build.yml .github/workflows/native-build-macos.yml
             .github/workflows/porffor-release.yml .github/actions/zig-cache .github/actions/cargo-cache Makefile scripts/zig-cc.sh)
           tpui=(native/tpui native/ghostty scripts/ci-source-times.sh
-            scripts/tpui-licenses.py scripts/tpui-pgo.ts scripts/tpui-session.ts
+            scripts/tpui-licenses.py scripts/tpui-link.ts scripts/tpui-pgo.ts scripts/tpui-session.ts
             scripts/tpui-session-daemon.ts scripts/tpui-update-check.ts)
           porffor=(.gitmodules install.sh patches paseo plugins porffor-revision tp/VERSION src/tp
             native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
@@ -225,7 +225,7 @@ jobs:
         if: ${{ !inputs.quick }}
         with:
           path: builds/tpui-target
-          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts') }}
+          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts', 'scripts/tpui-link.ts') }}
           restore-keys: |
             tpui-release-${{ matrix.host }}-1.101.0-
       # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
@@ -245,7 +245,7 @@ jobs:
           # The build of tpui runs meanwhile.
           cat > "$RUNNER_TEMP/flatpak.sh" <<'EOF'
           sudo apt-get update &&
-            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb mesa-vulkan-drivers &&
+            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers &&
             flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
             flatpak install --user -y --noninteractive flathub \
               org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
@@ -307,13 +307,19 @@ jobs:
           grep -qi display "$RUNNER_TEMP/tpui.log"
           # A program that cannot open a window ends with an error, so staying up is the check.
           stays_up() {
+            local display="$1"
+            shift
             local status=0
-            LIBGL_ALWAYS_SOFTWARE=1 timeout 20 xvfb-run -n "$1" "${@:2}" --url ws://127.0.0.1:1/ws || status=$?
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -n "$display" bash -c '
+              sock="/tmp/.X11-unix/X${DISPLAY#:}"
+              for _ in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
+              test -S "$sock"
+              timeout 20 "$@" --url ws://127.0.0.1:1/ws
+            ' _ "$@" || status=$?
             test "$status" -eq 124
           }
-          stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage & appimage=$!
+          stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage
           stays_up 102 dbus-run-session flatpak run io.github.maci0.tpui
-          wait "$appimage"
       - name: Verify that the AppImage and the Flatpak update themselves
         if: runner.os == 'Linux'
         env:

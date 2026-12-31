@@ -39,6 +39,7 @@ mod file_dialog;
 mod flatpak_portal;
 mod flow;
 mod folder_sizes;
+mod font_cache;
 mod frame_pacer;
 mod frame_stats;
 mod fs_stats;
@@ -120,6 +121,8 @@ mod turbopaseo;
 mod ui;
 mod units;
 mod update;
+#[cfg(target_os = "linux")]
+mod vulkan_drivers;
 #[cfg(test)]
 #[path = "../windows/resource.rs"]
 mod win_resource;
@@ -150,35 +153,107 @@ struct StartupMeta {
     discovered_hosts: Vec<SavedHost>,
 }
 
+/// Fonts that are ready for the first frame.
+struct StartupFonts {
+    definitions: egui::FontDefinitions,
+    /// Loaded, with the letters that the first frame draws most.
+    loaded: Option<egui::epaint::text::Fonts>,
+    /// Where `definitions` come from, if they are the ones of an earlier start.
+    kept: Option<font_cache::Kept>,
+}
+
 struct StartupPreload {
-    fonts_rx: crossbeam_channel::Receiver<egui::FontDefinitions>,
+    fonts_rx: crossbeam_channel::Receiver<StartupFonts>,
     meta_rx: crossbeam_channel::Receiver<StartupMeta>,
+}
+
+/// What `egui-wgpu` asks of a device.
+const MAX_TEXTURE_SIDE: usize = 8192;
+
+/// Loads `definitions` in a context of its own, which takes longer than the rest of the first frame.
+/// A wrong `pixels_per_point` costs time and changes nothing else.
+fn load_fonts(
+    mut definitions: egui::FontDefinitions,
+    theme: ThemeKind,
+    text_rendering: &fastframe_text::TextRendering,
+    config: &AppConfig,
+    pixels_per_point: f32,
+) -> StartupFonts {
+    use fastframe_fonts::Weight;
+    if theme.has_classic_font() {
+        win2k::text_rendering(text_rendering).apply_to(&mut definitions);
+    } else {
+        text_rendering.apply_to(&mut definitions);
+    }
+    let ctx = egui::Context::default();
+    ctx.set_fonts(definitions.clone());
+    theme::apply_theme(&ctx, theme, text_rendering);
+    ctx.input_mut(|input| {
+        input.pixels_per_point = pixels_per_point;
+        input.max_texture_side = MAX_TEXTURE_SIDE;
+    });
+    let letters: String = (' '..='~').collect();
+    let (interface, content) = (config.ui_font_size, config.content_font_size);
+    ctx.fonts_mut(|fonts| {
+        for font in [
+            Weight::Regular.font_id(interface),
+            Weight::Medium.font_id(interface),
+            Weight::SemiBold.font_id(interface),
+            Weight::Regular.font_id(content),
+            egui::FontId::monospace(interface),
+        ] {
+            fonts.layout_no_wrap(letters.clone(), font, egui::Color32::WHITE);
+        }
+    });
+    startup_perf::mark("fonts_loaded");
+    StartupFonts { definitions, loaded: ctx.take_fonts(), kept: None }
 }
 
 impl StartupPreload {
     /// Spawns font discovery, desktop text-rendering detection, TZ build-time lookup,
     /// external host discovery, and startup shell icon pre-rasterization in parallel with
     /// `eframe`'s window and GPU initialization.
-    fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
+    fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind, pixels_per_point: f32) -> Self {
         let ui_font_size = config.ui_font_size;
-        let mono_font = config.mono_font.clone();
         let is_classic = theme.has_classic_font();
+        let font_config = config.clone();
+        let (kept_tx, kept_rx) = crossbeam_channel::bounded(1);
+        let (text_tx, text_rx) = crossbeam_channel::bounded(1);
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
-                perf::lower_worker_thread_priority();
-                let mut fonts = theme::fonts_of(is_classic);
-                mono_font::add_to(&mut fonts, &mono_font);
-                let _ = fonts_tx.send(fonts);
+                // The first frame waits for these, so not at a lower priority.
+                let kept = if is_classic { None } else { font_cache::load() };
+                let _ = kept_tx.send(kept.as_ref().map(|(kept, _)| kept.rendering()));
+                let (kept, found) = match kept {
+                    Some((kept, fonts)) => (Some(kept), fonts),
+                    None => {
+                        // Finds the interface font, which `fonts_of` then has, while that looks
+                        // through the installed ones.
+                        let _ = std::thread::Builder::new().name("tpui-init-face".into()).spawn(|| {
+                            fastframe_fonts::FontSetup::default().system_fallbacks(false).definitions()
+                        });
+                        (None, theme::fonts_of(is_classic))
+                    }
+                };
+                let mut fonts = found.clone();
+                mono_font::add_to(&mut fonts, &font_config.mono_font);
+                let text_rendering = text_rx.recv().unwrap_or_else(|_| fastframe_text::detect());
+                let is_new = kept.is_none() && !is_classic;
+                let loaded = load_fonts(fonts, theme, &text_rendering, &font_config, pixels_per_point);
+                let _ = fonts_tx.send(StartupFonts { kept, ..loaded });
+                if is_new {
+                    font_cache::save(&found, &text_rendering);
+                }
             });
 
         let (meta_tx, meta_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-meta".into())
             .spawn(move || {
-                perf::lower_worker_thread_priority();
-                let text_rendering = fastframe_text::detect();
+                let text_rendering = kept_rx.recv().ok().flatten().unwrap_or_else(fastframe_text::detect);
+                let _ = text_tx.send(text_rendering);
                 let build_time = update::build_time();
                 let discovered_hosts = AppConfig::discover_hosts(&daemon_url);
                 let _ = meta_tx.send(StartupMeta {
@@ -186,6 +261,7 @@ impl StartupPreload {
                     build_time,
                     discovered_hosts,
                 });
+                perf::lower_worker_thread_priority();
                 // Reuse this worker to pre-rasterize initial shell icons while GPU init finishes.
                 icon_atlas::preload_startup_icons(ui_font_size);
             });
@@ -222,6 +298,8 @@ struct PaseoApp {
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
+    /// To be checked once the window is shown.
+    kept_fonts: Option<font_cache::Kept>,
     pending_wayland_ptrs: Option<wayland_dnd::WaylandPtrs>,
     wayland_dnd_guard: Option<wayland_dnd::WaylandDndGuard>,
     bench_startup: bool,
@@ -269,19 +347,18 @@ impl PaseoApp {
 
         // 3. Font definitions. Usually ready by now; waits if not, so that frame 0 never draws a
         // fallback font or shifts text.
-        let mut fonts = preload.fonts_rx.recv().unwrap_or_else(|_| {
+        let fonts = preload.fonts_rx.recv().unwrap_or_else(|_| {
             let mut fonts = fastframe_fonts::FontSetup::default().definitions();
             mono_font::add_to(&mut fonts, mono_font::INCLUDED);
-            fonts
+            load_fonts(fonts, theme_kind, &text_rendering, &config, 1.0)
         });
         startup_perf::mark("after_font_definitions");
-        if theme_kind.has_classic_font() {
-            win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
-        } else {
-            text_rendering.apply_to(&mut fonts);
+        cc.egui_ctx.set_fonts(fonts.definitions);
+        if let Some(loaded) = fonts.loaded {
+            cc.egui_ctx.give_fonts(loaded);
         }
-        cc.egui_ctx.set_fonts(fonts);
         startup_perf::mark("after_set_fonts");
+        let kept_fonts = fonts.kept;
 
         ui::accept_slow_clicks(&cc.egui_ctx);
 
@@ -399,6 +476,7 @@ impl PaseoApp {
             session,
             updater: None,
             updater_started: false,
+            kept_fonts,
             pending_wayland_ptrs,
             wayland_dnd_guard: None,
             bench_startup,
@@ -430,6 +508,9 @@ impl PaseoApp {
                 self.updater = Updater::spawn(self.state.config.updates_automatically(), &self.ctx);
                 self.state.managed_by_tp = releases::is_managed_by_tp();
                 perf::keep_in_memory();
+                if let Some(kept) = self.kept_fonts.take() {
+                    self.state.mono_font.check(&self.ctx, kept);
+                }
             }
         }
     }
@@ -1328,6 +1409,34 @@ fn run_headless_bench(bench_theme: ThemeKind) {
     println!("    retained move:  {i_ret_us:.3} µs/frame ({:.0} FPS, {i_ret_hits}/{heavy_ret_iters} retained)", 1e6 / i_ret_us);
 }
 
+/// Starts on what the GPU needs apart from the window, which takes about as long as the window.
+/// Call it before the first thread starts.
+#[cfg(target_os = "linux")]
+fn start_gpu(
+    config: &mut eframe::egui_wgpu::WgpuConfiguration,
+    renderer: Option<eframe::Renderer>,
+) -> Option<eframe::egui_wgpu::early::EarlySetup> {
+    use eframe::egui_wgpu::{RendererOptions, depth_format_from_bits, early};
+    if renderer.unwrap_or_default() != eframe::Renderer::Wgpu {
+        return None;
+    }
+    // As `eframe` makes them of these options.
+    let window = eframe::NativeOptions::default();
+    let options = RendererOptions {
+        msaa_samples: window.multisampling.into(),
+        depth_stencil_format: depth_format_from_bits(window.depth_buffer, window.stencil_buffer),
+        dithering: window.dithering,
+        ..RendererOptions::default()
+    };
+    vulkan_drivers::leave_out_software();
+    early::on_step(startup_perf::mark);
+    config.early = early::EarlySetup::start(config, options, vulkan_drivers::allow_all);
+    if config.early.is_none() {
+        vulkan_drivers::allow_all();
+    }
+    config.early.clone()
+}
+
 fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     macos_appkit::install();
@@ -1392,8 +1501,6 @@ fn main() -> eframe::Result {
     let mut config = AppConfig::load_fast();
     let args = parse_args();
     startup_perf::mark("after_config_and_args");
-    #[cfg(target_os = "linux")]
-    io_throttle::recover_at_start();
     if args.no_builtin_plugins {
         config.builtin_plugin_uis.enabled = false;
     }
@@ -1439,49 +1546,17 @@ fn main() -> eframe::Result {
         None
     };
 
+    // Before the drivers run, as a crash in them is one of the update.
     if !args.bench_startup {
         known_good::begin();
     }
-    if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
-        crash::install(&dir);
-    }
-    startup_perf::mark("after_crash_log");
-    let preload = StartupPreload::spawn(url.clone(), &config, theme);
-
-    let session = session::state_dir().map(|dir| {
-        let session = Session::load(&dir);
-        (dir, session)
-    });
-    startup_perf::mark("after_session_load");
-    let window = session.as_ref().map(|(_, s)| s.window).unwrap_or_default();
-    let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id(host::app_id())
-        .with_title(ui::APP_TITLE)
-        .with_inner_size(inner)
-        .with_min_inner_size([640.0, 440.0])
-        .with_maximized(args.size.is_none() && window.maximized)
-        .with_fullscreen(args.size.is_none() && window.fullscreen)
-        // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
-        .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
-        // A restart does not take the keyboard from another window.
-        .with_active(update::takeover().is_none() || window.focused);
-    // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).
-    let is_wayland = cfg!(target_os = "linux")
-        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    if !is_wayland {
-        if let Some(position) = window.position.filter(|_| args.size.is_none()) {
-            viewport = viewport.with_position(position);
-        }
-        viewport = viewport.with_icon(Arc::new(icon_data::app_icon()));
-    }
-    startup_perf::mark("after_app_icon");
-
     // Default wgpu setup probes both PRIMARY (Vulkan/Metal/DX12) and GL, dlopening EGL/Mesa
     // unnecessarily. Prefer PRIMARY directly unless `WGPU_BACKEND` overrides it.
     let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     wgpu_setup.instance_descriptor.backends =
         eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    // Its checks need pipelines of their own, for draws that nothing here makes.
+    wgpu_setup.instance_descriptor.flags.remove(eframe::wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let base_desc = std::sync::Arc::clone(&wgpu_setup.device_descriptor);
@@ -1505,11 +1580,50 @@ fn main() -> eframe::Result {
         });
     }
     let default_wgpu = eframe::egui_wgpu::WgpuConfiguration::default();
-    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
+    #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
         wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
         surface: with_vsync(default_wgpu.surface, config.vsync),
         ..default_wgpu
     };
+    #[cfg(target_os = "linux")]
+    let early_gpu = start_gpu(&mut wgpu_options, args.renderer);
+    #[cfg(target_os = "linux")]
+    io_throttle::recover_at_start();
+
+    if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
+        crash::install(&dir);
+    }
+    startup_perf::mark("after_crash_log");
+    let session = session::state_dir().map(|dir| {
+        let session = Session::load(&dir);
+        (dir, session)
+    });
+    startup_perf::mark("after_session_load");
+    let window = session.as_ref().map(|(_, s)| s.window).unwrap_or_default();
+    let preload = StartupPreload::spawn(url.clone(), &config, theme, window.pixels_per_point.clamp(0.2, 16.0));
+    let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id(host::app_id())
+        .with_title(ui::APP_TITLE)
+        .with_inner_size(inner)
+        .with_min_inner_size([640.0, 440.0])
+        .with_maximized(args.size.is_none() && window.maximized)
+        .with_fullscreen(args.size.is_none() && window.fullscreen)
+        // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
+        .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
+        // A restart does not take the keyboard from another window.
+        .with_active(update::takeover().is_none() || window.focused);
+    // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).
+    let is_wayland = cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if !is_wayland {
+        if let Some(position) = window.position.filter(|_| args.size.is_none()) {
+            viewport = viewport.with_position(position);
+        }
+        viewport = viewport.with_icon(Arc::new(icon_data::app_icon()));
+    }
+    startup_perf::mark("after_app_icon");
 
     let options = eframe::NativeOptions {
         renderer: args.renderer.unwrap_or_default(),
@@ -1556,6 +1670,10 @@ fn main() -> eframe::Result {
             )))
         }),
     );
+    #[cfg(target_os = "linux")]
+    if let (Err(_), Some(early)) = (&result, early_gpu) {
+        early.cancel();
+    }
     // A computer without a driver for Vulkan may have one for OpenGL. Only a new process can open a
     // window again.
     #[cfg(target_os = "linux")]

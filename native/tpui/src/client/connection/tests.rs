@@ -1,4 +1,5 @@
-use super::{WAKE_PROBE_TIMEOUT, detect_connection_stall, detect_sleep_wake_jump, run_client_loop};
+use super::{WAKE_PROBE_TIMEOUT, detect_connection_stall, detect_sleep_wake_jump};
+use crate::client::backend::run_client_loop;
 use crate::client::inbound::handle_inbound_value;
 use crate::client::requests::{Requests, TerminalObservation, UnansweredMessage};
 use crate::client::{DaemonEvent, TerminalSlot, UiCommand, now_millis, receive};

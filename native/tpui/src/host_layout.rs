@@ -44,7 +44,7 @@ impl HostLayout {
 
 /// Whether the address may be written to disk. That of a relay may hold a secret.
 fn rememberable(url: &str) -> bool {
-    !Connection::parse(url).is_ok_and(|target| !target.rememberable())
+    crate::client::check_address(url) != Ok(crate::client::Address::Secret)
 }
 
 /// Names a daemon. The addresses of this machine (`localhost`, `127.0.0.1`, `::1`) count as one,

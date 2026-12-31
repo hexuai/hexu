@@ -48,7 +48,7 @@ impl Reply {
     }
 
     fn preview(&self) -> String {
-        let line = single_line_summary(&self.text, PREVIEW_BYTES - 12);
+        let line = crate::ui::compact_markdown_preview(&self.text, PREVIEW_BYTES - 12);
         let end = line
             .char_indices()
             .find(|&(index, ch)| {
@@ -299,8 +299,8 @@ impl AppState {
                 self.desktop_alert(Alert {
                     id: agent.to_owned(),
                     target: AlertTarget::ManagerNotice(agent.to_owned()),
-                    title: toast.title,
-                    body: toast.detail,
+                    title: crate::ui::plain_markdown_text(&toast.title),
+                    body: crate::ui::plain_markdown_text(&toast.detail),
                     sound: self.config.alerts.sound,
                 });
             }

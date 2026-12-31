@@ -1,6 +1,7 @@
 use super::activity::{show_marker, show_todo, show_working, tool_counts};
 use super::messages::{
-    metric_summary, show_message_footer, show_metrics_button, show_user_message, time_text, user_bubble_width,
+    metric_summary, show_assistant_goal_card, show_message_footer, show_metrics_button,
+    show_user_message, time_text, user_bubble_width,
 };
 use super::quotes::AssistantQuote;
 use super::tools::{show_reasoning, show_tool_call, show_tool_group};
@@ -11,7 +12,7 @@ use crate::display::plural;
 use crate::icons::Icon;
 use crate::motion;
 use crate::pane::{self, Pane, Part};
-use crate::session::{recall, recall_turn_open, remember, remember_flag};
+use crate::session::{recall, recall_context_open, recall_turn_open, remember, remember_flag};
 use crate::state::{TimelineRow, TimelineRowKind, open_key};
 use crate::theme::ui_row;
 use crate::ui::widgets::{Tone, notice};
@@ -327,10 +328,13 @@ pub(super) fn show_rows(
             _ => false,
         };
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
+        let ctx_open = matches!(rows[i].kind, TimelineRowKind::User { .. })
+            && recall_context_open(rows[i].id);
         let mut row_key = u64::from(turn.is_latest)
             | (u64::from(nested) << 1)
             | (u64::from(ctx.live) << 2)
-            | (img_gen << 3);
+            | (img_gen << 3)
+            | (u64::from(ctx_open) << 63);
         if ctx.find_key != 0 {
             row_key ^= ctx.find_key.rotate_left(17);
         }
@@ -480,21 +484,46 @@ impl Estimates {
         }
         match &rows[0].kind {
             TimelineRowKind::User { text, images, .. } => {
-                let body = if text.is_empty() { 0.0 } else { self.text(text, self.bubble_chars) };
+                let (user_text, context) = super::messages::split_tpui_context(text);
+                let body = if user_text.is_empty() {
+                    0.0
+                } else {
+                    self.text(user_text, self.bubble_chars)
+                };
+                let ctx_h = if context.is_some() {
+                    if user_text.is_empty() { 28.0 } else { 36.0 }
+                } else {
+                    0.0
+                };
                 let img_h = if images.is_empty() {
                     0.0
                 } else if images.len() == 1 {
-                    160.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                    160.0 + if user_text.is_empty() { 0.0 } else { 8.0 }
                 } else {
                     let per_row = (self.bubble_w / 140.0).floor().max(1.0) as usize;
                     let img_rows = images.len().div_ceil(per_row);
-                    img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                    img_rows as f32 * 96.0 + if user_text.is_empty() { 0.0 } else { 8.0 }
                 };
-                body + img_h + 26.0 + FOOTER_HEIGHT
+                body + ctx_h + img_h + 26.0 + FOOTER_HEIGHT
             }
             TimelineRowKind::Assistant { md, .. } => {
-                let img_h = md.image_block_count().min(4) as f32 * 360.0;
-                (self.text(&md.source, self.chars) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
+                if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
+                    let mut h = 44.0;
+                    if let Some(body) = card.body {
+                        h += 6.0 + self.text(body, (self.chars - 6.0).max(16.0));
+                    }
+                    if let Some(detail) = card.detail {
+                        h += 4.0 + self.text(detail, (self.chars - 6.0).max(16.0));
+                    }
+                    if let Some(rem) = card.remainder {
+                        h += 10.0 + self.text(rem, self.chars);
+                    }
+                    let img_h = md.image_block_count().min(4) as f32 * 360.0;
+                    (h + img_h + FOOTER_HEIGHT + 8.0).max(52.0)
+                } else {
+                    let img_h = md.image_block_count().min(4) as f32 * 360.0;
+                    (self.text(&md.source, self.chars) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
+                }
             }
             TimelineRowKind::Reasoning { md, expanded } => {
                 if *expanded || self.expand_reasoning {
@@ -755,9 +784,13 @@ fn show_row(
             let top = ui.cursor().left_top();
             let width = ui.available_width();
             find::enter_row(Some(row.id));
-            md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
+            let selection = if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
+                show_assistant_goal_card(ui, row.id, &card, ctx)
+            } else {
+                md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
+                md.active_selection_text(ui, ctx.agent_id)
+            };
             find::enter_row(None);
-            let selection = md.active_selection_text(ui, ctx.agent_id);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
                 let row_quote = AssistantQuote::row_id(ui, ctx.agent_id, row.id);

@@ -155,6 +155,67 @@ pub struct ManagerMemoryEntry {
     pub updated_at: String,
 }
 
+impl ManagerMemoryEntry {
+    /// Total byte length across key, value, category, and tags.
+    pub fn content_bytes(&self) -> usize {
+        self.key.len()
+            + self.value.len()
+            + self.category.len()
+            + self.tags.iter().map(String::len).sum::<usize>()
+    }
+
+    /// Total word count across key, value, and tags.
+    pub fn content_words(&self) -> usize {
+        self.key.split_whitespace().count()
+            + self.value.split_whitespace().count()
+            + self.tags.iter().map(|t| t.split_whitespace().count()).sum::<usize>()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ManagerMemorySort {
+    #[default]
+    RecentlyUpdated,
+    RecentlyCreated,
+    OldestFirst,
+    NameAsc,
+    LargestFirst,
+    Category,
+}
+
+impl ManagerMemorySort {
+    pub const ALL: [Self; 6] = [
+        Self::RecentlyUpdated,
+        Self::RecentlyCreated,
+        Self::OldestFirst,
+        Self::NameAsc,
+        Self::LargestFirst,
+        Self::Category,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyUpdated => "Recently updated",
+            Self::RecentlyCreated => "Recently created",
+            Self::OldestFirst => "Oldest first",
+            Self::NameAsc => "Name (A-Z)",
+            Self::LargestFirst => "Largest first",
+            Self::Category => "Category",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::RecentlyUpdated => "Newest updated first",
+            Self::RecentlyCreated => "Newest created first",
+            Self::OldestFirst => "Oldest updated first",
+            Self::NameAsc => "A to Z by name",
+            Self::LargestFirst => "Most bytes first",
+            Self::Category => "By category, newest first",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ManagerMemoryListReply {
@@ -238,6 +299,8 @@ pub struct ManagerMemoryState {
     list_call: Option<u64>,
     pub error: Option<String>,
     pub filter: String,
+    pub category_filter: Option<String>,
+    pub sort: ManagerMemorySort,
     pub adding: bool,
     pub add_draft: ManagerMemoryDraft,
     pub editing_key: Option<String>,
@@ -254,15 +317,20 @@ impl ManagerMemoryState {
         let mut words = 0usize;
         let mut bytes = 0usize;
         for entry in &self.entries {
-            words += entry.key.split_whitespace().count();
-            words += entry.value.split_whitespace().count();
-            bytes += entry.key.len() + entry.value.len() + entry.category.len();
-            for tag in &entry.tags {
-                words += tag.split_whitespace().count();
-                bytes += tag.len();
-            }
+            words += entry.content_words();
+            bytes += entry.content_bytes();
         }
         (self.entries.len(), words, bytes)
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        !self.filter.trim().is_empty() || self.category_filter.is_some()
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.filter.clear();
+        self.category_filter = None;
+        self.ui_rev = self.ui_rev.wrapping_add(1);
     }
 
     pub fn has_pending_writes(&self) -> bool {
@@ -5076,6 +5144,29 @@ mod tests {
         state.set_manager_name("   ", false);
         assert_eq!(state.manager_display_name(), "Manager");
         assert!(state.config.manager_name.is_empty());
+    }
+
+    #[test]
+    fn memory_entry_defaults_missing_timestamps_for_older_daemons() {
+        let parsed: ManagerMemoryEntry = serde_json::from_value(json!({
+            "key": "legacy",
+            "value": "older daemon omits timestamps",
+            "category": "note"
+        }))
+        .expect("deserialize entry without timestamps");
+        assert_eq!(parsed.created_at, "");
+        assert_eq!(parsed.updated_at, "");
+
+        let with_times: ManagerMemoryEntry = serde_json::from_value(json!({
+            "key": "modern",
+            "value": "has both timestamps",
+            "category": "workflow",
+            "createdAt": "2026-12-30T08:15:00Z",
+            "updatedAt": "2026-12-31T09:24:00Z"
+        }))
+        .expect("deserialize entry with timestamps");
+        assert_eq!(with_times.created_at, "2026-12-30T08:15:00Z");
+        assert_eq!(with_times.updated_at, "2026-12-31T09:24:00Z");
     }
 
     #[test]
