@@ -207,6 +207,8 @@ jobs:
     env:
       TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      # Avoid OOM SIGKILL during aarch64-apple-darwin fat LTO linking on self-hosted runners.
+      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
