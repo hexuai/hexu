@@ -82,7 +82,7 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 | Setting | Turn it on again |
 | --- | --- |
-| Agent arena duel and its sounds | **Show visualizations** on the Agent arena page |
+| Agent arena duel and its sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on the Agent arena page |
 | Home animation | **Settings → Appearance → Home animation** |
 
 **Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.

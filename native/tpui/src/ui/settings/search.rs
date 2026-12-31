@@ -42,6 +42,7 @@ const GROUPS: &[Destination] = &[
     group(Animations, "Glass lighting", "liquid glass vista aero pointer sheen"),
     group(Animations, "Ambient motion", "home new workspace backdrop vibe orb"),
     group(Animations, "Home animation", "turbine logo new workspace backdrop"),
+    group(Animations, "Arena visualizations", "agent arena duel battle sounds"),
     group(Animations, "Status motion", "working spinner pulse lightbox"),
     group(Animations, "Agent graph and arena", "agent graph orbit travel arena"),
     group(Appearance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
