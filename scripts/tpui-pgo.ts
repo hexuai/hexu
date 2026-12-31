@@ -66,6 +66,9 @@ await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function
 if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
   throw new Error("tpui-link.ts did not link tpui");
 }
+if (process.platform === "linux") {
+  await $`${process.execPath} ${join(import.meta.dir, "tpui-pack-symbols.ts")} ${built}`;
+}
 
 mkdirSync(join(target, "release"), { recursive: true });
 cpSync(built, join(target, "release/tpui"));

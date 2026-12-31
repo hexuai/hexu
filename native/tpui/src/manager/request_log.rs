@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::sync::{OnceLock, mpsc};
-use std::time::Instant;
+use crate::time::Instant;
 
 const FILE: &str = "manager-requests.jsonl";
 const OLDER: &str = "manager-requests.1.jsonl";

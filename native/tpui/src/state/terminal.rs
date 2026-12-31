@@ -3,7 +3,7 @@ use crate::client::{TerminalSlot, UiCommand};
 use crate::protocol::TerminalInfo;
 use crate::tabs_layout::PaneContent;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Maximum bytes buffered per terminal while temporarily disconnected (4 KiB).
 pub const MAX_PENDING_TERMINAL_INPUT_BYTES: usize = 4096;

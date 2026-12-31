@@ -116,8 +116,23 @@ fn options(ui: &mut Ui, state: &mut AppState, id: Id) {
         }
     });
     submenu_row(ui, p, Icon::Disc3, "Sound style", |ui| {
+        let random_label = if taste.random_style {
+            format!("Random · {}", taste.style.label())
+        } else {
+            "Random".to_owned()
+        };
+        if choice(ui, p, Icon::Disc3, &random_label, taste.random_style) {
+            taste.random_style = true;
+        }
+        menu_separator(ui, p);
         for style in SoundStyle::ALL {
-            if choice(ui, p, Icon::Disc3, style.label(), taste.style == style) {
+            let label = if taste.random_style && taste.style == style {
+                format!("{} (playing)", style.label())
+            } else {
+                style.label().to_owned()
+            };
+            if choice(ui, p, Icon::Disc3, &label, !taste.random_style && taste.style == style) {
+                taste.random_style = false;
                 taste.style = style;
             }
         }
@@ -144,8 +159,12 @@ fn apply_taste(ctx: &egui::Context, state: &mut AppState, before: Taste, taste: 
         remember(TASTE, taste);
         return;
     }
-    if before.style != taste.style {
-        choose_style(state, taste.style, ctx.input(|i| i.time));
+    if before.random_style != taste.random_style || before.style != taste.style {
+        if taste.random_style {
+            choose_random_style(state, ctx.input(|i| i.time));
+        } else {
+            choose_style(state, taste.style, ctx.input(|i| i.time));
+        }
     }
     if before.hands_free != taste.hands_free {
         if state.vibe.active {

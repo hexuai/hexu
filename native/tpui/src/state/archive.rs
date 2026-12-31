@@ -3,7 +3,7 @@ use crate::client::{ArchiveTarget, UiCommand};
 use crate::display::plural;
 use crate::protocol::ProviderSubagentDescriptor;
 use crate::toast::Toast;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {

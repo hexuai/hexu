@@ -12,7 +12,19 @@ use std::time::Duration;
 pub use crate::benchmarks::is_refresh_due;
 
 /// To renew it, press **Update prices** in the app and take `vendors` from its [`FILE`].
-const BUNDLED: &str = include_str!("../../assets/prices/models.json");
+const BUNDLED_ZLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/models.json.zlib"));
+
+fn bundled_json() -> &'static str {
+    static JSON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    JSON.get_or_init(|| {
+        use std::io::Read as _;
+        let mut out = String::new();
+        flate2::read::ZlibDecoder::new(BUNDLED_ZLIB)
+            .read_to_string(&mut out)
+            .expect("bundled model prices decode");
+        out
+    })
+}
 /// When the bundled table was taken.
 pub const BUNDLED_DATE: &str = "2026-12-29";
 const FILE: &str = "model-prices.json";
@@ -190,7 +202,7 @@ pub struct Prices {
 
 impl Prices {
     pub fn bundled() -> Self {
-        let vendors = serde_json::from_str(BUNDLED).unwrap_or_default();
+        let vendors = serde_json::from_str(bundled_json()).unwrap_or_default();
         Self { date: BUNDLED_DATE.into(), vendors }
     }
 
@@ -239,6 +251,7 @@ impl Prices {
 
     /// Reads the current list from models.dev, adds what only `old` has and saves it. Nothing
     /// about this computer is sent.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn download(date: String, old: &Self) -> Result<Self, &'static str> {
         const FAILED: &str = "The price list could not be downloaded.";
         let config = ureq::Agent::config_builder()
@@ -258,6 +271,11 @@ impl Prices {
             log::warn!("cannot save the price list: {error}");
         }
         Ok(prices)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn download(_date: String, _old: &Self) -> Result<Self, &'static str> {
+        Err("Price list downloads are unavailable in the browser.")
     }
 
     fn model(&self, vendor: &str, model: &str) -> Option<&Model> {
@@ -308,7 +326,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use crate::time::Instant;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -378,7 +396,7 @@ mod tests {
         let day = || "2030-01-01".to_owned();
         assert!(Prices::parse(b"<html>", day()).is_err());
         assert!(Prices::parse(b"{}", day()).is_err());
-        let prices = Prices::parse(BUNDLED.as_bytes(), day()).expect("prices");
+        let prices = Prices::parse(bundled_json().as_bytes(), day()).expect("prices");
         assert!(prices.find("openai", "gpt-6.2-sol", false).is_some());
         assert_eq!(prices.date, "2030-01-01");
     }

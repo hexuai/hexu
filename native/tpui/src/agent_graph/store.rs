@@ -6,10 +6,11 @@ use crate::protocol::{AgentSnapshot, AgentUsage};
 use crate::state::AgentEntry;
 use crate::subagents;
 use crossbeam_channel::{Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const FILE: &str = "agent-graph.db";
 /// Raised when the tables change. What they hold can be gone elsewhere, so it has to be moved over.
@@ -113,11 +114,13 @@ enum Job {
     Looked(i64),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct Store {
     db: Connection,
     server: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Store {
     pub fn open(path: &Path, server: &str) -> Result<Self, String> {
         // Titles and the start of messages are private, like the chats that they are from.
@@ -234,6 +237,7 @@ impl Store {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Store {
     fn drop(&mut self) {
         let _ = self.db.execute_batch("PRAGMA optimize;");
@@ -248,6 +252,13 @@ pub(super) struct Memory {
 
 impl Memory {
     /// Starts loading persisted agents for `server`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open(_dir: &Path, _server: &str, _ctx: &egui::Context) -> Option<Self> {
+        None
+    }
+
+    /// Starts loading persisted agents for `server`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: &Path, server: &str, ctx: &egui::Context) -> Option<Self> {
         let (jobs, work) = crossbeam_channel::unbounded::<Job>();
         let (tx, recalled) = crossbeam_channel::bounded(1);

@@ -1,6 +1,6 @@
 //! Short messages that appear above the message box for a few seconds.
 
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What a toast tells. Decides its icon, its color and how long it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

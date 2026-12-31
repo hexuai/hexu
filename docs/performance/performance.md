@@ -1515,10 +1515,9 @@ Four requests change a setting. Before, the model gave up on them, as the stand-
 
 Low effort gained little (p50 2.4 against 2.5 s over six requests, with every tool loaded and no settings named). Haiku 5.5 had p50 1.7 s in that setup but did not finish one request.
 
-The Manager operating prompt without saved notes shrank from 3,787 to 2,918 bytes. It uses the dictation snapshot when it identifies the target and names the two sidebar grouping settings in the setting tool. A warm Opus context trial with other MCP servers and skills excluded first reported p50 2.40 s versus 2.69 s with them included (10 requests per setup). The harness counted a read-only layout lookup in one case, and a provider limit interrupted the repeat. The trial did not establish a speedup.
+The Manager operating prompt without saved notes shrank from 3,787 to 2,968 bytes. It uses the dictation snapshot when it identifies the target and names the two sidebar grouping settings in the setting tool. A warm Opus context trial with other MCP servers and skills excluded first reported p50 2.40 s versus 2.69 s with them included (10 requests per setup). The harness counted a read-only layout lookup in one case, and a provider limit interrupted the repeat. The trial did not establish a speedup.
 
 DeepSeek Flash through microagent v0.73.1 over ACP made the expected tool call on five synthetic brightness requests. From the warm request to the first matching call, min/p50/max were 0.50/0.78/1.77 s. With reasoning disabled, the same fixture returned all five expected calls at 0.48/0.72/1.04 s. Each setup used one stub MCP tool and excluded TPUI execution. Five requests per setup give no reliable estimate of the effect of reasoning.
-
 
 ## Agent graph label placement
 
@@ -1791,3 +1790,28 @@ The image hover path runs for the one visible thumbnail under the pointer in cha
 The lightbox cache keeps three textures of at most 4,194,304 pixels each (48 MiB total of RGBA texture data). It allows one decode in flight and accepts up to 8 MiB of encoded data per source. The palette reuses the tab prefetch engine's 100-entry history limit, 24-row preview window, eight-image cap and 32 cached batches.
 
 The Linux work-count tests verify zero requests during sweeps shorter than 50 ms, one request for a settled highlight, zero duplicate work on a warm hit and eviction of the least recently used texture on the fourth insertion. They also check that the first frame draws the native-size texture once prefetch completes. Whole-frame timings and GPU upload cost were not measured.
+
+## `tpui` binary size reduction
+
+Linux x86-64 plain `release` builds (Rust 1.101.0, LLVM 23.1.7, `panic = "unwind"`, `aws-lc-rs` post-quantum TLS, `egui = 3`, `.eh_frame` intact, PIE/ASLR/RELRO intact, all 35 Mermaid diagrams and `parity-svg` intact, `sctk-adwaita` intact). Baseline `0d7e546e` plain `release`: **`173,150,008` B (`165.13 MiB`)** (`-50%` target: `<= 86,575,004` B / `82.56 MiB`).
+
+| Stage | Build settings / changes | File bytes (MiB) | Delta vs baseline | `.text` | `.rodata` | `.gcc_except_table` | `.eh_frame` | Symbols |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | `opt-level = 3`, ThinLTO, `cgu = 16`, `panic = "unwind"`, GNU `ld` | 173,150,008 (165.13) | — | 105.06 MB | 27.60 MB | 3.42 MB | 7.45 MB | 30.14 MB (`.symtab`+`.strtab`) |
+| Stage 1 | `lto = "fat"`, `cgu = 1`, `panic = "abort"`, deps `"z"` + 20 hot deps `3` | 109,386,312 (104.32) | -36.8% | 60.54 MB | 26.55 MB | 0.01 MB | 4.81 MB | 12.59 MB (`.symtab`+`.strtab`) |
+| Stage 2 | + `tpui` `"z"`, lossless `rice128` PCM, LLD `--icf=safe` | 90,940,936 (86.73) | -47.5% | 44.99 MB | 21.30 MB | 0.01 MB | 5.61 MB | 13.98 MB (`.symtab`+`.strtab`) |
+| Stage 3 | + `parts.webp`, zlib-9 bundles, `ring` TLS (drop `aws-lc-sys`/`ehttp`), `serde_json`/fonts/codecs `"z"` | 87,888,016 (83.82) | -49.2% | 43.91 MB | 19.38 MB | 0.01 MB | 5.61 MB | 14.02 MB (`.symtab`+`.strtab`) |
+| Stage 4 | + drop `epaint_default_fonts`, `egui` `"z"`, `--remap-path-prefix` | 86,798,088 (82.78) | -49.9% | 43.65 MB | 18.44 MB | 0.01 MB | 5.63 MB | 14.11 MB (`.symtab`+`.strtab`) |
+| PR unpacked | `panic = "unwind"`, `aws-lc-rs`, `egui = 3`, LLD `--icf=safe`, `--remap-path-prefix` | 96,168,208 (91.71) | -44.5% | 48.11 MB | 18.20 MB | 2.13 MB | 6.46 MB | 16.29 MB (`.symtab`+`.strtab`) |
+| **PR packed** | **+ `scripts/tpui-pack-symbols.ts` (`.tpui_sym` zstd-19, strip `.symtab`/`.strtab`)** | **80,880,520 (77.13)** | **-53.3%** | **48.11 MB** | **18.20 MB** | **2.13 MB** | **6.46 MB** | **997,006 B (`.tpui_sym`)** |
+
+- **Compressed symbol table (`scripts/tpui-pack-symbols.ts`, `native/tpui/src/crash/symbols.rs`):** packs `87,299` demangled function symbols (`TPSYM1`, `10,874,012` B raw → `997,006` B zstd-19 non-ALLOC `.tpui_sym`, saving `15,287,688` B on disk with `0` B mapped at startup). `crash/signals.rs` (`name_frames`) and `crash.rs` (`write_panic` via `signals::capture_own_frames()`) lazily decode `.tpui_sym` using existing `ruzstd` (no new crate deps, no `addr2line` subprocess required; falls back to `addr2line` on unstripped builds). Wired into `scripts/tpui-pgo.ts` on Linux.
+- **Lossless asset compression** (all verified bit-exact / `visDiff: 0, alphaDiff: 0`):
+  - 322 `.pcm` recordings (`src/sound/pcm_codec.rs`, `build.rs`): fixed predictor order 0..4 with cross-block state + 128-sample Rice coding (`11.91 MB → 6,770,747 B`, -43.2%; beats `flac -8` on a 40-file sample `1,180,771` vs `1,461,280 B`), lazily decoded via `OnceLock<Box<[u8]>>`.
+  - `assets/vibe/parts.png` → lossless `parts.webp` (`653,210 → 234,126 B`, -64.2%).
+  - Single-blob `zlib-9` via existing `flate2` (`zlib-rs`): `paseo-manager` (`714 KB → 106,879 B`), `icons/win2k` (`590 KB → 91,991 B`), `JetBrainsMonoNL` 4 TTFs (`845 KB → 416,134 B`), `prices/models.json` (`85 KB → 9,291 B`).
+- **Removed redundant dependencies:** `epaint_default_fonts` (`Ubuntu-Light.ttf` `361,676 B` + `Hack-Regular.ttf` `309,408 B`; `tpui` uses `InterVariable.ttf` + `JetBrainsMonoNL`; `winit = "0.30.13"` kept explicit so `sctk-adwaita` stays enabled). `aws-lc-rs`, `egui_extras/http`, and `ureq` default features remain intact (full post-quantum TLS `X25519MLKEM768`, zero overlap with `main.rs`/`media.rs`).
+- **Notes and rejected variants:**
+  - Non-alternating `tpui --bench` (`µs/frame`, default eframe / 120-agent / Kanban / slide moving / theme moving): Stage 1 `75.74 / 104.64 / 90.75 / 146.51 / 179.11`, Stage 2 `61.35 / 78.37 / 70.75 / 91.97 / 127.04`, Stage 3 `57.44 / 76.05 / 66.36 / 82.35 / 116.69`, Stage 4 (`egui = "z"`) `103.09 / 145.69 / 122.10 / 180.19 / 218.53` (noisy shared host), PR packed (`egui = 3`, `panic = "unwind"`, `aws-lc-rs`) `57.55 / 74.42 / 83.27 / 101.35 / 140.41` (`egui empty floor: 1.86 µs/f`). Alternating quiet-host `release` p50/p95/p99 runs comparing `tpui = "z"` vs `3` were not run here.
+  - **Rejected:** `panic = "abort"` (breaks worker-thread panic isolation and `early.rs` fallback); switching `rustls` from `aws-lc-rs` to `ring` (drops post-quantum key exchange); `-Csymbol-mangling-version=legacy` (requires `-Z unstable-options`); disabling `merman` `native-compact` (`tpui` uses `NativeCompact` by default); `--icf=all` (only `0.07 MB` byte-duplicate `.text` remained after `--icf=safe`); `hybrid512` LPC audio (only `-0.22 MB` vs `rice128`); stripping symbols without `.tpui_sym` / dropping `.eh_frame` (breaks `crash.rs` / `addr2line`); `pie = false` / `relro = false` (weakens security).
+- **Checks:** `77 passed, 0 failed` (`win2k`, `mono_font`, `statistics::prices`, `manager::bundle`, `icon_atlas`, `sound`, `arena::fight::audio`, `crash::signals::tests::the_lines_of_a_signal_become_a_log`, debug on `c73befb6`); `27 passed, 0 failed` (`crash::`, release on `c73befb6`, including `a_panic_leaves_a_log_and_the_app_goes_on` and `crash::symbols::*`); `.tpui_sym` binary-search round-trip matched `10/10` sampled `tpui::` symbols from unpacked `nm`; `X11+Vulkan`, `X11+Glow`, `Wayland+Vulkan`, and `Wayland+Glow` launches exited `0` on the `80,880,520` B packed binary; Windows and macOS not tested.

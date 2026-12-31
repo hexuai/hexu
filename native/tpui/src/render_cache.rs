@@ -1048,6 +1048,7 @@ pub fn compute_frame_key(
         ActiveView::Sweep => 20,
         ActiveView::ImportSessions => 21,
         ActiveView::BugReports => 22,
+        ActiveView::VisualAsk => 23,
     };
     h = hash_u64(
         h,
@@ -1154,7 +1155,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
         | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13)
         | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
-        | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15);
+        | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15)
+        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.graph.revision());
     let badge = state.spydr.badge();
@@ -2063,7 +2065,7 @@ fn try_retained_frame_in_place(
     raw_input: &egui::RawInput,
     state: &mut AppState,
 ) -> bool {
-    let frame_start = std::time::Instant::now();
+    let frame_start = crate::time::Instant::now();
     let Some(ret_ref) = state.render_cache.retained.as_ref() else {
         return false;
     };

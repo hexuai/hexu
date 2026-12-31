@@ -106,7 +106,7 @@ use plugins::AotFeed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What happens when the daemon has listed its agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +171,7 @@ pub enum ActiveView {
     Settings,
     AgentGraph,
     Arena,
+    #[serde(rename = "Hive")]
     Spydr,
     Terminal,
     Browser,
@@ -179,11 +180,12 @@ pub enum ActiveView {
     Sweep,
     ImportSessions,
     BugReports,
+    VisualAsk,
 }
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::BetterPaseoTasks,
@@ -206,6 +208,7 @@ impl ActiveView {
         Self::Sweep,
         Self::ImportSessions,
         Self::BugReports,
+        Self::VisualAsk,
     ];
 }
 
@@ -577,6 +580,7 @@ pub struct AppState {
     pub cleanup: CleanupState,
     cleanup_initial_scanned: bool,
     pub schedules: SchedulesState,
+    pub visual_ask: crate::ui::visual_ask::VisualAskState,
     pub aot_plugins: crate::plugin_aot::AotPluginHost,
     pub selected_aot_screen: Option<(String, String)>,
     /// Last measured content width of the AOT plugin page, rounded to 16px steps.
@@ -811,6 +815,7 @@ impl AppState {
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
             sweep: crate::ui::sweep::Sweep::default(),
+            visual_ask: crate::ui::visual_ask::VisualAskState::default(),
             session_import: Default::default(),
             inbox_open: false,
             working_open: false,

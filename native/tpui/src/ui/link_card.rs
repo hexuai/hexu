@@ -17,7 +17,8 @@ use std::cell::Cell;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use crate::time::{Duration, Instant};
+use std::time::UNIX_EPOCH;
 
 const WIDTH: f32 = 440.0;
 const THUMBNAIL_HEIGHT: f32 = 220.0;

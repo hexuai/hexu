@@ -25,7 +25,7 @@ use crate::ui::explorer;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, Option<usize>)> {
     let TimelineItem::ToolCall {
@@ -555,6 +555,8 @@ impl AppState {
                         }
                     } else if plugin_id == crate::manager::PLUGIN {
                         self.handle_manager_call_answered(ctx, &method, call, output);
+                    } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID {
+                        crate::ui::visual_ask::handle_call_answered(self, &method, call, output);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -565,6 +567,10 @@ impl AppState {
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
                     if plugin_id == crate::manager::PLUGIN && sub >= super::schedules::COMPRESSION_SUB_START {
                         self.schedule_compression_news(sub, news);
+                    } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID
+                        && self.visual_ask.is_watch_sub(sub)
+                    {
+                        crate::ui::visual_ask::handle_subscription_news(self, sub, news);
                     } else {
                         self.hear_for_plugin(plugin_id, sub, news);
                     }

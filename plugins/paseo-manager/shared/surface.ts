@@ -23,6 +23,18 @@ export const uiReply = defineRpc({
   input: z.object({ id, result: surfaceResult }),
   output: z.object({ accepted: z.boolean() }),
 });
+export const pluginActions = defineRpc({
+  name: "manager.plugins.actions",
+  input: z.object({
+    ...guardFields,
+    action: z.enum(["list", "describe", "run"]),
+    pluginId: id.optional(),
+    actionId: id.optional(),
+    query: id.optional(),
+    input: data.optional(),
+  }),
+  output: surfaceResult,
+});
 export const terminalAction = defineRpc({
   name: "manager.terminals.action",
   input: z.object({
@@ -213,7 +225,7 @@ export const viewsAction = defineRpc({
       "sweep",
       "sweep_list",
       "auto_optimize",
-      "spydr_timeline",
+      "hive_timeline",
       "sortie_open",
       "sortie_stats",
       "timeline_inspect",
@@ -285,7 +297,7 @@ export const viewsAction = defineRpc({
     side: z.enum(["old", "new"]).optional(),
     dimension: z.enum(["2d", "3d"]).optional(),
     replay: z.boolean().optional(),
-    musicStyle: z.enum(["Orbit", "Focus", "Drive", "Reggae", "Jazz", "Chiptune", "Marimba", "Erhu", "Classic"]).optional(),
+    musicStyle: z.enum(["Orbit", "Focus", "Drive", "Reggae", "Jazz", "Chiptune", "Marimba", "Erhu", "Classic", "Random"]).optional(),
     syncResources: z.boolean().optional(),
     potato: z.boolean().optional(),
     scene: z.enum(["gladiators", "pirates", "samurai", "space", "western"]).optional(),

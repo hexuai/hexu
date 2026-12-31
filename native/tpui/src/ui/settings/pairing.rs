@@ -10,7 +10,7 @@ use crate::ui::widgets::{CONTROL_HEIGHT, command_box, loading_mark};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use serde_json::Value;
 use std::cell::OnceCell;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {

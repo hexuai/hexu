@@ -18,22 +18,23 @@ operator or UI reason for each entry.
 | Buttery smooth | ed3eaa0bdbf2 | Excluded. The frame time is a published measurement. See **Signature themes** for theme control. |
 | Pinned Manager | aa51e5b0bcc2 | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
 | Tidy your tabs by asking | 0c3e5b056efd | Use `manager_layout_action {"action":"list"}` for the open tabs, then `manager_layout_action {"action":"group","agentIds":["agent-id"],"name":"Docs"}` for each group. TPUI picks the color. Correct a result with rename_group or ungroup. |
-| Always in reach | 75e77ff7593d | Use `manager_active_ui`, `manager_system_action {"action":"plugins"}`, `manager_resource_action {"action":"summary"}` and `manager_spydr_list`. |
-| Control the workspace | 5bec028f3e1b | Use `manager_set_setting`, `manager_layout_action {"action":"split_right"}`, `manager_sortie_action {"action":"launch","workspaceId":"workspace-id","dryRun":true}`, `manager_views_action {"action":"timeline_open","agentId":"agent-id"}` and `manager_views_action {"action":"auto_optimize"}`. Use `manager_list_settings {"scope":"daemon","query":"ugit"}` for configured and effective Git settings. |
-| Edit what it remembers | 88d5680ca5fa | Use `manager_memory_list`, `manager_memory_remember`, `manager_set_name`, and `manager_views_action {"action":"memory_compress","dryRun":true}`. |
+| Always in reach | 77814788e583 | Use `manager_active_ui`, `manager_system_action {"action":"plugins"}`, `manager_resource_action {"action":"summary"}` and `manager_hive_list`. |
+| Control the workspace | eca9363726e9 | Use `manager_set_setting`, `manager_layout_action {"action":"split_right"}`, `manager_sortie_action {"action":"launch","workspaceId":"workspace-id","dryRun":true}`, `manager_views_action {"action":"timeline_open","agentId":"agent-id"}` and `manager_views_action {"action":"auto_optimize"}`. Use `manager_list_settings {"scope":"daemon","query":"ugit"}` for configured and effective Git settings. |
+| Edit what it remembers | 9ee9c1ec4249 | Use `manager_memory_list`, `manager_memory_remember`, `manager_set_name`, and `manager_views_action {"action":"memory_compress","dryRun":true}`. |
+| Visual Ask | 80953855a867 | Use `manager_ui_action {"kind":"open_view","payload":{"view":"visual_ask"}}` to open the Visual Ask Playground and `manager_system_action {"action":"plugins"}` to inspect `paseo-visual-ask`. Interactive visual prompts stay in the Visual Ask UI. |
 | Feature Tour | 97c6703d553d | Excluded. Playback and fullscreen controls belong to the website. |
-| Choose your setup | 510fb2a5e880 | Use `manager_context_snapshot` to identify the attached daemon. Installation remains an operator task. |
+| Choose your setup | 264a4f315c3d | Use `manager_context_snapshot` to identify the attached daemon. Installation remains an operator task. |
 | TPUI, the desktop app | 3cc3805a64a2 | Use `manager_active_ui` for the current window. Rendering and platform details describe the application. |
 | The native daemon | 42185b350ed3 | Use `manager_system_action {"action":"tp_status"}` for runtime status. Selecting and installing the daemon binary is an operator task. |
 | TurboPaseo in action | eddb2335c511 | Excluded. The topic buttons filter website demonstrations. |
 | Vibe Mode | 51df0cc27e7f | Use `manager_views_action {"action":"vibe","enabled":true}`, `manager_views_action {"action":"vibe_options","musicStyle":"Focus","syncResources":true,"potato":true}`, `manager_views_action {"action":"vibe_next_question"}` and `manager_views_action {"action":"minimize_vibe"}`. |
 | Agent Arena | b05df3ad1484 | Use `manager_views_action {"action":"arena_inspect"}`, `manager_views_action {"action":"arena_launch","workspaceId":"workspace-id","prompt":"Compare approaches","dryRun":true}` and `manager_views_action {"action":"arena_options","scene":"pirates","sound":true,"showDuel":true}`. |
-| Stroll | 255512e085c6 | Use `manager_views_action {"action":"stroll"}` and `manager_agent_manage {"action":"focus","agentId":"agent-id"}` to open the associated chat. |
-| Inside a Spydr run | 4b9b8e97172a | Use `manager_spydr_list` and `manager_views_action {"action":"spydr_timeline"}`. Canvas hover and context menus are visual interactions. |
-| Split a task among workers | e516a5824cfa | Use `manager_spydr_action {"action":"new_run"}`, then start, approve or reject with explicit confirmation. |
+| Stroll | 842984ef691e | Use `manager_views_action {"action":"stroll"}` and `manager_agent_manage {"action":"focus","agentId":"agent-id"}` to open the associated chat. |
+| Inside a Hive run | fbaff4542274 | Use `manager_hive_list` and `manager_views_action {"action":"hive_timeline"}`. Canvas hover and context menus are visual interactions. |
+| Split a task among workers | e516a5824cfa | Use `manager_hive_action {"action":"new_run"}`, then start, approve or reject with explicit confirmation. |
 | Bring your conversations along | 0fe238d1db04 | Use `manager_ui_action {"kind":"open_view","payload":{"view":"import_sessions"}}` to open the import picker. Use `manager_views_action {"action":"profiles"}` to list available profiles and profile_select in the launch form. Batch import and profile creation stay in the UI, which owns source selection, validation and collision handling. |
 | Computer Use | aeeca2809b1c | Use `manager_views_action {"action":"explorer","tab":"cua"}` to open the preview. Taking or handing back desktop input requires the interactive Computer Use controls, which own the active desktop session. |
-| Agent Graph | bfd3350a3df9 | Use `manager_ui_action {"kind":"open_view","payload":{"view":"agent_graph"}}`, `manager_set_setting {"key":"agentGraphMode","value":"guild"}` for graph styles, or `manager_views_action {"action":"graph_classic","dimension":"2d","replay":true}` for Classic and replay. |
+| Agent Graph | 0ec7a60f4ed9 | Use `manager_ui_action {"kind":"open_view","payload":{"view":"agent_graph"}}`, `manager_set_setting {"key":"agentGraphMode","value":"guild"}` for graph styles, or `manager_views_action {"action":"graph_classic","dimension":"2d","replay":true}` for Classic and replay. |
 | Find a past chat | 8cc65a20359d | Use `manager_agents_search {"query":"checkout","openBeside":true}`. |
 | Local dictation | 3ffec3cca57d | Use `manager_set_setting {"key":"spaceHoldDictationDelayMs","value":50}` and `manager_views_action {"action":"dictation_start","dryRun":true}` or `manager_views_action {"action":"dictation_stop"}` for regular chat recording. The speech model installer and microphone controls for active Vibe or Manager sessions stay in the UI. |
 | Let agents talk to each other | c43cf24bf3a0 | Use `manager_views_action {"action":"board_read","workspaceId":"workspace-id"}` and confirmed `manager_views_action {"action":"board_post","workspaceId":"workspace-id","text":"Update","dryRun":true}`. Board pinning and unread navigation stay in the board UI. |
@@ -97,8 +98,8 @@ operator or UI reason for each entry.
 | Demo stroll | 171ab1f1f6ad | See **Stroll**. |
 | Demo graph | f990c460d151 | See **Agent Graph**. |
 | Demo arena | 7f68035ac5ec | See **Agent Arena**. |
-| Demo spydr | 2038a12a7240 | See **Split a task among workers**. |
-| Demo spydr-timeline | bcb10e4dd42c | See **Inside a Spydr run**. |
+| Demo spydr | b53b8f44ac62 | See **Split a task among workers**. |
+| Demo spydr-timeline | d6077b50d47f | See **Inside a Hive run**. |
 | Demo sortie | 81da899f9062 | See **Sortie cockpit**. |
 | Demo triage | 48be06aab904 | See **Bug triage**. |
 | Demo resources | 944384bdb7a3 | See **Auto-optimize**. |

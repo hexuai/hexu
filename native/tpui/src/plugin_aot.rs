@@ -26,7 +26,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +138,14 @@ pub enum PluginEffect {
         agent_id: String,
         text: String,
         call: u64,
+    },
+    /// The answer to [`PluginUiEvent::Describe`] or [`PluginUiEvent::Act`].
+    Answer {
+        call: u64,
+        #[serde(default)]
+        output: serde_json::Value,
+        #[serde(default)]
+        error: Option<String>,
     },
 }
 
@@ -495,6 +503,10 @@ pub enum PluginUiEvent {
     /// Command ID and arguments following the slash command.
     Command { id: String, args: String },
     InputChanged { id: String, value: String },
+    /// Asks for the plugin's actions. The answer is [`PluginEffect::Answer`] with the same number.
+    Describe { call: u64 },
+    /// Runs one of the plugin's actions.
+    Act { id: String, input: serde_json::Value, call: u64 },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -3577,9 +3589,12 @@ impl Default for AotPluginHost {
     }
 }
 
-/// Locates a plugin's client entrypoint (`index.client.tsx`/`.ts`/`.jsx`/`.js`).
+/// Locates what TPUI compiles of a plugin: a UI for TPUI itself, the one for Paseo, or the browser
+/// half of a DSH plugin.
 pub fn find_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
     for name in [
+        "index.tpui.tsx",
+        "index.tpui.ts",
         "index.client.tsx",
         "index.client.ts",
         "index.client.jsx",
@@ -3590,7 +3605,18 @@ pub fn find_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    None
+    dsh_client_entry(plugin_dir)
+}
+
+fn dsh_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
+    let package = std::fs::read(plugin_dir.join("package.json")).ok()?;
+    let package: serde_json::Value = serde_json::from_slice(&package).ok()?;
+    package["dsh"]["client"].as_object()?;
+    let client = &package["exports"]["./client"];
+    let name = Path::new(client.as_str().or_else(|| client["default"].as_str())?);
+    let inside = name.components().all(|part| matches!(part, std::path::Component::CurDir | std::path::Component::Normal(_)));
+    let entry = plugin_dir.join(name);
+    (inside && entry.is_file()).then_some(entry)
 }
 
 /// Locates `scripts/build-porffor-plugin-so.mjs`.
@@ -3724,10 +3750,12 @@ fn is_so_older_than_compiler(so_path: &Path) -> bool {
     let Ok(so_t) = std::fs::metadata(so_path).and_then(|m| m.modified()) else {
         return false;
     };
-    let Ok(script_t) = std::fs::metadata(script).and_then(|m| m.modified()) else {
-        return false;
-    };
-    so_t < script_t
+    // The script bundles these files with the plugin.
+    let host = std::fs::read_dir(script.with_file_name("plugin-host"));
+    let host = host.into_iter().flatten().flatten().map(|file| file.path());
+    host.chain([script])
+        .filter_map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+        .any(|changed| so_t < changed)
 }
 
 fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
@@ -4334,6 +4362,33 @@ mod tests {
                 plugin.eval("{}").unwrap_or_else(|err| panic!("{id}: {err}"));
             }
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_plugin_folder_is_compiled_for_the_best_ui_it_has() {
+        let root = std::env::temp_dir().join(format!("tpui-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let found = || find_client_entry(&root).map(|path| path.strip_prefix(&root).unwrap().to_owned());
+        let package = |client: &str| {
+            let text = format!(r#"{{"dsh":{{"client":{{}}}},"exports":{{"./client":{{"default":"{client}"}}}}}}"#);
+            std::fs::write(root.join("package.json"), text).unwrap();
+        };
+        std::fs::write(root.join("lib/client.js"), "").unwrap();
+        assert_eq!(found(), None);
+        package("./lib/client.js");
+        assert_eq!(found(), Some("lib/client.js".into()));
+        for outside in ["../client.js", "/etc/hostname", "./lib/gone.js"] {
+            package(outside);
+            assert_eq!(found(), None, "{outside}");
+        }
+        std::fs::write(root.join("package.json"), r#"{"exports":{"./client":"./lib/client.js"}}"#).unwrap();
+        assert_eq!(found(), None, "not a DSH plugin");
+        std::fs::write(root.join("index.client.tsx"), "").unwrap();
+        assert_eq!(found(), Some("index.client.tsx".into()));
+        std::fs::write(root.join("index.tpui.tsx"), "").unwrap();
+        assert_eq!(found(), Some("index.tpui.tsx".into()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

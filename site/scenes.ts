@@ -21,8 +21,8 @@ export const demos = {
   stroll: "Running agents walk the promenade while idle agents rest by the water",
   graph: "Message pulses travel between agents in an orbiting galaxy",
   arena: "Two agents duel over checkout performance as a third judges their answers",
-  spydr: "Launch a checkout review in Spydr, follow four parallel tasks and approve the combined result",
-  "spydr-timeline": "Open Spydr, switch from Activity to Execution Timeline and right-click the shipping review to see its task menu",
+  spydr: "Launch a checkout review in Hive, follow four parallel tasks and approve the combined result",
+  "spydr-timeline": "Open Hive, switch from Activity to Execution Timeline and right-click the shipping review to see its task menu",
   sortie: "Follow fleet load, open a Libvirt machine to inspect its hardware and network, then locate Open Sortie Manager",
   triage: "Investigate a crash, review the issue, request a fix and inspect the changes before opening a pull request",
   resources: "Inspect the starred Paseo row, filter Auto-optimize decisions and restore a workspace process",
@@ -93,6 +93,58 @@ export const slices = [
   { id: "dark", short: "Dark" },
   { id: "light", short: "Light" },
 ];
+
+export const visualAskWidgets = [
+  {
+    id: "annotator",
+    name: "Circle & Point",
+    subtitle: "Screenshot & UI Annotator",
+    summary: "Draw freehand circles, arrows, bounding boxes, and numbered pin callouts directly over a screenshot. Returns normalized [0.0..1.0] coordinates and pin notes.",
+    sample: '{"boxes":1,"pins":[{"number":1,"note":"Tighten CTA padding"}]}',
+  },
+  {
+    id: "nudger",
+    name: "Layout Nudger",
+    subtitle: "Direct Manipulation Tweaker",
+    summary: "Drag card edges and padding handles in a live preview while synced sliders, numeric readouts, and accent swatches update in real time.",
+    sample: '{"width":270,"padding":18,"cornerRadius":12,"accentTint":"#38BDF8"}',
+  },
+  {
+    id: "tradeoff",
+    name: "2D Tradeoff Pad",
+    subtitle: "Nudge the Dot",
+    summary: "Drag a crosshair puck across four customizable axes and optional anchors to communicate nuance between competing priorities.",
+    sample: '{"x":0.68,"y":0.72,"quadrant":"Full Refactor · Max Speed"}',
+  },
+  {
+    id: "ab_picker",
+    name: "Swipe Diff & Variants",
+    subtitle: "Visual A/B Picker",
+    summary: "Drag a vertical Before/After curtain, compare Side by Side, star 2–4 Variants with zoom controls, or click Annotate to hand off into Circle & Point.",
+    sample: '{"selectedVariantId":"variant_b","mode":"swipe","zoom":1}',
+  },
+  {
+    id: "sketchpad",
+    name: "Flow Sketchpad",
+    subtitle: "Drag Nodes & Wires",
+    summary: "Rearrange rounded architecture nodes on a dot grid, connect curved arrows, attach sticky notes, cross out skipped steps, and undo edits.",
+    sample: '{"nodes":4,"edges":3,"crossedOut":["cache"]}',
+  },
+  {
+    id: "priority_board",
+    name: "Priority Board",
+    subtitle: "Now / Next / Skip",
+    summary: "Drag task cards across and within customizable columns or reorder with keyboard arrow keys for fast, accessible triage.",
+    sample: '{"columns":{"do_now":["fix_race","wire_tests"],"next":["glass_blur"]}}',
+  },
+  {
+    id: "motion_curve",
+    name: "Motion Curve",
+    subtitle: "Feel the Easing",
+    summary: "Sculpt cubic-bezier handles and duration with presets (Snappy, Spring, Gentle, Linear) and an automatic manual scrub fallback when Motion is off.",
+    sample: '{"bezier":[0.2,0.9,0.25,1],"durationMs":240,"preset":"Snappy"}',
+  },
+] as const;
 
 export const vibe = `<div class="vibe" data-mode="full" hidden>
   <div class="vibe-frame">

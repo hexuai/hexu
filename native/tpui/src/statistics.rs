@@ -4,29 +4,48 @@
 
 pub mod prices;
 mod prompts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod readers;
 pub mod report;
+#[cfg(not(target_arch = "wasm32"))]
 mod store;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::agent_data::{self, Known};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::perf;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::places::{self, Places};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scratch::spread;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::session::state_dir;
 use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use prices::Prices;
 use prompts::Prompt;
+#[cfg(not(target_arch = "wasm32"))]
 use readers::{Mark, Shared};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::AddAssign;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use store::{Names, Store};
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct Shared {
+    stop: std::sync::atomic::AtomicBool,
+    read: std::sync::atomic::AtomicU64,
+    total: std::sync::atomic::AtomicU64,
+}
 
 const FILE: &str = "statistics.db";
 /// Requests are added up for each quarter of an hour, because some time zones are apart by that.
@@ -162,6 +181,7 @@ pub struct Data {
 
 impl Data {
     /// Names that are new are kept in the store, for when Paseo or a folder is gone.
+    #[cfg(not(target_arch = "wasm32"))]
     fn load(store: &mut Store, known: &Known) -> rusqlite::Result<Self> {
         let (contexts, rows, prompts) = store.load()?;
         let Names { mut agents, projects: kept } = store.names()?;
@@ -194,6 +214,7 @@ impl Data {
 
 /// The project of a folder as Paseo knows it, else the one that was `kept`, else the repository that
 /// the folder is in.
+#[cfg(not(target_arch = "wasm32"))]
 fn project_of(projects: &Places, kept: Option<&String>, folder: &str) -> Option<String> {
     let home = std::env::home_dir();
     let expanded = readers::expand_tilde(folder, home.as_deref());
@@ -277,6 +298,16 @@ impl Statistics {
     }
 
     fn start_download(&mut self, ctx: &egui::Context, asked: bool) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (ctx, asked);
+            self.price_asked = asked;
+            self.price_failed("Price list downloads are unavailable in the browser.");
+            self.revision += 1;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let old = self.prices();
         let (tx, download) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
@@ -291,6 +322,7 @@ impl Statistics {
             Err(_) => self.price_failed("The price list could not be downloaded."),
         }
         self.revision += 1;
+        }
     }
 
     /// Only a failure of what the user asked for is shown.
@@ -311,6 +343,14 @@ impl Statistics {
         }
         let interval = if shown { INTERVAL } else { HIDDEN_INTERVAL };
         interval.checked_sub(self.ended?.elapsed())
+    }
+
+    /// Requests a fresh transcript scan on the next update when no scan is running.
+    pub fn refresh(&mut self) {
+        if self.run.is_none() {
+            self.ended = None;
+            self.issue = None;
+        }
     }
 
     /// Takes what is new, and starts a run when the last one is old. The first one waits until the
@@ -360,6 +400,14 @@ impl Statistics {
             ctx.request_repaint_after(rest);
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (state, ctx, shown);
+            self.ended = Some(Instant::now());
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let Some(dir) = state_dir().filter(|_| !cfg!(test)) else {
             return;
         };
@@ -407,6 +455,7 @@ impl Statistics {
             }
         }
         self.revision += 1;
+        }
     }
 
     /// Stops a run after the files that it is reading.
@@ -425,6 +474,7 @@ impl Statistics {
 
 /// Reads what is new in the transcripts of all agents, the newest first. For a page that is hidden it
 /// keeps the names in `known` and sends no data.
+#[cfg(not(target_arch = "wasm32"))]
 fn run(
     file: &Path,
     homes: &agent_data::Homes,
