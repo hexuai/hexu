@@ -38,6 +38,52 @@ impl AppState {
         self.space_dictation.as_ref().is_some_and(|hold| hold.transcript.is_some())
     }
 
+    /// Whether hold-Space dictation is targeting a different chat/view than the active composer.
+    pub(crate) fn space_dictation_targets_other_composer(&self) -> bool {
+        let Some(hold) = &self.space_dictation else {
+            return false;
+        };
+        match (&hold.agent_id, self.active_view) {
+            (Some(id), ActiveView::Conversation) => {
+                self.selected_agent_id.as_deref() != Some(id.as_str())
+            }
+            (None, ActiveView::NewWorkspace) => false,
+            _ => true,
+        }
+    }
+
+    /// Aborts any in-flight dictation stream after a daemon disconnect, reconnect, or host switch.
+    pub(crate) fn abort_dictation_on_connection_change(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        toast_detail: Option<&str>,
+    ) {
+        let was_in_flight = self.dictation.stream_id().is_some()
+            || self.dictation.is_recording()
+            || self.dictation.is_transcribing();
+        if !was_in_flight && self.space_dictation.is_none() {
+            return;
+        }
+        self.manager.dictation.auto_send_on_final = false;
+        if matches!(
+            self.space_hold,
+            Some(crate::ui::SpaceHold::Held { .. } | crate::ui::SpaceHold::Waiting { .. })
+        ) {
+            self.space_hold = None;
+        }
+        let draft = self.dictation.on_disconnected();
+        if let Some(ctx) = ctx {
+            self.apply_dictation_actions(ctx, draft.into_iter().collect());
+            ctx.request_repaint();
+        } else {
+            self.space_dictation = None;
+        }
+        if was_in_flight && let Some(detail) = toast_detail && !self.vibe.active {
+            self.show_toast(Toast::failed("Dictation stopped").detail(detail));
+        }
+        self.changes.everything();
+    }
+
     /// Applies the transcript after this frame's composer edits and attachment drops.
     pub(crate) fn deliver_space_transcript(&mut self, ctx: &egui::Context) {
         let Some(SpaceDictation { agent_id, released, transcript: Some(text) }) =
@@ -100,8 +146,10 @@ impl AppState {
         if !self.dictation.is_active() {
             return;
         }
+        let was_phase = self.dictation.phase.clone();
         let connected = matches!(self.connection, ConnectionState::Connected(_));
         let acts = self.dictation.poll_now(connected);
+        let had_acts = !acts.is_empty();
         self.apply_dictation_actions(ctx, acts);
         if !self.vibe.active
             && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
@@ -109,6 +157,13 @@ impl AppState {
             self.manager.dictation.auto_send_on_final = false;
             self.dictation.phase = crate::dictation::DictationPhase::Muted;
             self.show_toast(Toast::failed(err));
+        }
+        if let Some(wait) = self.dictation.next_timeout_in() {
+            ctx.request_repaint_after(wait);
+        }
+        if had_acts || self.dictation.phase != was_phase {
+            self.changes.everything();
+            ctx.request_repaint();
         }
     }
 
@@ -120,7 +175,17 @@ impl AppState {
     ) {
         for action in actions {
             match action {
-                crate::dictation::DictationAction::SendCommand(cmd) => self.send_cmd(cmd),
+                crate::dictation::DictationAction::SendCommand(cmd) => {
+                    let is_lifecycle = matches!(
+                        cmd,
+                        UiCommand::DictationStreamStart { .. }
+                            | UiCommand::DictationStreamFinish { .. }
+                    );
+                    if self.client.is_some() && !self.try_send_cmd(cmd) && is_lifecycle {
+                        self.abort_dictation_on_connection_change(Some(ctx), Some(NOT_CONNECTED));
+                        return;
+                    }
+                }
                 crate::dictation::DictationAction::RecordingLimitReached => {
                     self.manager.dictation.auto_send_on_final = false;
                     self.show_toast(Toast::warning("Dictation stopped after 30 minutes").detail("Check the text before you send it"));
@@ -218,9 +283,21 @@ impl AppState {
     /// Cancels an active dictation stream and stops microphone capture in regular mode.
     pub fn cancel_dictation(&mut self, ctx: &egui::Context) {
         self.space_dictation = None;
+        if matches!(
+            self.space_hold,
+            Some(crate::ui::SpaceHold::Held { .. } | crate::ui::SpaceHold::Waiting { .. })
+        ) {
+            self.space_hold = None;
+        }
         self.manager.dictation.auto_send_on_final = false;
-        let acts = self.dictation.cancel_current();
+        let acts = if self.vibe.active {
+            self.dictation.cancel_current()
+        } else {
+            self.dictation.stop_all()
+        };
         self.apply_dictation_actions(ctx, acts);
+        self.changes.everything();
+        ctx.request_repaint();
     }
 
     /// Opens Vibe Mode, or restores it if it is currently minimized.

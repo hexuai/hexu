@@ -118,7 +118,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
             ui.set_width(ui.available_width());
             let row_h = ui_row(24.0);
             let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::empty());
             let cy = rect.center().y;
 
             // Left: 10 live audio-reactive mini bars (or spinner while transcribing).
@@ -148,7 +148,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
 
             // Right: confirm (Enter) and cancel (Esc) controls.
             let mut right_x = rect.right() - 12.0;
-            let id = ui.scope_id().with("dictation_strip");
+            let id = egui::Id::unique("paseo_dictation_strip").with(ui.layer_id());
             let mut stop = IconButton::new(Icon::X, "Cancel dictation").small();
             if escape {
                 stop = stop.shortcut("Esc");

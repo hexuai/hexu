@@ -194,6 +194,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let (aliases, draft) = (&state.aliases.aliases, &state.new_workspace.prompt);
     let alias_preview = use_aliases.then(|| expand_draft_alias(aliases, draft)).flatten();
     let mut create = focused && !creating && take_send_key(ui, state.config.send_shortcut);
+    let mut clicked_send = false;
 
     let column = composer_column(ui, state);
     let layout = Layout::top_down(Align::Min);
@@ -239,18 +240,26 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 attach_button(ui, state, p, bar, id);
             }
             let empty = state.new_workspace.prompt.trim().is_empty() && state.new_workspace_images.is_empty();
-            let label = lack.unwrap_or(match (new_agent, empty) {
-                (true, true) => "Start agent without a message",
-                (true, false) => "Start agent",
-                (false, true) => "Create workspace without a message",
-                (false, false) => "Create workspace",
+            let waiting_for_dictation = state.dictation.is_transcribing()
+                && !state.space_dictation_targets_other_composer();
+            let send_blocked_empty = waiting_for_dictation && empty;
+            let label = lack.unwrap_or(if send_blocked_empty {
+                "Waiting for transcription"
+            } else {
+                match (new_agent, empty) {
+                    (true, true) => "Start agent without a message",
+                    (true, false) => "Start agent",
+                    (false, true) => "Create workspace without a message",
+                    (false, false) => "Create workspace",
+                }
             });
             let keys = state.config.send_shortcut.label();
             let disc_at = Pos2::new(bar.right() - DISC * 0.5, bar.center().y);
             if creating {
                 busy_disc(ui, p, disc_at, id, new_agent);
-            } else {
-                create |= send_disc(ui, p, disc_at, id, label, keys, lack.is_none());
+            } else if send_disc(ui, p, disc_at, id, label, keys, lack.is_none() && !send_blocked_empty) {
+                clicked_send = true;
+                create = true;
             }
 
             let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, bar.center().y);
@@ -271,11 +280,32 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         }
     });
     space_below_composer(ui, state);
+    let dictation_other = state.space_dictation_targets_other_composer();
     if create && state.dictation.is_recording() {
         state.finish_dictation(ui.ctx());
         return false;
     }
-    create && !state.dictation.is_transcribing()
+    if create && state.has_space_transcript() && !dictation_other {
+        return false;
+    }
+    if create && state.dictation.is_transcribing() && !dictation_other {
+        if clicked_send {
+            state.cancel_dictation(ui.ctx());
+            return true;
+        }
+        if lack.is_none() {
+            let empty = state.new_workspace.prompt.trim().is_empty()
+                && state.new_workspace_images.is_empty();
+            let detail = if empty {
+                "Press Esc to cancel"
+            } else {
+                "Press Esc to cancel, or click Send to send now"
+            };
+            state.show_toast(crate::toast::Toast::note("Waiting for transcription").detail(detail));
+        }
+        return false;
+    }
+    create
 }
 
 fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {

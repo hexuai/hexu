@@ -158,6 +158,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let advance = is_focused && !state.broadcast.active
         && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command && m.alt && !m.shift));
     let mut trigger_send = advance.then_some(state.config.send_behavior);
+    let mut clicked_send = false;
     let mut trigger_cancel = false;
     let mut staged_action: Option<StagedSwitchAction> = None;
     let mut new_provider: Option<String> = None;
@@ -305,6 +306,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             }
                         };
                         if send_action_disc(ui, &p, disc_at, composer_id, (icon, &label), keys, can_send) {
+                            clicked_send = true;
                             trigger_send = Some(state.config.send_behavior);
                         }
                     }
@@ -519,16 +521,28 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
     }
+    let dictation_other = state.space_dictation_targets_other_composer();
     if trigger_send.is_some() && state.dictation.is_recording() {
         state.finish_dictation(ui.ctx());
     } else if let Some(behavior) = trigger_send
-        && !state.dictation.is_transcribing()
-        && !state.has_space_transcript()
+        && (!state.has_space_transcript() || dictation_other)
     {
-        let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
-        state.send_composer_message_as(behavior);
-        if advance && has_text && state.composer_text.is_empty() {
-            crate::ui::sidebar::next_attention(state);
+        if state.dictation.is_transcribing() && !dictation_other {
+            if clicked_send {
+                state.cancel_dictation(ui.ctx());
+                state.send_composer_message_as(behavior);
+            } else if !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty() {
+                state.show_toast(
+                    Toast::note("Waiting for transcription")
+                        .detail("Press Esc to cancel, or click Send to send now"),
+                );
+            }
+        } else {
+            let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
+            state.send_composer_message_as(behavior);
+            if advance && has_text && state.composer_text.is_empty() {
+                crate::ui::sidebar::next_attention(state);
+            }
         }
     }
     match link {
