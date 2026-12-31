@@ -18,6 +18,7 @@ import {
   renderTour,
   selectLatestReleases,
   themeNote,
+  tryInBrowser,
   validateTour,
   type Release,
 } from "./build.ts";
@@ -360,6 +361,12 @@ test("a missing guide or heading fails", () => {
   expect(docUrl("tpui.md#spydr")).toMatch(/\/blob\/main\/docs\/.*tpui\.md#spydr$/);
   expect(() => docUrl("tpui.md#no-such-heading")).toThrow("no heading");
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
+});
+
+test("the browser button stays off the page until it has an address", () => {
+  expect(readFileSync(join(import.meta.dir, "index.html"), "utf8")).toContain("{{try-in-browser}}");
+  expect(tryInBrowser()).toBe("");
+  expect(tryInBrowser("try/?a=1&b=2")).toBe('<a class="button second" href="try/?a=1&amp;b=2">Try in your browser</a>');
 });
 
 test("the race draws a blink and the measured start to one scale", () => {
