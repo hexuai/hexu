@@ -21,7 +21,7 @@ Get TPUI at [Downloads](https://maci0.github.io/turbopaseo/#install); verify `.s
 | Linux x64 | `tpui-linux-x64` or `tpui-linux-x64.AppImage`; `chmod +x` (or properties). Needs glibc 2.28+, Vulkan/OpenGL, Wayland/X11. |
 | Linux Flatpak | `flatpak install --user ./tpui-linux-x64.flatpak`, then `flatpak run io.github.maci0.tpui` ([details](../../native/tpui/linux/README.md#flatpak)). |
 | macOS 13+ | Universal `tpui-macos.dmg`; run `TurboPaseo.app` or drag to Applications. Unnotarized: **System Settings → Privacy & Security**. |
-| Windows 10+ x64 | `tpui-windows-x64.exe` from writable folder (in-place updates). Unsigned: verify, then **More info → Run anyway**. State: `%APPDATA%\tpui`, `%LOCALAPPDATA%\tpui`. |
+| Windows 10+ x64 | `tpui-windows-x64.exe` from writable folder (in-place updates). Unsigned: verify SHA-256; in Edge choose **… → Keep**, then **Delete ⌄ → Keep anyway** (on launch: **More info → Run anyway**). State: `%APPDATA%\tpui`, `%LOCALAPPDATA%\tpui`. |
 
 **Install TurboPaseo** ([wizard](#setup-wizard) or **Settings → Updates**; check card destination): adds Start Menu (Windows) / app menu (Linux), copies to `/Applications` or `~/Applications` (macOS). Or run [`install.sh`](../../install.sh) (Linux/macOS).
 

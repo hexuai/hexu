@@ -105,7 +105,7 @@ enum Event {
     Status(&'static str),
     CliInstalled,
     Started(String),
-    Failed(&'static str),
+    Failed(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,7 +126,7 @@ pub(super) struct Daemon {
     remote: bool,
     address: String,
     password: String,
-    error: Option<&'static str>,
+    error: Option<String>,
     waiting: Option<Instant>,
     confirm: Option<Runtime>,
     remote_connected: bool,
@@ -151,7 +151,7 @@ impl Daemon {
             .is_err()
         {
             self.worker = None;
-            self.error = Some(START_FAILED);
+            self.error = Some(START_FAILED.to_owned());
             self.status = None;
         }
     }
@@ -189,7 +189,7 @@ impl Daemon {
                     self.error = Some(if let Ok(Event::Failed(text)) = failed {
                         text
                     } else {
-                        START_FAILED
+                        START_FAILED.to_owned()
                     });
                 }
             }
@@ -214,7 +214,7 @@ impl Daemon {
                 self.error = None;
             } else if Instant::now() >= deadline || matches!(state.connection, ConnectionState::Disconnected(_)) {
                 self.waiting = None;
-                self.error = Some("We couldn’t connect. Check the address and password, then try again.");
+                self.error = Some("We couldn’t connect. Check the address and password, then try again.".to_owned());
             } else {
                 ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
             }
@@ -275,7 +275,7 @@ impl Daemon {
                 send(Event::CliInstalled);
                 send(Event::Found(probe()));
             } else {
-                send(Event::Failed(OFFLINE));
+                send(Event::Failed(OFFLINE.to_owned()));
             }
         });
     }
@@ -329,7 +329,7 @@ impl Daemon {
             Some(Action::Remote) => {
                 let url = self.address.trim().to_owned();
                 if check_address(&url).is_err() {
-                    self.error = Some("Paste a pairing link or an address starting with ws:// or wss://.");
+                    self.error = Some("Paste a pairing link or an address starting with ws:// or wss://.".to_owned());
                     return;
                 }
                 let password = (!self.password.is_empty()).then(|| self.password.clone());
@@ -509,7 +509,7 @@ impl Daemon {
             }
         });
         ui.add_space(12.0);
-        if let Some(error) = self.error.filter(|_| self.action().is_some() || self.offers_cli_install()) {
+        if let Some(error) = self.error.as_deref().filter(|_| self.action().is_some() || self.offers_cli_install()) {
             notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
         } else if self.action().is_some() {
             ui.label(muted(p, "You can skip this step and connect later in Settings → Connection."));
@@ -534,51 +534,77 @@ impl Daemon {
     }
 }
 
+fn install_error(err: &tp::Trouble) -> String {
+    match err {
+        tp::Trouble::Missing => err.display_message().to_owned(),
+        tp::Trouble::Failed(raw) => {
+            let trimmed = raw.trim();
+            let detail = trimmed
+                .strip_prefix("tp update failed: ")
+                .unwrap_or(trimmed)
+                .trim_end_matches('.');
+            if detail.is_empty() {
+                return OFFLINE.to_owned();
+            }
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("cannot reach")
+                || lower.contains("timed out")
+                || lower.contains("no answer")
+                || lower.contains("connection broke")
+            {
+                format!("{OFFLINE} ({detail})")
+            } else {
+                format!("We couldn’t install TurboPaseo: {detail}.")
+            }
+        }
+    }
+}
+
 fn start(
     choice: Runtime,
     confirmed: bool,
     expected_pid: Option<u32>,
     send: &dyn Fn(Event),
-) -> Result<String, &'static str> {
+) -> Result<String, String> {
     if cfg!(test) {
-        return Err(START_FAILED);
+        return Err(START_FAILED.to_owned());
     }
     let survey = probe();
     let cli = TpCli::default();
     let starting_local = survey.found.active.is_none() && survey.url.is_none();
     if survey.launcher_missing && (confirmed || starting_local && choice == Runtime::TurboPaseo) {
         send(Event::Status(crate::self_install::CLI_DOWNLOAD_PROGRESS));
-        crate::self_install::install_local_cli().map_err(|_| OFFLINE)?;
+        crate::self_install::install_local_cli().map_err(|_| OFFLINE.to_owned())?;
         send(Event::CliInstalled);
     }
     if confirmed {
-        let local = tp::look().map_err(|_| START_FAILED)?;
+        let local = tp::look().map_err(|_| START_FAILED.to_owned())?;
         if expected_pid.is_none() || local.report.pid() != expected_pid || survey.pid != expected_pid {
-            return Err(START_FAILED);
+            return Err(START_FAILED.to_owned());
         }
         send(Event::Status("Switching services"));
         match choice {
             Runtime::TurboPaseo if !local.report.runs_turbopaseo() => tp::switch(&local),
-            Runtime::StandardPaseo if local.is_switched => tp::go_back(local.service.as_deref().ok_or(START_FAILED)?),
-            _ => return Err(START_FAILED),
+            Runtime::StandardPaseo if local.is_switched => tp::go_back(local.service.as_deref().ok_or_else(|| START_FAILED.to_owned())?),
+            _ => return Err(START_FAILED.to_owned()),
         }
-        .map_err(|_| START_FAILED)?;
+        .map_err(|_| START_FAILED.to_owned())?;
     } else if starting_local {
         if choice == Runtime::TurboPaseo && survey.needs_install() {
             send(Event::Status("Downloading and verifying TurboPaseo"));
-            tp::install_for_setup(&cli).map_err(|_| OFFLINE)?;
+            tp::install_for_setup(&cli).map_err(|err| install_error(&err))?;
         }
         send(Event::Status("Starting the local service"));
         let failed = |detail: &str| {
             let text = detail.to_lowercase();
             if text.contains("in use") || text.contains("eaddrinuse") {
-                BUSY
+                BUSY.to_owned()
             } else {
-                START_FAILED
+                START_FAILED.to_owned()
             }
         };
         if choice == Runtime::StandardPaseo || survey.launcher_missing && !survey.needs_install() {
-            let bin = survey.found.info(choice).binary.as_deref().ok_or(START_FAILED)?;
+            let bin = survey.found.info(choice).binary.as_deref().ok_or_else(|| START_FAILED.to_owned())?;
             cli.run_standard_paseo(bin, &["start"], true)
                 .map_err(|detail| failed(&detail))?;
         } else {
@@ -606,10 +632,28 @@ mod tests {
         assert!(!daemon.busy());
         assert_eq!(
             start(Runtime::TurboPaseo, false, None, &|_| panic!()),
-            Err(START_FAILED)
+            Err(START_FAILED.to_owned())
         );
         assert_eq!(local_url("0.0.0.0:7791").as_deref(), Some("ws://127.0.0.1:7791/ws"));
         assert_eq!(local_url("bad"), None);
+    }
+
+    #[test]
+    fn install_error_surfaces_cli_reason_without_blaming_network() {
+        let missing_release = tp::Trouble::Failed("tp update failed: no release found for windows-x64".into());
+        let text = install_error(&missing_release);
+        assert!(text.contains("no release found for windows-x64"), "{text}");
+        assert!(!text.contains("internet connection"), "{text}");
+
+        let unreachable = tp::Trouble::Failed("tp update failed: cannot reach github.com (check the network and try again)".into());
+        let text = install_error(&unreachable);
+        assert!(text.starts_with(OFFLINE), "{text}");
+        assert!(text.contains("cannot reach github.com"), "{text}");
+
+        assert_eq!(
+            install_error(&tp::Trouble::Missing),
+            "tp is not installed on this computer."
+        );
     }
 
     #[test]
@@ -623,11 +667,11 @@ mod tests {
         daemon.poll(&ctx, &mut state);
         assert_eq!(daemon.status, Some("Downloading"));
         assert!(daemon.busy());
-        assert!(tx.send(Event::Failed(BUSY)).is_ok());
+        assert!(tx.send(Event::Failed(BUSY.to_owned())).is_ok());
         daemon.poll(&ctx, &mut state);
         assert!(!daemon.busy() && daemon.can_skip());
         assert_eq!(daemon.primary(), Some("Retry"));
-        assert_eq!(daemon.error, Some(BUSY));
+        assert_eq!(daemon.error.as_deref(), Some(BUSY));
         daemon.remote = true;
         daemon.address = "bad address".into();
         daemon.run(&ctx, &mut state);
@@ -649,7 +693,7 @@ mod tests {
         daemon.install_cli(&ctx);
         assert_eq!(daemon.status, Some(crate::self_install::CLI_DOWNLOAD_PROGRESS));
         daemon.poll(&ctx, &mut state);
-        assert_eq!(daemon.error, Some(OFFLINE));
+        assert_eq!(daemon.error.as_deref(), Some(OFFLINE));
         assert!(daemon.offers_cli_install());
         daemon.remote = true;
         assert!(!daemon.offers_cli_install());
