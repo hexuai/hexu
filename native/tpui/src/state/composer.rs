@@ -693,40 +693,46 @@ impl AppState {
         };
 
         self.creating = true;
-        if params.workspace_id.is_some() {
-            self.send_cmd(UiCommand::CreateAgent(params));
-            return;
-        }
-        let draft = &self.new_workspace;
-        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-        let project_id = self.new_workspace_project().map(|project| project.project_id.clone());
-        let source = if draft.placement == WorkspacePlacement::NoProject {
-            WorkspaceSource::ManagedDirectory
-        } else if self.makes_worktree() {
-            WorkspaceSource::Worktree {
-                cwd,
-                project_id,
-                action: draft.worktree_action,
-                ref_name: draft.ref_name.clone(),
-                branch_name: filled(&draft.branch_name),
-            }
+        let command = if params.workspace_id.is_some() {
+            UiCommand::CreateAgent(params)
         } else {
-            WorkspaceSource::Directory { path: cwd, project_id }
+            let draft = &self.new_workspace;
+            let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+            let project_id = self.new_workspace_project().map(|project| project.project_id.clone());
+            let source = if draft.placement == WorkspacePlacement::NoProject {
+                WorkspaceSource::ManagedDirectory
+            } else if self.makes_worktree() {
+                WorkspaceSource::Worktree {
+                    cwd,
+                    project_id,
+                    action: draft.worktree_action,
+                    ref_name: draft.ref_name.clone(),
+                    branch_name: filled(&draft.branch_name),
+                }
+            } else {
+                WorkspaceSource::Directory { path: cwd, project_id }
+            };
+            let title = filled(&draft.title);
+            let idempotency_key = Some(
+                self.new_workspace
+                    .pending_idempotency_key
+                    .get_or_insert_with(crate::browser::new_uuid_v4)
+                    .clone(),
+            );
+            let agent = Some(params);
+            UiCommand::CreateWorkspace(CreateWorkspaceParams {
+                source,
+                title,
+                agent,
+                idempotency_key,
+            })
         };
-        let title = filled(&draft.title);
-        let idempotency_key = Some(
-            self.new_workspace
-                .pending_idempotency_key
-                .get_or_insert_with(crate::browser::new_uuid_v4)
-                .clone(),
-        );
-        let agent = Some(params);
-        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams {
-            source,
-            title,
-            agent,
-            idempotency_key,
-        }));
+        if !self.try_send_cmd(command) {
+            self.creating = false;
+            self.new_workspace_sent_prompt = None;
+            self.new_workspace.pending_idempotency_key = None;
+            self.show_toast(Toast::failed("No agent started").detail(NOT_CONNECTED));
+        }
     }
 
     /// The commands that built-in plugin interfaces add to the message box of an agent.
