@@ -1543,7 +1543,6 @@ fn show_nav_menu(
                 };
                 if menu_row(ui, p, collapse_all).clicked() {
                     action = Some(ToolMenuAction::SetAllToolGroups { open: false });
-                    Page::VisualAsk => {}
                 }
                 menu_separator(ui, p);
                 let customize = MenuRow {
@@ -1798,6 +1797,7 @@ fn show_nav_menu(
                             }
                         }
                     }
+                    Page::VisualAsk => {}
                     Page::BugReports => {
                         let report_row = MenuRow {
                             icon: Some(Icon::Bug),
