@@ -1329,6 +1329,7 @@ mod tests {
     /// Draws all of `jobs`, or only `areas` of them over what `target` shows. Returns its pixels.
     fn draw(render: &RenderState, target: &wgpu::Texture, jobs: &[ClippedPrimitive], scale: f32, areas: Option<(&[Pixels], &[Pixels])>) -> Vec<u8> {
         const BACK: [f32; 4] = [0.1, 0.2, 0.3, 1.0];
+        let _shades = crate::ui::shader::offscreen::SHADES.read().unwrap_or_else(|e| e.into_inner());
         let RenderState { device, queue, .. } = render;
         let mut renderer = render.renderer.write();
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: scale };

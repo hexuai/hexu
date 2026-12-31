@@ -365,7 +365,7 @@ struct UniformBuffer {
     /// See also <https://github.com/emilk/egui/issues/5295>.
     predictable_texture_filtering: u32,
 
-    /// The share of the colour that is gone: 1 draws in shades of grey.
+    /// The share of the colour that is gone: 1 draws in shades from ink to paper.
     greyscale: f32,
     _padding: u32,
 }

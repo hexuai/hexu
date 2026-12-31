@@ -6,7 +6,8 @@ use crate::motion;
 use crate::state::{AppState, CommandScope};
 use crate::theme::{Palette, ThemeKind};
 use crate::ui::render_app;
-use egui::{Color32, Key};
+use crate::ui::shader::offscreen;
+use egui::{Color32, Key, Pos2, Rect, Vec2};
 
 const PLUGIN: &str = "sea";
 const PLUGIN_SURFACE: Color32 = Color32::from_rgb(0x12, 0x34, 0x56);
@@ -196,4 +197,96 @@ fn a_theme_is_tried_out_in_color_in_zen_mode() {
     }
     assert_eq!(state.palette, Palette::for_theme(ThemeKind::EInk));
     assert_eq!(motion::desaturation(), 1.0);
+}
+
+#[test]
+fn the_grey_of_zen_mode_keeps_paper_and_ink() {
+    let Some(render) = offscreen::render_state() else { return };
+    let p = Palette::for_theme(ThemeKind::EInk);
+    let greys = [p.surface0, p.foreground, p.surface_sidebar, p.surface1, p.surface4, p.border, p.foreground_muted];
+    let colored = [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::from_rgb(0xD9, 0x77, 0x57)];
+    let fills: Vec<_> = greys.into_iter().chain(colored).collect();
+    let size = Vec2::new(32.0 * fills.len() as f32, 32.0);
+    let ctx = egui::Context::default();
+    for share in [0.0, 0.01, 0.5, 0.99, 1.0] {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            for (i, fill) in fills.iter().enumerate() {
+                let at = Rect::from_min_size(Pos2::new(32.0 * i as f32, 0.0), Vec2::splat(32.0));
+                ui.painter().rect_filled(at, 0.0, *fill);
+            }
+        });
+        let pixels = offscreen::pixels_in_zen(&ctx, &render, out, size, share);
+        let shown = |i: usize| {
+            let at = (16 * size.x as usize + 32 * i + 16) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2]]
+        };
+        for (i, fill) in greys.iter().enumerate() {
+            let exact = [fill.r(), fill.g(), fill.b()];
+            let most = shown(i).iter().zip(exact).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+            // The first two are paper and ink.
+            assert!(most <= if i < 2 { 0 } else { 2 }, "{fill:?} becomes {:?} at {share}", shown(i));
+        }
+        if share == 1.0 {
+            for i in greys.len()..fills.len() {
+                let [r, g, b] = shown(i);
+                assert!(r >= g && g >= b && r - b <= 16, "{:?} keeps color: {:?}", fills[i], [r, g, b]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_way_into_zen_mode_and_out_of_it_has_no_step() {
+    let Some(render) = offscreen::render_state() else { return };
+    let size = Vec2::new(1280.0, 820.0);
+    // With wgpu the picture of Zen mode fades as one, and with OpenGL one shape after the other.
+    for (kind, wgpu) in [(ThemeKind::Midnight, true), (ThemeKind::Light, true), (ThemeKind::Midnight, false)] {
+        crate::pane::use_gpu(wgpu.then(|| render.clone()));
+        let (ctx, mut state) = test_ctx_and_state();
+        state.set_theme(&ctx, kind);
+        // Points all over the window in one frame, as they are shown.
+        let mut film = |state: &mut AppState, frames: usize| -> Vec<Vec<[u8; 3]>> {
+            let mut frame = || {
+                let out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+                let pixels = offscreen::pixels_in_zen(&ctx, &render, out, size, motion::desaturation());
+                let points = (20..820).step_by(40).flat_map(|y| (20..1280).step_by(40).map(move |x| (y * 1280 + x) * 4));
+                points.map(|at| [pixels[at], pixels[at + 1], pixels[at + 2]]).collect()
+            };
+            (0..frames).map(|_| frame()).collect()
+        };
+        film(&mut state, 60);
+        let own = state.palette.surface0;
+        let own = [own.r(), own.g(), own.b()];
+        let paper = [PAPER.r(), PAPER.g(), PAPER.b()];
+
+        state.config.zen_mode = true;
+        let enters = film(&mut state, 90);
+        let bare: Vec<usize> = (0..enters[0].len()).filter(|&i| enters[0][i] == own && enters[89][i] == paper).collect();
+        assert!(bare.len() > 100, "{kind:?}: {} bare points", bare.len());
+        // The side panels slide past some of the points.
+        let still = bare.iter().filter(|&&i| enters[1..].iter().all(|frame| frame[i] == paper)).count();
+        assert!(still * 10 > bare.len() * 6, "{kind:?}: only {still} of {} points stay paper", bare.len());
+
+        state.config.zen_mode = false;
+        let leaves = film(&mut state, 100);
+        let bare: Vec<usize> = (0..leaves[0].len()).filter(|&i| leaves[0][i] == paper && leaves[99][i] == own).collect();
+        assert!(bare.len() > 100, "{kind:?}: {} bare points", bare.len());
+        let far = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+        assert!(bare.iter().all(|&i| far(leaves[1][i], paper) <= far(own, paper) / 10 + 2), "{kind:?}: it starts from paper");
+        let limit = (u32::from(far(own, paper)) * 35 / 100 + 3) as u8;
+        let smooth = bare.iter().filter(|&&i| leaves.windows(2).all(|pair| far(pair[0][i], pair[1][i]) <= limit)).count();
+        assert!(smooth * 10 > bare.len() * 8, "{kind:?}: only {smooth} of {} points fade", bare.len());
+        if wgpu {
+            // The title bar and the page are as far on their way in every frame.
+            let apart = |frame: &[[u8; 3]]| {
+                let shown = bare.iter().map(|&i| frame[i][1]);
+                shown.clone().max().unwrap() - shown.min().unwrap()
+            };
+            let even = leaves[1..12].iter().filter(|frame| apart(frame) <= 12).count();
+            assert!(even >= 8, "{kind:?}: {:?}", leaves[1..12].iter().map(|frame| apart(frame)).collect::<Vec<_>>());
+        }
+    }
+    crate::ui::curtain::forget();
+    crate::pane::use_gpu(None);
 }

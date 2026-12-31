@@ -1,5 +1,6 @@
 //! A theme change that opens outward from the pointer. The new theme is live at once; the previous
-//! frame stays around the growing opening, edged by a veil of accent light.
+//! frame stays around the growing opening, edged by a veil of accent light. After Zen mode the previous
+//! frame fades instead, in the pace of what else comes back.
 
 use crate::motion;
 use crate::render_cache::picture;
@@ -11,7 +12,6 @@ use egui::{
 use std::cell::RefCell;
 use std::sync::Arc;
 
-#[cfg(feature = "bench")]
 mod snapshot;
 #[cfg(feature = "bench")]
 use crate::bench::render::{CurtainPhase, profile_curtain};
@@ -27,13 +27,13 @@ struct Curtain {
     glyphs: Glyphs,
     /// A copy of the glyph atlas, when the new theme starts another one.
     atlas: Option<TextureHandle>,
-    #[cfg(feature = "bench")]
     snapshot: Option<snapshot::Snapshot>,
     #[cfg(feature = "bench")]
     retained: Option<crate::pane::RetainedPicture>,
-    #[cfg(feature = "bench")]
     tried_acceleration: bool,
     origin: Pos2,
+    /// It fades as a whole and has no opening.
+    fades: bool,
     /// When it began to open.
     since: f64,
 }
@@ -104,8 +104,9 @@ pub(crate) fn aperture_strips(screen: Rect, origin: Pos2, open: f32) -> (Rect, [
     (window, strips)
 }
 
-/// Hangs the frame that was just drawn over the ones that follow. Runs once the new theme is applied.
-pub fn hang(ctx: &egui::Context) {
+/// Hangs the frame that was just drawn over the ones that follow, which opens or `fades`. Runs once the new
+/// theme is applied.
+pub fn hang(ctx: &egui::Context, fades: bool) {
     #[cfg(feature = "bench")]
     {
         crate::bench::render::record_curtain_request();
@@ -135,16 +136,22 @@ pub fn hang(ctx: &egui::Context) {
         screen,
         glyphs: Glyphs::of(ctx),
         atlas,
-        #[cfg(feature = "bench")]
         snapshot: None,
         #[cfg(feature = "bench")]
         retained: None,
-        #[cfg(feature = "bench")]
         tried_acceleration: false,
         origin: pointer.unwrap_or_else(|| screen.center()),
+        fades,
         since: motion::now(),
     };
     CURTAIN.set(Some(curtain));
+}
+
+/// Lets go of the GPU before the thread of a test ends.
+#[cfg(test)]
+pub fn forget() {
+    CURTAIN.set(None);
+    snapshot::forget();
 }
 
 /// Paints what is left of the curtain over everything else.
@@ -164,6 +171,21 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
         motion::keep_moving();
         #[cfg(feature = "bench")]
         crate::bench::render::record_curtain_reveal();
+        if curtain.fades {
+            let opacity = 1.0 - part * part * (3.0 - 2.0 * part);
+            let layer = LayerId::new(Order::Debug, Id::unique("paseo_curtain"));
+            if !std::mem::replace(&mut curtain.tried_acceleration, true) {
+                // `None` with OpenGL, and for a frame with a texture of someone else.
+                curtain.snapshot = snapshot::Snapshot::bake(curtain).ok();
+            }
+            ctx.graphics_mut(|g| match &curtain.snapshot {
+                Some(snapshot) => {
+                    g.entry(layer).add(curtain.screen, snapshot.faded(curtain.screen, opacity));
+                }
+                None => fade(g.entry(layer), &curtain.picture, opacity),
+            });
+            return;
+        }
         let open = 1.0 - (1.0 - part).powi(3);
         let screen = curtain.screen;
         let (window, strips) = aperture_strips(screen, curtain.origin, open);
@@ -261,6 +283,20 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
         #[cfg(not(feature = "bench"))]
         draw();
     });
+}
+
+/// The picture with this opacity, one shape after the other. Where they overlap, more of it is left.
+fn fade(list: &mut egui::layers::PaintList, picture: &[(Rect, Shape)], opacity: f32) {
+    let opacity = (opacity * 255.0).round() as u8;
+    for (clip, shape) in picture {
+        let mut shape = shape.clone();
+        if let Shape::Mesh(mesh) = &mut shape {
+            for vertex in &mut Arc::make_mut(mesh).vertices {
+                vertex.color = vertex.color.gamma_multiply_u8(opacity);
+            }
+        }
+        list.add(*clip, shape);
+    }
 }
 
 fn replay(list: &mut egui::layers::PaintList, picture: &[(Rect, Shape)], strips: [Rect; 4]) {

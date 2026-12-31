@@ -321,7 +321,7 @@ pub fn set_calm(calm: bool) -> bool {
     CALM.replace(calm) != calm
 }
 
-/// Sets mesh desaturation from full color (0) to grayscale (1).
+/// Sets mesh desaturation from full color (0) to the greys between ink and paper (1).
 pub fn set_desaturation(amount: f32) {
     let amount = amount.clamp(0.0, 1.0);
     // One amount for the whole process, while tests that compare colours run side by side.

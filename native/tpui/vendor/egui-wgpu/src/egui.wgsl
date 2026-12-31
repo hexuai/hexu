@@ -16,7 +16,7 @@ struct Locals {
     /// See also https://github.com/emilk/egui/issues/5295
     predictable_texture_filtering: u32,
 
-    /// The share of the color that is gone: 1 draws in shades of grey
+    /// The share of the color that is gone: 1 draws in shades from ink to paper
     greyscale: f32,
 };
 @group(0) @binding(0) var<uniform> r_locals: Locals;
@@ -178,14 +178,25 @@ fn sample_texture(in: VertexOutput) -> vec4<f32> {
     }
 }
 
-// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
-// the same as showing the blended colors.
+// The darkest and the lightest color of Zen mode, which `eink.rs` of tpui has too.
+const INK = vec3<f32>(20.0, 20.0, 19.0) / 255.0;
+const PAPER = vec3<f32>(247.0, 245.0, 239.0) / 255.0;
+
+// How much warmer the shade halfway between them is than their mean.
+const WARMTH = vec3<f32>(2.0, 0.0, -6.0) / 255.0;
+
+// A color with premultiplied alpha on its way to the shade between ink and paper that has its luma. Ink and
+// paper stay what they are.
 fn shown_color(color: vec4<f32>) -> vec4<f32> {
     if r_locals.greyscale == 0.0 {
         return color;
     }
-    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
-    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
+    let weights = vec3<f32>(0.299, 0.587, 0.114);
+    let light = dot(color.rgb - INK * color.a, weights) / dot(PAPER - INK, weights);
+    // The most of it is halfway. A glow without alpha has none.
+    let warm = 4.0 * light * max(color.a - light, 0.0) / max(color.a, 1.0 / 255.0);
+    let shade = INK * color.a + (PAPER - INK) * light + WARMTH * warm;
+    return vec4<f32>(mix(color.rgb, shade, r_locals.greyscale), color.a);
 }
 
 @fragment

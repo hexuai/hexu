@@ -1,17 +1,23 @@
 use super::{Curtain, Shape};
-use eframe::egui_wgpu::{Callback, CallbackResources, CallbackTrait, Renderer, ScreenDescriptor, damage};
+#[cfg(feature = "bench")]
+use eframe::egui_wgpu::damage;
+use eframe::egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu;
 use egui::epaint::{ClippedPrimitive, Primitive};
-use egui::{PaintCallbackInfo, Pos2, Rect, TextureFilter, TextureOptions, TextureWrapMode};
+use egui::{PaintCallbackInfo, Pos2, Rect};
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "bench")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const MAX_SNAPSHOT_PIXELS: u64 = 16 * 1024 * 1024;
+#[cfg(feature = "bench")]
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the opening of the curtain draws one too.
+#[cfg(feature = "bench")]
 pub(super) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("TPUI_BENCH_CURTAIN_SNAPSHOT").is_some())
 }
 
@@ -19,20 +25,50 @@ thread_local! {
     static BAKER: RefCell<Option<Baker>> = const { RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(super) fn forget() {
+    BAKER.set(None);
+}
+
 struct Baker {
     device: wgpu::Device,
     format: wgpu::TextureFormat,
-    renderer: Renderer,
     layout: wgpu::BindGroupLayout,
+    #[cfg(feature = "bench")]
     pipeline: wgpu::RenderPipeline,
+    fading: wgpu::RenderPipeline,
 }
 
+/// A frame as one picture.
 pub(super) struct Snapshot {
+    #[cfg(feature = "bench")]
     pipeline: wgpu::RenderPipeline,
+    fading: wgpu::RenderPipeline,
     texture: wgpu::BindGroup,
+    #[cfg(feature = "bench")]
     generation: u64,
 }
 
+/// Blends the whole picture evenly, which its shapes one by one cannot do where they overlap.
+struct Fade {
+    pipeline: wgpu::RenderPipeline,
+    texture: wgpu::BindGroup,
+    opacity: f32,
+}
+
+impl CallbackTrait for Fade {
+    fn paint(&self, info: PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, _: &CallbackResources) {
+        let [width, height] = info.screen_size_px;
+        let [r, g, b, a] = [f64::from(self.opacity); 4];
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.texture, &[]);
+        pass.set_blend_constant(wgpu::Color { r, g, b, a });
+        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(feature = "bench")]
 struct CopyStrips {
     pipeline: wgpu::RenderPipeline,
     texture: wgpu::BindGroup,
@@ -40,6 +76,7 @@ struct CopyStrips {
     generation: u64,
 }
 
+#[cfg(feature = "bench")]
 impl CopyStrips {
     fn visible_strips(&self, info: &PaintCallbackInfo) -> [damage::Pixels; 4] {
         let [width, height] = info.screen_size_px;
@@ -50,6 +87,7 @@ impl CopyStrips {
     }
 }
 
+#[cfg(feature = "bench")]
 impl CallbackTrait for CopyStrips {
     fn note(&self, info: &PaintCallbackInfo, notes: &mut damage::Notes<'_>) -> bool {
         note_strips(self.visible_strips(info), self.generation, info.screen_size_px[0], notes);
@@ -71,9 +109,12 @@ impl CallbackTrait for CopyStrips {
     }
 }
 
+#[cfg(feature = "bench")]
 const ROW_HEIGHT: i32 = 40;
+#[cfg(feature = "bench")]
 const COLUMNS: u32 = 20;
 
+#[cfg(feature = "bench")]
 fn note_strips(strips: [damage::Pixels; 4], generation: u64, width: u32, notes: &mut damage::Notes<'_>) {
     let mut visible = strips.into_iter().filter(|area| !damage::is_empty(*area));
     let Some(first) = visible.next() else { return };
@@ -90,16 +131,19 @@ fn note_strips(strips: [damage::Pixels; 4], generation: u64, width: u32, notes: 
     }
 }
 
+#[cfg(feature = "bench")]
 fn around([l, t, r, b]: damage::Pixels, [left, top, right, bottom]: damage::Pixels) -> damage::Pixels {
     [l.min(left), t.min(top), r.max(right), b.max(bottom)]
 }
 
+#[cfg(feature = "bench")]
 struct RowNote {
     generation: u64,
     strips: [damage::Pixels; 4],
     column_width: i32,
 }
 
+#[cfg(feature = "bench")]
 impl damage::Parts for RowNote {
     fn add_to(&self, parts: &mut Vec<damage::Part>) {
         for [left, top, right, bottom] in self.strips {
@@ -115,12 +159,21 @@ impl damage::Parts for RowNote {
 }
 
 impl Snapshot {
+    /// The picture with this opacity over `screen`, all of which it covers.
+    pub(super) fn faded(&self, screen: Rect, opacity: f32) -> Shape {
+        Shape::Callback(Callback::new_paint_callback(screen, Fade {
+            pipeline: self.fading.clone(), texture: self.texture.clone(), opacity,
+        }))
+    }
+
+    #[cfg(feature = "bench")]
     pub(super) fn strips(&self, screen: Rect, strips: [Rect; 4]) -> Shape {
         Shape::Callback(Callback::new_paint_callback(screen, CopyStrips {
             pipeline: self.pipeline.clone(), texture: self.texture.clone(), strips, generation: self.generation,
         }))
     }
 
+    /// Draws the picture of `curtain` once, in the grey that Zen mode has at the moment.
     pub(super) fn bake(curtain: &mut Curtain) -> Result<Self, &'static str> {
         let window = crate::pane::render_state().ok_or("window has no wgpu renderer")?;
         if curtain.screen.min != Pos2::ZERO || window.target_format.is_srgb() || curtain.picture.is_empty() {
@@ -134,20 +187,12 @@ impl Snapshot {
         {
             return Err("target is outside the snapshot size limit");
         }
-        let renderer = window.renderer.read();
-        let mut sources = Vec::new();
+        // The window waits for this frame, so its renderer is free to draw the picture first.
+        let mut painter = window.renderer.write();
         for (_, shape) in &curtain.picture {
             let Shape::Mesh(mesh) = shape else { return Err("picture contains a non-mesh shape") };
-            let id = mesh.texture_id;
-            if !sources.iter().any(|(source, _, _)| *source == id) {
-                let texture = renderer.texture(&id).ok_or("a picture texture has not been uploaded")?;
-                let view = texture.texture.as_ref().ok_or("a picture texture has no managed GPU image")?
-                    .create_view(&Default::default());
-                let options = texture.options.ok_or("a picture texture has no sampler options")?;
-                sources.push((id, view, options));
-            }
+            painter.texture(&mesh.texture_id).ok_or("a picture texture has not been uploaded")?;
         }
-        drop(renderer);
         let texture = window.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Outgoing theme"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -159,28 +204,23 @@ impl Snapshot {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let (pipeline, texture) = BAKER.with_borrow_mut(|baker| {
+        let snapshot = BAKER.with_borrow_mut(|baker| {
             if baker.as_ref().is_none_or(|b| b.device != window.device || b.format != window.target_format) {
                 *baker = Some(Baker::new(&window.device, window.target_format));
             }
             let baker = baker.as_mut().unwrap();
-            let painter = &mut baker.renderer;
-            let bound: Vec<_> = sources.iter().map(|(id, view, options)| {
-                let binding = painter.register_native_texture_with_sampler_options(&window.device, view, sampler(*options));
-                (*id, binding)
-            }).collect();
-            let mut original_ids = Vec::with_capacity(curtain.picture.len());
             let jobs: Vec<_> = curtain.picture.drain(..).map(|(clip_rect, shape)| {
                 let Shape::Mesh(mesh) = shape else { unreachable!("validated picture") };
-                let mut mesh = Arc::unwrap_or_clone(mesh);
-                original_ids.push(mesh.texture_id);
-                mesh.texture_id = bound.iter().find(|(id, _)| *id == mesh.texture_id).unwrap().1;
-                ClippedPrimitive { clip_rect, primitive: Primitive::Mesh(mesh) }
+                ClippedPrimitive { clip_rect, primitive: Primitive::Mesh(Arc::unwrap_or_clone(mesh)) }
             }).collect();
             let screen = ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: scale };
             let mut encoder = window.device.create_command_encoder(&Default::default());
             let extra = painter.update_buffers(&window.device, &window.queue, &mut encoder, &jobs, &screen);
+            #[cfg(feature = "bench")]
             let queries = crate::bench::render::curtain_queries();
+            #[cfg(not(feature = "bench"))]
+            let queries: Option<wgpu::QuerySet> = None;
+            #[cfg(feature = "bench")]
             let statistics = crate::bench::render::curtain_stats();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -199,50 +239,36 @@ impl Snapshot {
                 }),
                 ..Default::default()
             }).forget_lifetime();
+            #[cfg(feature = "bench")]
             if let Some(queries) = &statistics {
                 pass.begin_pipeline_statistics_query(queries, 1);
             }
             painter.render(&mut pass, &jobs, &screen);
+            #[cfg(feature = "bench")]
             if statistics.is_some() {
                 pass.end_pipeline_statistics_query();
             }
             drop(pass);
             window.queue.submit(extra.into_iter().chain([encoder.finish()]));
-            curtain.picture.extend(jobs.into_iter().zip(original_ids).map(|(job, original_id)| {
-                let Primitive::Mesh(mut mesh) = job.primitive else { unreachable!("snapshot jobs are meshes") };
-                mesh.texture_id = original_id;
+            curtain.picture.extend(jobs.into_iter().map(|job| {
+                let Primitive::Mesh(mesh) = job.primitive else { unreachable!("snapshot jobs are meshes") };
                 (job.clip_rect, Shape::mesh(mesh))
             }));
-            for (_, texture) in bound {
-                painter.free_texture(&texture);
-            }
             let texture = window.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Theme curtain texture"),
                 layout: &baker.layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
             });
-            (baker.pipeline.clone(), texture)
+            Self {
+                #[cfg(feature = "bench")]
+                pipeline: baker.pipeline.clone(),
+                fading: baker.fading.clone(),
+                texture,
+                #[cfg(feature = "bench")]
+                generation: NEXT_SNAPSHOT.fetch_add(1, Relaxed),
+            }
         });
-        Ok(Self { pipeline, texture, generation: NEXT_SNAPSHOT.fetch_add(1, Relaxed) })
-    }
-}
-
-fn sampler(options: TextureOptions) -> wgpu::SamplerDescriptor<'static> {
-    let filter = |mode| match mode {
-        TextureFilter::Nearest => wgpu::FilterMode::Nearest,
-        TextureFilter::Linear => wgpu::FilterMode::Linear,
-    };
-    let wrap = match options.wrap_mode {
-        TextureWrapMode::ClampToEdge => wgpu::AddressMode::ClampToEdge,
-        TextureWrapMode::Repeat => wgpu::AddressMode::Repeat,
-        TextureWrapMode::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
-    };
-    wgpu::SamplerDescriptor {
-        mag_filter: filter(options.magnification),
-        min_filter: filter(options.minification),
-        address_mode_u: wrap,
-        address_mode_v: wrap,
-        ..Default::default()
+        Ok(snapshot)
     }
 }
 
@@ -268,36 +294,48 @@ impl Baker {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Theme curtain copy"), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |blend| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Theme curtain copy"), layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: None, buffers: &[], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader, entry_point: None, compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent::OVER,
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
         });
-        Self { device: device.clone(), format, renderer: Renderer::new(device, format, Default::default()), layout, pipeline }
+        let mixed = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        Self {
+            device: device.clone(),
+            format,
+            #[cfg(feature = "bench")]
+            pipeline: pipeline(wgpu::BlendState {
+                color: wgpu::BlendComponent::OVER,
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
+            fading: pipeline(wgpu::BlendState { color: mixed, alpha: mixed }),
+            layout,
+        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bench"))]
 mod tests {
     use super::*;
     use crate::ui::shader::offscreen;
     use eframe::egui_wgpu::RenderState;
-    use egui::{Color32, LayerId, Vec2, epaint::ClippedShape};
+    use egui::{Color32, LayerId, TextureOptions, Vec2, epaint::ClippedShape};
 
     #[test]
     fn reveal_damage_covers_the_moving_edge_and_keeps_the_outer_tiles() {
@@ -385,6 +423,7 @@ mod tests {
                 retained: None,
                 tried_acceleration: false,
                 origin: Pos2::new(47.0, 35.0),
+                fades: false,
                 since: 0.0,
             });
         });

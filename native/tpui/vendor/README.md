@@ -28,7 +28,8 @@
   because another is still open asks for the next frame.
 - Both renderers get `set_greyscale` (and `egui-wgpu` exposes `is_greyscale`), which makes the fragment
   shader take a share of the colour, up to all of it, out of every mesh: text, icons, pictures, browser pages
-  and plugins alike. Zen mode fades with it. egui has no hook for a shader of its own.
+  and plugins alike. What is left are shades from the ink to the paper of the E-ink theme, and those two stay
+  exactly what they are. Zen mode fades with it. egui has no hook for a shader of its own.
 - `egui-wgpu` adds specialized non-greyscale gamma fragment shaders (`fs_main_gamma_fast` for hardware GPUs,
   `fs_main_gamma_sw` with zero-texel discard and `sw_solid_pipeline` for CPU rasterizers), shared-pass state
   tracking (`EguiPass`) across `CallbackTrait::keeps_egui_pipeline` callbacks, a combined dynamic

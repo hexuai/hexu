@@ -665,7 +665,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if pane::paints_whole() && state.apply_next_look(&ctx) {
         // Without motion it would come down before it was seen.
         if motion::is_on() {
-            curtain::hang(&ctx);
+            curtain::hang(&ctx, chrome_moving && !zen);
         }
     } else {
         curtain::show(&ctx, &state.palette);
