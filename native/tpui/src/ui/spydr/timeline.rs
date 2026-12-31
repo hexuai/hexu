@@ -509,7 +509,7 @@ fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, 
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if response.hovered() {
         let details = role.map_or_else(|| format!("{}, {status}, {timing}", row.identity.label()), |role| format!("{role}, {status}, {timing}"));
-        lines_tooltip(response, p, &[(task_title.to_owned(), true), (details, false)])
+        lines_tooltip(response, p, &[(task_title.to_owned(), false), (details, false)])
     } else {
         response
     };

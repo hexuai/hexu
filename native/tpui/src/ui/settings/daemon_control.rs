@@ -559,34 +559,35 @@ impl DaemonControlState {
         list.items.iter_mut().find(|s| s.name == name)
     }
 
+    /// Adds what `tp status` knows to the detected runtimes. Either answer can arrive first.
+    fn add_status_to_runtimes(&mut self) {
+        let (Some(Ok(st)), Some(runtimes)) = (&self.status, &mut self.runtimes) else { return };
+        if st.is_installed() {
+            runtimes.turbopaseo.installed = true;
+            if let Some(tag) = st.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                runtimes.turbopaseo.version = Some(tag.to_owned());
+            }
+            if runtimes.turbopaseo.binary.is_none() && !st.link.trim().is_empty() {
+                runtimes.turbopaseo.binary = Some(std::path::PathBuf::from(st.link.trim()));
+            }
+        }
+        let connected = self.connected_local_runtime.map(|rt| rt == DaemonRuntime::TurboPaseo);
+        runtimes.active = tp::resolve_active_runtime(Some(st), connected);
+    }
+
     /// Drains all completed background worker replies without blocking.
     pub fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 JobResult::Status(res) => {
                     self.loading_status = false;
-                    if let Ok(st) = &res
-                        && let Some(runtimes) = self.runtimes.as_mut()
-                    {
-                        if st.is_installed() {
-                            runtimes.turbopaseo.installed = true;
-                            if let Some(tag) = st.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                                runtimes.turbopaseo.version = Some(tag.to_owned());
-                            }
-                            if runtimes.turbopaseo.binary.is_none() && !st.link.trim().is_empty() {
-                                runtimes.turbopaseo.binary = Some(std::path::PathBuf::from(st.link.trim()));
-                            }
-                        }
-                        let connected = self
-                            .connected_local_runtime
-                            .map(|rt| rt == DaemonRuntime::TurboPaseo);
-                        runtimes.active = tp::resolve_active_runtime(Some(st), connected);
-                    }
                     self.status = Some(res);
+                    self.add_status_to_runtimes();
                 }
                 JobResult::Runtimes(detected) => {
                     self.loading_runtimes = false;
                     self.runtimes = Some(detected);
+                    self.add_status_to_runtimes();
                 }
                 JobResult::SwitchRuntime {
                     target,
@@ -1403,8 +1404,9 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             if !primary.is_empty() {
                 row_rule(ui, p);
             }
-            let label = format!("Mounts and daemon settings ({})", more.len());
-            fold_row(ui, p, &label, &mut state.show_more_config, |_| {});
+            fold_row(ui, p, "Mounts and daemon settings", &mut state.show_more_config, |ui| {
+                ui.label(muted(p, &more.len().to_string()));
+            });
             if state.show_more_config {
                 for setting in &more {
                     row_rule(ui, p);
@@ -2716,6 +2718,27 @@ esac
                 version: std_installed.then(|| "0.23.0".into()),
             },
             active,
+        }
+    }
+
+    #[test]
+    fn an_installed_tp_is_known_whichever_answer_comes_first() {
+        let ctx = egui::Context::default();
+        for status_first in [true, false] {
+            let mut state = seeded_state(true);
+            let status = state.status.take().unwrap();
+            let mut answers =
+                [JobResult::Status(status), JobResult::Runtimes(seeded_runtimes(false, true, None))];
+            if !status_first {
+                answers.reverse();
+            }
+            for answer in answers {
+                state.tx.send(answer).unwrap();
+            }
+            state.poll(&ctx);
+            let tp = &state.runtimes.as_ref().unwrap().turbopaseo;
+            assert!(tp.installed, "status first: {status_first}");
+            assert_eq!(tp.version.as_deref(), Some("v0.23.0-tp-2"));
         }
     }
 

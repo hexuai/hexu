@@ -27,7 +27,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Agent Graph", "agentGraphMode"),
     (
         "Voice",
-        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend",
+        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests",
     ),
     (
         "Notifications",
@@ -667,6 +667,16 @@ impl AppState {
             .map_err(|_| "Could not start the daemon settings request.")?;
         self.manager.settings_requests.job = Some((id.to_owned(), job));
         Ok(Value::Null)
+    }
+
+    /// The value of a TPUI setting, by the key that `manager_list_settings` shows.
+    pub(crate) fn local_setting(&self, key: &str) -> Option<Value> {
+        node(&local_document(&self.config, self.vibe.is_running()), key).cloned()
+    }
+
+    /// Changes a TPUI setting that needs no plugin theme, as `manager_set_setting` does.
+    pub(crate) fn set_local_setting(&mut self, ctx: &egui::Context, key: &str, value: &Value) -> Result<(), &'static str> {
+        self.change_manager_local(ctx, key, value, &[])
     }
 
     fn change_manager_local(

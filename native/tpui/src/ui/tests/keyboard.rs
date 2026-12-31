@@ -198,6 +198,63 @@ fn escape_leaves_a_text_field_before_it_leaves_the_page() {
 }
 
 #[test]
+fn escape_in_the_explorer_does_not_stop_the_agent() {
+    let (ctx, mut state) = test_ctx_and_state();
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+    state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
+    state.agents.get_mut("agent-0").unwrap().snapshot.status = "running".into();
+    state.select_agent("agent-0".into());
+    state.focus_composer = false;
+    state.show_right_explorer = true;
+    state.explorer.active_tab = crate::state::ExplorerTab::Files;
+    let mut stops = || {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, crate::client::UiCommand::CancelAgent { .. }))
+            .count()
+    };
+    let hint = |state: &mut AppState| {
+        shapes_and_page(state, &ctx).0.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Filter files" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    run_pass(&ctx, &mut state, Vec::new());
+    let pos = hint(&mut state).expect("the filter of the files");
+    for pressed in [true, false] {
+        let click = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click]);
+    }
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("src".into())]);
+    assert!(ctx.text_edit_focused());
+    assert_eq!(hint(&mut state), None, "the filter has text");
+
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(hint(&mut state).is_some(), "the first press clears the filter");
+    assert!(ctx.text_edit_focused());
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(!ctx.text_edit_focused(), "the second one leaves it");
+
+    // Nor does one that closes what is open in the Explorer.
+    state.explorer.active_tab = crate::state::ExplorerTab::Board;
+    state.board.workspace = Some("w".into());
+    state.board.detail = Some(7);
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    assert_eq!(stops(), 0);
+    assert_eq!(state.board.detail, None);
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    assert_eq!(stops(), 1);
+}
+
+#[test]
 fn slash_works_on_the_empty_page_that_names_it() {
     let (ctx, mut state) = test_ctx_and_state();
     state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());

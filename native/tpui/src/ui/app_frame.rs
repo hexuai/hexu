@@ -126,6 +126,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
     }
 
+    // Before the events, which can start a command that this frame shows.
+    state.manager.log.frame(ctx.cumulative_frame_nr());
+
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
         state.drain_daemon_events_budgeted(&ctx, Duration::from_micros(250), 4)

@@ -1197,14 +1197,54 @@ impl AppState {
             self.fetch_timeline(&agent_id);
         }
         // Clear attention flag on the daemon when viewing the agent
-        if let Some(entry) = self.agents.get_mut(&agent_id)
-            && entry.snapshot.requires_attention.unwrap_or(false)
-        {
-            entry.snapshot.requires_attention = Some(false);
-            self.send_cmd(UiCommand::ClearAttention {
-                agent_id: agent_id.clone(),
-            });
-        }
+        self.clear_agent_attention(&agent_id);
         self.sync_explorer_after_agent_selection();
+    }
+
+    /// Clears `requires_attention` locally, refreshes workspace/sidebar indexes immediately,
+    /// and sends `ClearAttention` to the daemon. Returns `true` if the flag was set.
+    pub(crate) fn clear_agent_attention(&mut self, agent_id: &str) -> bool {
+        let Some(entry) = self.agents.get(agent_id) else {
+            return false;
+        };
+        if !entry.snapshot.requires_attention.unwrap_or(false) {
+            return false;
+        }
+        let before_agent = self.agent_status(agent_id);
+        let ws_id = entry.snapshot.workspace_id.clone();
+        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+        if let Some(entry) = self.agents.get_mut(agent_id) {
+            let before = entry.snapshot.agent_status();
+            entry.snapshot.requires_attention = Some(false);
+            entry.snapshot.attention_reason = None;
+            note_status(&entry.snapshot, before);
+        }
+        self.note_agent_status_mutation(agent_id, ws_id.as_deref(), before_agent, before_ws);
+        if self.pinned_manager_agent() != Some(agent_id)
+            && let Some(ws_id) = ws_id.as_deref()
+        {
+            let after_ws = self.workspace_status(ws_id);
+            if after_ws != AgentStatus::Unread
+                && let Some(ws) = self.workspaces.get_mut(ws_id)
+                && ws.status == "attention"
+            {
+                ws.status = "done".to_owned();
+            }
+            if before_ws != Some(after_ws) {
+                self.sidebar_tree.mark_dirty();
+                if self.config.sidebar_sort == crate::config::SidebarSort::StatusPriority
+                    && let Some(pos) = self.sorted_workspace_ids.iter().position(|id| id == ws_id)
+                {
+                    self.reposition_workspace_id(pos);
+                }
+            }
+        }
+        self.changes.listed(agent_id, ws_id.as_deref());
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        self.changes.pane(crate::pane::Pane::Tabs);
+        self.send_cmd(UiCommand::ClearAttention {
+            agent_id: agent_id.to_owned(),
+        });
+        true
     }
 }

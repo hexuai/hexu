@@ -1242,6 +1242,12 @@ pub struct AppConfig {
     /// Keeps Manager Ctrl+Space and chat hold-Space transcripts as drafts.
     #[serde(default)]
     pub review_manager_dictation_before_send: bool,
+    /// Carries out interface commands said to the Manager without a turn of the agent.
+    #[serde(default = "default_true")]
+    pub instant_manager_commands: bool,
+    /// Keeps a local log of what was asked of the Manager and how long each part took.
+    #[serde(default = "default_true")]
+    pub log_manager_requests: bool,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1423,6 +1429,8 @@ impl Default for AppConfig {
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
             mute_output_while_dictating: true,
             review_manager_dictation_before_send: false,
+            instant_manager_commands: true,
+            log_manager_requests: true,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),

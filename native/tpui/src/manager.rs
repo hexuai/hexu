@@ -3,6 +3,7 @@ pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
 mod organization;
+pub(crate) mod request_log;
 mod resources;
 mod settings;
 mod surface;
@@ -28,6 +29,7 @@ use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, Explorer
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::ThemeKind;
 use crate::toast::Toast;
+use crate::ui::command_center::spoken::Plan;
 use crate::ui::processes::ProcessView;
 use crate::ui::widgets::FxHasher;
 use serde::{Deserialize, Serialize};
@@ -371,6 +373,16 @@ pub struct ManagerUiAction {
     pub payload: Value,
 }
 
+impl ManagerUiAction {
+    /// The name in the request log.
+    fn name(&self) -> String {
+        match (self.payload["domain"].as_str(), self.payload["action"].as_str()) {
+            (Some(domain), Some(action)) if self.kind == "surface" => format!("{domain}.{action}"),
+            _ => self.kind.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerSpydrModelChoice {
@@ -535,6 +547,10 @@ pub struct ManagerDictationState {
     pub focus_input: bool,
     pub context: DictationContext,
     pub preview: Option<Attachment>,
+    /// The last text heard and the command it is, if this window can carry it out itself.
+    heard: Option<(String, Option<Plan>)>,
+    /// Commands carried out that way since the last message.
+    pub(crate) done: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -570,6 +586,7 @@ pub struct ManagerState {
     #[cfg(test)]
     bundle_home: Option<std::path::PathBuf>,
     pub agent_id: Option<String>,
+    pub(crate) log: request_log::RequestLog,
     pub workspace_id: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -645,7 +662,7 @@ impl ManagerState {
             if let Some(prompt) = self.dictation.pending_prompt.take() {
                 self.dictation.restore(prompt);
             }
-            self.error = Some("Connection dropped before Manager chat could open".into());
+            self.error = Some("The connection dropped before the Manager chat could open".into());
         }
     }
 
@@ -1453,7 +1470,7 @@ impl AppState {
             return;
         }
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected".into());
+            self.manager.memory.error = Some("The Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -1536,7 +1553,7 @@ impl AppState {
     /// Optimistically deletes a memory fact via `manager.memory.forget`, rolling back on failure.
     pub(crate) fn delete_manager_memory(&mut self, key: String) {
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected".into());
+            self.manager.memory.error = Some("The Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -1655,6 +1672,9 @@ impl AppState {
         self.manager.dictation.context = DictationContext::capture(self, selection.as_deref());
         self.manager.dictation.preview = None;
         self.manager.dictation.open = true;
+        if self.config.log_manager_requests {
+            self.manager.log.opened();
+        }
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = true;
@@ -1671,6 +1691,7 @@ impl AppState {
         }
         if held_to_talk && self.dictation.is_recording() {
             self.finish_manager_dictation_shortcut(ctx);
+            self.manager.log.was_held();
         } else {
             self.manager.dictation.focus_input = true;
         }
@@ -1692,6 +1713,7 @@ impl AppState {
 
     /// Receives finalized voice transcript while the Manager Dictation overlay is open.
     pub(crate) fn handle_manager_dictation_final(&mut self, ctx: &egui::Context, text: String) {
+        self.manager.log.transcribed();
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             if !self.manager.dictation.text.is_empty()
@@ -1713,12 +1735,14 @@ impl AppState {
         if self.dictation.is_active() {
             self.cancel_dictation(ctx);
         }
+        self.manager.log.dismissed();
         self.manager.dictation.open = false;
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = false;
         self.manager.dictation.context = Default::default();
         self.manager.dictation.preview = None;
+        self.manager.dictation.heard = None;
         self.manager.dictation.waiting_for_manager = false;
         if matches!(self.space_hold, Some(crate::ui::SpaceHold::ManagerHeld { .. })) {
             self.space_hold = None;
@@ -1726,7 +1750,67 @@ impl AppState {
         self.changes.everything();
     }
 
-    /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
+    /// What this window would do itself with the text so far. Works it out once per text.
+    pub(crate) fn instant_manager_command(&mut self) -> Option<&Plan> {
+        if !self.config.instant_manager_commands || !self.manager.dictation.open {
+            return None;
+        }
+        let draft = &self.manager.dictation.text;
+        let spoken = self.dictation.partial_text.trim();
+        let text = if spoken.is_empty() { draft.trim().to_owned() } else { format!("{draft} {spoken}") };
+        if self.manager.dictation.heard.as_ref().is_none_or(|(heard, _)| *heard != text) {
+            let plan = crate::ui::command_center::spoken::plan(self, &text);
+            self.manager.log.command(plan.as_ref().map(|plan| plan.label.as_str()));
+            self.manager.dictation.heard = Some((text, plan));
+        }
+        self.manager.dictation.heard.as_ref()?.1.as_ref()
+    }
+
+    /// Carries out the text if it is a command for this window. Otherwise the Manager gets it.
+    fn run_instant_manager_command(&mut self, ctx: &egui::Context) -> bool {
+        const REMEMBERED: usize = 8;
+        let Some(plan) = self.instant_manager_command().cloned() else {
+            return false;
+        };
+        let label = plan.label.clone();
+        // The prompt closes first, as it holds the microphone and the keyboard. Its text comes
+        // back when the window refuses, for the Manager to answer.
+        let (text, context) = (self.manager.dictation.text.clone(), self.manager.dictation.context.clone());
+        self.manager.log.runs(&text, ctx.cumulative_frame_nr());
+        self.cancel_manager_dictation(ctx);
+        if let Err(refusal) = plan.run(ctx, self) {
+            log::debug!("instant command refused: {refusal}");
+            self.manager.log.refused();
+            self.manager.dictation.text = text;
+            self.manager.dictation.context = context;
+            self.manager.dictation.open = true;
+            return false;
+        }
+        let done = &mut self.manager.dictation.done;
+        if done.len() == REMEMBERED {
+            done.remove(0);
+        }
+        done.push(label.clone());
+        self.show_toast(Toast::done(label));
+        true
+    }
+
+    /// Ends a tapped recording as soon as a whole command was said and the user is quiet. A held
+    /// shortcut ends it on release.
+    pub(crate) fn finish_spoken_command(&mut self, ctx: &egui::Context) {
+        const QUIET_SECS: f32 = 0.8;
+        if self.manager.dictation.open
+            && self.dictation.is_recording()
+            && self.dictation.silence_secs() >= QUIET_SECS
+            && !self.config.review_manager_dictation_before_send
+            && !matches!(self.space_hold, Some(crate::ui::SpaceHold::ManagerHeld { .. }))
+            && self.instant_manager_command().is_some()
+        {
+            self.finish_and_send_manager_dictation(ctx);
+        }
+    }
+
+    /// Carries out the current Manager Dictation transcript, or submits it to the persistent Manager agent.
     pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
         if self.dictation.is_recording()
             || self.dictation.is_transcribing()
@@ -1735,6 +1819,9 @@ impl AppState {
             || self.manager.dictation.text.trim().is_empty()
         {
             return false;
+        }
+        if self.run_instant_manager_command(ctx) {
+            return true;
         }
         if !self.manager_available() {
             self.manager.dictation.focus_input = true;
@@ -1746,7 +1833,7 @@ impl AppState {
             return self.manager.dictation.waiting_for_manager;
         };
         let text = self.manager.dictation.text.trim();
-        let message = self.manager.dictation.context.attach(text);
+        let message = self.manager.dictation.context.attach(text, &self.manager.dictation.done);
         let (id, command) = self.manager_message_command(agent_id, message);
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
             self.forget_manager_prompt(&id);
@@ -1758,9 +1845,27 @@ impl AppState {
             text: std::mem::take(&mut self.manager.dictation.text),
             context: std::mem::take(&mut self.manager.dictation.context),
         };
+        self.log_sent_manager_message(&id, &prompt.text);
         self.cancel_manager_dictation(ctx);
+        self.manager.dictation.done.clear();
         self.manager.dictation.sending = Some((id, prompt));
         true
+    }
+
+    fn log_sent_manager_message(&mut self, message: &str, text: &str) {
+        let agent = self.manager.agent_id.as_ref().and_then(|id| self.agents.get(id)).map(|entry| &entry.snapshot);
+        let sent = request_log::Sent {
+            message: message.into(),
+            text: text.into(),
+            is_busy: agent.is_some_and(|agent| agent.is_running()),
+            provider: agent.map(|agent| agent.provider.clone()).unwrap_or_default(),
+            model: agent.and_then(|agent| agent.model.clone()).unwrap_or_default(),
+            effort: agent
+                .and_then(|agent| agent.effective_thinking_option_id.clone().or_else(|| agent.thinking_option_id.clone()))
+                .unwrap_or_default(),
+            context_tokens: agent.and_then(|agent| agent.last_usage.as_ref()?.context_window_used_tokens),
+        };
+        self.manager.log.sent(sent);
     }
 
     /// Sends `prompt` straight to the Manager agent, ensuring the agent exists first if needed.
@@ -1775,7 +1880,7 @@ impl AppState {
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
-            self.dispatch_manager_message(ctx, agent_id, prompt.context.attach(&prompt.text));
+            self.dispatch_manager_message(ctx, agent_id, prompt.context.attach(&prompt.text, &[]));
             return;
         }
         self.manager.dictation.pending_prompt = Some(prompt);
@@ -1841,6 +1946,7 @@ impl AppState {
         client_message_id: &str,
         error: Option<&str>,
     ) {
+        self.manager.log.accepted(client_message_id, error);
         if let Some((_, prompt)) = self.manager.dictation.sending.take_if(|(id, _)| id == client_message_id)
         {
             if let Some(error) = error {
@@ -1964,7 +2070,9 @@ impl AppState {
         self.finish_manager_settings();
         self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
-            if self.apply_manager_action(ctx, &action) {
+            let applied = self.apply_manager_action(ctx, &action);
+            self.manager.log.action(action.name(), applied);
+            if applied {
                 ctx.request_repaint();
             }
         }
@@ -2039,7 +2147,7 @@ impl AppState {
                             }
                             self.changes.pane(Pane::Sidebar);
                             if let Some(prompt) = pending_prompt {
-                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt.context.attach(&prompt.text));
+                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt.context.attach(&prompt.text, &[]));
                             }
                             if submit_dictation {
                                 self.submit_manager_dictation(ctx);
@@ -3482,6 +3590,7 @@ impl AppState {
                             return true;
                         }
                         let mut cleared = 0usize;
+                        let mut cleared_workspaces = Vec::new();
                         for id in &ids {
                             if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
                                 continue;
@@ -3489,6 +3598,9 @@ impl AppState {
                             if let Some(entry) = self.agents.get_mut(id) {
                                 entry.snapshot.requires_attention = Some(false);
                                 entry.snapshot.attention_reason = None;
+                                if let Some(ws_id) = entry.snapshot.workspace_id.clone() {
+                                    cleared_workspaces.push(ws_id);
+                                }
                             }
                             self.send_cmd(UiCommand::ClearAttention {
                                 agent_id: id.clone(),
@@ -3497,6 +3609,14 @@ impl AppState {
                         }
                         if cleared > 0 {
                             self.rebuild_sorted_agents();
+                            for ws_id in cleared_workspaces {
+                                if self.workspace_status(&ws_id) != AgentStatus::Unread
+                                    && let Some(ws) = self.workspaces.get_mut(&ws_id)
+                                    && ws.status == "attention"
+                                {
+                                    ws.status = "done".to_owned();
+                                }
+                            }
                             self.rebuild_sorted_workspaces();
                             self.sidebar_tree.mark_dirty();
                             self.changes.pane(Pane::Sidebar);
@@ -6621,6 +6741,61 @@ mod tests {
         state.finish_manager_chat_split(&ctx);
         assert!(state.is_manager_chat_selected());
         assert_eq!(state.split_visible_agents(), ["project-chat", "manager"]);
+    }
+
+    #[test]
+    fn only_the_row_of_the_manager_is_selected_while_its_chat_is_open() {
+        let (mut state, _) = connected_state_with_manager();
+        for (id, workspace) in [("manager", "home"), ("project-chat", "project")] {
+            let agent = AgentSnapshot {
+                id: id.into(),
+                workspace_id: Some(workspace.into()),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.workspaces.insert("project".into(), crate::protocol::WorkspaceDescriptor {
+            id: "project".into(),
+            name: "acme-web".into(),
+            ..Default::default()
+        });
+        state.set_manager_agent_id(Some("manager".into()));
+        state.rebuild_sorted_workspaces();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.enable_accesskit();
+        let mut tree = crate::sidebar_tree::SidebarTree::default();
+        let mut selected_rows = |state: &mut AppState| {
+            let mut update = None;
+            for _ in 0..2 {
+                state.changes.everything();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| crate::ui::sidebar::show_sidebar(ui, state, &mut tree, true));
+                out.textures_delta.clear();
+                update = out.platform_output.accesskit_update.take();
+            }
+            let is_on = Some(egui::accesskit::Toggled::True);
+            let mut names: Vec<String> = update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.toggled() == is_on || node.is_selected() == Some(true))
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .filter(|name| name.contains("pinned assistant") || name.contains("acme-web"))
+                .collect();
+            names.dedup();
+            names
+        };
+        state.select_agent("project-chat".into());
+        let rows = selected_rows(&mut state);
+        assert!(rows.len() == 1 && rows[0].contains("acme-web"), "{rows:?}");
+        state.open_manager_chat();
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("project"));
+        let rows = selected_rows(&mut state);
+        assert!(rows.len() == 1 && rows[0].contains("pinned assistant"), "{rows:?}");
     }
 
     #[test]
