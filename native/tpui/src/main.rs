@@ -1522,6 +1522,7 @@ fn start_gpu(
 }
 
 fn main() -> eframe::Result {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg(target_os = "macos")]
     macos_appkit::install();
     #[cfg(target_os = "macos")]

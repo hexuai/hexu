@@ -9,7 +9,7 @@ type Clip = &'static [u8];
 
 macro_rules! clip {
     ($name:expr) => {
-        include_bytes!(concat!("../../../assets/arena/audio/", $name, ".pcm")) as Clip
+        crate::sound::pcm::arena($name) as Clip
     };
 }
 

@@ -1770,3 +1770,28 @@ The image hover path runs for the one visible thumbnail under the pointer in cha
 The lightbox cache keeps three textures of at most 4,194,304 pixels each (48 MiB total of RGBA texture data). It allows one decode in flight and accepts up to 8 MiB of encoded data per source. The palette reuses the tab prefetch engine's 100-entry history limit, 24-row preview window, eight-image cap and 32 cached batches.
 
 The Linux work-count tests verify zero requests during sweeps shorter than 50 ms, one request for a settled highlight, zero duplicate work on a warm hit and eviction of the least recently used texture on the fourth insertion. They also check that the first frame draws the native-size texture once prefetch completes. Whole-frame timings and GPU upload cost were not measured.
+
+## `tpui` binary size reduction
+
+Linux x86-64 plain `release` builds (Rust 1.101.0, LLVM 23.1.7, `strip = "debuginfo"` keeping `.symtab`+`.strtab` and `.eh_frame` for `crash.rs` / `addr2line`, PIE/ASLR/RELRO intact, all 35 Mermaid diagrams and `parity-svg` intact). Baseline `0d7e546e` plain `release`: **`173,150,008` B (`165.13 MiB`)** (`-50%` target: `<= 86,575,004` B / `82.56 MiB`).
+
+| Stage | Build settings / changes | File bytes (MiB) | Delta vs baseline | `.text` | `.rodata` | `.gcc_except_table` | `.eh_frame` | `.symtab`+`.strtab` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | `opt-level = 3`, ThinLTO, `cgu = 16`, `panic = "unwind"`, GNU `ld` | 173,150,008 (165.13) | — | 105.06 MB | 27.60 MB | 3.42 MB | 7.45 MB | 30.14 MB |
+| Stage 1 | `lto = "fat"`, `cgu = 1`, `panic = "abort"`, deps `"z"` + 20 hot deps `3` | 109,386,312 (104.32) | -36.8% | 60.54 MB | 26.55 MB | 0.01 MB | 4.81 MB | 12.59 MB |
+| Stage 2 | + `tpui` `"z"`, lossless `rice128` PCM, LLD `--icf=safe` | 90,940,936 (86.73) | -47.5% | 44.99 MB | 21.30 MB | 0.01 MB | 5.61 MB | 13.98 MB |
+| Stage 3 | + `parts.webp`, zlib-9 bundles, `ring` TLS (drop `aws-lc-sys`/`ehttp`), `serde_json`/fonts/codecs `"z"` | 87,888,016 (83.82) | -49.2% | 43.91 MB | 19.38 MB | 0.01 MB | 5.61 MB | 14.02 MB |
+| Stage 4 | + drop `epaint_default_fonts`, `egui` `"z"`, `--remap-path-prefix` | 86,798,088 (82.78) | -49.9% | 43.65 MB | 18.44 MB | 0.01 MB | 5.63 MB | 14.11 MB |
+| **PR (`c73befb6`+)** | **`panic = "unwind"` restored, `egui` restored to `3`, LLD `--icf=safe`, `--remap-path-prefix`** | **95,256,232 (90.84)** | **-45.0%** | **47.58 MB** | **18.07 MB** | **2.13 MB** | **6.41 MB** | **16.22 MB** |
+
+- **Lossless asset compression** (all verified bit-exact / `visDiff: 0, alphaDiff: 0`):
+  - 322 `.pcm` recordings (`src/sound/pcm_codec.rs`, `build.rs`): fixed predictor order 0..4 with cross-block state + 128-sample Rice coding (`11.91 MB → 6,770,747 B`, -43.2%; beats `flac -8` on a 40-file sample `1,180,771` vs `1,461,280 B`), lazily decoded via `OnceLock<Box<[u8]>>`.
+  - `assets/vibe/parts.png` → lossless `parts.webp` (`653,210 → 234,126 B`, -64.2%).
+  - Single-blob `zlib-9` via existing `flate2` (`zlib-rs`): `paseo-manager` (`714 KB → 106,879 B`), `icons/win2k` (`590 KB → 91,991 B`), `JetBrainsMonoNL` 4 TTFs (`845 KB → 416,134 B`), `prices/models.json` (`85 KB → 9,291 B`).
+- **Removed redundant dependencies:** `epaint_default_fonts` (`Ubuntu-Light.ttf` `361,676 B` + `Hack-Regular.ttf` `309,408 B`; `tpui` uses `InterVariable.ttf` + `JetBrainsMonoNL`; `winit = "0.30.13"` kept explicitly so `sctk-adwaita` stays enabled), `aws-lc-rs`/`aws-lc-sys`/`ehttp`/`cmake`/`dunce` (replaced `egui_extras/http` with `ureq`-backed `HttpImageLoader` in `media.rs` and switched `rustls` to `ring`).
+- **Notes and trade-offs:**
+  - `panic = "unwind"` is kept so worker-thread panics and `early.rs`'s `handle.join().ok()` degrade gracefully (`panic = "abort"` cut `8.46 MB` in Stage 4, including `.gcc_except_table`, `.eh_frame`, `.text` landing pads, and `.symtab`/`.strtab`).
+  - `rustls::crypto::ring::default_provider` lacks post-quantum key exchange (`X25519MLKEM768`, rustc deprecation warning); `ring` stays explicit for review against `aws-lc-rs`.
+  - Non-alternating `tpui --bench` (`µs/frame`, default eframe / 120-agent / Kanban / slide moving / theme moving): Stage 1 `75.74 / 104.64 / 90.75 / 146.51 / 179.11`, Stage 2 `61.35 / 78.37 / 70.75 / 91.97 / 127.04`, Stage 3 `57.44 / 76.05 / 66.36 / 82.35 / 116.69`, Stage 4 (`egui = "z"`) `103.09 / 145.69 / 122.10 / 180.19 / 218.53` (noisy shared host load), PR (`c73befb6`+, `egui = 3`, `panic = "unwind"`) `104.18 / 125.37 / 126.44 / 201.70 / 210.34`. Alternating whole-frame `release` p50/p95/p99 runs comparing `tpui = "z"` vs `3` on a quiet host were not run.
+  - **Rejected:** `-Csymbol-mangling-version=legacy` (requires `-Z unstable-options`); disabling `merman` `native-compact` (`tpui` uses `NativeCompact` by default); `--icf=all` (only `0.07 MB` byte-duplicate `.text` remained after `--icf=safe`); `hybrid512` LPC audio (only `-0.22 MB` vs `rice128`); `strip = "symbols"` / dropping `.eh_frame` (breaks `crash.rs` / `addr2line`); `pie = false` / `relro = false` (weakens security).
+- **Checks:** `77 passed, 0 failed` (`win2k`, `mono_font`, `statistics::prices`, `manager::bundle`, `icon_atlas`, `sound`, `arena::fight::audio`, `crash::signals::tests::the_lines_of_a_signal_become_a_log`) on `c73befb6`; `addr2line -f -C` resolved `fastframe_icons::install::<tpui::icons::Icon>` from the PR `release` binary; Windows and macOS not tested.

@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub mod effects;
+pub(crate) mod pcm;
+mod pcm_codec;
 mod samples;
 mod sid;
 mod silk;

@@ -282,9 +282,130 @@ impl egui::load::ImageLoader for LazySvgLoader {
     }
 }
 
-/// Installs raster and lazy-font SVG image loaders without scanning system fonts on startup.
+#[derive(Clone)]
+struct HttpFile {
+    bytes: Arc<[u8]>,
+    mime: Option<String>,
+}
+
+type HttpEntry = std::task::Poll<Result<HttpFile, String>>;
+
+/// Loads `http://` and `https://` images with the app's `ureq` + `ring` TLS stack.
+#[derive(Default)]
+struct HttpImageLoader {
+    cache: Arc<Mutex<HashMap<String, HttpEntry>>>,
+}
+
+impl HttpImageLoader {
+    const ID: &'static str = egui::generate_loader_id!(HttpImageLoader);
+}
+
+impl egui::load::BytesLoader for HttpImageLoader {
+    fn id(&self) -> &str {
+        Self::ID
+    }
+
+    fn load(&self, ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+        if !uri.starts_with("http://") && !uri.starts_with("https://") {
+            return Err(egui::load::LoadError::NotSupported);
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(uri).cloned() {
+            return match entry {
+                std::task::Poll::Ready(Ok(file)) => Ok(egui::load::BytesPoll::Ready {
+                    size: None,
+                    bytes: egui::load::Bytes::Shared(file.bytes),
+                    mime: file.mime,
+                }),
+                std::task::Poll::Ready(Err(err)) => Err(egui::load::LoadError::Loading(err)),
+                std::task::Poll::Pending => Ok(egui::load::BytesPoll::Pending { size: None }),
+            };
+        }
+        let uri_owned = uri.to_owned();
+        cache.insert(uri_owned.clone(), std::task::Poll::Pending);
+        drop(cache);
+
+        let ctx = ctx.clone();
+        let cache = Arc::clone(&self.cache);
+        std::thread::spawn(move || {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let result = (|| {
+                let config = ureq::Agent::config_builder()
+                    .timeout_global(Some(std::time::Duration::from_secs(30)))
+                    .http_status_as_error(true)
+                    .build();
+                let response = ureq::Agent::new_with_config(config)
+                    .get(&uri_owned)
+                    .call()
+                    .map_err(|err| format!("Failed to load {uri_owned:?}: {err}"))?;
+                let mime = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut std::io::Read::take(response.into_body().into_reader(), 32 << 20),
+                    &mut bytes,
+                )
+                .map_err(|err| format!("Failed to read {uri_owned:?}: {err}"))?;
+                Ok(HttpFile { bytes: bytes.into(), mime })
+            })();
+            let repaint = {
+                let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = cache.get_mut(&uri_owned) {
+                    *entry = std::task::Poll::Ready(result);
+                    true
+                } else {
+                    false
+                }
+            };
+            if repaint {
+                ctx.request_repaint();
+            }
+        });
+
+        Ok(egui::load::BytesPoll::Pending { size: None })
+    }
+
+    fn forget(&self, uri: &str) {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).remove(uri);
+    }
+
+    fn forget_all(&self) {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn byte_size(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|entry| match entry {
+                std::task::Poll::Ready(Ok(file)) => {
+                    file.bytes.len() + file.mime.as_ref().map_or(0, String::len)
+                }
+                std::task::Poll::Ready(Err(err)) => err.len(),
+                std::task::Poll::Pending => 0,
+            })
+            .sum()
+    }
+
+    fn has_pending(&self) -> bool {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(std::task::Poll::is_pending)
+    }
+}
+
+/// Installs raster, HTTP, and lazy-font SVG image loaders without scanning system fonts on startup.
 pub fn install_fast_image_loaders(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
+    if !ctx.is_loader_installed(HttpImageLoader::ID) {
+        ctx.add_bytes_loader(Arc::new(HttpImageLoader::default()));
+    }
     if !ctx.is_loader_installed(LazySvgLoader::ID) {
         ctx.add_image_loader(Arc::new(LazySvgLoader::new()));
     }

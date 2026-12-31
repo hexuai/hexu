@@ -6,13 +6,13 @@ use crate::band::Key;
 impl Voice {
     pub(super) fn erhu(&mut self, t: f32, left: f32, from: f32) -> f32 {
         let (pcm, root): (&[u8], _) = if self.hz < 338.0 {
-            (include_bytes!("../../assets/strings/erhu-d4.pcm"), 291.0)
+            (super::pcm::string("erhu-d4"), 291.0)
         } else if self.hz < 416.0 {
-            (include_bytes!("../../assets/strings/erhu-g4.pcm"), 393.0)
+            (super::pcm::string("erhu-g4"), 393.0)
         } else if self.hz < 480.0 {
-            (include_bytes!("../../assets/strings/erhu-a4.pcm"), 441.5)
+            (super::pcm::string("erhu-a4"), 441.5)
         } else {
-            (include_bytes!("../../assets/strings/erhu-c5.pcm"), 526.0)
+            (super::pcm::string("erhu-c5"), 526.0)
         };
         // Slide from the preceding finger position, then widen the vibrato as the bow settles.
         let u = (t / (0.085 + 0.52 * (from - 1.0).abs())).min(1.0);
@@ -24,9 +24,9 @@ impl Voice {
 
     pub(super) fn guzheng(&mut self, t: f32) -> f32 {
         let (pcm, root): (&[u8], _) = if self.hz < 170.0 {
-            (include_bytes!("../../assets/strings/guzheng-c3.pcm"), 130.3)
+            (super::pcm::string("guzheng-c3"), 130.3)
         } else {
-            (include_bytes!("../../assets/strings/guzheng-a3.pcm"), 218.9)
+            (super::pcm::string("guzheng-a3"), 218.9)
         };
         // Left-hand pressure rises after the nail strike.
         let pressure = ((t - 0.12) / 0.22).clamp(0.0, 1.0);
