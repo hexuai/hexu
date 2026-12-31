@@ -13,7 +13,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     shortcut: "Ctrl+K",
     summary:
       "Use horizontal or vertical tabs, tab groups and split panes. Arena compares answers with a judge. Settings levels are Simple, Standard, Expert and Experimental. Open named views with manager_ui_action open_view. Plugin views depend on installed plugins.",
-    tags: ["conversation", "new_workspace", "tasks", "schedules", "processes", "skills", "subscriptions", "aliases", "cleanup", "yolo", "settings", "agent_graph", "arena", "spydr", "terminal", "browser", "statistics", "map", "sweep", "import_sessions", "bug_reports"],
+    tags: ["conversation", "new_workspace", "tasks", "schedules", "processes", "skills", "subscriptions", "aliases", "cleanup", "yolo", "settings", "agent_graph", "arena", "hive", "terminal", "browser", "statistics", "map", "sweep", "import_sessions", "bug_reports"],
   },
   {
     id: "resource-qos",
@@ -240,18 +240,18 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     tags: ["skills", "instructions", "reconcile", "tpui"],
   },
   {
-    id: "spydr",
-    title: "Spydr Multi-Agent Task Orchestrator",
+    id: "hive",
+    title: "Hive Multi-Agent Task Orchestrator",
     category: "workflow",
     settingsSection: "plugins",
-    pingTarget: "sidebar.tool.spydr",
+    pingTarget: "sidebar.tool.hive",
     configPath: "~/.config/tpui/config.json",
-    configKey: "builtinPluginUis.spydr",
+    configKey: "builtinPluginUis.hive",
     cli: null,
     shortcut: null,
     summary:
-      "Open the Spydr workspace tab to split work into parallel subtasks. Select a run and click Timeline for the Execution Timeline. Click a bar for task details. Configure depth, concurrency, merging, root approval and role presets in Spydr settings.",
-    tags: ["spydr", "decompose", "subtasks", "multi-agent", "web", "tree", "presets", "workers", "concurrency", "orchestrator"],
+      "Open the Hive workspace tab to split work into parallel subtasks. Select a run and click Timeline for the Execution Timeline. Click a bar for task details. Configure depth, concurrency, merging, root approval and role presets in Hive settings.",
+    tags: ["hive", "queen", "bees", "honeycomb", "decompose", "subtasks", "multi-agent", "tree", "presets", "workers", "concurrency", "orchestrator"],
   },
   {
     id: "git-worktrees",

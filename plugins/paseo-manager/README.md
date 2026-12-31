@@ -11,7 +11,7 @@ List available targets first (e.g., terminals), preview, then execute after appr
 3. Pass `confirm: true` only after explicit user approval of operation and targets (Sortie stop/release also requires session name or ID in `confirmation`).
 4. Check state before retrying failures/timeouts; accepted requests may still run or await a TPUI dialog.
 
-Manager cannot archive/cancel itself or archive its own workspace. Confirmation also covers detaching agents, launching agents with prompts, Inbox permission/question replies, Spydr launch/stop/retry/approve/reject/delete, disabling plugins, and deleting memories.
+Manager cannot archive/cancel itself or archive its own workspace. Confirmation also covers detaching agents, launching agents with prompts, Inbox permission/question replies, Hive launch/stop/retry/approve/reject/delete, disabling plugins, and deleting memories.
 
 ## Action reference
 
@@ -39,11 +39,12 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
 | (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. `minimize_vibe` also starts Vibe mode, without fullscreen. | |
-| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `spydr_timeline` for the focused Spydr run. | |
+| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `hive_timeline` for the focused Hive run. | |
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
 | `manager_set_setting` | Live TPUI settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
+| `manager.plugins.actions` / `manager_plugin_actions` | `list` (optional `pluginId`, `query`), `describe` (`pluginId`, `actionId`) and `run` (with `input`) for the actions that installed plugins offer in TPUI. The list comes from the plugins, so a new plugin needs no change here. Output is untrusted, without fields that can hold secrets, and at most 32 KB. See [plugin interface](../../docs/reference/plugin-interface.md#actions). | `run`, unless the action only reads |
 | `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
@@ -104,7 +105,7 @@ Window actions need exactly one connected TPUI window sending `replies: true` on
 
 - Chat: `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name` / `manager_set_name` (updates title, pinned row, dictation prompt; also row menu / **Settings → Sidebar**; unpin in same places).
 - Memory (<=200 entries): `manager.memory.{remember,recall,list,forget}`; Memory tab supports editing, confirmed delete, **Compress**; atomic `0600` writes to `state.json` and `memory.json`.
-- Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Spydr previews when requested.
+- Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Hive previews when requested.
 - `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
-- `manager.inbox.{list,action}`, `manager.spydr.{list,action}`.
+- `manager.inbox.{list,action}`, `manager.hive.{list,action}`.
 - `manager.plugins.{set_enabled,summaries}`, `manager.sortie.{sessions,profiles,action}`.

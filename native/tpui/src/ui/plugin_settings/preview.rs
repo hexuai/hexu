@@ -16,7 +16,7 @@ pub(super) fn icon(id: &str) -> Icon {
         "tpui-schedules" => Icon::CalendarDays,
         "tpui-agent-graph" => Icon::Waypoints,
         "tpui-agent-arena" => Icon::Swords,
-        "spydr" => Icon::Network,
+        "hive" => Icon::Hive,
         "tpui-resources" => Icon::Gauge,
         "tpui-map" => Icon::LayoutGrid,
         "tpui-sweep" => Icon::Archive,
@@ -191,7 +191,7 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
         painter.circle_filled(at(x, 15.0), 3.0 * scale, muted);
     }
     match entry.id {
-        "tpui-agent-graph" | "spydr" | "manager" | "paseo-manager" | "tpui-manager" => {
+        "tpui-agent-graph" | "hive" | "manager" | "paseo-manager" | "tpui-manager" => {
             let graph = entry.id == "tpui-agent-graph";
             let nodes = if graph {
                 [

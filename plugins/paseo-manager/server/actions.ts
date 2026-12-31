@@ -46,12 +46,12 @@ export class UiBridge {
   private readonly actions: UiAction[] = [];
   private readonly subscribers = new Set<UiSubscriber>();
 
-  getUiState(includeSpydr = true): UiStateSnapshot | null {
+  getUiState(includeHive = true): UiStateSnapshot | null {
     return this.uiState
       ? {
           ...this.uiState,
           openTabs: [...this.uiState.openTabs],
-          spydr: includeSpydr && this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
+          hive: includeHive && this.uiState.hive ? structuredClone(this.uiState.hive) : null,
         }
       : null;
   }

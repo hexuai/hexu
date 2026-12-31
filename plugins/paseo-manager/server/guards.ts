@@ -47,7 +47,7 @@ export async function dispatchUi(
     (kind === "schedule_action" && ["run", "run_once", "delete"].includes(action)) ||
     (kind === "inbox_action" &&
       ["archive_finished", "respond_permission", "answer_question"].includes(action)) ||
-    (kind === "spydr_action" &&
+    (kind === "hive_action" &&
       [
         "start_run",
         "launch_run",

@@ -313,6 +313,14 @@ impl Statistics {
         interval.checked_sub(self.ended?.elapsed())
     }
 
+    /// Requests a fresh transcript scan on the next update when no scan is running.
+    pub fn refresh(&mut self) {
+        if self.run.is_none() {
+            self.ended = None;
+            self.issue = None;
+        }
+    }
+
     /// Takes what is new, and starts a run when the last one is old. The first one waits until the
     /// page is `shown`, because it reads all transcripts there are.
     pub fn update(&mut self, state: &AppState, ctx: &egui::Context, shown: bool) {
