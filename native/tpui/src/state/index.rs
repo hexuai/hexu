@@ -438,6 +438,9 @@ impl AppState {
             Some(AgentStatus::RateLimited) if ws_status == AgentStatus::Failed => {
                 AgentStatus::RateLimited
             }
+            // Trust loaded agents over a stale "attention" descriptor (e.g. after clearing
+            // attention locally or when the daemon descriptor lags).
+            Some(agent_status) if ws_status == AgentStatus::Unread => agent_status,
             Some(agent_status) => ws_status.min(agent_status),
             None => ws_status,
         }
@@ -511,7 +514,7 @@ impl AppState {
             .then_with(|| id_a.cmp(id_b))
     }
 
-    fn reposition_workspace_id(&mut self, old_pos: usize) {
+    pub(super) fn reposition_workspace_id(&mut self, old_pos: usize) {
         let len = self.sorted_workspace_ids.len();
         if old_pos >= len {
             return;
