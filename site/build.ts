@@ -191,6 +191,14 @@ export function race(start: number): string {
   return `<table class="bars race"><tbody>${row("blink", longest, "Eye blink", [longest, shortest], BLINK.join("–"))}${row("tpui", start, "TPUI", [start], String(start))}</tbody></table>`;
 }
 
+/** Where visitors can try TPUI in the browser. The page has no such button while this is empty. The client in
+ *  native/tpui/web needs a daemon or sample data at that address first. */
+const WEB_APP = "";
+
+export function tryInBrowser(url = WEB_APP): string {
+  return url && `<a class="button second" href="${escapeHtml(url)}">Try in your browser</a>`;
+}
+
 export function validateTour(chapters: Chapter[]) {
   if (!chapters.length) throw new Error("Empty tour");
   const chapterSlugs = new Set<string>();
@@ -476,6 +484,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
+    .replace("{{try-in-browser}}", () => tryInBrowser())
     .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
     .replaceAll("{{ready-electron}}", () => wholeMs(0))
