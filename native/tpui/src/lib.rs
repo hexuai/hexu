@@ -1734,7 +1734,6 @@ pub fn run_native() -> eframe::Result {
             && !window.maximized && !window.fullscreen)
             .then(|| Box::new(host::fit_initial_window) as eframe::WindowBuilderHook),
         clipboard_shortcuts: false,
-        system_font_fallback: false,
         ..Default::default()
     };
 

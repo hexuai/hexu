@@ -44,6 +44,17 @@ struct Inner {
     handle: Option<JoinHandle<Option<Made>>>,
 }
 
+fn run_with_done<R>(done: fn(), f: impl FnOnce() -> R) -> R {
+    struct CallOnDrop(fn());
+    impl Drop for CallOnDrop {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let _done = CallOnDrop(done);
+    f()
+}
+
 /// A GPU setup that a thread works on. The first painter takes the instance first, then the rest
 /// once the surface exists.
 #[derive(Clone)]
@@ -64,24 +75,38 @@ impl EarlySetup {
         std::thread::Builder::new()
             .name("gpu-setup".to_owned())
             .spawn(move || {
-                let made = pollster::block_on(async {
-                    let device_descriptor = create_new.device_descriptor.clone();
-                    let power_preference = create_new.power_preference;
-                    let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
-                    step("gpu_instance");
-                    let _ = instance_tx.send(instance.clone());
-                    let adapter = crate::request_adapter(&instance, power_preference, None, &[])
-                        .await
-                        .ok()?;
-                    step("gpu_adapter");
-                    let (device, queue) = adapter.request_device(&device_descriptor(&adapter)).await.ok()?;
-                    step("gpu_device");
-                    let renderer = crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
-                    step("gpu_renderer");
-                    Some((instance, Gpu { adapter, device, queue, format: LIKELY_FORMAT, options, renderer }))
-                });
-                done();
-                made
+                run_with_done(done, || {
+                    pollster::block_on(async {
+                        let device_descriptor = create_new.device_descriptor.clone();
+                        let power_preference = create_new.power_preference;
+                        let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
+                        step("gpu_instance");
+                        let _ = instance_tx.send(instance.clone());
+                        let adapter = crate::request_adapter(&instance, power_preference, None, &[])
+                            .await
+                            .ok()?;
+                        step("gpu_adapter");
+                        let (device, queue) = adapter
+                            .request_device(&device_descriptor(&adapter))
+                            .await
+                            .ok()?;
+                        step("gpu_device");
+                        let renderer =
+                            crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
+                        step("gpu_renderer");
+                        Some((
+                            instance,
+                            Gpu {
+                                adapter,
+                                device,
+                                queue,
+                                format: LIKELY_FORMAT,
+                                options,
+                                renderer,
+                            },
+                        ))
+                    })
+                })
             })
             .map(|handle| {
                 Self(Arc::new(Mutex::new(Inner {
@@ -116,5 +141,29 @@ impl EarlySetup {
     /// Waits for the adapter/device/renderer after `take_instance`.
     pub(crate) fn take_gpu(&self) -> Option<Gpu> {
         self.take().map(|(_, gpu)| gpu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_with_done;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn run_with_done_calls_done_on_return_and_panic() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn mark_done() {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        CALLS.store(0, Ordering::Relaxed);
+        assert_eq!(run_with_done(mark_done, || 7), 7);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+        let result = std::panic::catch_unwind(|| {
+            run_with_done(mark_done, || panic!("simulated worker panic"));
+        });
+        assert!(result.is_err());
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     }
 }

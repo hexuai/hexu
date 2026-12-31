@@ -676,10 +676,10 @@ impl Painter {
         #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
         let mut surface = create_normal_surface(&self.instance)?;
         #[cfg(target_os = "linux")]
-        if let Some(early) = self.early.take()
-            && let Some(gpu) = early.take_gpu()
-        {
-            self.render_state = crate::render_state_of(&self.instance, gpu, &surface, self.options);
+        if let Some(early) = self.early.take() {
+            self.render_state = early
+                .take_gpu()
+                .and_then(|gpu| crate::render_state_of(&self.instance, gpu, &surface, self.options));
             if self.render_state.is_none() {
                 // Another adapter may do, and this instance may not know all of them.
                 drop(surface);

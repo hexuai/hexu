@@ -3802,10 +3802,9 @@ diff -ruN orig/egui-wgpu/src/damage.rs new/egui-wgpu/src/damage.rs
 +        );
 +    }
 +}
-diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
 --- orig/egui-wgpu/src/early.rs
 +++ new/egui-wgpu/src/early.rs
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,169 @@
 +//! Does the part of the GPU setup that needs no window on a thread, while the window is made.
 +
 +use std::sync::{Arc, OnceLock, mpsc};
@@ -3852,6 +3851,17 @@ diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
 +    handle: Option<JoinHandle<Option<Made>>>,
 +}
 +
++fn run_with_done<R>(done: fn(), f: impl FnOnce() -> R) -> R {
++    struct CallOnDrop(fn());
++    impl Drop for CallOnDrop {
++        fn drop(&mut self) {
++            (self.0)();
++        }
++    }
++    let _done = CallOnDrop(done);
++    f()
++}
++
 +/// A GPU setup that a thread works on. The first painter takes the instance first, then the rest
 +/// once the surface exists.
 +#[derive(Clone)]
@@ -3872,24 +3882,38 @@ diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
 +        std::thread::Builder::new()
 +            .name("gpu-setup".to_owned())
 +            .spawn(move || {
-+                let made = pollster::block_on(async {
-+                    let device_descriptor = create_new.device_descriptor.clone();
-+                    let power_preference = create_new.power_preference;
-+                    let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
-+                    step("gpu_instance");
-+                    let _ = instance_tx.send(instance.clone());
-+                    let adapter = crate::request_adapter(&instance, power_preference, None, &[])
-+                        .await
-+                        .ok()?;
-+                    step("gpu_adapter");
-+                    let (device, queue) = adapter.request_device(&device_descriptor(&adapter)).await.ok()?;
-+                    step("gpu_device");
-+                    let renderer = crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
-+                    step("gpu_renderer");
-+                    Some((instance, Gpu { adapter, device, queue, format: LIKELY_FORMAT, options, renderer }))
-+                });
-+                done();
-+                made
++                run_with_done(done, || {
++                    pollster::block_on(async {
++                        let device_descriptor = create_new.device_descriptor.clone();
++                        let power_preference = create_new.power_preference;
++                        let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
++                        step("gpu_instance");
++                        let _ = instance_tx.send(instance.clone());
++                        let adapter = crate::request_adapter(&instance, power_preference, None, &[])
++                            .await
++                            .ok()?;
++                        step("gpu_adapter");
++                        let (device, queue) = adapter
++                            .request_device(&device_descriptor(&adapter))
++                            .await
++                            .ok()?;
++                        step("gpu_device");
++                        let renderer =
++                            crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
++                        step("gpu_renderer");
++                        Some((
++                            instance,
++                            Gpu {
++                                adapter,
++                                device,
++                                queue,
++                                format: LIKELY_FORMAT,
++                                options,
++                                renderer,
++                            },
++                        ))
++                    })
++                })
 +            })
 +            .map(|handle| {
 +                Self(Arc::new(Mutex::new(Inner {
@@ -3924,6 +3948,30 @@ diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
 +    /// Waits for the adapter/device/renderer after `take_instance`.
 +    pub(crate) fn take_gpu(&self) -> Option<Gpu> {
 +        self.take().map(|(_, gpu)| gpu)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::run_with_done;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    #[test]
++    fn run_with_done_calls_done_on_return_and_panic() {
++        static CALLS: AtomicUsize = AtomicUsize::new(0);
++        fn mark_done() {
++            CALLS.fetch_add(1, Ordering::Relaxed);
++        }
++
++        CALLS.store(0, Ordering::Relaxed);
++        assert_eq!(run_with_done(mark_done, || 7), 7);
++        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
++
++        let result = std::panic::catch_unwind(|| {
++            run_with_done(mark_done, || panic!("simulated worker panic"));
++        });
++        assert!(result.is_err());
++        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
 +    }
 +}
 diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
@@ -7734,7 +7782,6 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
 +        }
 +    }
 +}
-diff -ruN orig/egui-wgpu/src/winit.rs new/egui-wgpu/src/winit.rs
 --- orig/egui-wgpu/src/winit.rs
 +++ new/egui-wgpu/src/winit.rs
 @@ -3,7 +3,9 @@
@@ -7922,10 +7969,10 @@ diff -ruN orig/egui-wgpu/src/winit.rs new/egui-wgpu/src/winit.rs
 +        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
 +        let mut surface = create_normal_surface(&self.instance)?;
 +        #[cfg(target_os = "linux")]
-+        if let Some(early) = self.early.take()
-+            && let Some(gpu) = early.take_gpu()
-+        {
-+            self.render_state = crate::render_state_of(&self.instance, gpu, &surface, self.options);
++        if let Some(early) = self.early.take() {
++            self.render_state = early
++                .take_gpu()
++                .and_then(|gpu| crate::render_state_of(&self.instance, gpu, &surface, self.options));
 +            if self.render_state.is_none() {
 +                // Another adapter may do, and this instance may not know all of them.
 +                drop(surface);

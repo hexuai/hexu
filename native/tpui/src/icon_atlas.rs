@@ -18,9 +18,25 @@ fn preloaded_store() -> &'static Mutex<HashMap<(u16, u16), ColorImage, FxBuildHa
     PRELOADED_ICONS.get_or_init(|| Mutex::new(HashMap::with_capacity_and_hasher(64, FxBuildHasher)))
 }
 
-/// Pre-rasterizes the shell's initial SVG icons for `pixels_per_point` on a background startup
-/// thread so frame 0 can pack them straight into the GPU atlas without invoking `resvg` on the UI
-/// thread.
+/// Returns the expected scale factor first, followed by any distinct common desktop scales so
+/// stale saved scale factors still hit pre-rasterized icons on frame 0.
+fn startup_scales(expected_ppp: f32) -> Vec<f32> {
+    let expected = expected_ppp.clamp(0.2, 16.0);
+    let mut scales = Vec::with_capacity(5);
+    scales.push(expected);
+    for candidate in [1.0f32, 2.0, 1.25, 1.5] {
+        if !scales.iter().any(|s| (s - candidate).abs() < 0.01) {
+            scales.push(candidate);
+        }
+    }
+    scales
+}
+
+/// Pre-rasterizes the shell's initial SVG icons on a background startup thread so frame 0 can
+/// pack them straight into the GPU atlas without invoking `resvg` on the UI thread.
+///
+/// Rasterizes `pixels_per_point` first and flushes each scale incrementally so matched startups
+/// hit immediately while stale saved scales still fall back to common desktop scales.
 pub fn preload_startup_icons(ui_font_size: f32, pixels_per_point: f32) {
     crate::theme::set_ui_font_size(ui_font_size);
     const SHELL_16: &[Icon] = &[
@@ -64,26 +80,28 @@ pub fn preload_startup_icons(ui_font_size: f32, pixels_per_point: f32) {
     let s12 = crate::theme::icon_px(12.0);
     let opts = resvg::usvg::Options::default();
 
-    let ppp = pixels_per_point.clamp(0.2, 16.0);
-    let mut batch: Vec<((u16, u16), ColorImage)> = Vec::with_capacity(32);
-    for &(icons, size) in &[(SHELL_16, s16), (SHELL_14, s14), (SHELL_12, s12)] {
-        let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-        let hint = egui::SizeHint::Size {
-            width: u32::from(px),
-            height: u32::from(px),
-            maintain_aspect_ratio: true,
-        };
-        for &icon in icons {
-            if let Ok(img) =
-                egui_extras::image::load_svg_bytes_with_size(icon.bytes(), hint, &opts)
-            {
-                batch.push(((icon as u16, px), img));
+    let mut batch: Vec<((u16, u16), ColorImage)> = Vec::with_capacity(36);
+    for ppp in startup_scales(pixels_per_point) {
+        for &(icons, size) in &[(SHELL_16, s16), (SHELL_14, s14), (SHELL_12, s12)] {
+            let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
+            let hint = egui::SizeHint::Size {
+                width: u32::from(px),
+                height: u32::from(px),
+                maintain_aspect_ratio: true,
+            };
+            for &icon in icons {
+                if let Ok(img) =
+                    egui_extras::image::load_svg_bytes_with_size(icon.bytes(), hint, &opts)
+                {
+                    batch.push(((icon as u16, px), img));
+                }
             }
         }
-    }
-    if let Ok(mut store) = preloaded_store().lock() {
-        for (k, img) in batch.drain(..) {
-            store.entry(k).or_insert(img);
+        // Flush each scale incrementally so frame 0 hits as soon as the expected scale finishes.
+        if let Ok(mut store) = preloaded_store().lock() {
+            for (k, img) in batch.drain(..) {
+                store.entry(k).or_insert(img);
+            }
         }
     }
 }
@@ -378,5 +396,13 @@ mod tests {
         }
         let again = win2k_icon_entry(&ctx, id, classic, 16.0, 1.0).expect("a drawing");
         assert_eq!((again.tex_id, again.uv), (entries[1].tex_id, entries[1].uv), "packed once");
+    }
+
+    #[test]
+    fn startup_scales_prioritizes_expected_and_keeps_distinct_desktop_fallbacks() {
+        assert_eq!(startup_scales(1.0), vec![1.0, 2.0, 1.25, 1.5]);
+        assert_eq!(startup_scales(1.5), vec![1.5, 1.0, 2.0, 1.25]);
+        assert_eq!(startup_scales(1.75), vec![1.75, 1.0, 2.0, 1.25, 1.5]);
+        assert_eq!(startup_scales(0.05), vec![0.2, 1.0, 2.0, 1.25, 1.5]);
     }
 }
