@@ -87,7 +87,7 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 **Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.
 
-![The Feel choice with Calm selected, beside a preview of the home page](../images/screenshots/tpui-setup-feel.webp)
+![The Feel choice with Calm selected, beside a preview of the home page](../images/onboarding/tpui-setup-feel.webp)
 
 ## Find a setting
 
