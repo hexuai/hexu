@@ -31,6 +31,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) mod spoken;
+
 const PANEL_WIDTH: f32 = 660.0;
 /// Page Up/Down step size in rows.
 const PAGE: usize = 8;

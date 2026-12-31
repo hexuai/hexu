@@ -20,8 +20,8 @@ pub const SAMPLE_RATE: f32 = 16_000.0;
 const FRAME_SAMPLES: usize = 640;
 /// Bytes per 40 ms frame (s16le mono).
 const FRAME_BYTES: usize = FRAME_SAMPLES * 2;
-/// Frames batched into one daemon WebSocket chunk (~160 ms).
-const FRAMES_PER_CHUNK: usize = 4;
+/// Frames batched into one daemon WebSocket chunk (80 ms), which live text waits for.
+const FRAMES_PER_CHUNK: usize = 2;
 /// Number of spectral visualizer bands.
 pub const BAND_COUNT: usize = 24;
 /// Pre-roll frames buffered before speech onset (~400 ms) so initial syllables are preserved.
@@ -35,7 +35,7 @@ const MAX_UTTERANCE_SECS: usize = 30 * 60;
 const FRAMES_PER_SECOND: usize = SAMPLE_RATE as usize / FRAME_SAMPLES;
 const MAX_UTTERANCE_FRAMES: usize = MAX_UTTERANCE_SECS * FRAMES_PER_SECOND;
 // Allow about ten seconds of audio for the daemon to acknowledge start.
-const MAX_UNACKED_CHUNKS: usize = 64;
+const MAX_UNACKED_CHUNKS: usize = 128;
 const LIMIT_WARNING_SECS: usize = 60;
 const FINALIZE_GRACE: Duration = Duration::from_secs(3);
 // The daemon can extend its idle watchdog as segments complete.
@@ -971,6 +971,11 @@ impl DictationController {
         self.phase == DictationPhase::Recording
     }
 
+    /// How long the user has been quiet in the current recording.
+    pub fn silence_secs(&self) -> f32 {
+        self.stream.as_ref().map_or(0.0, |stream| stream.silence_secs)
+    }
+
     pub fn is_transcribing(&self) -> bool {
         self.phase == DictationPhase::Transcribing
     }
@@ -1450,7 +1455,7 @@ impl DictationController {
                         stream.silence_secs += frame_dt;
                     }
 
-                    // Emit a chunk per ~160 ms of buffered PCM.
+                    // Emit a chunk per 80 ms of buffered PCM.
                     let chunk_target = FRAME_BYTES * FRAMES_PER_CHUNK;
                     while stream.pending_pcm.len() >= chunk_target {
                         let chunk: Vec<u8> = stream.pending_pcm.drain(..chunk_target).collect();

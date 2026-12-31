@@ -900,6 +900,11 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
                 std::process::exit(0);
             }
             #[cfg(feature = "bench")]
+            "--bench-voice" => {
+                bench::voice::run(&args.next().expect("--bench-voice needs the file of voice-command-bench.mts"));
+                std::process::exit(0);
+            }
+            #[cfg(feature = "bench")]
             "--bench-render" => {
                 bench::render::run();
                 std::process::exit(0);
@@ -1473,6 +1478,10 @@ fn main() -> eframe::Result {
     match std::env::args().nth(1).as_deref() {
         Some("host-processes") => {
             processes::serve_samples();
+            return Ok(());
+        }
+        Some("--manager-log") => {
+            manager::request_log::print(std::env::args().nth(2).as_deref() == Some("--json"));
             return Ok(());
         }
         Some("host-end") => {
