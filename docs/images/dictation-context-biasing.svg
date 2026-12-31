@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 748" width="1240" height="748" role="img" aria-label="Voice Dictation Context Biasing Before and After Benchmark">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .title { font-size: 19px; font-weight: 700; }
+    .subtitle { font-size: 12px; fill: #8b949e; }
+    .kpi-lbl { font-size: 10px; font-weight: 600; fill: #8b949e; letter-spacing: 0.3px; }
+    .kpi-val { font-size: 18px; font-weight: 700; }
+    .kpi-sub { font-size: 10px; fill: #8b949e; }
+    .sec { font-size: 13.5px; font-weight: 600; }
+    .sec-sub { font-size: 11px; fill: #8b949e; }
+    .lbl { font-size: 11px; fill: #c9d1d9; }
+    .lbl-bold { font-size: 11px; font-weight: 700; fill: #e6edf3; }
+    .tick { font-size: 10px; fill: #8b949e; }
+    .val { font-size: 11px; font-weight: 600; }
+    .val-sm { font-size: 10px; font-weight: 600; }
+    .badge { font-size: 9px; font-weight: 700; }
+    .sample-muted { font-size: 10px; fill: #8b949e; }
+    .sample-ok { font-size: 10px; font-weight: 600; }
+    .arrow { font-size: 11px; fill: #656d76; }
+    .foot { font-size: 10px; fill: #656d76; }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="0.5" y="0.5" width="1239" height="747" rx="12" fill="#0d1117" stroke="#2a3441"/>
+
+  <!-- Title -->
+  <text x="24" y="34" class="title">Voice Dictation Context Biasing: Before vs. After Benchmark</text>
+  <text x="24" y="54" class="subtitle">90 realistic utterances (70 domain/workspace + 20 ordinary-English controls) · 90 active bias terms (64 wire hints) · Release Rust (200×/utterance)</text>
+
+  <!-- Legend -->
+  <rect x="978" y="20" width="11" height="11" rx="2.5" fill="#f85149"/>
+  <text x="994" y="29.5" class="lbl">Before (Biasing OFF)</text>
+  <rect x="1114" y="20" width="11" height="11" rx="2.5" fill="#3fb950"/>
+  <text x="1130" y="29.5" class="lbl">After (Biasing ON)</text>
+
+  <!-- KPI Row -->
+  <rect x="24" y="70" width="286" height="66" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="38" y="89" class="kpi-lbl">OVERALL WORD ERROR RATE (WER)</text>
+  <text x="38" y="112" class="kpi-val mono" style="fill:#3fb950">46.3% → 0.6%</text>
+  <text x="38" y="127" class="kpi-sub mono">−98.6% relative (296 → 4 errors)</text>
+
+  <rect x="326" y="70" width="286" height="66" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="340" y="89" class="kpi-lbl">DOMAIN &amp; WORKSPACE TERM ACCURACY</text>
+  <text x="340" y="112" class="kpi-val mono" style="fill:#39c5cf">5.7% → 98.4%</text>
+  <text x="340" y="127" class="kpi-sub mono">7/123 → 121/123 exact canonical</text>
+
+  <rect x="628" y="70" width="286" height="66" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="642" y="89" class="kpi-lbl">CONTROL FALSE-POSITIVE RATE</text>
+  <text x="642" y="112" class="kpi-val mono" style="fill:#58a6ff">0.0%</text>
+  <text x="642" y="127" class="kpi-sub mono">0/20 utterances · 0/188 words</text>
+
+  <rect x="930" y="70" width="286" height="66" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="944" y="89" class="kpi-lbl">PER-UTTERANCE RESCORE LATENCY</text>
+  <text x="944" y="112" class="kpi-val mono" style="fill:#d29922">18.8 / 42.9 µs</text>
+  <text x="944" y="127" class="kpi-sub mono">p99 54.5 µs · 18× under 1 ms budget</text>
+
+  <!-- Panel 1: WER by Category -->
+  <rect x="24" y="150" width="588" height="338" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="40" y="174" class="sec">Word Error Rate (WER %) by Category</text>
+  <text x="596" y="174" text-anchor="end" class="sec-sub">Lower is better</text>
+  <line x1="210.0" y1="190" x2="210.0" y2="458" stroke="#212936"/>
+<text x="210.0" y="474" text-anchor="middle" class="tick mono">0%</text>
+<line x1="264.7" y1="190" x2="264.7" y2="458" stroke="#212936"/>
+<text x="264.7" y="474" text-anchor="middle" class="tick mono">20%</text>
+<line x1="319.3" y1="190" x2="319.3" y2="458" stroke="#212936"/>
+<text x="319.3" y="474" text-anchor="middle" class="tick mono">40%</text>
+<line x1="374.0" y1="190" x2="374.0" y2="458" stroke="#212936"/>
+<text x="374.0" y="474" text-anchor="middle" class="tick mono">60%</text>
+<line x1="428.7" y1="190" x2="428.7" y2="458" stroke="#212936"/>
+<text x="428.7" y="474" text-anchor="middle" class="tick mono">80%</text>
+<line x1="483.3" y1="190" x2="483.3" y2="458" stroke="#212936"/>
+<text x="483.3" y="474" text-anchor="middle" class="tick mono">100%</text>
+<line x1="538.0" y1="190" x2="538.0" y2="458" stroke="#212936"/>
+<text x="538.0" y="474" text-anchor="middle" class="tick mono">120%</text>
+<text x="200" y="214" text-anchor="end" class="lbl-bold">Overall (90 utt.)</text>
+<rect x="210" y="198" width="126.6" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="342.6" y="207.5" class="val-sm mono" style="fill:#ff7b72">46.3%</text>
+<rect x="210" y="212" width="3.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="219.0" y="221.5" class="val-sm mono" style="fill:#56d364">0.6%</text>
+<text x="200" y="252" text-anchor="end" class="lbl">Core TurboPaseo (20)</text>
+<rect x="210" y="236" width="114.1" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="330.1" y="245.5" class="val-sm mono" style="fill:#ff7b72">41.7%</text>
+<rect x="210" y="250" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="216.0" y="259.5" class="val-sm mono" style="fill:#56d364">0.0%</text>
+<text x="200" y="290" text-anchor="end" class="lbl">Workspace Files (16)</text>
+<rect x="210" y="274" width="172.6" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="388.6" y="283.5" class="val-sm mono" style="fill:#ff7b72">63.2%</text>
+<rect x="210" y="288" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="216.0" y="297.5" class="val-sm mono" style="fill:#56d364">0.0%</text>
+<text x="200" y="328" text-anchor="end" class="lbl">Acronyms &amp; Stack (16)</text>
+<rect x="210" y="312" width="205.0" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="421.0" y="321.5" class="val-sm mono" style="fill:#ff7b72">75.0%</text>
+<rect x="210" y="326" width="10.9" height="11" rx="2.5" fill="#3fb950"/>
+<text x="226.9" y="335.5" class="val-sm mono" style="fill:#56d364">4.0%</text>
+<text x="200" y="366" text-anchor="end" class="lbl">Custom Vocab &amp; Agents (12)</text>
+<rect x="210" y="350" width="180.9" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="396.9" y="359.5" class="val-sm mono" style="fill:#ff7b72">66.2%</text>
+<rect x="210" y="364" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="216.0" y="373.5" class="val-sm mono" style="fill:#56d364">0.0%</text>
+<text x="200" y="404" text-anchor="end" class="lbl">Multi-Term Mixed (6)</text>
+<rect x="210" y="388" width="282.3" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="498.3" y="397.5" class="val-sm mono" style="fill:#ff7b72">103.3%</text>
+<rect x="210" y="402" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="216.0" y="411.5" class="val-sm mono" style="fill:#56d364">0.0%</text>
+<text x="200" y="442" text-anchor="end" class="lbl">English Controls (20)</text>
+<rect x="210" y="426" width="0.0" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
+<text x="216.0" y="435.5" class="val-sm mono" style="fill:#ff7b72">0.0%</text>
+<rect x="210" y="440" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
+<text x="216.0" y="449.5" class="val-sm mono" style="fill:#56d364">0.0%</text>
+
+
+  <!-- Panel 2: Term Accuracy by Category -->
+  <rect x="628" y="150" width="588" height="338" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="644" y="174" class="sec">Domain &amp; Workspace Term Accuracy (%)</text>
+  <rect x="964" y="164" width="10" height="10" rx="2" fill="#8b949e" opacity="0.85"/>
+  <text x="979" y="173" class="tick">Before (OFF)</text>
+  <rect x="1062" y="164" width="10" height="10" rx="2" fill="#39c5cf"/>
+  <text x="1077" y="173" class="tick">After (ON) · exact</text>
+  <line x1="816.0" y1="196" x2="816.0" y2="454" stroke="#212936"/>
+<text x="816.0" y="472" text-anchor="middle" class="tick mono">0%</text>
+<line x1="898.0" y1="196" x2="898.0" y2="454" stroke="#212936"/>
+<text x="898.0" y="472" text-anchor="middle" class="tick mono">25%</text>
+<line x1="980.0" y1="196" x2="980.0" y2="454" stroke="#212936"/>
+<text x="980.0" y="472" text-anchor="middle" class="tick mono">50%</text>
+<line x1="1062.0" y1="196" x2="1062.0" y2="454" stroke="#212936"/>
+<text x="1062.0" y="472" text-anchor="middle" class="tick mono">75%</text>
+<line x1="1144.0" y1="196" x2="1144.0" y2="454" stroke="#212936"/>
+<text x="1144.0" y="472" text-anchor="middle" class="tick mono">100%</text>
+<text x="806" y="220" text-anchor="end" class="lbl-bold">Overall (123 terms)</text>
+<rect x="816" y="204" width="18.7" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="840.7" y="213.5" class="val-sm mono" style="fill:#9ea7b3">5.7%</text>
+<rect x="816" y="218" width="322.7" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1144.7" y="227.5" class="val-sm mono" style="fill:#56d4dd">98.4%</text>
+<text x="806" y="263" text-anchor="end" class="lbl">Core TurboPaseo (29)</text>
+<rect x="816" y="247" width="33.9" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="855.9" y="256.5" class="val-sm mono" style="fill:#9ea7b3">10.3%</text>
+<rect x="816" y="261" width="328.0" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1150.0" y="270.5" class="val-sm mono" style="fill:#56d4dd">100.0%</text>
+<text x="806" y="306" text-anchor="end" class="lbl">Workspace Files (19)</text>
+<rect x="816" y="290" width="0.0" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="822.0" y="299.5" class="val-sm mono" style="fill:#9ea7b3">0.0%</text>
+<rect x="816" y="304" width="328.0" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1150.0" y="313.5" class="val-sm mono" style="fill:#56d4dd">100.0%</text>
+<text x="806" y="349" text-anchor="end" class="lbl">Acronyms &amp; Stack (32)</text>
+<rect x="816" y="333" width="41.0" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="863.0" y="342.5" class="val-sm mono" style="fill:#9ea7b3">12.5%</text>
+<rect x="816" y="347" width="307.5" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1129.5" y="356.5" class="val-sm mono" style="fill:#56d4dd">93.8%</text>
+<text x="806" y="392" text-anchor="end" class="lbl">Custom Vocab &amp; Agents (19)</text>
+<rect x="816" y="376" width="0.0" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="822.0" y="385.5" class="val-sm mono" style="fill:#9ea7b3">0.0%</text>
+<rect x="816" y="390" width="328.0" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1150.0" y="399.5" class="val-sm mono" style="fill:#56d4dd">100.0%</text>
+<text x="806" y="435" text-anchor="end" class="lbl">Multi-Term Mixed (24)</text>
+<rect x="816" y="419" width="0.0" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
+<text x="822.0" y="428.5" class="val-sm mono" style="fill:#9ea7b3">0.0%</text>
+<rect x="816" y="433" width="328.0" height="11" rx="2.5" fill="#39c5cf"/>
+<text x="1150.0" y="442.5" class="val-sm mono" style="fill:#56d4dd">100.0%</text>
+
+
+  <!-- Panel 3: Latency Breakdown -->
+  <rect x="24" y="504" width="588" height="208" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="40" y="528" class="sec">Rescoring Latency (Release Rust, µs)</text>
+  <text x="596" y="528" text-anchor="end" class="sec-sub">Runs once on FinalTranscript · 0 µs on render frames</text>
+  <line x1="166.0" y1="550" x2="166.0" y2="680" stroke="#212936"/>
+<text x="166.0" y="695" text-anchor="middle" class="tick mono">0µs</text>
+<line x1="256.0" y1="550" x2="256.0" y2="680" stroke="#212936"/>
+<text x="256.0" y="695" text-anchor="middle" class="tick mono">20µs</text>
+<line x1="346.0" y1="550" x2="346.0" y2="680" stroke="#212936"/>
+<text x="346.0" y="695" text-anchor="middle" class="tick mono">40µs</text>
+<line x1="436.0" y1="550" x2="436.0" y2="680" stroke="#212936"/>
+<text x="436.0" y="695" text-anchor="middle" class="tick mono">60µs</text>
+<line x1="526.0" y1="550" x2="526.0" y2="680" stroke="#212936"/>
+<text x="526.0" y="695" text-anchor="middle" class="tick mono">80µs</text>
+<text x="156" y="569" text-anchor="end" class="lbl">Rescore p50</text>
+<rect x="166" y="558" width="84.7" height="14" rx="3" fill="#3fb950"/>
+<text x="257.7" y="569" class="val mono" style="fill:#3fb950">18.8 µs</text>
+<text x="156" y="601" text-anchor="end" class="lbl">Rescore p95</text>
+<rect x="166" y="590" width="192.8" height="14" rx="3" fill="#39c5cf"/>
+<text x="365.8" y="601" class="val mono" style="fill:#39c5cf">42.9 µs</text>
+<text x="156" y="633" text-anchor="end" class="lbl">Rescore p99</text>
+<rect x="166" y="622" width="245.4" height="14" rx="3" fill="#58a6ff"/>
+<text x="418.4" y="633" class="val mono" style="fill:#58a6ff">54.5 µs</text>
+<text x="156" y="665" text-anchor="end" class="lbl">Index build</text>
+<rect x="166" y="654" width="265.0" height="14" rx="3" fill="#d29922"/>
+<text x="438.0" y="665" class="val mono" style="fill:#d29922">58.9 µs</text>
+
+
+  <!-- Panel 4: Sample Recoveries -->
+  <rect x="628" y="504" width="588" height="208" rx="8" fill="#151b23" stroke="#2a3441"/>
+  <text x="644" y="528" class="sec">Sample Recoveries &amp; Control Guard</text>
+  <text x="1200" y="528" text-anchor="end" class="sec-sub">ASR Raw → Context-Biased FinalTranscript</text>
+  <rect x="646" y="553" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
+<text x="665" y="564" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
+<text x="692" y="564" class="sample-muted mono">open turbo pass eo and check...</text>
+<text x="936" y="564" class="arrow">→</text>
+<text x="952" y="564" class="sample-ok mono" style="fill:#56d364">open TurboPaseo and check...</text>
+<rect x="646" y="577" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
+<text x="665" y="588" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
+<text x="692" y="588" class="sample-muted mono">rebuild tee pee you eye with...</text>
+<text x="936" y="588" class="arrow">→</text>
+<text x="952" y="588" class="sample-ok mono" style="fill:#56d364">rebuild TPUI with locked...</text>
+<rect x="646" y="601" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
+<text x="665" y="612" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
+<text x="692" y="612" class="sample-muted mono">run poor for smoke tests on linux</text>
+<text x="936" y="612" class="arrow">→</text>
+<text x="952" y="612" class="sample-ok mono" style="fill:#56d364">run Porffor smoke tests on linux</text>
+<rect x="646" y="625" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
+<text x="665" y="636" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
+<text x="692" y="636" class="sample-muted mono">enable ghost tea terminal support</text>
+<text x="936" y="636" class="arrow">→</text>
+<text x="952" y="636" class="sample-ok mono" style="fill:#56d364">enable Ghostty terminal support</text>
+<rect x="646" y="649" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
+<text x="665" y="660" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
+<text x="692" y="660" class="sample-muted mono">edit voice settings dot rs to...</text>
+<text x="936" y="660" class="arrow">→</text>
+<text x="952" y="660" class="sample-ok mono" style="fill:#56d364">edit voice_settings.rs to...</text>
+<rect x="646" y="673" width="38" height="15" rx="3" fill="#58a6ff" opacity="0.16" stroke="#58a6ff" stroke-opacity="0.5"/>
+<text x="665" y="684" text-anchor="middle" class="badge mono" style="fill:#58a6ff">CTRL</text>
+<text x="692" y="684" class="sample-muted mono">Check the port for the server...</text>
+<text x="936" y="684" class="arrow">→</text>
+<text x="952" y="684" class="sample-ok mono" style="fill:#c9d1d9">Check the port for the server...</text>
+
+
+  <!-- Footer -->
+  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/tpui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
+</svg>

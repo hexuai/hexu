@@ -224,6 +224,7 @@ pub struct VoiceDrafts {
     pub dictation: SiteDraft,
     pub voice_stt: SiteDraft,
     pub voice_tts: SiteDraft,
+    pub custom_term_input: String,
     runtime_filter: RuntimeFilter,
 }
 
@@ -306,6 +307,174 @@ pub enum VoiceAction {
 pub struct VoiceOutcome {
     pub daemon_patch: Option<Value>,
     pub action: Option<VoiceAction>,
+}
+
+/// Renders local context biasing controls for Settings -> Voice (persisted in `AppConfig`).
+/// Returns `true` when any setting changed.
+pub fn show_context_biasing_settings(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    drafts: &mut VoiceDrafts,
+    p: &Palette,
+) -> bool {
+    let mut changed = false;
+    section_heading(
+        ui,
+        p,
+        "Context biasing",
+        "Improve voice dictation accuracy for workspace names, open files, active agents, and custom terms.",
+    );
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Bias dictation with workspace context",
+            "Uses in-memory workspace names, branch segments, open files, active agents, and domain vocabulary to rescore final transcripts.",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if config.dictation_context_biasing {
+                    badge(ui, p, Tone::Success, "Active");
+                } else {
+                    badge(ui, p, Tone::Neutral, "Off");
+                }
+                changed |= toggle_switch(
+                    ui,
+                    p,
+                    &mut config.dictation_context_biasing,
+                    "Bias dictation with workspace context",
+                );
+            },
+        );
+        row_rule(ui, p);
+        field_label(ui, p, "Custom vocabulary");
+        ui.label(muted(
+            p,
+            "Add project names, acronyms, or filenames separated by commas (up to 64 terms).",
+        ));
+        ui.add_space(8.0);
+
+        let mut submit_terms = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let field_w = (ui.available_width() - 88.0).clamp(160.0, 420.0);
+            let field = text_field(
+                ui,
+                p,
+                "dictation_custom_terms_input",
+                &mut drafts.custom_term_input,
+                "e.g. TurboPaseo, Porffor, sidebar.rs",
+                field_w,
+                FieldStyle::default(),
+            );
+            let enter_pressed =
+                field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let add_enabled = !drafts.custom_term_input.trim().is_empty()
+                && config.dictation_custom_terms.len()
+                    < crate::dictation::context_bias::MAX_CUSTOM_TERMS;
+            let add_clicked = ui
+                .add_enabled_ui(add_enabled, |ui| {
+                    TextButton::new(ButtonKind::Secondary, "Add")
+                        .show(ui, p)
+                        .clicked()
+                })
+                .inner;
+            if (enter_pressed && add_enabled) || add_clicked {
+                submit_terms = true;
+            }
+        });
+
+        if submit_terms {
+            let mut merged = config.dictation_custom_terms.clone();
+            merged.extend(crate::dictation::context_bias::parse_custom_terms_input(
+                &drafts.custom_term_input,
+            ));
+            let next = crate::dictation::context_bias::sanitize_custom_terms(&merged);
+            if next != config.dictation_custom_terms {
+                config.dictation_custom_terms = next;
+                changed = true;
+            }
+            drafts.custom_term_input.clear();
+        }
+
+        if !config.dictation_custom_terms.is_empty() {
+            ui.add_space(10.0);
+            let mut remove_idx: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                let font = ui_font(Weight::Medium, 12.0);
+                for (idx, term) in config.dictation_custom_terms.iter().enumerate() {
+                    let galley = ui.painter().layout_no_wrap(
+                        format!("{term}  ×"),
+                        font.clone(),
+                        p.foreground,
+                    );
+                    let size = Vec2::new(galley.size().x + 16.0, 24.0);
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("Remove custom term {term}"),
+                        )
+                    });
+                    let rounding = CornerRadius::same(6);
+                    let fill = if response.hovered() {
+                        p.surface_hover
+                    } else {
+                        p.surface2
+                    };
+                    ui.painter().rect(
+                        rect,
+                        rounding,
+                        fill,
+                        egui::Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_hover(ui, p, response.id, rect, rounding, response.hovered());
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            rounding,
+                            egui::Stroke::new(1.5, p.border_focus),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    let text_pos = Pos2::new(
+                        rect.min.x + 8.0,
+                        (rect.center().y - galley.size().y * 0.5).round(),
+                    );
+                    ui.painter().galley(text_pos, galley, p.foreground);
+                    if response.clicked() {
+                        remove_idx = Some(idx);
+                    }
+                }
+            });
+            if let Some(idx) = remove_idx {
+                config.dictation_custom_terms.remove(idx);
+                changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(muted(
+                    p,
+                    format!(
+                        "{} of {} custom terms",
+                        config.dictation_custom_terms.len(),
+                        crate::dictation::context_bias::MAX_CUSTOM_TERMS
+                    ),
+                ));
+                ui.add_space(8.0);
+                if TextButton::new(ButtonKind::Ghost, "Clear all")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    config.dictation_custom_terms.clear();
+                    changed = true;
+                }
+            });
+        }
+    });
+    changed
 }
 
 /// Renders local audio behavior toggles for Settings -> Voice (persisted in `AppConfig`).
@@ -2282,5 +2451,121 @@ mod tests {
         );
         assert!(changed);
         assert!(!config.mute_output_while_dictating);
+    }
+
+    #[test]
+    fn context_biasing_settings_toggles_and_adds_custom_terms() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = AppConfig::default();
+        let mut drafts = VoiceDrafts::default();
+        assert!(config.dictation_context_biasing);
+        assert!(config.dictation_custom_terms.is_empty());
+
+        drafts.custom_term_input = "Kestrel, SpacetimeDB".to_owned();
+        let mut time = 0.0;
+        let mut controls: Vec<(String, Pos2)> = Vec::new();
+        let mut run = |events: Vec<egui::Event>,
+                       config: &mut AppConfig,
+                       drafts: &mut VoiceDrafts,
+                       controls: &mut Vec<(String, Pos2)>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 500.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut changed = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(680.0);
+                changed = show_context_biasing_settings(
+                    ui,
+                    config,
+                    drafts,
+                    &Palette::for_theme(ThemeKind::Light),
+                );
+            });
+            let update = output.platform_output.accesskit_update.take().expect("accesskit");
+            output.drop_without_applying_deltas();
+            controls.clear();
+            for (_, node) in &update.nodes {
+                if let Some(bounds) = node.bounds()
+                    && let Some(label) = node.label().or_else(|| node.value())
+                {
+                    let center =
+                        Pos2::new((bounds.x0 + bounds.x1) as f32, (bounds.y0 + bounds.y1) as f32)
+                            * 0.5;
+                    controls.push((label.to_owned(), center));
+                }
+            }
+            changed
+        };
+
+        assert!(!run(Vec::new(), &mut config, &mut drafts, &mut controls));
+        let add_pos = controls
+            .iter()
+            .find(|(label, _)| label == "Add")
+            .unwrap_or_else(|| panic!("no Add button found in {controls:?}"))
+            .1;
+        run(vec![egui::Event::PointerMoved(add_pos)], &mut config, &mut drafts, &mut controls);
+        run(
+            vec![egui::Event::PointerButton {
+                pos: add_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut drafts,
+            &mut controls,
+        );
+        let added = run(
+            vec![egui::Event::PointerButton {
+                pos: add_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut drafts,
+            &mut controls,
+        );
+        assert!(added);
+        assert_eq!(config.dictation_custom_terms, vec!["Kestrel", "SpacetimeDB"]);
+        assert!(drafts.custom_term_input.is_empty());
+
+        // Toggle context biasing off via its accessible switch label.
+        run(Vec::new(), &mut config, &mut drafts, &mut controls);
+        let toggle_pos = controls
+            .iter()
+            .find(|(label, _)| label == "Bias dictation with workspace context")
+            .unwrap_or_else(|| panic!("no context biasing toggle found in {controls:?}"))
+            .1;
+        run(vec![egui::Event::PointerMoved(toggle_pos)], &mut config, &mut drafts, &mut controls);
+        run(
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut drafts,
+            &mut controls,
+        );
+        let toggled = run(
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut drafts,
+            &mut controls,
+        );
+        assert!(toggled);
+        assert!(!config.dictation_context_biasing);
     }
 }

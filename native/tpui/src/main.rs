@@ -958,6 +958,15 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
                 std::process::exit(0);
             }
             #[cfg(feature = "bench")]
+            "--bench-dictation-bias" => {
+                dictation::context_bias::run_bench_cli(
+                    &args
+                        .next()
+                        .expect("--bench-dictation-bias needs a corpus JSON path"),
+                );
+                std::process::exit(0);
+            }
+            #[cfg(feature = "bench")]
             "--bench-render" => {
                 bench::render::run();
                 std::process::exit(0);

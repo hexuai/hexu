@@ -27,7 +27,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Agent Graph", "agentGraphMode"),
     (
         "Voice",
-        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests",
+        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests dictationContextBiasing dictationCustomTerms",
     ),
     (
         "Notifications",
@@ -218,6 +218,8 @@ fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> 
             let alias = match key.as_str() {
                 "spaceHoldDictationDelayMs" => "hold to dictate delay",
                 "reviewManagerDictationBeforeSend" => "review before sending dictation Manager Ctrl+Space chat hold Space release to send",
+                "dictationContextBiasing" => "context biasing voice dictation vocabulary workspace terms",
+                "dictationCustomTerms" => "custom vocabulary bias terms phrases dictation",
                 "animateInterface" => "motion",
                 "monoFont" => "terminal font code font",
                 _ => "",

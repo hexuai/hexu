@@ -73,6 +73,7 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Atomicity audit](research/atomicity-audit.md): failures, recovery, fixes
 - [Agent microVMs](research/agent-microvms.md): isolation, one-shot, RAM preservation
 - [Agent suspension](research/agent-suspend-research.md): restart vs reboot preservation
+- [Dictation context biasing](research/dictation-context-biasing.md): zero-I/O context extraction, phonetic rescoring, before/after benchmark
 - [Dictation research](research/dictation-research.md): delay, errors
 - [Dictation roadmap](research/dictation-roadmap.md): recording-to-prediction experiments
 - [Porffor research](research/porffor-research.md): compilation, tradeoffs, early data

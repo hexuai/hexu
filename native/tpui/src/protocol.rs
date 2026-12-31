@@ -4447,12 +4447,20 @@ pub fn build_branch_suggestions(request_id: &str, cwd: &str, query: &str) -> Str
 
 pub const DICTATION_AUDIO_FORMAT: &str = "audio/pcm;rate=16000;bits=16";
 
-pub fn build_dictation_stream_start(dictation_id: &str, format: &str) -> String {
-    wrap_session(json!({
+pub fn build_dictation_stream_start(
+    dictation_id: &str,
+    format: &str,
+    context_terms: &[String],
+) -> String {
+    let mut msg = json!({
         "type": "dictation_stream_start",
         "dictationId": dictation_id,
         "format": format,
-    }))
+    });
+    if !context_terms.is_empty() {
+        msg["contextTerms"] = json!(context_terms);
+    }
+    wrap_session(msg)
 }
 
 pub fn build_dictation_stream_chunk(

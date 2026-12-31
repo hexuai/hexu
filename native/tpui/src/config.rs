@@ -1249,6 +1249,12 @@ pub struct AppConfig {
     /// Keeps a local log of what was asked of the Manager and how long each part took.
     #[serde(default = "default_true")]
     pub log_manager_requests: bool,
+    /// Biases voice dictation transcripts using in-memory workspace, file, agent, and custom terms.
+    #[serde(default = "default_true")]
+    pub dictation_context_biasing: bool,
+    /// Extra domain terms or phrases prioritized during voice dictation context biasing.
+    #[serde(default)]
+    pub dictation_custom_terms: Vec<String>,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1432,6 +1438,8 @@ impl Default for AppConfig {
             review_manager_dictation_before_send: false,
             instant_manager_commands: true,
             log_manager_requests: true,
+            dictation_context_biasing: true,
+            dictation_custom_terms: Vec::new(),
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -1691,6 +1699,8 @@ impl AppConfig {
             *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.start(),
             *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.end(),
         );
+        self.dictation_custom_terms =
+            crate::dictation::context_bias::sanitize_custom_terms(&self.dictation_custom_terms);
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
@@ -3104,5 +3114,31 @@ mod tests {
         assert!(json.contains("\"muteOutputWhileDictating\":false"));
         let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(!reloaded.mute_output_while_dictating);
+    }
+
+    #[test]
+    fn dictation_context_biasing_defaults_on_and_sanitizes_custom_terms() {
+        let from_empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.dictation_context_biasing);
+        assert!(from_empty.dictation_custom_terms.is_empty());
+
+        let mut cfg = AppConfig::default();
+        cfg.dictation_context_biasing = false;
+        cfg.dictation_custom_terms = vec![
+            "  TurboPaseo ".into(),
+            "turbopaseo".into(),
+            "".into(),
+            "x".into(),
+            "SpacetimeDB".into(),
+        ];
+        cfg.clamp();
+        assert_eq!(cfg.dictation_custom_terms, vec!["TurboPaseo", "SpacetimeDB"]);
+
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["dictationContextBiasing"], false);
+        assert_eq!(json["dictationCustomTerms"], serde_json::json!(["TurboPaseo", "SpacetimeDB"]));
+        let reloaded: AppConfig = serde_json::from_value(json).unwrap();
+        assert!(!reloaded.dictation_context_biasing);
+        assert_eq!(reloaded.dictation_custom_terms, vec!["TurboPaseo", "SpacetimeDB"]);
     }
 }

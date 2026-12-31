@@ -1,6 +1,8 @@
 //! Native microphone capture, real-time spectral analysis, and streaming dictation controller
 //! backed by Paseo's `dictation_stream_*` WebSocket protocol.
 
+pub mod context_bias;
+
 use crate::client::UiCommand;
 use crate::protocol::DICTATION_AUDIO_FORMAT;
 use base64::Engine as _;
@@ -1281,6 +1283,7 @@ impl DictationController {
             UiCommand::DictationStreamStart {
                 dictation_id: id,
                 format: DICTATION_AUDIO_FORMAT.to_owned(),
+                context_terms: Vec::new(),
             },
         )]
     }

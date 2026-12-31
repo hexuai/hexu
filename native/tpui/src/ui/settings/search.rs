@@ -108,8 +108,13 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         Voice,
+        "Context biasing",
+        "dictation context biasing vocabulary custom terms phrases workspace files phonetic rescoring",
+    ),
+    group(
+        Voice,
         "Dictation",
-        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode instant interface commands log manager requests slow failed",
+        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode instant interface commands log manager requests slow failed context biasing custom vocabulary",
     ),
     group(
         Voice,
@@ -490,6 +495,8 @@ mod tests {
             ("mic delay", super::super::VOICE_INPUT, Standard),
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
+            ("context biasing", "Context biasing", Standard),
+            ("custom vocabulary", "Context biasing", Standard),
             ("review before sending", "Dictation", Standard),
             ("instant commands", "Dictation", Standard),
             ("log manager requests", "Dictation", Standard),
