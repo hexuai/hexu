@@ -1,11 +1,15 @@
-//! The connection loop sends UI commands and routes inbound frames to the session, TP and
+//! The window talks to an agent server through a backend (`backend.rs`). For Paseo, the connection
+//! loop sends UI commands and routes inbound frames to the session, TP and
 //! stream handlers. They share pending requests and deliver daemon events to the UI.
 
+mod ask;
+mod backend;
 mod bootstrap;
 mod commands;
 mod connection;
 mod events;
 mod inbound;
+mod paseo;
 mod relay;
 mod requests;
 mod session;
@@ -14,6 +18,7 @@ mod streams;
 mod tp;
 mod uploads;
 
+pub use backend::{Address, check_address, shown_address};
 pub use commands::{ArchiveTarget, Presence, TerminalSlot, UiCommand};
 pub(crate) use commands::{CONNECTION_DROPPED, NOT_CONNECTED};
 pub(crate) use events::ExplorerPrefetchResult;
@@ -21,7 +26,7 @@ pub use events::{DaemonEvent, LiveItem, PluginNews, TimelinePage, TurnOutcome, d
 pub use uploads::{UploadSource, UploadTarget};
 
 use crate::perf;
-use connection::run_client_loop;
+use backend::run_client_loop;
 #[cfg(feature = "bench")]
 use crossbeam_channel::Sender;
 use crossbeam_channel::{Receiver, unbounded};
@@ -82,13 +87,7 @@ impl DaemonClientHandle {
     }
 }
 
-/// The address as `DaemonEvent::Connecting` names it. A relay link holds a key.
-pub fn shown_address(url: &str) -> String {
-    let relay = crate::connection::Connection::parse(url).is_ok_and(|target| target.relay.is_some());
-    if relay { "Paseo relay".into() } else { url.to_owned() }
-}
-
-/// Spawns the background Tokio WebSocket client thread.
+/// Spawns the background Tokio client thread, which runs the backend of the address.
 pub fn spawn_daemon_client(
     initial_url: String,
     initial_password: Option<String>,

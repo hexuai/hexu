@@ -77,7 +77,6 @@ use crate::client::{ArchiveTarget, DaemonClientHandle, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::compaction;
 use crate::config::AppConfig;
-use crate::connection::Connection;
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
 use crate::fs_stats::FsMonitor;
@@ -1294,7 +1293,7 @@ impl AppState {
         self.moving_to = self.client.is_some().then(|| url.clone());
         self.daemon_password.clone_from(&password);
         self.settings_url_draft.clone_from(&url);
-        if Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
+        if crate::client::check_address(&url) == Ok(crate::client::Address::Plain) {
             self.config.daemon_url.clone_from(&url);
             self.config.save();
         }

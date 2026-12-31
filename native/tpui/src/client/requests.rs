@@ -4,7 +4,7 @@ mod tests;
 use super::events::emit;
 use super::snapshot::CachedDirectory;
 use super::uploads::PendingFileUpload;
-use super::{ArchiveTarget, DaemonEvent, Presence, TerminalSlot, next_req_id, now_millis};
+use super::{ArchiveTarget, DaemonEvent, Presence, TerminalSlot, UiCommand, next_req_id, now_millis};
 use crate::ask::Ask;
 use crate::band::Band;
 use crate::diff_stream::DiffRead;
@@ -442,6 +442,17 @@ impl Requests {
             self.connected_server_id = None;
             self.needs_full_refresh_on_reconnect = false;
         }
+    }
+
+    /// The commands that give another backend what outlives a connection.
+    pub(super) fn window_state(&mut self) -> [UiCommand; 5] {
+        [
+            UiCommand::SetAlerts(!self.no_alerts),
+            UiCommand::SetClipboardSync(self.clipboard_sync_wanted),
+            UiCommand::PlayFor(self.band.take()),
+            UiCommand::Presence(std::mem::take(&mut self.presence)),
+            UiCommand::SetActiveWorkspace(self.active_workspace_id.take()),
+        ]
     }
 
     pub(super) fn archive(&mut self, target: ArchiveTarget) -> String {

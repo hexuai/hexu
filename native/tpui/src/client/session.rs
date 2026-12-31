@@ -12,7 +12,8 @@ use super::requests::{Requests, ScheduleRequest, replace_subscription};
 use super::streams::diff_opened;
 use super::{ArchiveTarget, DaemonEvent, LiveItem, PluginNews, TimelinePage, next_req_id};
 use crate::agent_graph::HistoryRead;
-use crate::ask::{self, Ask};
+use super::ask;
+use crate::ask::Ask;
 use crate::display::parse_iso_secs;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
