@@ -158,6 +158,8 @@ const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
 pub(crate) struct Wizard {
     step: Step,
     draft: AppConfig,
+    /// What [`AppConfig::playful_extras`] were before the answer Playful or Calm changed.
+    other_extras: Option<[bool; 2]>,
     /// Whether the dictation step shows all settings.
     advanced: bool,
     import: bool,
@@ -311,6 +313,7 @@ impl Wizard {
         Self {
             step: Step::Start,
             draft: config.clone(),
+            other_extras: None,
             advanced: false,
             import: false,
             editing: false,
@@ -560,7 +563,7 @@ impl Wizard {
                 Step::Tools => self.tools.show(ui, p, state),
                 Step::Layout => {
                     theme(ui, p, &mut self.draft, state);
-                    layout(ui, p, &mut self.draft, &mut self.scene);
+                    layout(ui, p, &mut self.draft, &mut self.other_extras, &mut self.scene);
                 }
                 Step::Messages => messages(ui, p, &mut self.draft),
                 Step::Dictation => {
@@ -994,6 +997,16 @@ impl Wizard {
                         d.density.label(),
                         on_off(d.animate_interface),
                         if d.tabs_on_left { "on the left" } else { "on top" }
+                    ),
+                ),
+                (
+                    Step::Layout,
+                    "Feel",
+                    format!(
+                        "{} · Arena duel {} · Home animation {}",
+                        if d.setup_calm { "Calm" } else { "Playful" },
+                        on_off(d.arena_visualizations),
+                        on_off(d.animate_interface && d.animate_home)
                     ),
                 ),
                 (
@@ -1570,6 +1583,19 @@ fn apply_preset(d: &mut AppConfig, parallel: bool) {
     });
 }
 
+/// Answers Playful or Calm. A new answer sets the extras, and going back to the first one restores them.
+fn set_calm(d: &mut AppConfig, other: &mut Option<[bool; 2]>, calm: bool) {
+    if d.setup_calm == calm {
+        return;
+    }
+    d.setup_calm = calm;
+    let extras = d.playful_extras();
+    let values = other.replace(extras.each_ref().map(|on| **on)).unwrap_or([!calm; 2]);
+    for (extra, value) in extras.into_iter().zip(values) {
+        *extra = value;
+    }
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
@@ -1628,10 +1654,19 @@ fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
     ui.add_space(14.0);
 }
 
-fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
+fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, other_extras: &mut Option<[bool; 2]>, scene: &mut Scene) {
     let had_home_animation = d.animate_home;
     let mut is_about_home = false;
+    let whole_row = |ui: &Ui, text: Rect| text.with_max_x(ui.max_rect().right()).expand2(Vec2::new(16.0, 12.0));
     let options = card(ui, p, |ui| {
+        let hint = "Playful: animations, sounds and small surprises. Calm: just the work.";
+        let row = setting_row_with(ui, p, ("Feel", hint, p.foreground_muted), |ui| {
+            if let Some(calm) = segmented_control(ui, p, &[(false, "Playful"), (true, "Calm")], d.setup_calm) {
+                set_calm(d, other_extras, calm);
+            }
+        });
+        is_about_home |= d.animate_interface && ui.rect_contains_pointer(whole_row(ui, row));
+        compact_rule(ui, p);
         preset_row(ui, p, d);
         compact_rule(ui, p);
         setting_row(ui, p, "Spacing", d.density.description(), |ui| {
@@ -1678,8 +1713,7 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
         toggle(ui, p, "Motion", "Animate transitions and highlights.", &mut d.animate_interface);
         if d.animate_interface {
             let row = toggle(ui, p, "Home animation", "Animate the logo on the New workspace page.", &mut d.animate_home);
-            let row = row.with_max_x(ui.max_rect().right()).expand2(Vec2::new(16.0, 12.0));
-            is_about_home = d.animate_home != had_home_animation || ui.rect_contains_pointer(row);
+            is_about_home |= d.animate_home != had_home_animation || ui.rect_contains_pointer(whole_row(ui, row));
         }
         ui.min_rect()
     });
@@ -1954,6 +1988,97 @@ mod tests {
         assert_eq!(cards(ThemeKind::Light, None), ["Auto", "Light", "Dark"]);
         assert_eq!(cards(ThemeKind::PureBlack, None), ["Auto", "Light", "Dark", "Pure Black"]);
         assert_eq!(cards(ThemeKind::Light, Some("mine")), ["Auto", "Light", "Dark", "Plugin theme"]);
+    }
+
+    /// Clicks `name` in the wizard, as a screen reader would.
+    fn click(ctx: &egui::Context, wizard: &mut Wizard, state: &mut AppState, name: &str) {
+        ctx.enable_accesskit();
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 1400.0)));
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = wizard.show(ui, state));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(vec![]);
+        let (target_node, _) = tree.nodes.iter().find(|(_, node)| node.label() == Some(name)).expect(name);
+        frame(vec![egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *target_node,
+            data: None,
+        })]);
+    }
+
+    /// The settings after setup with clicks on `answers` in the Layout step.
+    fn set_up(config: &AppConfig, answers: &[&str]) -> AppConfig {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.config = config.clone();
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Layout;
+        for answer in answers {
+            click(&ctx, &mut wizard, &mut state, answer);
+        }
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state)).textures_delta.clear();
+        state.config
+    }
+
+    #[test]
+    fn calm_turns_off_the_playful_extras_and_nothing_else() {
+        let before = AppConfig::default();
+        let calm = AppConfig { setup_calm: true, arena_visualizations: false, animate_home: false, ..before.clone() };
+        assert_eq!(set_up(&before, &["Calm"]), calm);
+        assert_eq!(set_up(&before, &[]), before, "skipping the question changes nothing");
+        assert_eq!(set_up(&before, &["Playful"]), before, "Playful is the default");
+        assert_eq!(set_up(&calm, &["Playful"]), before, "Playful brings back what Calm turned off");
+    }
+
+    #[test]
+    fn another_run_of_setup_keeps_what_was_changed_by_hand() {
+        let calm = AppConfig { setup_calm: true, animate_home: false, ..Default::default() };
+        let playful = AppConfig { arena_visualizations: false, animate_home: false, ..Default::default() };
+        for config in [calm, playful] {
+            let (same, other) = if config.setup_calm { ("Calm", "Playful") } else { ("Playful", "Calm") };
+            assert_eq!(set_up(&config, &[]), config);
+            assert_eq!(set_up(&config, &[same]), config);
+            assert_eq!(set_up(&config, &[other, same]), config, "the answer is the same in the end");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_duel_during_setup_stays() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let wizard = Wizard::new(&state.config);
+        state.config.arena_visualizations = false;
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state)).textures_delta.clear();
+        assert!(!state.config.arena_visualizations);
+    }
+
+    #[test]
+    fn settings_from_before_the_question_load_as_playful() {
+        let old: AppConfig = serde_json::from_str(r#"{"animateHome":false}"#).unwrap();
+        assert!(!old.setup_calm && old.arena_visualizations && !old.animate_home);
+        let calm = AppConfig { setup_calm: true, ..old };
+        let saved = serde_json::to_string(&calm).unwrap();
+        assert_eq!(serde_json::from_str::<AppConfig>(&saved).unwrap(), calm);
+    }
+
+    #[test]
+    fn the_review_names_the_answer_and_its_effect() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        let mut shows = |wizard: &mut Wizard, text: &str| {
+            wizard.step = Step::Review;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 1400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| _ = wizard.show(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(shown) if shown.galley.text() == text))
+        };
+        assert!(shows(&mut wizard, "Playful · Arena duel on · Home animation on"));
+        set_calm(&mut wizard.draft, &mut wizard.other_extras, true);
+        assert!(shows(&mut wizard, "Calm · Arena duel off · Home animation off"));
+        wizard.draft.animate_home = true;
+        assert!(shows(&mut wizard, "Calm · Arena duel off · Home animation on"));
     }
 
     /// The texts of the preview with `change` applied to the default settings.

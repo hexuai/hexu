@@ -1279,6 +1279,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub onboarding_preset: OnboardingPreset,
     pub setup_pending: bool,
+    /// Whether setup was last answered with Calm. See [`AppConfig::playful_extras`].
+    pub setup_calm: bool,
     pub dismiss_self_install: bool,
     /// The notices about updates that the user closed, by the names that `ui::update_toast` gives them.
     pub dismissed_updates: Vec<String>,
@@ -1528,6 +1530,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             setup_pending: false,
+            setup_calm: false,
             dismiss_self_install: false,
             dismissed_updates: Vec::new(),
             theme: ThemeKind::PaseoDark,
@@ -1668,6 +1671,11 @@ impl AppConfig {
         self.show_overview = draft.show_overview;
         self.animate_interface = draft.animate_interface;
         self.animate_home = draft.animate_home;
+        // Setup changes these only with its answer, so a change made elsewhere meanwhile stays.
+        if self.setup_calm != draft.setup_calm {
+            self.setup_calm = draft.setup_calm;
+            self.arena_visualizations = draft.arena_visualizations;
+        }
         self.animation_effects = draft.animation_effects;
         self.auto_expand_reasoning = draft.auto_expand_reasoning;
         self.send_shortcut = draft.send_shortcut;
@@ -1684,6 +1692,11 @@ impl AppConfig {
             self.auto_optimize = draft.auto_optimize;
             self.microvm.enabled = draft.microvm.enabled;
         }
+    }
+
+    /// The settings that Calm in setup turns off. They only serve to entertain.
+    pub(crate) const fn playful_extras(&mut self) -> [&mut bool; 2] {
+        [&mut self.arena_visualizations, &mut self.animate_home]
     }
 
     /// Whether the interface moves: Zen mode overrides the setting without changing it.
