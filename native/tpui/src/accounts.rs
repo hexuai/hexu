@@ -11,7 +11,7 @@ use crate::plugins::{LoginView, SubscriptionAccount};
 use crate::state::{AppState, ConnectionState};
 use crate::toast::Toast;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub const PLUGIN: &str = "paseo-subscriptions";
 /// The families that `subscriptions.login.start` signs in. The others take an API key.

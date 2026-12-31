@@ -11,7 +11,7 @@ use crate::ui::settings::{field_label, row_rule, setting_row};
 use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, loading_row, muted, notice, text_field};
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const START_FAILED: &str = "We couldn’t start the connection on this computer. Try again or choose another computer.";
 const OFFLINE: &str = "The download didn’t finish. Check your internet connection and try again.";

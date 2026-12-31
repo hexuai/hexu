@@ -19,6 +19,7 @@ import {
   buildManagerSystemPrompt,
   isManagerAgent,
 } from "./agent-tools";
+import { QUICK_TOOLS } from "../shared/quick-tools";
 import {
   bulkAgentAction,
   detachSubagentsAction,
@@ -864,10 +865,10 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       signal: new AbortController().signal,
       async push(event) {
         if (event.type !== "action") return;
-        expect(event.action.payload).toEqual({ domain: "settings", action: "context", includeSpydr: true });
+        expect(event.action.payload).toEqual({ domain: "settings", action: "context", includeHive: true });
         bridge.requests.reply(event.action.id, {
           ok: true, message: "Current", data: {
-            activeView: "spydr", spydr: { timelineOpen: true },
+            activeView: "hive", hive: { timelineOpen: true },
             zenMode: true, vibeMode: true, theme: "custom", tabsOnLeft: true,
             explorerTab: "cua", resources: { view: "AutoOptimize", qosAvailable: true, autoOptimize: true },
             daemonUrl: "wss://user:hidden@host/?token=hidden",
@@ -884,12 +885,12 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     }, { includeSortie: false });
     unsubscribe();
     expect(snapshot.uiState).toMatchObject({
-      activeView: "spydr", zenMode: true, vibeMode: true,
+      activeView: "hive", zenMode: true, vibeMode: true,
       theme: "custom", tabsOnLeft: true, explorerTab: "cua", resources: { view: "AutoOptimize" },
       daemon: { version: "1", tpManaged: true },
     });
     expect(snapshot.summary).toMatchObject({ pluginCount: 1, enabledPluginCount: 1 });
-    expect(snapshot.uiState).not.toHaveProperty("spydr");
+    expect(snapshot.uiState).not.toHaveProperty("hive");
     expect(JSON.stringify(snapshot)).not.toContain("hidden");
   });
 
@@ -917,14 +918,14 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     const tool = tools.find((tool) => tool.name === "manager_context_snapshot")!;
     const result = await tool.execute({
       includeSortie: false, includeSchedules: false, includeTerminals: false,
-      includeProcesses: false, includeSpydr: false, memoryLimit: 0,
+      includeProcesses: false, includeHive: false, memoryLimit: 0,
     }, { paseo: fake.paseo } as never);
     const snapshot = JSON.parse(result.text!);
     expect(result.text!.length).toBeLessThan(8_000);
     expect(snapshot.summary).toMatchObject({ workspaceCount: 300, agentCount: 300, workingCount: 300 });
     expect(snapshot.host).not.toHaveProperty("pluginProcess");
     expect(snapshot.host).not.toHaveProperty("loadavg");
-    for (const key of ["workspaces", "agents", "subagents", "projects", "spydr", "sortie", "terminals", "schedules", "memories"]) {
+    for (const key of ["workspaces", "agents", "subagents", "projects", "hive", "sortie", "terminals", "schedules", "memories"]) {
       expect(snapshot).not.toHaveProperty(key);
     }
     expect(reads).toEqual([]);
@@ -976,6 +977,24 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect((await inspect.execute({}, {} as never)).isError).toBe(true);
   });
 
+  test("a setting value that arrives as JSON text is unwrapped", async () => {
+    const sent: unknown[] = [];
+    const bridge = { setSetting: async (input: { value?: unknown }) => (sent.push(input.value), { ok: true }) };
+    const tools = buildManagerAgentTools({ host: {} as never, store: {} as never, bridge: bridge as never });
+    const tool = tools.find((tool) => tool.name === "manager_set_setting")!;
+    for (const value of ['"midnight"', "midnight", '"half', 17, false]) await tool.execute({ key: "theme", value }, {} as never);
+    expect(sent).toEqual(["midnight", "midnight", '"half', 17, false]);
+  });
+
+  test("gives the model the window tools at the start and only those", () => {
+    const tools = buildManagerAgentTools({ host: {} as never, store: {} as never, bridge: {} as never });
+    const loaded = tools.filter((tool) => (tool as { alwaysLoad?: boolean }).alwaysLoad).map((tool) => tool.name);
+    expect(new Set(loaded)).toEqual(new Set(QUICK_TOOLS));
+    expect(loaded.length).toBeLessThan(tools.length / 2);
+    const setSetting = tools.find((tool) => tool.name === "manager_set_setting")!;
+    expect(setSetting.description).toContain("alerts.sound (boolean)");
+  });
+
   test("keeps the operating prompt compact and puts detail in the guide", () => {
     const prompt = buildManagerSystemPrompt([]);
     expect(prompt.length).toBeLessThan(3800);
@@ -988,7 +1007,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       expect(prompt).toContain(term);
     }
     expect(prompt).not.toContain("spaceHoldDictationDelayMs");
-    for (const [query, id] of [["Execution Timeline", "spydr"], ["Auto-optimize", "resource-qos"],
+    for (const [query, id] of [["Execution Timeline", "hive"], ["Auto-optimize", "resource-qos"],
       ["workspace-cpu", "tp-config"], ["cache-mount", "tp-config"], ["Arena", "views"],
       ["CUA", "explorer-panels"], ["split_pane_gap", "views"]]) {
       expect(searchSettingsGuide({ query }).entries[0]?.id).toBe(id);
@@ -1424,6 +1443,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(handlers.has("manager.resources.action")).toBe(true);
     expect(handlers.has("manager.ui.reply")).toBe(true);
     expect(handlers.has("manager.microvm.action")).toBe(true);
+    expect(handlers.has("manager.plugins.actions")).toBe(true);
     expect(handlers.has("manager.inbox.list")).toBe(true);
     expect(handlers.has("manager.inbox.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);

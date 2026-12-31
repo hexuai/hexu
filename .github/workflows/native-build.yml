@@ -63,11 +63,11 @@ jobs:
           tpui=(native/tpui native/ghostty scripts/ci-source-times.sh
             scripts/tpui-licenses.py scripts/tpui-link.ts scripts/tpui-pgo.ts scripts/tpui-session.ts
             scripts/tpui-session-daemon.ts scripts/tpui-update-check.ts)
-          porffor=(.gitmodules install.sh patches paseo plugins porffor-revision tp/VERSION src/tp
+          porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision tp/VERSION src/tp
             native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
             native/transcribe native/xterm native/tpui/src/protocol.rs native/tpui/src/turbopaseo.rs
             native/tpui/standard-paseo.ts native/tpui/skills native/tpui/testdata
-            scripts/build-porffor-plugin-so.mjs scripts/build-tp3-native.mjs scripts/install.test.ts
+            scripts/build-porffor-plugin-so.mjs scripts/plugin-host scripts/build-tp3-native.mjs scripts/install.test.ts
             ':(glob)scripts/porffor-*check.*' scripts/porffor-replay.py scripts/precompile-bundled-plugins.ts
             scripts/single-licenses.ts scripts/stage-bundled-plugins.ts scripts/static-libs.sh
             scripts/tp-check.py scripts/tp-wire-fixture.ts scripts/transcribe-release.ts)

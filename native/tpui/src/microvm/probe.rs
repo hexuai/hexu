@@ -307,12 +307,14 @@ fn macos(
 #[cfg(windows)]
 mod whp;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_probe(rt: &tokio::runtime::Runtime, bin: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = run::command(bin);
     cmd.args(args);
     rt.block_on(run::output(cmd, Duration::from_secs(5)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn inspect(rt: &tokio::runtime::Runtime) -> Setup {
     let os = std::env::consts::OS;
     let mut dirs =
@@ -362,6 +364,7 @@ pub(super) fn inspect(rt: &tokio::runtime::Runtime) -> Setup {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn local(rt: &tokio::runtime::Runtime) -> Result<Runtime, &'static str> {
     inspect(rt).runtime().cloned()
 }

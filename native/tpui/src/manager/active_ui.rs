@@ -117,9 +117,9 @@ fn pane_tab(state: &AppState, content: &PaneContent) -> Tab {
 
 fn spydr_tab(workspace: Option<&str>) -> Tab {
     let mut tab = Tab::new(
-        &format!("spydr:{}", workspace.unwrap_or_default()),
-        "spydr",
-        "Spydr",
+        &format!("hive:{}", workspace.unwrap_or_default()),
+        "hive",
+        "Hive",
     );
     tab.workspace_id = workspace.map(str::to_owned);
     tab
@@ -248,7 +248,7 @@ impl ActiveUiContext {
         if state.has_spydr_tab()
             && let Some(ws) = workspace
         {
-            add("spydr", &format!("spydr:{ws}"), &mut || spydr_tab(Some(ws)));
+            add("hive", &format!("hive:{ws}"), &mut || spydr_tab(Some(ws)));
         }
         for browser in &state.browser.tabs {
             let id = &browser.browser_id;
@@ -278,7 +278,7 @@ impl ActiveUiContext {
                 "explorerOpen": state.show_right_explorer && !state.focus_mode && !state.vibe.active,
                 "rightPanelTab": explorer_tab_key(state.explorer.active_tab),
                 "resourcesTab": state.process_page.view(),
-                "spydrView": if state.spydr.view.timeline_open() { "timeline" } else { state.spydr.view.screen_key() },
+                "hiveView": if state.spydr.view.timeline_open() { "timeline" } else { state.spydr.view.screen_key() },
             }),
         }
     }

@@ -8,6 +8,7 @@ server/benchmarks.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts
+server/plugin-actions.ts
 server/plugin-summaries.ts
 server/resources.ts
 server/schedules.ts

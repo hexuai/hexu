@@ -106,7 +106,7 @@ use plugins::AotFeed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What happens when the daemon has listed its agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +171,7 @@ pub enum ActiveView {
     Settings,
     AgentGraph,
     Arena,
+    #[serde(rename = "Hive")]
     Spydr,
     Terminal,
     Browser,
@@ -179,11 +180,12 @@ pub enum ActiveView {
     Sweep,
     ImportSessions,
     BugReports,
+    VisualAsk,
 }
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::BetterPaseoTasks,
@@ -206,6 +208,7 @@ impl ActiveView {
         Self::Sweep,
         Self::ImportSessions,
         Self::BugReports,
+        Self::VisualAsk,
     ];
 }
 
@@ -577,6 +580,7 @@ pub struct AppState {
     pub cleanup: CleanupState,
     cleanup_initial_scanned: bool,
     pub schedules: SchedulesState,
+    pub visual_ask: crate::ui::visual_ask::VisualAskState,
     pub aot_plugins: crate::plugin_aot::AotPluginHost,
     pub selected_aot_screen: Option<(String, String)>,
     /// Last measured content width of the AOT plugin page, rounded to 16px steps.
@@ -653,6 +657,8 @@ pub struct AppState {
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    /// Snapshot of in-memory dictation bias context captured at stream start.
+    pub(crate) dictation_bias_context: Option<crate::dictation::context_bias::BiasContext>,
     /// Deferred `paseo://` deep link waiting for initial host/workspace/agent snapshots.
     pub pending_deep_link: Option<crate::deep_link::DeepLink>,
     /// The agents as a record that plays their work.
@@ -811,6 +817,7 @@ impl AppState {
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
             sweep: crate::ui::sweep::Sweep::default(),
+            visual_ask: crate::ui::visual_ask::VisualAskState::default(),
             session_import: Default::default(),
             inbox_open: false,
             working_open: false,
@@ -997,6 +1004,7 @@ impl AppState {
             dictation: crate::dictation::DictationController::with_mute_output(
                 mute_output_while_dictating,
             ),
+            dictation_bias_context: None,
             pending_deep_link: None,
             space_dictation: None,
             space_hold: None,

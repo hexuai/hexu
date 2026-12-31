@@ -1022,6 +1022,10 @@ fn show_section_body(
                 action.config_changed = true;
             }
             section_gap(ui);
+            if voice_settings::show_context_biasing_settings(ui, config, voice.drafts, p) {
+                action.config_changed = true;
+            }
+            section_gap(ui);
             let before = (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
             let outcome = voice_settings::show(
                 ui,
@@ -3565,8 +3569,8 @@ fn show_connection_section(
                         .then(|| lan_view.state.manual_password.clone());
                     let id = format!(
                         "remote-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
+                        crate::time::SystemTime::now()
+                            .duration_since(crate::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_millis())
                     );
                     config.upsert_saved_host(SavedHost {

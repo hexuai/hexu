@@ -2267,7 +2267,7 @@ mod tests {
         let long = "Watch the deployment of the checkout service and report every error that is new";
         state.schedules.items = vec![schedule("a", "Nightly", "active"), schedule("b", long, "paused")];
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
         (ctx, state)
     }
 
@@ -2897,7 +2897,7 @@ mod tests {
             );
         }
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
         let shown = texts(&mut state, &ctx, 1000.0);
         for about in ["Every 15 minutes · Never run · acme-web/Redesign", "Every 15 minutes · Never run · acme-web/Redesign · Reviewer"] {
             assert!(shown.iter().any(|(text, _)| text == about), "{about:?} is missing: {shown:?}");
@@ -2950,7 +2950,7 @@ mod tests {
             .unwrap(),
         ];
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
 
         let collapsed = texts(&mut state, &ctx, 1000.0);
         assert!(
@@ -3039,7 +3039,7 @@ mod tests {
             .unwrap(),
         ];
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
 
         let collapsed = texts(&mut state, &ctx, 1000.0);
         assert!(
@@ -3101,7 +3101,7 @@ mod tests {
             .unwrap(),
         ];
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
         state.active_view = crate::state::ActiveView::Schedules;
         state.selected_workspace_id = None;
         remember("schedules/expanded", Some("hb-boss".to_owned()));
@@ -3192,7 +3192,7 @@ mod tests {
             .unwrap(),
         ];
         state.schedules.loaded = true;
-        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.schedules.last_fetched = Some(crate::time::Instant::now());
 
         remember("schedules/filter", "turbopaseo".to_owned());
         let turbo_texts = texts(&mut state, &ctx, 1000.0);

@@ -8,9 +8,13 @@ use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub mod effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod pcm;
+#[cfg(not(target_arch = "wasm32"))]
+mod pcm_codec;
 mod samples;
 mod sid;
 mod silk;
@@ -1075,7 +1079,7 @@ fn stream(band: &Band, stop: &AtomicBool, pipe: &mut dyn Write) -> std::io::Resu
         if clock - now > AHEAD {
             std::thread::sleep(Duration::from_secs_f64(clock - now - AHEAD));
         }
-        let mut score = band.score();
+        let mut score = band.score_at(clock);
         let is_ending = stop.load(Ordering::Relaxed);
         if is_ending {
             score.gain = 0.0;

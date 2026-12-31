@@ -15,7 +15,7 @@ use crate::ui::widgets::{
 };
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 enum Pending {
     Copy(Receiver<Option<Handoff>>),

@@ -25,7 +25,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::time::Instant;
+use crate::time::Instant;
 
 #[test]
 fn iso_calendar_roundtrips_exact_timestamps() {

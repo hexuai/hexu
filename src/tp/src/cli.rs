@@ -1,7 +1,14 @@
 use super::*;
 use std::collections::HashMap;
-static SPEC: LazyLock<Json> =
-    LazyLock::new(|| serde_json::from_str(include_str!("commands.json")).unwrap());
+static SPEC: LazyLock<Json> = LazyLock::new(|| {
+    let mut raw = Vec::new();
+    flate2::read::DeflateDecoder::new(
+        include_bytes!(concat!(env!("OUT_DIR"), "/commands.json.deflate")).as_slice(),
+    )
+    .read_to_end(&mut raw)
+    .unwrap();
+    serde_json::from_slice(&raw).unwrap()
+});
 fn commands() -> &'static [Json] {
     SPEC.arr("commands")
 }

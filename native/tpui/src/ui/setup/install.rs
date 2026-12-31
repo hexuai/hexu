@@ -287,6 +287,12 @@ impl Installer {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn fetch(_agent: Agent, _path: &Path, _report: &dyn Fn(String)) -> Result<(), Failure> {
+    Err(INSTALL)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(agent: Agent, path: &Path, report: &dyn Fn(String)) -> Result<(), Failure> {
     if cfg!(test) {
         return Err(INSTALL);
@@ -382,7 +388,7 @@ fn install(agent: Agent, report: &dyn Fn(String)) -> Result<Vec<Tool>, Failure> 
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|_| INSTALL)?;
-            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let deadline = crate::time::Instant::now() + Duration::from_secs(300);
             loop {
                 if let Ok(Some(status)) = child.try_wait() {
                     if status.success() {
@@ -390,7 +396,7 @@ fn install(agent: Agent, report: &dyn Fn(String)) -> Result<Vec<Tool>, Failure> 
                     }
                     return Err(INSTALL);
                 }
-                if std::time::Instant::now() >= deadline {
+                if crate::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(INSTALL);

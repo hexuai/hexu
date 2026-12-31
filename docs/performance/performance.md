@@ -1466,7 +1466,7 @@ In the Linux [sidebar hover tests](../../native/tpui/src/state/sidebar_prefetch/
 
 ## Spoken Manager commands
 
-2026-12-31. The words of a `Ctrl+Space` request appear while the user speaks, and TPUI carries out interface commands itself. A request to the Manager model took p50 7.0 s and p95 20.0 s from message to first window action (144 requests on the default host, tool result times).
+2026-12-31. The words of a `Ctrl+Space` request appear while the user speaks, and TPUI carries out interface commands itself. A request to the Manager model took p50 7.8 s, min 3.3 s and max 20.0 s from message to first window action (13 requests in the stored chats of the default host).
 
 **Method:** `scripts/voice-command-bench.mts` says the 60 phrases of `native/tpui/testdata/voice-commands.json` to the daemon's dictation code at speaking speed and records each text with its time. `tpui --bench-voice FILE` (feature `bench`) replays the recording into the Manager prompt, draws each frame without a window, and checks the action. Clips come from Kokoro (one voice, no noise), so real speech will be misheard more often. Network, window system and GPU time are excluded. Profile `bench-fast`.
 
@@ -1498,6 +1498,26 @@ TPUI's own part is p50 3-4 ms and at most 22 ms. A negative time means the comma
 The daemon therefore uses the free cores, at least 2 and at most 6.
 
 **Rejected:** a fixed 6 or 16 threads (stalls above); a fixed 160 ms wait for quiet before the final run (now 80-160 ms, by model speed); a `minimized` parameter for the Manager's Vibe tool (`minimize_vibe` already does it).
+
+### Requests that go to the Manager model
+
+7 of those 13 requests began with a tool search, and others listed the settings before changing one. The model now has 13 window tools from the start (`plugins/paseo-manager/shared/quick-tools.ts`), and `manager_set_setting` names common keys with their values.
+
+**Method:** a session with the Manager's prompt and tools, warmed by one message, gets one request. Time runs until the model asks for an action, not a listing or dry run. A stand-in answers every tool call at once, so tool and window time are excluded. Opus 5.6, default effort, 10 requests twice, before and after at the same time.
+
+| | Before | After |
+| --- | --- | --- |
+| Six requests that finished in both, p50 / max | 6.2 / 10.7 s | 1.8 / 6.1 s |
+| All ten, p50 / max | not comparable | 1.7 / 6.1 s |
+| Requests that took one model step | 0 of 20 | 18 of 20 |
+
+Four requests change a setting. Before, the model gave up on them, as the stand-in has no settings to list. Sessions were short. A long Manager chat answers more slowly: the first reply in the stored chats took p50 2.4 s at p50 321,000 tokens.
+
+Low effort gained little (p50 2.4 against 2.5 s over six requests, with every tool loaded and no settings named). Haiku 5.5 had p50 1.7 s in that setup but did not finish one request.
+
+The Manager operating prompt without saved notes shrank from 3,787 to 2,968 bytes. It uses the dictation snapshot when it identifies the target and names the two sidebar grouping settings in the setting tool. A warm Opus context trial with other MCP servers and skills excluded first reported p50 2.40 s versus 2.69 s with them included (10 requests per setup). The harness counted a read-only layout lookup in one case, and a provider limit interrupted the repeat. The trial did not establish a speedup.
+
+DeepSeek Flash through microagent v0.73.1 over ACP made the expected tool call on five synthetic brightness requests. From the warm request to the first matching call, min/p50/max were 0.50/0.78/1.77 s. With reasoning disabled, the same fixture returned all five expected calls at 0.48/0.72/1.04 s. Each setup used one stub MCP tool and excluded TPUI execution. Five requests per setup give no reliable estimate of the effect of reasoning.
 
 ## Agent graph label placement
 
@@ -1626,6 +1646,24 @@ Evicted means `posix_fadvise(POSIX_FADV_DONTNEED)`, which leaves pages that anot
 - **Not measured:** other GPUs, a reboot, Windows and macOS. Only the window and font thread changes apply there: the font cache, the early GPU setup, the driver choice and the file layout are for Linux.
 
 Run: `TPUI_LAUNCH_NS=<monotonic ns> tpui --bench-startup-json --url ws://127.0.0.1:9/ws`.
+
+### Startup follow-up (`0d7e546e`+)
+
+Non-PGO `release` builds on Linux (Ryzen 9 9950X, Radeon RX 7900 XTX, Wayland, Rust 1.101.0, `TPUI_NO_BUILTIN_PLUGINS=1`, cached `fonts.json`, `setupPending: false`).
+
+- **Shipped changes:** skip decoding `eframe`'s default PNG icon on Linux ([`epi_integration.rs`](../../native/tpui/vendor/eframe/src/native/epi_integration.rs)); hand `wgpu::Instance` out of [`early.rs`](../../native/tpui/vendor/egui-wgpu/src/early.rs) before adapter/device/renderer creation so surface creation overlaps (always calling `done()` via a drop guard, and retrying with a fresh unfiltered instance in [`winit.rs`](../../native/tpui/vendor/egui-wgpu/src/winit.rs) when the first `create_normal_surface`, `take_gpu()`, or `render_state_of` fails); create `egui-wgpu`'s general, software, and clear pipelines lazily ([`renderer.rs`](../../native/tpui/vendor/egui-wgpu/src/renderer.rs), `Renderer::new_with_software`); preload the expected `pixels_per_point` first in [`icon_atlas.rs`](../../native/tpui/src/icon_atlas.rs), then flush remaining distinct common desktop scales (`1.0`, `2.0`, `1.25`, `1.5`) incrementally so stale saved scales still hit; pre-warm ASCII glyphs only for the three shell UI weights (`Regular`, `Medium`, `SemiBold`). OS system font fallback (`system_font_fallback: true`) and Vulkan layer selection (`vulkan_drivers.rs` only sets `VK_LOADER_DRIVERS_DISABLE=*lvp*`) stay at their defaults.
+- **Pre-revert alternating review benchmark** (`556e2dfb` vs `a4c338fe`, before restoring `system_font_fallback: true`, loader-managed Vulkan layers, the `take_gpu() == None` instance retry, and fallback icon scales):
+  - **Normal Vulkan layers on** (21 warm pairs): `first_gpu_draw_end` p50 `33.97 → 30.85 ms` (`-9.2%`, 21/21 pairs faster; p95 `36.92 → 32.97`, p99 `37.67 → 33.26`).
+  - **Other modes** (p50 `first_gpu_draw_end`, pairs won): warm (31) `32.85 → 28.93 ms` (`-11.9%`, 30/31); binary evicted (17) `61.70 → 58.49 ms` (`-5.2%`, 16/17); binary + fonts evicted (17) `62.65 → 57.49 ms` (`-8.2%`, 16/17); fresh (13) `48.86 → 39.02 ms` (`-20.1%`, 13/13); matched 1.5x scale (21) `54.04 → 50.36 ms` (`-6.8%`, 18/21); stale saved scale (21) `54.44 → 49.32 ms` (`-9.4%`, 20/21).
+  - **Counters** (10 runs, p50): instructions `679.8M → 292.8M`, cycles `292.5M → 164.2M`, task-clock `80.4 → 55.1 ms`, minor faults `7,950 → 6,610`.
+  - **Icon rasters & font-ready:** warm `fontReadyFromLaunchMs` `17.79 → 14.82 ms`; frame-0 shell icon rasters `17 → 7` at 1x (`0.894 → 0.411 ms`) and `15 → 7` at matched 1.5x (`0.952 → 0.414 ms`). On stale saved scale (`556e2dfb` only preloaded one scale), rasters rose `15 → 25` (`0.951 → 1.290 ms`), which keeping fallback desktop scales after the expected scale fixes.
+- **Earlier pre-revert runs vs `0d7e546e`** (same `system_font_fallback: false` + `VK_LOADER_LAYERS_DISABLE=~all~` build): `perf stat` (3 alternating warm pairs, median) instructions `425.1M → 206.0M` (-51.5%), cycles `410.6M → 244.1M` (-40.6%), task-clock `128.4 → 84.3 ms` (-34.3%), minor faults `8,170 → 6,294` (-23.0%); wall-clock medians (load 56.7) warm (21 pairs) `81.34 → 71.95 ms` (-11.5%), binary + `/usr/share/fonts` evicted (9 pairs) `134.72 → 112.19 ms` (-16.7%), binary evicted (11 pairs) `151.00 → 151.03 ms` (0.0%; `gpu_adapter` `97.03 → 89.62 ms`).
+- **PGO + `tpui-link.ts` build** (pre-revert, LLVM 23.1.7, `12.64 MB` `.text.start`, load 44-59; not paired with a PGO `0d7e546e` build): `perf stat` (5 warm runs, median) `200.9M` instructions, `192.3M` cycles, `68.6 ms` task-clock, `6,036` minor faults; `first_gpu_draw_end` warm (21 runs) `62.82 ms` (min `46.06`), binary evicted (15 runs) `74.09 ms` (min `69.92`), binary + `/usr/share/fonts` evicted (15 runs) `73.37 ms` (min `70.55`).
+- **Frame-0 icon preload alignment** (non-PGO `--features bench`, 17 alternating warm pairs vs pre-alignment, load 74.2): moving `Settings`/`Palette`/`RefreshCw` to 14 px, dropping closed-Tools icons, and adding footer icons cut frame-0 UI-thread SVG rasters `13 → 4` (`min=max`, `0.453 → 0.283 ms`), sidebar delta `3.454 → 3.290 ms`, and `perf stat` (5 pairs) instructions `207.2M → 205.7M` (-0.7%). Wall-clock `first_gpu_draw_end` was noisy under load 74.2 (`47.63 → 48.52 ms`, already diverged before sidebar).
+- **Physical floor (this host, non-PGO):** static C no-op `1.015 ms` median (min `0.309`), dynamic C no-op `1.337 ms` (min `0.452`), `tpui --version` `4.770 ms` (min `3.344`), bare `dlopen("/usr/lib/libvulkan_radeon.so")` `8.65-13.77 ms` (pulls in `libLLVM.so.23.1`), `vkCreateInstance` + `vkEnumeratePhysicalDevices` (`*lvp*` disabled) `16.67-23.60 ms`, `wl_display_connect` + `eglInitialize` `27.20-32.36 ms`. A 99% cold-start reduction to first GPU draw (`<0.24 ms` warm / `<0.41 ms` evicted vs `0d7e546e`) is below the OS and driver floor.
+- **Rejected:** `system_font_fallback: false` (removes OS fallback fonts, rendering CJK/RTL/emoji/math glyphs as boxes); `VK_LOADER_LAYERS_DISABLE=~all~` and `~implicit~` (blanket layer disable overrides Mesa's implicit device-selection layer, explicit `VK_IMPLICIT_LAYER_PATH`, overlays, and capture tools); `MESA_VK_DEVICE_SELECT=1002:744c!` (adapter time rose in single-block probe); dropping eager ASCII pre-layout in `load_fonts` (15 alternating pairs, load 43.2: instructions `207.0M → 190.5M` [-8.0%], cycles `240.8M → 192.0M` [-20.3%], task-clock `80.0 → 68.5 ms` [-14.4%], `fonts_loaded` `14.59 → 10.40 ms`, but shifted glyph rasterization onto frame 0: `ui_after_sidebar` `27.02 → 28.34 ms`, `first_gpu_draw_end` `31.50 → 31.81 ms`).
+- **Checks:** `vulkan_drivers` and `icon_atlas` tests (incl. `startup_scales_prioritizes_expected_and_keeps_distinct_desktop_fallbacks`), `egui-wgpu` lib tests (incl. `run_with_done_calls_done_on_return_and_panic`), and `bun native/tpui/vendor/vendor.ts --check` (all 7 crates).
+- **Not measured:** post-revert paired benchmark with `system_font_fallback: true` and fallback desktop icon scales, paired PGO `0d7e546e` vs new build, Windows, macOS, and other GPUs.
 
 ## TPUI frame time with a thread that draws
 
@@ -1770,3 +1808,74 @@ The image hover path runs for the one visible thumbnail under the pointer in cha
 The lightbox cache keeps three textures of at most 4,194,304 pixels each (48 MiB total of RGBA texture data). It allows one decode in flight and accepts up to 8 MiB of encoded data per source. The palette reuses the tab prefetch engine's 100-entry history limit, 24-row preview window, eight-image cap and 32 cached batches.
 
 The Linux work-count tests verify zero requests during sweeps shorter than 50 ms, one request for a settled highlight, zero duplicate work on a warm hit and eviction of the least recently used texture on the fourth insertion. They also check that the first frame draws the native-size texture once prefetch completes. Whole-frame timings and GPU upload cost were not measured.
+
+## `tpui` binary size reduction
+
+Linux x86-64 plain `release` builds (Rust 1.101.0, LLVM 23.1.7, `panic = "unwind"`, `aws-lc-rs` post-quantum TLS, `egui = 3`, `.eh_frame` intact, PIE/ASLR/RELRO intact, all 35 Mermaid diagrams and `parity-svg` intact, `sctk-adwaita` intact). Baseline `0d7e546e` plain `release`: **`173,150,008` B (`165.13 MiB`)** (`-50%` target: `<= 86,575,004` B / `82.56 MiB`).
+
+| Stage | Build settings / changes | File bytes (MiB) | Delta vs baseline | `.text` | `.rodata` | `.gcc_except_table` | `.eh_frame` | Symbols |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | `opt-level = 3`, ThinLTO, `cgu = 16`, `panic = "unwind"`, GNU `ld` | 173,150,008 (165.13) | — | 105.06 MB | 27.60 MB | 3.42 MB | 7.45 MB | 30.14 MB (`.symtab`+`.strtab`) |
+| Stage 1 | `lto = "fat"`, `cgu = 1`, `panic = "abort"`, deps `"z"` + 20 hot deps `3` | 109,386,312 (104.32) | -36.8% | 60.54 MB | 26.55 MB | 0.01 MB | 4.81 MB | 12.59 MB (`.symtab`+`.strtab`) |
+| Stage 2 | + `tpui` `"z"`, lossless `rice128` PCM, LLD `--icf=safe` | 90,940,936 (86.73) | -47.5% | 44.99 MB | 21.30 MB | 0.01 MB | 5.61 MB | 13.98 MB (`.symtab`+`.strtab`) |
+| Stage 3 | + `parts.webp`, zlib-9 bundles, `ring` TLS (drop `aws-lc-sys`/`ehttp`), `serde_json`/fonts/codecs `"z"` | 87,888,016 (83.82) | -49.2% | 43.91 MB | 19.38 MB | 0.01 MB | 5.61 MB | 14.02 MB (`.symtab`+`.strtab`) |
+| Stage 4 | + drop `epaint_default_fonts`, `egui` `"z"`, `--remap-path-prefix` | 86,798,088 (82.78) | -49.9% | 43.65 MB | 18.44 MB | 0.01 MB | 5.63 MB | 14.11 MB (`.symtab`+`.strtab`) |
+| PR unpacked | `panic = "unwind"`, `aws-lc-rs`, `egui = 3`, LLD `--icf=safe`, `--remap-path-prefix` | 96,168,208 (91.71) | -44.5% | 48.11 MB | 18.20 MB | 2.13 MB | 6.46 MB | 16.29 MB (`.symtab`+`.strtab`) |
+| **PR packed** | **+ `scripts/tpui-pack-symbols.ts` (`.tpui_sym` zstd-19, strip `.symtab`/`.strtab`)** | **80,880,520 (77.13)** | **-53.3%** | **48.11 MB** | **18.20 MB** | **2.13 MB** | **6.46 MB** | **997,006 B (`.tpui_sym`)** |
+
+- **Compressed symbol table (`scripts/tpui-pack-symbols.ts`, `native/tpui/src/crash/symbols.rs`):** packs `87,299` demangled function symbols (`TPSYM1`, `10,874,012` B raw → `997,006` B zstd-19 non-ALLOC `.tpui_sym`, saving `15,287,688` B on disk with `0` B mapped at startup). `crash/signals.rs` (`name_frames`) and `crash.rs` (`write_panic` via `signals::capture_own_frames()`) lazily decode `.tpui_sym` using existing `ruzstd` (no new crate deps, no `addr2line` subprocess required; falls back to `addr2line` on unstripped builds). Wired into `scripts/tpui-pgo.ts` on Linux.
+- **Lossless asset compression** (all verified bit-exact / `visDiff: 0, alphaDiff: 0`):
+  - 322 `.pcm` recordings (`src/sound/pcm_codec.rs`, `build.rs`): fixed predictor order 0..4 with cross-block state + 128-sample Rice coding (`11.91 MB → 6,770,747 B`, -43.2%; beats `flac -8` on a 40-file sample `1,180,771` vs `1,461,280 B`), lazily decoded via `OnceLock<Box<[u8]>>`.
+  - `assets/vibe/parts.png` → lossless `parts.webp` (`653,210 → 234,126 B`, -64.2%).
+  - Single-blob `zlib-9` via existing `flate2` (`zlib-rs`): `paseo-manager` (`714 KB → 106,879 B`), `icons/win2k` (`590 KB → 91,991 B`), `JetBrainsMonoNL` 4 TTFs (`845 KB → 416,134 B`), `prices/models.json` (`85 KB → 9,291 B`).
+- **Removed redundant dependencies:** `epaint_default_fonts` (`Ubuntu-Light.ttf` `361,676 B` + `Hack-Regular.ttf` `309,408 B`; `tpui` uses `InterVariable.ttf` + `JetBrainsMonoNL`; `winit = "0.30.13"` kept explicit so `sctk-adwaita` stays enabled). `aws-lc-rs`, `egui_extras/http`, and `ureq` default features remain intact (full post-quantum TLS `X25519MLKEM768`, zero overlap with `main.rs`/`media.rs`).
+- **Notes and rejected variants:**
+  - Non-alternating `tpui --bench` (`µs/frame`, default eframe / 120-agent / Kanban / slide moving / theme moving): Stage 1 `75.74 / 104.64 / 90.75 / 146.51 / 179.11`, Stage 2 `61.35 / 78.37 / 70.75 / 91.97 / 127.04`, Stage 3 `57.44 / 76.05 / 66.36 / 82.35 / 116.69`, Stage 4 (`egui = "z"`) `103.09 / 145.69 / 122.10 / 180.19 / 218.53` (noisy shared host), PR packed (`egui = 3`, `panic = "unwind"`, `aws-lc-rs`) `57.55 / 74.42 / 83.27 / 101.35 / 140.41` (`egui empty floor: 1.86 µs/f`). Alternating quiet-host `release` p50/p95/p99 runs comparing `tpui = "z"` vs `3` were not run here.
+  - **Rejected:** `panic = "abort"` (breaks worker-thread panic isolation and `early.rs` fallback); switching `rustls` from `aws-lc-rs` to `ring` (drops post-quantum key exchange); `-Csymbol-mangling-version=legacy` (requires `-Z unstable-options`); disabling `merman` `native-compact` (`tpui` uses `NativeCompact` by default); `--icf=all` (only `0.07 MB` byte-duplicate `.text` remained after `--icf=safe`); `hybrid512` LPC audio (only `-0.22 MB` vs `rice128`); stripping symbols without `.tpui_sym` / dropping `.eh_frame` (breaks `crash.rs` / `addr2line`); `pie = false` / `relro = false` (weakens security).
+- **Checks:** `77 passed, 0 failed` (`win2k`, `mono_font`, `statistics::prices`, `manager::bundle`, `icon_atlas`, `sound`, `arena::fight::audio`, `crash::signals::tests::the_lines_of_a_signal_become_a_log`, debug on `c73befb6`); `27 passed, 0 failed` (`crash::`, release on `c73befb6`, including `a_panic_leaves_a_log_and_the_app_goes_on` and `crash::symbols::*`); `.tpui_sym` binary-search round-trip matched `10/10` sampled `tpui::` symbols from unpacked `nm`; `X11+Vulkan`, `X11+Glow`, `Wayland+Vulkan`, and `Wayland+Glow` launches exited `0` on the `80,880,520` B packed binary; Windows and macOS not tested.
+
+## Non-UI binaries, AOT plugins, and WebAssembly size reduction
+
+Linux x86-64 release builds measured against `origin/main` (`a4c338fe`, post-#373; Rust 1.101.0, Clang 23.1.7, LLD 23.1.7, Zig 0.17.1, Binaryen `wasm-opt` 134, `wasm-bindgen` 0.2.130). Portable builds keep baseline target CPUs (`-mcpu=baseline` / no `-march=native`).
+
+| Target | Baseline bytes (MiB) | After bytes (MiB) | Delta |
+| --- | ---: | ---: | ---: |
+| `tp-linux-x64` (`src/tp`) | 7,039,008 (6.71) | 3,449,472 (3.29) | -51.0% |
+| `paseo-tp` single launcher stub (`native/single`) | 586,952 (0.56) | 494,296 (0.47) | -15.8% |
+| `paseo-tp` (Porffor CLI) | 49,780,264 (47.47) | 43,238,392 (41.24) | -13.1% |
+| `paseo-daemon` (Porffor supervisor) | 11,209,816 (10.69) | 10,741,976 (10.24) | -4.2% |
+| `paseo-worker` (Porffor daemon worker) | 103,114,072 (98.34) | 90,011,768 (85.84) | -12.7% |
+| `paseo-terminal-worker` | 13,437,784 (12.82) | 10,932,072 (10.43) | -18.6% |
+| `paseo-speech-worker` | 46,376,912 (44.23) | 45,221,200 (43.13) | -2.5% |
+| `paseo-transcribe` | 2,119,472 (2.02) | 142,040 (0.14) | -93.3% |
+| `plugin-runtime/paseo-plugin-compiler` | 41,530,488 (39.61) | 31,284,280 (29.84) | -24.7% |
+| `plugin-runtime/porf` | 10,207,848 (9.74) | 7,351,544 (7.01) | -28.0% |
+| 8 bundled AOT plugin `.so`s (total) | 35,386,792 (33.75) | 10,531,264 (10.04) | -70.2% |
+| `tp3_native.node` (portable, non-PGO) | 50,104 (0.05) | 36,672 (0.03) | -26.8% |
+| `tp3_native.node` (portable, PGO+ThinLTO) | 54,408 (0.05) | 37,888 (0.04) | -30.4% |
+| **Native binaries + AOT plugins total** (non-PGO `tp3`) | **320,839,512 (305.97)** | **253,434,976 (241.69)** | **-21.0%** |
+| `tpui_web_bg.wasm` (raw) | 55,532,069 (52.96) | 38,635,420 (36.85) | -30.4% |
+| `tpui_web_bg.wasm` (gzip-9) | 24,295,426 (23.17) | 19,175,159 (18.29) | -21.1% |
+
+Per-plugin AOT `.so` breakdown (`scripts/precompile-bundled-plugins.ts` portable x86-64 `glibc 2.28`): `cua-driver` `3,861,952 → 1,155,008` B (-70.1%), `paseo-alias` `4,133,408 → 1,227,680` B (-70.3%), `paseo-cleanup` `3,965,976 → 1,181,784` B (-70.2%), `paseo-daybreak` `3,696,856 → 1,104,776` B (-70.1%), `paseo-manager` `3,540,664 → 1,057,112` B (-70.1%), `paseo-subscriptions` `7,631,672 → 2,255,336` B (-70.4%), `paseo-yolo` `4,221,680 → 1,250,360` B (-70.4%), `sortie` `4,334,584 → 1,299,208` B (-70.0%).
+
+- **`tp` CLI (`src/tp/`) and `native/single`:** `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = "debuginfo"` (keeps symbol names for `crash.rs` backtraces), deduplicated `base64` (`0.22` → `0.23`), deflate-compressed `commands.json` (`92,776` B) via existing `flate2`, and replaced 15 ASCII regex checks with small direct helpers to drop `regex`, `regex-automata`, `regex-syntax`, and `aho-corasick`. `native/single` adds `opt-level = "z"` and `lto = "fat"`.
+- **Porffor binaries, static libs, `paseo-speech-worker`, and `paseo-transcribe`:**
+  - `scripts/zig-cc.sh` forwards `-Xclang -Oz` whenever Zig 0.17.1 compiles C/C++ with `-Oz` (Zig's C driver otherwise downgrades `-Oz` to `-cc1 -Os`), and preserves `-fuse-ld=*` when `ZIG_TARGET` is unset so `paseo-speech-worker` links with LLD + `--icf=safe`.
+  - `patches/porffor/39-compiler-size-flags.patch` enables `-fvisibility=hidden` on non-debug Linux builds, adds `-Wl,--icf=safe` when linking with host LLD, and compiles cold units (`porf_thunks`, `ws-outbound`, `messages.ts`, `packages/protocol`, `highlight`, `acp-internal`, `xterm`, `agent_providers`, `plugins`, and `node_modules` except `zod/v4/{core,classic}`) at `-Oz` while keeping hot runtime/server/`zod/v4/{core,classic}` units at `-O2`.
+  - `scripts/static-libs.sh` and `Makefile` compile static C libraries and `libporf-linked.a` with `-fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident` (including OpenSSL `./Configure`), strip `paseo-transcribe` with `-Oz -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fvisibility=hidden -g0 -s -Wl,--gc-sections`, and enable `--compress-data` on `paseo-terminal-worker`, `paseo-speech-worker`, `paseo-plugin-compiler`, and `porf`. About `35 MiB` of `paseo-speech-worker` remains in prebuilt upstream `sherpa-onnx`/`onnxruntime` static archives built without `-ffunction-sections` or `SHT_LLVM_ADDRSIG`.
+- **Bundled AOT plugin `.so`s (`scripts/build-porffor-plugin-so.mjs`):** compile at `-Oz` (`-Xclang -Oz` on portable Zig builds) instead of `-O0`, enable Porffor `--compress-data`, strip unwind tables/ident/symbols, and use `-Wl,--hash-style=gnu` (plus host LLD `--icf=safe` on non-portable builds).
+- **`tp3_native.node` (`scripts/build-tp3-native.mjs`):** keeps `-O3` and PGO+ThinLTO, adding `-fvisibility=hidden`, `-ffunction-sections`, `-fdata-sections`, `-fno-ident`, `-fno-unwind-tables`, `-fno-asynchronous-unwind-tables`, `-Wl,--gc-sections`, `-Wl,--as-needed`, `-s` (`-Wl,-dead_strip -Wl,-x` on macOS), and auto-detected LLD `-Wl,--icf=safe -Wl,--hash-style=gnu` on final Linux links.
+- **`tpui-web` WASM (`native/tpui/Cargo.toml`, `native/tpui/web/build.ts`, `native/tpui/src/manager/bundle.rs`):** switches `[profile.wasm-release]` to `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1` (inheriting `opt-level = 3` on frame-hot UI crates), switches `wasm-opt` from `-O3` to `-Oz`, gates `egui/default_fonts` dev-dependency to `not(target_arch = "wasm32")` so `[[example]] tpui_web` drops `epaint_default_fonts`, and omits desktop-only `manager.zlib` on `wasm32`.
+- **Rejected variants:**
+  - `--compress-data` on `paseo-tp` CLI: saved `4.28 MB` on disk (`49.78 → 45.50 MB` before `-Xclang -Oz`) but raised median `paseo-tp --version` wall time from `4.02 ms` to `11.25 ms` (upfront LZ4 decode vs demand-paged startup). Kept uncompressed (`43.24 MB` with `-Xclang -Oz`, `4.81 ms` median).
+  - `-fomit-frame-pointer` on Zig x86-64 `-Oz`: increased `ws-outbound.aot-0` `.text` from `349,981` B to `353,987` B (`+4.0 KiB`) due to `rsp` SIB-byte encoding overhead.
+  - `wasm-opt -Oz --converge` on `tpui_web_bg.wasm`: saved only `25,924` B (`38,635,420 → 38,609,496` B) for `+49 s` of build time.
+  - `-Wl,--icf=safe` on `zig cc` links: Zig 0.17.1 rejects `--icf` in its linker argument parser.
+- **Checks (Linux x86-64; Windows and macOS unchecked):**
+  - `cargo test --manifest-path src/tp/Cargo.toml --locked -- --test-threads=1`: `92 passed, 0 failed` (`37` unit, `29` `cli`, `9` `rollback`, `17` `transport`); `make tp-check`: passed.
+  - `cargo test --manifest-path native/single/Cargo.toml --locked`: `7 passed, 0 failed`.
+  - `make porffor-plugin-error-check`: passed (`errors`, `actions`, `tpui-notes`, `dsh-notes`, `paseo-notes`); all 8 portable `.so`s passed `ldd -r` (zero undefined symbols) and `objdump -T` `GLIBC <= 2.28`; `bun test scripts/precompile-bundled-plugins.test.ts scripts/bundled-plugins.test.ts`: `10 passed, 0 failed`.
+  - `make porffor-smoke` subset (13 checks: `regexp`, `event-loop-delay`, `signal`, `async-return`, `call-return-type`, `sqlite`, `web-stream`, `stdio`, `fs-watch`, `readline`, `child-process`, `generator-gc`, `node-parity`) and `porffor-pty-check`: passed.
+  - `node scripts/build-tp3-native.mjs --portable`: PGO training workload (LZ4 block/stream, memfd SHM ring, eventfd/watcher, terminal frame encoder, zstd dict) passed.
+  - `cargo check --manifest-path native/tpui/Cargo.toml --locked` and `make tpui-web-check` (`15 passed, 0 failed, 1 ignored`): passed.

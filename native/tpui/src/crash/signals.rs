@@ -268,6 +268,40 @@ fn program_of(exe: &str, log: &CrashLog) -> Option<PathBuf> {
     is_own.then(crate::host::own_program)?
 }
 
+/// Captures and resolves the current thread's frames using `.tpui_sym` (for stripped panic hooks).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn capture_own_frames() -> Vec<String> {
+    let Some(bias) = super::symbols::self_load_bias() else {
+        return Vec::new();
+    };
+    let Some(program) = crate::host::own_program() else {
+        return Vec::new();
+    };
+    let mut raw = [std::ptr::null_mut(); DEPTH];
+    let count = unsafe { backtrace(raw.as_mut_ptr(), DEPTH as libc::c_int) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let offsets: Vec<u64> = raw[..count as usize]
+        .iter()
+        .map(|&ptr| (ptr as u64).saturating_sub(bias).saturating_sub(1))
+        .collect();
+    let Some(names) = super::symbols::resolve(&program, &offsets) else {
+        return Vec::new();
+    };
+    let frames = names
+        .into_iter()
+        .zip(offsets)
+        .map(|(name, off)| name.unwrap_or_else(|| format!("0x{off:x}")))
+        .collect();
+    super::trim_frames(frames)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn capture_own_frames() -> Vec<String> {
+    Vec::new()
+}
+
 /// Finds the functions of frames such as `/usr/bin/tpui(+0x1a2b)[0x55d0]`.
 fn name_frames(exe: &str, log: &CrashLog, frames: &mut [String]) {
     let start = format!("{exe}(+");
@@ -281,6 +315,15 @@ fn name_frames(exe: &str, log: &CrashLog, frames: &mut [String]) {
         return;
     }
     let Some(program) = program_of(exe, log) else { return };
+    let u64_offsets: Vec<u64> = offsets.iter().map(|&(_, offset)| offset as u64).collect();
+    if let Some(resolved) = super::symbols::resolve(&program, &u64_offsets) {
+        for ((at, _), name) in offsets.iter().zip(resolved) {
+            if let Some(name) = name {
+                frames[*at] = name;
+            }
+        }
+        return;
+    }
     let mut command = Command::new("addr2line");
     command.args(["-f", "-C", "-e"]).arg(program).args(offsets.iter().map(|(_, offset)| format!("0x{offset:x}")));
     let Ok(names) = crate::bug_reports::tools::run(&mut command, Duration::from_secs(20)) else { return };
@@ -375,9 +418,9 @@ mod tests {
         open(Path::new(dir), &CrashLog { version: "test".into(), ..CrashLog::default() }).expect("a file");
         #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
         {
-            let ready_by = std::time::Instant::now() + Duration::from_secs(5);
+            let ready_by = crate::time::Instant::now() + Duration::from_secs(5);
             while !BACKTRACE_READY.load(std::sync::atomic::Ordering::Acquire)
-                && std::time::Instant::now() < ready_by
+                && crate::time::Instant::now() < ready_by
             {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -428,12 +471,12 @@ mod tests {
             child.args(["--exact", "crash::signals::tests::child_that_crashes", "--test-threads=1"]);
             let mut child = child.env(CHILD, format!("{way}:{}", dir.display())).stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null()).spawn().expect("a child");
-            let end = std::time::Instant::now() + Duration::from_secs(30);
+            let end = crate::time::Instant::now() + Duration::from_secs(30);
             let status = loop {
                 if let Some(status) = child.try_wait().expect("a status") {
                     break status;
                 }
-                if std::time::Instant::now() > end {
+                if crate::time::Instant::now() > end {
                     let _ = child.kill();
                     let _ = child.wait();
                     panic!("the child does not end after {way}");

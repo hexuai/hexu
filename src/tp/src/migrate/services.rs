@@ -15,6 +15,116 @@ fn runtime(s: &str) -> bool {
     )
 }
 #[cfg(any(target_os = "linux", test))]
+fn take_dquoted(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'"') {
+        return None;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+        } else if bytes[i] == b'"' {
+            return Some((&s[..i + 1], &s[i + 1..]));
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+#[cfg(any(target_os = "linux", test))]
+fn take_ws(s: &str) -> Option<&str> {
+    let rest = s.trim_start_matches([' ', '\t', '\r', '\n']);
+    (rest.len() < s.len()).then_some(rest)
+}
+#[cfg(any(target_os = "linux", test))]
+fn take_shell_token(s: &str) -> Option<(&str, &str)> {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    if b[0] == b'"' || b[0] == b'\'' {
+        let end = s[1..].find(b[0] as char)?;
+        return Some((&s[..end + 2], &s[end + 2..]));
+    }
+    let end = s
+        .find(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+        .unwrap_or(s.len());
+    (end > 0).then_some((&s[..end], &s[end..]))
+}
+#[cfg(any(target_os = "linux", test))]
+fn is_dash_c(s: &str) -> bool {
+    s.strip_prefix('-')
+        .and_then(|r| r.strip_suffix('c'))
+        .is_some_and(|mid| mid.bytes().all(|b| b.is_ascii_lowercase()))
+}
+#[cfg(any(target_os = "linux", test))]
+fn rewrite_tpui_exec(body: &str, prefix: &str, target: &str) -> Option<String> {
+    let (_, r1) = take_dquoted(body)?;
+    let r2 = take_ws(r1)?;
+    let (flag, r3) = take_dquoted(r2)?;
+    if !is_dash_c(&flag[1..flag.len() - 1]) {
+        return None;
+    }
+    let r4 = take_ws(r3)?;
+    let (cmd, r5) = take_dquoted(r4)?;
+    if !cmd.contains("exec") {
+        return None;
+    }
+    let r6 = take_ws(r5)?;
+    let g1_len = body.len() - r6.len();
+    let (_, r7) = take_dquoted(r6)?;
+    let r8 = take_ws(r7)?;
+    if !r8.starts_with("\"daemon\"") {
+        return None;
+    }
+    let val = service::quote(target);
+    Some(format!(
+        "{prefix}{}\"{}\"{}",
+        &body[..g1_len],
+        val.trim_matches('"'),
+        r7
+    ))
+}
+#[cfg(any(target_os = "linux", test))]
+fn rewrite_shell_exec(body: &str, prefix: &str, target: &str) -> Option<String> {
+    let (sh, r1) = take_shell_token(body)?;
+    if sh.starts_with(['"', '\'']) {
+        return None;
+    }
+    let r2 = take_ws(r1)?;
+    let (flag, r3) = take_shell_token(r2)?;
+    if !is_dash_c(flag) {
+        return None;
+    }
+    let r4 = take_ws(r3)?;
+    let g1_len = body.len() - r4.len();
+    let quote = r4.as_bytes().first().copied()?;
+    if !matches!(quote, b'"' | b'\'') || r4.len() < 2 || r4.as_bytes()[r4.len() - 1] != quote {
+        return None;
+    }
+    let inner = &r4[1..r4.len() - 1];
+    let after_lead = inner.trim_start_matches([' ', '\t', '\r', '\n']);
+    let after_exec = after_lead.strip_prefix("exec")?;
+    let cmd = take_ws(after_exec)?;
+    let g3_len = inner.len() - cmd.len();
+    let safe_t = target.strip_prefix("%h").unwrap_or(target);
+    if safe_t.is_empty()
+        || !safe_t
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'/' | b'-'))
+    {
+        return None;
+    }
+    let q = quote as char;
+    Some(format!(
+        "{prefix}{}{q}{}{}{q}",
+        &body[..g1_len],
+        &inner[..g3_len],
+        rewrite(cmd, target)?
+    ))
+}
+#[cfg(any(target_os = "linux", test))]
 fn rewrite(value: &str, target: &str) -> Option<String> {
     let raw = value.trim();
     let body = raw.trim_start_matches(['-', '@', '+', '!']);
@@ -22,74 +132,81 @@ fn rewrite(value: &str, target: &str) -> Option<String> {
     if body.contains([';', '|', '&', '\n', '\r', '\u{60}']) || body.contains("$(") {
         return None;
     }
-    let tpui=Regex::new(r#"^("(?:[^"\\]|\\.)*"\s+"-[a-z]*c"\s+"(?:[^"\\]|\\.)*exec(?:[^"\\]|\\.)*"\s+)"(?:[^"\\]|\\.)*"(\s+"daemon".*)$"#).unwrap();
-    if let Some(group) = tpui.captures(body) {
-        let val = service::quote(target);
-        return Some(format!(
-            "{prefix}{}\"{}\"{}",
-            &group[1],
-            val.trim_matches('"'),
-            &group[2]
-        ));
+    if let Some(done) = rewrite_tpui_exec(body, prefix, target) {
+        return Some(done);
     }
-    let shell = Regex::new(r#"^(\S+\s+-[a-z]*c\s+)(["'])(\s*exec\s+)(.*)(["'])$"#).unwrap();
-    if let Some(group) = shell.captures(body) {
-        if group[2] != group[5]
-            || !Regex::new(r"^(?:%h)?[a-zA-Z0-9_.+/-]+$")
-                .unwrap()
-                .is_match(target)
-        {
-            return None;
-        }
-        return Some(format!(
-            "{prefix}{}{}{}{}{}",
-            &group[1],
-            &group[2],
-            &group[3],
-            rewrite(&group[4], target)?,
-            &group[5]
-        ));
+    if let Some(done) = rewrite_shell_exec(body, prefix, target) {
+        return Some(done);
     }
-    let token = Regex::new(r#"^(?:"[^"]*"|'[^']*'|\S+)"#).unwrap();
-    let mut first = token.find(body)?.as_str();
-    let mut rest = &body[first.len()..];
+    let (mut first, mut rest) = take_shell_token(body)?;
     if runtime(first.trim_matches(['"', '\''])) {
         rest = rest.trim_start();
-        first = token.find(rest)?.as_str();
-        rest = &rest[first.len()..]
+        (first, rest) = take_shell_token(rest)?;
     }
     paseo(first.trim_matches(['"', '\'']))
         .then(|| format!("{prefix}{}{rest}", service::quote(target)))
 }
 #[cfg(any(target_os = "macos", test))]
+fn find_plist_tag<'a>(body: &'a str, key_name: &str, open: &str, close: &str) -> Option<(usize, usize)> {
+    let mut pos = 0;
+    while let Some(k) = body[pos..].find("<key>") {
+        let after_k = pos + k + 5;
+        let end_k = after_k + body[after_k..].find("</key>")?;
+        if body[after_k..end_k].trim() == key_name {
+            let after_end = end_k + 6;
+            let ws_len = body[after_end..]
+                .find(|c: char| !matches!(c, ' ' | '\t' | '\r' | '\n'))?;
+            let tag_start = after_end + ws_len;
+            if body[tag_start..].starts_with(open) {
+                let val_start = tag_start + open.len();
+                let val_end = val_start + body[val_start..].find(close)?;
+                return Some((val_start, val_end));
+            }
+        }
+        pos = end_k + 6;
+    }
+    None
+}
+#[cfg(any(target_os = "macos", test))]
 fn launchd(body: &str, target: &str) -> Option<String> {
     let target = service::xml(target);
-    let prog = Regex::new(r"<key>\s*Program\s*</key>\s*<string>([^<]+)</string>").unwrap();
     let mut text = body.to_owned();
     let mut modified = false;
-    if let Some(c) = prog.captures(body) {
-        if !paseo(c[1].trim()) && !runtime(c[1].trim()) {
+    if let Some((start, end)) = find_plist_tag(body, "Program", "<string>", "</string>") {
+        let val = body[start..end].trim();
+        if !paseo(val) && !runtime(val) {
             return None;
         }
-        text.replace_range(c.get(1)?.range(), &target);
-        modified = paseo(c[1].trim());
+        text.replace_range(start..end, &target);
+        modified = paseo(val);
     }
-    let args = Regex::new(r"(?s)<key>\s*ProgramArguments\s*</key>\s*<array>(.*?)</array>").unwrap();
-    if let Some(c) = args.captures(&text) {
-        let items = Regex::new(r"<string>([^<]+)</string>").unwrap();
-        let mut values = items.captures_iter(&c[1]);
-        let first = values.next()?;
-        let last = if runtime(first[1].trim()) {
-            values.next()?
+    if let Some((arr_start, arr_end)) = find_plist_tag(&text, "ProgramArguments", "<array>", "</array>") {
+        let slice = &text[arr_start..arr_end];
+        let mut items = Vec::new();
+        let mut pos = 0;
+        while let Some(s) = slice[pos..].find("<string>") {
+            let full_start = pos + s;
+            let val_start = full_start + 8;
+            let Some(rel_end) = slice[val_start..].find("</string>") else {
+                break;
+            };
+            let val_end = val_start + rel_end;
+            let full_end = val_end + 9;
+            if !slice[val_start..val_end].contains('<') {
+                items.push((full_start, full_end, &slice[val_start..val_end]));
+            }
+            pos = full_end;
+        }
+        let first = *items.first()?;
+        let last = if runtime(first.2.trim()) {
+            *items.get(1)?
         } else {
             first
         };
-        if !paseo(last[1].trim()) {
+        if !paseo(last.2.trim()) {
             return None;
         }
-        let offset = c.get(1)?.start();
-        let start = c[1].find("<string>")?;
-        let range = offset + start..offset + last.get(0)?.end();
+        let range = arr_start + first.0..arr_start + last.1;
         text.replace_range(range, &format!("<string>{target}</string>"));
         modified = true;
     }
@@ -428,8 +545,20 @@ impl Plan {
             }
         }
         let auto = config_root().join("autostart");
-        let hidden = Regex::new(r"(?im)^[ \t]*Hidden\s*=\s*true\s*$").unwrap();
-        let field = Regex::new(r"(?im)^[ \t]*Hidden\s*=.*$").unwrap();
+        let is_hidden_field = |line: &str| {
+            line.split_once('=')
+                .is_some_and(|(k, _)| k.trim_matches([' ', '\t']).eq_ignore_ascii_case("hidden"))
+        };
+        let is_hidden_true = |raw: &str| {
+            raw.lines().any(|line| {
+                line.trim_end_matches('\r')
+                    .split_once('=')
+                    .is_some_and(|(k, v)| {
+                        k.trim_matches([' ', '\t']).eq_ignore_ascii_case("hidden")
+                            && v.trim_matches([' ', '\t']).eq_ignore_ascii_case("true")
+                    })
+            })
+        };
         for path in list(&auto).into_iter().chain(list("/etc/xdg/autostart")) {
             let n = path.file_name().unwrap().to_string_lossy();
             let lower = n.to_lowercase();
@@ -443,7 +572,7 @@ impl Plan {
             let display = path.display();
             if !path.starts_with(&auto) {
                 let user = auto.join(n.as_ref());
-                if read(&user).is_some_and(|raw| hidden.is_match(&raw)) {
+                if read(&user).is_some_and(|raw| is_hidden_true(&raw)) {
                     continue;
                 }
                 self.finding("service.xdg_autostart_system","warning",&path,"xdg-autostart-system",
@@ -453,7 +582,7 @@ impl Plan {
                 continue;
             }
             let Some(raw) = read(&path) else { continue };
-            if hidden.is_match(&raw) {
+            if is_hidden_true(&raw) {
                 continue;
             }
             let can_fix = !path.is_symlink() && audit::writable(&path);
@@ -463,14 +592,26 @@ impl Plan {
                 "An older Paseo or Paseo Bun desktop autostart entry can start a competing daemon on port 6767 on login.",
                 if can_fix { "" } else { &manual });
             if can_fix {
-                let updated = if field.is_match(&raw) {
-                    field.replace(&raw, "Hidden=true").into_owned()
-                } else {
-                    format!(
-                        "{raw}{}Hidden=true\n",
-                        if raw.ends_with('\n') { "" } else { "\n" }
-                    )
-                };
+                let mut replaced = false;
+                let mut updated = String::with_capacity(raw.len() + 16);
+                for segment in raw.split_inclusive('\n') {
+                    let (body, nl) = segment.strip_suffix('\n').map_or((segment, ""), |b| (b, "\n"));
+                    let (body, cr) = body.strip_suffix('\r').map_or((body, ""), |b| (b, "\r"));
+                    if !replaced && is_hidden_field(body) {
+                        updated.push_str("Hidden=true");
+                        updated.push_str(cr);
+                        updated.push_str(nl);
+                        replaced = true;
+                    } else {
+                        updated.push_str(segment);
+                    }
+                }
+                if !replaced {
+                    if !updated.ends_with('\n') {
+                        updated.push('\n');
+                    }
+                    updated.push_str("Hidden=true\n");
+                }
                 self.fix(
                     &format!("service.disable_autostart_{}", key(&n)),
                     "disable_xdg_autostart",

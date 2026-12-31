@@ -243,11 +243,10 @@ impl EpiIntegration {
             embedded_views: crate::EmbeddedViews::new(window.window_handle().map(|h| h.as_raw())),
         };
 
-        let icon = native_options
-            .viewport
-            .icon
-            .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(load_default_egui_icon()));
+        let icon = native_options.viewport.icon.clone().or_else(|| {
+            cfg!(any(target_os = "windows", target_os = "macos"))
+                .then(|| std::sync::Arc::new(load_default_egui_icon()))
+        });
 
         let app_icon_setter = super::app_icon::AppTitleIconSetter::new(
             native_options
@@ -255,7 +254,7 @@ impl EpiIntegration {
                 .title
                 .clone()
                 .unwrap_or_else(|| app_name.to_owned()),
-            Some(icon),
+            icon,
         );
 
         if native_options.system_font_fallback {

@@ -70,13 +70,13 @@ fn setup_wizard_click_through_and_discard() {
     };
     state.config.setup_pending = true;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Simple", "Continue", "Skip for now", "Skip for now", "Leave without saving"] {
+    for name in ["Simple", "Continue", "Continue", "Skip for now", "Skip for now", "Leave without saving"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
     assert_eq!(state.config, original);
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Expert", "Continue", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+    for name in ["Expert", "Continue", "Continue", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
@@ -88,7 +88,7 @@ fn setup_wizard_click_through_and_discard() {
     state.active_view = ActiveView::Settings;
     state.config.builtin_plugin_uis.import_sessions = false;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Continue", "Continue", "Skip for now", "Continue", "Continue", "Choose sessions", "Review"] {
+    for name in ["Continue", "Continue", "Continue", "Skip for now", "Continue", "Continue", "Choose sessions", "Review"] {
         click(name, &mut state);
     }
     assert!(crate::session_import::tests::asks(&mut sent).is_empty());
@@ -359,7 +359,7 @@ fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
     state.focus_composer = false;
 
     let run_settings = |state: &mut AppState, events: Vec<egui::Event>| {
-        let _ = state.frame_pacer.try_begin_frame(std::time::Instant::now());
+        let _ = state.frame_pacer.try_begin_frame(crate::time::Instant::now());
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 3600.0))),
             events,

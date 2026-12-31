@@ -504,7 +504,7 @@ impl View {
     /// Keep the transition from fallback lines to textured silk outside measured frames.
     #[cfg(feature = "bench")]
     pub fn prepare_bench_texture(&mut self, ctx: &egui::Context) {
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         while self.texture(ctx).is_none() {
             assert!(start.elapsed().as_secs() < 60, "graph texture did not load");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2522,7 +2522,7 @@ mod tests {
     use crate::ui::shader::offscreen;
     use eframe::egui_wgpu::RenderState;
     use eframe::wgpu;
-    use std::time::Instant;
+    use crate::time::Instant;
 
     #[test]
     fn graph_name_keeps_its_full_width_at_the_edge() {
@@ -2896,9 +2896,9 @@ mod tests {
 
         fn wait_for_atlas(&mut self) {
             // Name tests need the atlas before the first frame of the fixture.
-            let give_up = std::time::Instant::now() + Duration::from_secs(120);
+            let give_up = crate::time::Instant::now() + Duration::from_secs(120);
             while self.state.graph.view.texture(&self.ctx).is_none() {
-                assert!(std::time::Instant::now() < give_up, "the picture is never drawn");
+                assert!(crate::time::Instant::now() < give_up, "the picture is never drawn");
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -2945,7 +2945,7 @@ mod tests {
         app.settle();
         for (label, mode) in [
             ("Guild Hall", GraphMode::Guild), ("Platinum", GraphMode::Platinum),
-            ("Sortie", GraphMode::Sortie), ("Spydr", GraphMode::Spydr), ("Classic", GraphMode::Classic),
+            ("Sortie", GraphMode::Sortie), ("Hive", GraphMode::Spydr), ("Classic", GraphMode::Classic),
         ] {
             let rect = app.state.graph.view.rect;
             let classic = app.state.config.agent_graph_mode == GraphMode::Classic;

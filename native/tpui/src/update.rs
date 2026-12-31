@@ -7,7 +7,8 @@ use crossbeam_channel::{Receiver, Sender};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use crate::time::{Duration, Instant};
+use std::time::SystemTime;
 
 /// Set for the process that takes over: `update` for a new build, `restart` for the same one, and
 /// `rollback` for the earlier one after a new build that did not start.
@@ -173,6 +174,12 @@ pub(crate) fn wait_for_end(id: u32, timeout: Duration) -> bool {
         std::thread::sleep(timeout);
     }
     has_ended()
+}
+
+/// Returns whether the process `id` has ended within `timeout`.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn wait_for_end(_id: u32, _timeout: Duration) -> bool {
+    true
 }
 
 /// Returns whether the process `id` has ended within `timeout`.
@@ -482,6 +489,8 @@ impl Updater {
                 Err(err) => err,
             }
         };
+        #[cfg(not(any(unix, windows)))]
+        let err = io::Error::other("restarts are unsupported in the browser");
         if let Some((versions, _)) = &versions {
             if let Err(err) = versions.go_back(&err.to_string()) {
                 log::error!("could not go back to this version: {err}");

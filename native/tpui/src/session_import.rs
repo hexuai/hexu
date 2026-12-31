@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// How many sessions of each provider are asked for. The daemon ranks all of them for every request,
 /// so a longer list replaces the shorter one. It refuses more than the last.
@@ -298,6 +298,13 @@ fn active_handles_fingerprint(agents: &HashMap<String, crate::state::AgentEntry>
 }
 
 /// Reads all provider session handles recorded in a local Paseo daemon's `paseo.db` (read-only).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn read_paseo_db_handles(_db_path: &Path) -> HashSet<String> {
+    HashSet::new()
+}
+
+/// Reads all provider session handles recorded in a local Paseo daemon's `paseo.db` (read-only).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_paseo_db_handles(db_path: &Path) -> HashSet<String> {
     let mut handles = HashSet::new();
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;

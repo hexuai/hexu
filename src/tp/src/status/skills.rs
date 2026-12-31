@@ -89,12 +89,31 @@ pub(super) fn outdated(release: &Path) -> Vec<String> {
         return issues;
     }
     if let Some(manifest) = read(release.join("tpui-skills.sha256")) {
-        let entry =
-            Regex::new(r"^([a-f0-9]{64})\s+\*?([a-z0-9-]+)/(SKILL\.md|scripts/[a-z0-9-]+\.ts)$")
-                .unwrap();
+        let slug = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        };
         for line in manifest.lines() {
-            if let Some(c) = entry.captures(line.trim()) {
-                compare(&c[2], &c[3], &c[1])
+            let line = line.trim();
+            let Some((hash, rest)) = line.split_once(|c: char| matches!(c, ' ' | '\t')) else {
+                continue;
+            };
+            if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'a'..=b'f' | b'0'..=b'9')) {
+                continue;
+            }
+            let rest = rest.trim_start_matches([' ', '\t']);
+            let rest = rest.strip_prefix('*').unwrap_or(rest);
+            let Some((skill, rel)) = rest.split_once('/') else {
+                continue;
+            };
+            let ok_rel = rel == "SKILL.md"
+                || rel
+                    .strip_prefix("scripts/")
+                    .and_then(|s| s.strip_suffix(".ts"))
+                    .is_some_and(slug);
+            if slug(skill) && ok_rel {
+                compare(skill, rel, hash)
             }
         }
     }

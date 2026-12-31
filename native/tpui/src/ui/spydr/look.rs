@@ -1,4 +1,4 @@
-//! The colours of the web, taken from the theme.
+//! The colours of the hive, taken from the theme.
 
 use super::role_style;
 use crate::spydr::Role;
@@ -34,7 +34,7 @@ impl Look {
         };
         Self {
             p,
-            silk: p.foreground_muted.lerp_to_gamma(p.accent_bright, 0.25),
+            silk: p.foreground_muted.lerp_to_gamma(p.dot_warning, 0.55),
             done: p.dot_success,
             failed: p.dot_danger,
             asks: p.dot_warning,
@@ -56,6 +56,39 @@ impl Look {
 
     pub(super) const fn task_role(&self, role: Role) -> role_style::Style {
         self.task_roles[role as usize]
+    }
+
+    /// Warm honey gold for bees and honeycomb canvas art, adapted for dark and light themes.
+    pub const fn honey_art(&self) -> Color32 {
+        if self.p.dark {
+            Color32::from_rgb(246, 192, 46)
+        } else {
+            Color32::from_rgb(228, 158, 18)
+        }
+    }
+
+    /// Deep beeswax charcoal for bee stripes and outlines on canvas art.
+    pub const fn bee_ink(&self) -> Color32 {
+        if self.p.dark {
+            Color32::from_rgb(28, 22, 16)
+        } else {
+            Color32::from_rgb(42, 30, 18)
+        }
+    }
+
+    /// Translucent wing fill and rim for canvas bee art.
+    pub fn bee_wings(&self) -> (Color32, Color32) {
+        if self.p.dark {
+            (
+                Color32::from_rgba_unmultiplied(235, 246, 255, 160),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 215),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(255, 255, 255, 215),
+                Color32::from_rgba_unmultiplied(110, 130, 152, 185),
+            )
+        }
     }
 
     /// `color` for a label or an icon on a panel or on its own tint.
