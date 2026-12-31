@@ -1,6 +1,6 @@
 //! Does the part of the GPU setup that needs no window on a thread, while the window is made.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
 
 use epaint::mutex::Mutex;
@@ -39,9 +39,15 @@ pub(crate) struct Gpu {
 
 pub(crate) type Made = (wgpu::Instance, Gpu);
 
-/// A GPU setup that a thread works on. The first painter takes it.
+struct Inner {
+    instance_rx: Option<mpsc::Receiver<wgpu::Instance>>,
+    handle: Option<JoinHandle<Option<Made>>>,
+}
+
+/// A GPU setup that a thread works on. The first painter takes the instance first, then the rest
+/// once the surface exists.
 #[derive(Clone)]
-pub struct EarlySetup(Arc<Mutex<Option<JoinHandle<Option<Made>>>>>);
+pub struct EarlySetup(Arc<Mutex<Inner>>);
 
 impl EarlySetup {
     /// Starts on the setup that `config` describes. The thread calls `done` before anyone gets
@@ -54,6 +60,7 @@ impl EarlySetup {
             return None;
         }
         let create_new = create_new.clone();
+        let (instance_tx, instance_rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("gpu-setup".to_owned())
             .spawn(move || {
@@ -62,6 +69,7 @@ impl EarlySetup {
                     let power_preference = create_new.power_preference;
                     let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
                     step("gpu_instance");
+                    let _ = instance_tx.send(instance.clone());
                     let adapter = crate::request_adapter(&instance, power_preference, None, &[])
                         .await
                         .ok()?;
@@ -75,7 +83,12 @@ impl EarlySetup {
                 done();
                 made
             })
-            .map(|handle| Self(Arc::new(Mutex::new(Some(handle)))))
+            .map(|handle| {
+                Self(Arc::new(Mutex::new(Inner {
+                    instance_rx: Some(instance_rx),
+                    handle: Some(handle),
+                })))
+            })
             .ok()
     }
 
@@ -84,9 +97,24 @@ impl EarlySetup {
         drop(self.take());
     }
 
+    /// Waits only for the `wgpu::Instance`, so surface creation can overlap with adapter/device/renderer setup.
+    pub(crate) fn take_instance(&self) -> Option<wgpu::Instance> {
+        let rx = self.0.lock().instance_rx.take()?;
+        rx.recv().ok()
+    }
+
     /// Waits for the setup. `None` if there is none, or if it was taken before.
     pub(crate) fn take(&self) -> Option<Made> {
-        let handle = self.0.lock().take()?;
+        let handle = {
+            let mut inner = self.0.lock();
+            inner.instance_rx = None;
+            inner.handle.take()?
+        };
         handle.join().ok().flatten()
+    }
+
+    /// Waits for the adapter/device/renderer after `take_instance`.
+    pub(crate) fn take_gpu(&self) -> Option<Gpu> {
+        self.take().map(|(_, gpu)| gpu)
     }
 }

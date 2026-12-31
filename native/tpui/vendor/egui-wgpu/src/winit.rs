@@ -221,9 +221,9 @@ pub struct Painter {
     readback_waiter: Option<ReadbackWaiter>,
 
     instance: wgpu::Instance,
-    /// What was made before the first window, for that window.
+    /// What was started before the first window, for that window.
     #[cfg(target_os = "linux")]
-    early: Option<crate::early::Gpu>,
+    early: Option<crate::early::EarlySetup>,
     render_state: Option<RenderState>,
 
     // Per viewport/window:
@@ -267,8 +267,14 @@ impl Painter {
         #[cfg(target_os = "linux")]
         crate::early::step("window_made");
         #[cfg(target_os = "linux")]
-        let (instance, early) = match config.early.as_ref().and_then(|early| early.take()) {
-            Some((instance, gpu)) => (instance, Some(gpu)),
+        let (instance, early) = match config.early.clone() {
+            Some(early) => match early.take_instance() {
+                Some(instance) => (instance, Some(early)),
+                None => {
+                    early.cancel();
+                    (config.wgpu_setup.new_instance().await, None)
+                }
+            },
             None => (config.wgpu_setup.new_instance().await, None),
         };
         #[cfg(not(target_os = "linux"))]
@@ -670,7 +676,9 @@ impl Painter {
         #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
         let mut surface = create_normal_surface(&self.instance)?;
         #[cfg(target_os = "linux")]
-        if let Some(gpu) = self.early.take() {
+        if let Some(early) = self.early.take()
+            && let Some(gpu) = early.take_gpu()
+        {
             self.render_state = crate::render_state_of(&self.instance, gpu, &surface, self.options);
             if self.render_state.is_none() {
                 // Another adapter may do, and this instance may not know all of them.

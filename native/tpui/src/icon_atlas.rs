@@ -18,27 +18,33 @@ fn preloaded_store() -> &'static Mutex<HashMap<(u16, u16), ColorImage, FxBuildHa
     PRELOADED_ICONS.get_or_init(|| Mutex::new(HashMap::with_capacity_and_hasher(64, FxBuildHasher)))
 }
 
-/// Pre-rasterizes the shell's initial SVG icons on a background startup thread so frame 0 can
-/// pack them straight into the GPU atlas without invoking `resvg` on the UI thread.
-pub fn preload_startup_icons(ui_font_size: f32) {
+/// Pre-rasterizes the shell's initial SVG icons for `pixels_per_point` on a background startup
+/// thread so frame 0 can pack them straight into the GPU atlas without invoking `resvg` on the UI
+/// thread.
+pub fn preload_startup_icons(ui_font_size: f32, pixels_per_point: f32) {
     crate::theme::set_ui_font_size(ui_font_size);
     const SHELL_16: &[Icon] = &[
         Icon::PanelLeft,
         Icon::SquarePen,
         Icon::Search,
-        Icon::SquareKanban,
-        Icon::Clock,
-        Icon::Cpu,
-        Icon::Gauge,
-        Icon::SquareSlash,
-        Icon::BrushCleaning,
+        Icon::PanelRight,
+        Icon::Maximize2,
+        Icon::Plus,
+        Icon::ListFilter,
+        Icon::FolderPlus,
+    ];
+    const SHELL_14: &[Icon] = &[
         Icon::Settings,
         Icon::Palette,
         Icon::RefreshCw,
-        Icon::PanelRight,
-        Icon::Maximize2,
-    ];
-    const SHELL_14: &[Icon] = &[
+        Icon::CircleArrowUp,
+        Icon::Zap,
+        Icon::Disc3,
+        Icon::Leaf,
+        Icon::CircleQuestionMark,
+        Icon::Bell,
+        Icon::BellOff,
+        Icon::ClipboardPaste,
         Icon::Plus,
         Icon::ListFilter,
         Icon::FolderPlus,
@@ -58,29 +64,26 @@ pub fn preload_startup_icons(ui_font_size: f32) {
     let s12 = crate::theme::icon_px(12.0);
     let opts = resvg::usvg::Options::default();
 
-    // Rasterize common desktop scale factors (`1.0`, `1.25`, `1.5`, `2.0`) while GPU init runs.
-    let mut batch: Vec<((u16, u16), ColorImage)> = Vec::with_capacity(64);
-    for &ppp in &[1.0f32, 2.0, 1.25, 1.5] {
-        for &(icons, size) in &[(SHELL_16, s16), (SHELL_14, s14), (SHELL_12, s12)] {
-            let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-            let hint = egui::SizeHint::Size {
-                width: u32::from(px),
-                height: u32::from(px),
-                maintain_aspect_ratio: true,
-            };
-            for &icon in icons {
-                if let Ok(img) =
-                    egui_extras::image::load_svg_bytes_with_size(icon.bytes(), hint, &opts)
-                {
-                    batch.push(((icon as u16, px), img));
-                }
+    let ppp = pixels_per_point.clamp(0.2, 16.0);
+    let mut batch: Vec<((u16, u16), ColorImage)> = Vec::with_capacity(32);
+    for &(icons, size) in &[(SHELL_16, s16), (SHELL_14, s14), (SHELL_12, s12)] {
+        let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
+        let hint = egui::SizeHint::Size {
+            width: u32::from(px),
+            height: u32::from(px),
+            maintain_aspect_ratio: true,
+        };
+        for &icon in icons {
+            if let Ok(img) =
+                egui_extras::image::load_svg_bytes_with_size(icon.bytes(), hint, &opts)
+            {
+                batch.push(((icon as u16, px), img));
             }
         }
-        // Flush each scale factor incrementally so frame 0 hits as soon as the first scale finishes.
-        if let Ok(mut store) = preloaded_store().lock() {
-            for (k, img) in batch.drain(..) {
-                store.entry(k).or_insert(img);
-            }
+    }
+    if let Ok(mut store) = preloaded_store().lock() {
+        for (k, img) in batch.drain(..) {
+            store.entry(k).or_insert(img);
         }
     }
 }
