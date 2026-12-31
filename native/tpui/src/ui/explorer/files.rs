@@ -4,7 +4,9 @@ use crate::config::FilesViewMode;
 use crate::diff_cache::{FileTreeRow, format_file_size, with_explorer_state};
 use crate::flow;
 use crate::icons::{FileIcon, Icon};
-use crate::state::{AppState, normalize_explorer_dir_path};
+use crate::state::{
+    AppState, normalize_explorer_dir_path, normalize_explorer_entry_path,
+};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::explorer::{
@@ -13,9 +15,10 @@ use crate::ui::explorer::{
 };
 use crate::ui::fit;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, context_menu, empty_state,
-    has_open_menu, menu_row, menu_separator, middle_elided_galley, paint_cached_text,
-    paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_vertical_rule,
+    ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley, context_menu,
+    empty_state, has_open_menu, menu_row, menu_separator, middle_elided_galley,
+    middle_elided_galley_italic, paint_cached_text, paint_file_icon, paint_file_icon_alpha,
+    paint_hover, paint_icon, paint_spinner, paint_vertical_rule,
     paint_selection, row_galley_top, scroll_into_view, search_field, segmented_control, selected_fill, tooltip,
 };
 use egui::{
@@ -28,6 +31,39 @@ use std::path::Path;
 const CHEVRON_SLOT: f32 = 14.0;
 const ICON_GAP_FROM_CHEVRON: f32 = 17.0;
 const NAME_GAP_FROM_ICON: f32 = 14.0;
+const IGNORED_BADGE: &str = "ignored";
+const IGNORED_TOOLTIP: &str = "Ignored by .gitignore";
+const IGNORED_ICON_ALPHA: u8 = 128;
+const MIN_NAME_WIDTH_WITH_BADGE: f32 = 84.0;
+
+fn maybe_paint_ignored_badge(ui: &Ui, p: &Palette, left: f32, right: &mut f32, cy: f32) {
+    let font = ui_font(Weight::Regular, 10.5);
+    let galley = cached_no_wrap_galley(ui.painter(), IGNORED_BADGE, font, Color32::PLACEHOLDER);
+    let badge_w = galley.size().x;
+    if *right - left - badge_w - 8.0 < MIN_NAME_WIDTH_WITH_BADGE {
+        return;
+    }
+    let top = row_galley_top(ui.painter(), cy, &galley);
+    let x = (*right - badge_w).round();
+    ui.painter()
+        .galley(Pos2::new(x, top), galley, p.foreground_extra_muted);
+    *right = x - 8.0;
+}
+
+fn entry_name_galley(
+    painter: &egui::Painter,
+    name: &str,
+    font: egui::FontId,
+    color: Color32,
+    avail: f32,
+    ignored: bool,
+) -> std::sync::Arc<egui::Galley> {
+    if ignored {
+        middle_elided_galley_italic(painter, name, font, color, avail)
+    } else {
+        middle_elided_galley(painter, name, font, color, avail)
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -324,6 +360,7 @@ pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
             view.file_tree_cache.ensure_fresh(
                 &cwd,
                 &state.explorer.file_tree,
+                &state.explorer.git_ignore,
                 fallback_root,
                 &view.file_filter,
             );
@@ -405,6 +442,7 @@ pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
                 view.file_tree_cache.ensure_fresh(
                     &cwd,
                     &state.explorer.file_tree,
+                    &state.explorer.git_ignore,
                     fallback_root,
                     &view.file_filter,
                 );
@@ -652,6 +690,7 @@ fn paint_file_tree_row(
             depth,
             expanded,
             loading,
+            ignored,
             ..
         } => {
             let id = ui.scope_id().with(("file_tree_dir", path));
@@ -666,6 +705,16 @@ fn paint_file_tree_row(
             paint_file_tree_indent_guides(ui, slot, *depth, lines, base);
 
             let icon_center = Pos2::new(icon_x, cy);
+            let icon_color = if *ignored {
+                p.foreground_extra_muted
+            } else {
+                p.foreground_muted
+            };
+            let name_color = if *ignored {
+                p.foreground_extra_muted
+            } else {
+                p.foreground
+            };
 
             if p.win2k {
                 let at = Pos2::new(chevron_x + 0.5, cy);
@@ -675,7 +724,7 @@ fn paint_file_tree_row(
                     if *expanded { Icon::FolderOpen } else { Icon::Folder },
                     icon_center,
                     16.0,
-                    p.foreground,
+                    if *ignored { p.foreground_muted } else { p.foreground },
                 );
             } else {
                 let chevron = if *expanded {
@@ -683,15 +732,16 @@ fn paint_file_tree_row(
                 } else {
                     Icon::ChevronRight
                 };
-                paint_icon(ui, chevron, Pos2::new(chevron_x, cy), 14.0, p.foreground_muted);
+                paint_icon(ui, chevron, Pos2::new(chevron_x, cy), 14.0, icon_color);
                 let folder_icon = if *expanded {
                     Icon::FolderOpen
                 } else {
                     Icon::Folder
                 };
-                paint_icon(ui, folder_icon, icon_center, 16.0, p.foreground_muted);
+                paint_icon(ui, folder_icon, icon_center, 16.0, icon_color);
             }
 
+            let left = (icon_x + NAME_GAP_FROM_ICON).round();
             let mut right = (row_rect(slot).right() - 8.0).floor();
             if *loading {
                 let spinner_center = Pos2::new(right - 6.0, cy);
@@ -704,21 +754,28 @@ fn paint_file_tree_row(
                 );
                 right -= 18.0;
             }
+            if *ignored {
+                maybe_paint_ignored_badge(ui, p, left, &mut right, cy);
+            }
 
-            let left = (icon_x + NAME_GAP_FROM_ICON).round();
             let font = ui_font(Weight::Regular, 13.0);
             let avail = (right - left).max(0.0);
             fit::lacks(ui.painter(), |width| width(name, &font) - avail);
-            let galley = middle_elided_galley(ui.painter(), name, font, p.foreground, avail);
+            let galley = entry_name_galley(ui.painter(), name, font, name_color, avail, *ignored);
             let top = row_galley_top(ui.painter(), cy, &galley);
-            ui.painter().galley(Pos2::new(left, top), galley, p.foreground);
+            ui.painter().galley(Pos2::new(left, top), galley, name_color);
 
-            let spoken = if *loading {
-                format!("{name}, loading")
+            let state_label = if *loading {
+                "loading"
             } else if *expanded {
-                format!("{name}, expanded")
+                "expanded"
             } else {
-                format!("{name}, collapsed")
+                "collapsed"
+            };
+            let spoken = if *ignored {
+                format!("{name}, {state_label}, ignored")
+            } else {
+                format!("{name}, {state_label}")
             };
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(
@@ -856,12 +913,16 @@ fn paint_file_tree_row(
                 *clicked_select = Some(path.clone());
                 action = Some(FilesAction::ToggleTreeDir(path.clone()));
             }
+            if *ignored && !has_open_menu(ui, &resp) {
+                tooltip(resp, base, IGNORED_TOOLTIP, None);
+            }
         }
         FileTreeRow::File {
             path,
             name,
             depth,
             size,
+            ignored,
             ..
         } => {
             let id = ui.scope_id().with(("file_tree_file", path));
@@ -873,8 +934,19 @@ fn paint_file_tree_row(
             paint_tree_row_chrome(ui, p, id, slot, icon_x, is_selected, hot, is_focused || resp.has_focus());
             paint_file_tree_indent_guides(ui, slot, *depth, lines, base);
 
-            paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(icon_x, cy), 16.0);
+            if *ignored {
+                paint_file_icon_alpha(
+                    ui,
+                    FileIcon::for_name(name),
+                    Pos2::new(icon_x, cy),
+                    16.0,
+                    IGNORED_ICON_ALPHA,
+                );
+            } else {
+                paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(icon_x, cy), 16.0);
+            }
 
+            let left = (icon_x + NAME_GAP_FROM_ICON).round();
             let mut right = (row_rect(slot).right() - 8.0).floor();
             if let Some(bytes) = *size {
                 let text = format_file_size(bytes);
@@ -889,17 +961,29 @@ fn paint_file_tree_row(
                 .width();
                 right -= size_w + 12.0;
             }
+            if *ignored {
+                maybe_paint_ignored_badge(ui, p, left, &mut right, cy);
+            }
 
-            let left = (icon_x + NAME_GAP_FROM_ICON).round();
+            let name_color = if *ignored {
+                p.foreground_extra_muted
+            } else {
+                p.foreground
+            };
             let font = ui_font(Weight::Regular, 13.0);
             let avail = (right - left).max(0.0);
             fit::lacks(ui.painter(), |width| width(name, &font) - avail);
-            let galley = middle_elided_galley(ui.painter(), name, font, p.foreground, avail);
+            let galley = entry_name_galley(ui.painter(), name, font, name_color, avail, *ignored);
             let top = row_galley_top(ui.painter(), cy, &galley);
-            ui.painter().galley(Pos2::new(left, top), galley, p.foreground);
+            ui.painter().galley(Pos2::new(left, top), galley, name_color);
 
+            let spoken = if *ignored {
+                format!("{name}, ignored")
+            } else {
+                name.clone()
+            };
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, name)
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, spoken.clone())
             });
 
             context_menu(&resp, |ui| {
@@ -964,7 +1048,11 @@ fn paint_file_tree_row(
                 action = Some(FilesAction::Preview(path.clone()));
             }
             if !has_open_menu(ui, &resp) {
-                tooltip(resp, base, path, None);
+                if *ignored {
+                    tooltip(resp, base, &format!("{path}\n{IGNORED_TOOLTIP}"), None);
+                } else {
+                    tooltip(resp, base, path, None);
+                }
             }
         }
         FileTreeRow::Loading { depth, .. } => {
@@ -1134,6 +1222,8 @@ fn show_files_folder_body(
         return action;
     }
     ui.add_space(4.0);
+    let current_dir = normalize_explorer_dir_path(&state.explorer.current_path);
+    let parent_ignored = state.explorer.git_ignore.is_ancestor_ignored(&current_dir);
     let key = format!("files/{}", state.explorer.current_path);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     let row_h = ui_row(FILE_ROW_HEIGHT).round();
@@ -1141,7 +1231,10 @@ fn show_files_folder_body(
         area.show_rows(ui, row_h, indices.len(), |ui, range| {
             for &index in &indices[range] {
                 let entry = &state.explorer.files[index];
-                if let Some(picked) = folder_file_row(ui, p, entry, row_h, prefetch) {
+                let rel_path = normalize_explorer_entry_path(&current_dir, &entry.path, &entry.name);
+                let ignored = parent_ignored
+                    || state.explorer.git_ignore.is_direct_ignored(&current_dir, &rel_path);
+                if let Some(picked) = folder_file_row(ui, p, entry, row_h, ignored, prefetch) {
                     action = Some(picked);
                 }
             }
@@ -1225,12 +1318,18 @@ fn folder_file_row(
     p: &Palette,
     entry: &crate::protocol::FileEntry,
     row_h: f32,
+    ignored: bool,
     prefetch: &mut FilesPrefetch<'_>,
 ) -> Option<FilesAction> {
     let is_dir = entry.kind == "directory";
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
+    let spoken = if ignored {
+        format!("{}, ignored", entry.name)
+    } else {
+        entry.name.clone()
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spoken.clone()));
     let rect = row_rect(slot);
     let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
@@ -1241,10 +1340,18 @@ fn folder_file_row(
     let icon_at = Pos2::new((rect.left() + 16.0).round(), cy);
     if is_dir {
         let icon = if hot { Icon::FolderOpen } else { Icon::Folder };
-        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
+        let icon_color = if ignored {
+            p.foreground_extra_muted
+        } else {
+            p.foreground_muted
+        };
+        paint_icon(ui, icon, icon_at, 16.0, icon_color);
+    } else if ignored {
+        paint_file_icon_alpha(ui, FileIcon::for_name(&entry.name), icon_at, 16.0, IGNORED_ICON_ALPHA);
     } else {
         paint_file_icon(ui, FileIcon::for_name(&entry.name), icon_at, 16.0);
     }
+    let left = (rect.left() + 32.0).round();
     let mut right = (rect.right() - 8.0).floor();
     if let Some(bytes) = entry.size.filter(|_| !is_dir) {
         let at = Pos2::new(right, cy);
@@ -1261,12 +1368,20 @@ fn folder_file_row(
         .width()
             + 12.0;
     }
-    let left = (rect.left() + 32.0).round();
+    if ignored {
+        maybe_paint_ignored_badge(ui, p, left, &mut right, cy);
+    }
+    let name_color = if ignored {
+        p.foreground_extra_muted
+    } else {
+        p.foreground
+    };
     let font = ui_font(Weight::Regular, 13.0);
-    fit::lacks(ui.painter(), |width| width(&entry.name, &font) - (right - left));
-    let name = middle_elided_galley(ui.painter(), &entry.name, font, p.foreground, right - left);
+    let avail = (right - left).max(0.0);
+    fit::lacks(ui.painter(), |width| width(&entry.name, &font) - avail);
+    let name = entry_name_galley(ui.painter(), &entry.name, font, name_color, avail, ignored);
     let top = row_galley_top(ui.painter(), cy, &name);
-    ui.painter().galley(Pos2::new(left, top), name, p.foreground);
+    ui.painter().galley(Pos2::new(left, top), name, name_color);
 
     let mut action = None;
     let rel_path = normalize_explorer_dir_path(&entry.path);
@@ -1384,6 +1499,9 @@ fn folder_file_row(
             FilesAction::Preview(path_for_menu)
         });
     }
+    if ignored && !has_open_menu(ui, &resp) {
+        tooltip(resp, p, IGNORED_TOOLTIP, None);
+    }
     action
 }
 
@@ -1482,7 +1600,8 @@ mod tests {
     use crate::diff_cache::FileTreeCache;
     use crate::protocol::FileEntry;
     use crate::state::{
-        ExplorerTab, FileTreeStore, MAX_EXPLORER_CACHED_DIRS, normalize_explorer_dir_path,
+        ExplorerTab, FileTreeStore, GitIgnoreCache, MAX_EXPLORER_CACHED_DIRS,
+        MAX_GITIGNORE_CACHED_DIRS, normalize_explorer_dir_path,
     };
     use crate::ui::explorer::show_right_explorer;
 
@@ -1559,7 +1678,7 @@ mod tests {
         let mut cache = FileTreeCache::default();
 
         // Collapsed root: dirs sorted case-insensitively, then files.
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         let names: Vec<(&str, u16)> = cache
             .rows()
             .iter()
@@ -1583,7 +1702,7 @@ mod tests {
         // Expand src and src/ui.
         assert!(!store.expand("src"), "src is already cached");
         assert!(!store.expand("src/ui"), "src/ui is already cached");
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         let paths: Vec<(&str, u16)> = cache
             .rows()
             .iter()
@@ -1612,7 +1731,7 @@ mod tests {
         // Collapsing subtree "src" collapses both "src" and "src/ui".
         assert!(store.collapse_subtree("src"));
         assert!(store.expanded.is_empty());
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         assert_eq!(cache.rows().len(), 4);
     }
 
@@ -1633,7 +1752,7 @@ mod tests {
         assert!(store.is_loading("lazy"));
 
         let mut cache = FileTreeCache::default();
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         // Root entries sort alphabetically: "broken" [0], "lazy" [1], loading row [2].
         assert!(matches!(
             &cache.rows()[0],
@@ -1651,7 +1770,7 @@ mod tests {
         // Once loaded, loading placeholder is replaced by real children and subsequent expand needs no fetch.
         store.apply_loaded("lazy", vec![file_entry("lazy/child.rs", 99)], None);
         assert!(!store.is_loading("lazy"));
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         assert!(matches!(
             &cache.rows()[2],
             FileTreeRow::File { path, depth: 1, .. } if path == "lazy/child.rs"
@@ -1662,7 +1781,7 @@ mod tests {
         // Error on a subdirectory renders inline Error row without hiding root siblings.
         assert!(store.expand("broken"));
         store.apply_loaded("broken", Vec::new(), Some("Permission denied".into()));
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         assert!(cache.rows().iter().any(|r| matches!(
             r,
             FileTreeRow::Error { dir_path, message, depth: 1 }
@@ -1691,7 +1810,7 @@ mod tests {
 
         // Filter for "explorer" should auto-expand "src" -> "src/ui" -> "src/ui/explorer.rs"
         // and omit "docs" and root files.
-        cache.ensure_fresh("/repo", &store, &[], "explorer");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "explorer");
         let rows = cache.rows();
         assert_eq!(rows.len(), 3);
         assert!(matches!(&rows[0], FileTreeRow::Dir { path, expanded: true, depth: 0, .. } if path == "src"));
@@ -1699,7 +1818,7 @@ mod tests {
         assert!(matches!(&rows[2], FileTreeRow::File { path, depth: 2, .. } if path == "src/ui/explorer.rs"));
 
         // Clearing filter restores the exact pre-filter expanded set (only "docs" expanded).
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         let restored: Vec<&str> = cache
             .rows()
             .iter()
@@ -1716,7 +1835,7 @@ mod tests {
         let mut store = sample_store();
         store.expand("src");
         let mut cache = FileTreeCache::default();
-        cache.ensure_fresh("/repo", &store, &[], "");
+        cache.ensure_fresh("/repo", &store, &GitIgnoreCache::default(), &[], "");
         let rows = cache.rows();
         // Order: docs (0, collapsed), src (0, expanded), src/ui (1, collapsed), src/lib.rs (1), src/main.rs (1), Cargo.toml (0), README.md (0)
 
@@ -1774,37 +1893,46 @@ mod tests {
     #[test]
     fn cache_hits_on_steady_inputs_and_matches_fresh_build_when_any_key_changes() {
         let mut store = sample_store();
+        let mut ignored = GitIgnoreCache::default();
         let mut cache = FileTreeCache::default();
 
-        cache.ensure_fresh("/repo-a", &store, &[], "");
+        cache.ensure_fresh("/repo-a", &store, &ignored, &[], "");
         assert_eq!(cache.rebuild_count(), 1);
 
         // Steady state: zero rebuilds.
         for _ in 0..5 {
-            cache.ensure_fresh("/repo-a", &store, &[], "");
+            cache.ensure_fresh("/repo-a", &store, &ignored, &[], "");
         }
         assert_eq!(cache.rebuild_count(), 1);
 
         // Change 1: cwd changes.
-        cache.ensure_fresh("/repo-b", &store, &[], "");
+        cache.ensure_fresh("/repo-b", &store, &ignored, &[], "");
         assert_eq!(cache.rebuild_count(), 2);
         let mut fresh = FileTreeCache::default();
-        fresh.ensure_fresh("/repo-b", &store, &[], "");
+        fresh.ensure_fresh("/repo-b", &store, &ignored, &[], "");
         assert_eq!(cache.rows(), fresh.rows());
 
         // Change 2: store.version changes (expand).
         store.expand("src");
-        cache.ensure_fresh("/repo-b", &store, &[], "");
+        cache.ensure_fresh("/repo-b", &store, &ignored, &[], "");
         assert_eq!(cache.rebuild_count(), 3);
         let mut fresh = FileTreeCache::default();
-        fresh.ensure_fresh("/repo-b", &store, &[], "");
+        fresh.ensure_fresh("/repo-b", &store, &ignored, &[], "");
         assert_eq!(cache.rows(), fresh.rows());
 
         // Change 3: query changes.
-        cache.ensure_fresh("/repo-b", &store, &[], "main");
+        cache.ensure_fresh("/repo-b", &store, &ignored, &[], "main");
         assert_eq!(cache.rebuild_count(), 4);
         let mut fresh = FileTreeCache::default();
-        fresh.ensure_fresh("/repo-b", &store, &[], "main");
+        fresh.ensure_fresh("/repo-b", &store, &ignored, &[], "main");
+        assert_eq!(cache.rows(), fresh.rows());
+
+        // Change 4: ignored.version changes.
+        assert!(ignored.apply_dir("", 1, std::collections::HashSet::from(["docs".to_owned()])));
+        cache.ensure_fresh("/repo-b", &store, &ignored, &[], "main");
+        assert_eq!(cache.rebuild_count(), 5);
+        let mut fresh = FileTreeCache::default();
+        fresh.ensure_fresh("/repo-b", &store, &ignored, &[], "main");
         assert_eq!(cache.rows(), fresh.rows());
     }
 
@@ -2077,6 +2205,457 @@ mod tests {
         // ArrowLeft on expanded "src" collapses it.
         run(&mut state, vec![key_event(Key::ArrowLeft)]);
         assert!(!state.explorer.file_tree.is_expanded("src"));
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_temp_dir(label: &str) -> TempDirGuard {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "tpui-gitignore-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        TempDirGuard(path)
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed with {status}");
+    }
+
+    #[test]
+    fn gitignore_resolves_root_dirs_nested_negated_tracked_and_non_git() {
+        let repo = make_temp_dir("repo");
+        let root = &repo.0;
+        run_git(root, &["init", "-q"]);
+        std::fs::write(
+            root.join(".gitignore"),
+            "builds/\ndist\n*.log\n!keep.log\nsub/*\n!sub/keep.txt\n",
+        )
+        .unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "local-scratch/\n").unwrap();
+        for rel in ["builds", "dist", "local-scratch", "sub", "nested", "src"] {
+            std::fs::create_dir_all(root.join(rel)).unwrap();
+        }
+        std::fs::write(root.join("nested/.gitignore"), "secret.dat\n").unwrap();
+        for rel in [
+            "builds/out.o",
+            "dist/bundle.js",
+            "local-scratch/tmp.txt",
+            "app.log",
+            "keep.log",
+            "tracked.log",
+            "sub/drop.txt",
+            "sub/keep.txt",
+            "nested/secret.dat",
+            "nested/ok.rs",
+            "src/main.rs",
+            "README.md",
+        ] {
+            std::fs::write(root.join(rel), "x").unwrap();
+        }
+        run_git(root, &["add", "-f", "tracked.log"]);
+
+        let cwd = root.to_str().unwrap();
+        let root_paths: Vec<String> = [
+            "builds",
+            "dist",
+            "local-scratch",
+            "sub",
+            "nested",
+            "src",
+            "app.log",
+            "keep.log",
+            "tracked.log",
+            "README.md",
+        ]
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+        let root_ignored = crate::local_diff::check_git_ignored(cwd, &root_paths);
+        for expected in ["builds", "dist", "local-scratch", "app.log"] {
+            assert!(
+                root_ignored.contains(expected),
+                "expected {expected:?} to be ignored, got {root_ignored:?}"
+            );
+        }
+        for not_ignored in ["sub", "nested", "src", "keep.log", "tracked.log", "README.md"] {
+            assert!(
+                !root_ignored.contains(not_ignored),
+                "expected {not_ignored:?} NOT to be ignored, got {root_ignored:?}"
+            );
+        }
+
+        let sub_ignored = crate::local_diff::check_git_ignored(
+            cwd,
+            &["sub/drop.txt".to_owned(), "sub/keep.txt".to_owned()],
+        );
+        assert!(sub_ignored.contains("sub/drop.txt"));
+        assert!(!sub_ignored.contains("sub/keep.txt"));
+
+        let nested_ignored = crate::local_diff::check_git_ignored(
+            cwd,
+            &["nested/secret.dat".to_owned(), "nested/ok.rs".to_owned()],
+        );
+        assert!(nested_ignored.contains("nested/secret.dat"));
+        assert!(!nested_ignored.contains("nested/ok.rs"));
+
+        // Non-git directory gracefully returns empty set with no errors.
+        let non_git = make_temp_dir("non-git");
+        std::fs::write(non_git.0.join(".gitignore"), "builds/\n").unwrap();
+        std::fs::create_dir_all(non_git.0.join("builds")).unwrap();
+        let non_git_ignored = crate::local_diff::check_git_ignored(
+            non_git.0.to_str().unwrap(),
+            &["builds".to_owned()],
+        );
+        assert!(non_git_ignored.is_empty());
+    }
+
+    #[test]
+    fn gitignore_cache_eviction_propagation_and_invalidation() {
+        let mut cache = GitIgnoreCache::default();
+        assert!(cache.apply_dir("", 1, std::collections::HashSet::from(["builds".to_owned()])));
+        let v1 = cache.version;
+
+        // Propagates from ignored parent to arbitrarily nested children.
+        assert!(cache.is_entry_ignored("", "builds"));
+        assert!(cache.is_ancestor_ignored("builds"));
+        assert!(cache.is_ancestor_ignored("builds/sub"));
+        assert!(cache.is_entry_ignored("builds/sub", "builds/sub/out.o"));
+        assert!(!cache.is_entry_ignored("", "src"));
+        assert!(!cache.is_ancestor_ignored("src"));
+
+        // Repeating the identical result does not bump version.
+        assert!(!cache.apply_dir("", 1, std::collections::HashSet::from(["builds".to_owned()])));
+        assert_eq!(cache.version, v1);
+
+        // Eviction keeps cache bounded and preserves root "".
+        for i in 0..(MAX_GITIGNORE_CACHED_DIRS + 20) {
+            cache.apply_dir(
+                &format!("dir_{i}"),
+                i as u64,
+                std::collections::HashSet::from([format!("dir_{i}/tmp")]),
+            );
+        }
+        assert!(cache.dirs.len() <= MAX_GITIGNORE_CACHED_DIRS);
+        assert!(cache.dirs.contains_key(""));
+
+        // Single-dir invalidation removes that dir and bumps version.
+        let before = cache.version;
+        cache.invalidate_dir("");
+        assert!(!cache.dirs.contains_key(""));
+        assert_ne!(cache.version, before);
+
+        // Full invalidation clears all dirs and advances epoch.
+        let prev_epoch = cache.epoch;
+        cache.invalidate_all();
+        assert!(cache.dirs.is_empty());
+        assert_ne!(cache.epoch, prev_epoch);
+    }
+
+    #[test]
+    fn gitignore_worker_resolves_local_and_skips_remote_daemon() {
+        let repo = make_temp_dir("worker");
+        let root = &repo.0;
+        run_git(root, &["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "builds/\n").unwrap();
+        std::fs::create_dir_all(root.join("builds")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+
+        // Remote daemon URL must not spawn or populate git_ignore worker.
+        let mut remote = AppState::new(
+            "wss://relay.example.com/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        remote.explorer.active_tab = ExplorerTab::Files;
+        remote.explorer.current_cwd = cwd.clone();
+        remote.explorer.file_tree.apply_loaded(
+            "",
+            vec![dir_entry("builds"), dir_entry("src")],
+            None,
+        );
+        remote.request_git_ignore_for_dir("");
+        assert!(!remote.has_git_ignore_worker());
+
+        // Local daemon resolves asynchronously via worker thread and applies on poll.
+        let ctx = egui::Context::default();
+        let mut local = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        local.explorer.active_tab = ExplorerTab::Files;
+        local.explorer.current_cwd = cwd;
+        local.explorer.file_tree.apply_loaded(
+            "",
+            vec![dir_entry("builds"), dir_entry("src")],
+            None,
+        );
+        local.request_git_ignore_for_dir("");
+        assert!(local.has_git_ignore_worker());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut resolved = false;
+        while std::time::Instant::now() < deadline {
+            if local.poll_git_ignore_events(&ctx) {
+                resolved = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(resolved, "expected background git_ignore worker to resolve");
+        assert!(local.explorer.git_ignore.is_direct_ignored("", "builds"));
+        assert!(!local.explorer.git_ignore.is_direct_ignored("", "src"));
+    }
+
+    #[test]
+    fn files_tree_and_folder_views_render_ignored_rows_distinctly_with_cues() {
+        for theme in [crate::theme::ThemeKind::Light, crate::theme::ThemeKind::PaseoDark] {
+            let ctx = egui::Context::default();
+            let mut state = AppState::new(
+                "ws://127.0.0.1:6767/ws".into(),
+                None,
+                theme,
+                fastframe_text::detect(),
+                None,
+                crate::config::AppConfig::default(),
+            );
+            let p = state.palette;
+            let ws = serde_json::json!({ "id": "ws-ig", "workspaceDirectory": "/repo-ig" });
+            state
+                .workspaces
+                .insert("ws-ig".into(), serde_json::from_value(ws).unwrap());
+            state.selected_workspace_id = Some("ws-ig".into());
+            state.show_right_explorer = true;
+            state.right_explorer_width = 380.0;
+            state.explorer.active_tab = ExplorerTab::Files;
+            state.explorer.current_cwd = "/repo-ig".into();
+            state.explorer.files_loaded = true;
+            state.explorer.file_tree.apply_loaded(
+                "",
+                vec![
+                    dir_entry("builds"),
+                    dir_entry("src"),
+                    file_entry("debug.log", 256),
+                    file_entry("README.md", 128),
+                ],
+                None,
+            );
+            state
+                .explorer
+                .file_tree
+                .apply_loaded("builds", vec![file_entry("builds/out.o", 512)], None);
+            state
+                .explorer
+                .file_tree
+                .apply_loaded("src", vec![file_entry("src/main.rs", 64)], None);
+            state.explorer.file_tree.expand("builds");
+            state.explorer.file_tree.expand("src");
+            state.explorer.git_ignore.apply_dir(
+                "",
+                1,
+                std::collections::HashSet::from(["builds".to_owned(), "debug.log".to_owned()]),
+            );
+
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 520.0));
+            let render = |state: &mut AppState, events: Vec<egui::Event>, time: f64| -> egui::FullOutput {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, state));
+                out.textures_delta.clear();
+                out
+            };
+            let text_style = |out: &egui::FullOutput, label: &str| -> Option<(Color32, bool, Rect)> {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let italics = t
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .is_some_and(|sec| sec.format.italics);
+                        let rect = Rect::from_min_size(t.pos, t.galley.size());
+                        Some((t.fallback_color, italics, rect))
+                    }
+                    _ => None,
+                })
+            };
+            let has_text_containing = |out: &egui::FullOutput, needle: &str| -> bool {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(needle)))
+            };
+            let a11y_labels = |out: &egui::FullOutput| -> Vec<String> {
+                out.platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .map(|u| {
+                        u.nodes
+                            .iter()
+                            .filter_map(|(_, n)| n.label().map(ToOwned::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+
+            // Tree view: ignored dir, its descendant, and ignored file are muted + italic + badged.
+            ctx.enable_accesskit();
+            let out = render(&mut state, Vec::new(), 0.0);
+            let ignored_badge_count = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == IGNORED_BADGE))
+                .count();
+            assert_eq!(ignored_badge_count, 3, "tree view {theme:?}: builds, out.o, debug.log");
+
+            for ignored_label in ["builds", "out.o", "debug.log"] {
+                let (color, italics, _) = text_style(&out, ignored_label)
+                    .unwrap_or_else(|| panic!("missing {ignored_label} in tree ({theme:?})"));
+                assert_eq!(color, p.foreground_extra_muted, "{ignored_label} color ({theme:?})");
+                assert!(italics, "{ignored_label} must be italic ({theme:?})");
+            }
+            for tracked_label in ["src", "main.rs", "README.md"] {
+                let (color, italics, _) = text_style(&out, tracked_label)
+                    .unwrap_or_else(|| panic!("missing {tracked_label} in tree ({theme:?})"));
+                assert_eq!(color, p.foreground, "{tracked_label} color ({theme:?})");
+                assert!(!italics, "{tracked_label} must not be italic ({theme:?})");
+            }
+            let labels = a11y_labels(&out);
+            assert!(labels.iter().any(|l| l.contains("builds") && l.contains("ignored")), "{labels:?}");
+            assert!(labels.iter().any(|l| l.contains("out.o") && l.contains("ignored")), "{labels:?}");
+            assert!(labels.iter().any(|l| l.contains("debug.log") && l.contains("ignored")), "{labels:?}");
+            assert!(!labels.iter().any(|l| l.contains("README.md") && l.contains("ignored")), "{labels:?}");
+
+            // Hovering an ignored tree file shows the .gitignore tooltip.
+            let debug_rect = text_style(&out, "debug.log").unwrap().2;
+            let _ = render(&mut state, vec![egui::Event::PointerMoved(debug_rect.center())], 0.1);
+            let _ = render(&mut state, Vec::new(), 2.0);
+            let hover_out = render(&mut state, Vec::new(), 2.1);
+            assert!(
+                has_text_containing(&hover_out, IGNORED_TOOLTIP),
+                "expected tooltip {IGNORED_TOOLTIP:?} on hovered ignored tree file ({theme:?})"
+            );
+
+            // Folder view at root.
+            state.set_explorer_files_view(FilesViewMode::Folder, None);
+            let out = render(&mut state, vec![egui::Event::PointerGone], 2.2);
+            for ignored_label in ["builds", "debug.log"] {
+                let (color, italics, _) = text_style(&out, ignored_label)
+                    .unwrap_or_else(|| panic!("missing {ignored_label} in folder ({theme:?})"));
+                assert_eq!(color, p.foreground_extra_muted, "folder {ignored_label} ({theme:?})");
+                assert!(italics, "folder {ignored_label} must be italic ({theme:?})");
+            }
+            for tracked_label in ["src", "README.md"] {
+                let (color, italics, _) = text_style(&out, tracked_label)
+                    .unwrap_or_else(|| panic!("missing {tracked_label} in folder ({theme:?})"));
+                assert_eq!(color, p.foreground, "folder {tracked_label} ({theme:?})");
+                assert!(!italics, "folder {tracked_label} must not be italic ({theme:?})");
+            }
+            let labels = a11y_labels(&out);
+            assert!(labels.iter().any(|l| l == "builds, ignored"), "{labels:?}");
+            assert!(labels.iter().any(|l| l == "debug.log, ignored"), "{labels:?}");
+            assert!(labels.iter().any(|l| l == "README.md"), "{labels:?}");
+
+            // Hovering an ignored folder row shows the .gitignore tooltip.
+            let builds_rect = text_style(&out, "builds").unwrap().2;
+            let _ = render(&mut state, vec![egui::Event::PointerMoved(builds_rect.center())], 2.3);
+            let _ = render(&mut state, Vec::new(), 4.2);
+            let hover_out = render(&mut state, Vec::new(), 4.3);
+            assert!(
+                has_text_containing(&hover_out, IGNORED_TOOLTIP),
+                "expected tooltip {IGNORED_TOOLTIP:?} on hovered ignored folder row ({theme:?})"
+            );
+
+            // Folder view inside ignored directory "builds" propagates ignored styling to child "out.o".
+            state.open_explorer_folder(Some("builds".into()));
+            let out = render(&mut state, vec![egui::Event::PointerGone], 4.4);
+            let (color, italics, _) = text_style(&out, "out.o").expect("out.o in builds folder");
+            assert_eq!(color, p.foreground_extra_muted, "child out.o color ({theme:?})");
+            assert!(italics, "child out.o must be italic ({theme:?})");
+            let labels = a11y_labels(&out);
+            assert!(labels.iter().any(|l| l == "out.o, ignored"), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn files_tree_hides_ignored_badge_when_narrow() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        let ws = serde_json::json!({ "id": "ws-narrow", "workspaceDirectory": "/repo-narrow" });
+        state
+            .workspaces
+            .insert("ws-narrow".into(), serde_json::from_value(ws).unwrap());
+        state.selected_workspace_id = Some("ws-narrow".into());
+        state.show_right_explorer = true;
+        state.right_explorer_width = 160.0;
+        state.explorer.active_tab = ExplorerTab::Files;
+        state.explorer.current_cwd = "/repo-narrow".into();
+        state.explorer.files_loaded = true;
+        state
+            .explorer
+            .file_tree
+            .apply_loaded("", vec![dir_entry("builds")], None);
+        state
+            .explorer
+            .git_ignore
+            .apply_dir("", 1, std::collections::HashSet::from(["builds".to_owned()]));
+
+        ctx.enable_accesskit();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 320.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+        out.textures_delta.clear();
+        let has_badge = out
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == IGNORED_BADGE));
+        assert!(!has_badge, "narrow pane should omit compact ignored badge");
+        let builds_style = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "builds" => Some((
+                t.fallback_color,
+                t.galley
+                    .job
+                    .sections
+                    .first()
+                    .is_some_and(|sec| sec.format.italics),
+            )),
+            _ => None,
+        });
+        assert_eq!(builds_style, Some((state.palette.foreground_extra_muted, true)));
     }
 }
 

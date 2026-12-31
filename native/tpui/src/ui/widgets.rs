@@ -315,10 +315,10 @@ pub fn paint_win2k_icon(painter: &egui::Painter, icon: Win2kIcon, center: Pos2, 
     }
 }
 
-/// Paints a file-type icon in its own colours, moved away from the surface where they are close to it.
-pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
+/// Paints a file-type icon in its own colours, optionally dimmed with `alpha`.
+pub fn paint_file_icon_alpha(ui: &Ui, icon: FileIcon, center: Pos2, size: f32, alpha: u8) {
     if win2k::is_active() {
-        return paint_win2k_icon(ui.painter(), win2k::file_drawing(icon), center, size, 255);
+        return paint_win2k_icon(ui.painter(), win2k::file_drawing(icon), center, size, alpha);
     }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
@@ -328,12 +328,18 @@ pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
         (true, false) => Under::Dark,
         (true, true) => Under::Glass,
     };
+    let tint = Color32::from_white_alpha(alpha);
     if let Some(entry) = crate::icon_atlas::file_icon_entry(ui.ctx(), ctx_uid, icon, under, size, ppp)
     {
-        ui.painter().image(entry.tex_id, rect, entry.uv, Color32::WHITE);
+        ui.painter().image(entry.tex_id, rect, entry.uv, tint);
         return;
     }
-    icon.image_on(under, size).paint_at(ui, rect);
+    icon.image_on(under, size).tint(tint).paint_at(ui, rect);
+}
+
+/// Paints a file-type icon in its own colours, moved away from the surface where they are close to it.
+pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
+    paint_file_icon_alpha(ui, icon, center, size, 255);
 }
 
 /// Paints a provider or model brand mark in its own colours, darkened on light themes.
@@ -5226,10 +5232,38 @@ pub fn middle_elided_galley(
     color: Color32,
     width: f32,
 ) -> Arc<egui::Galley> {
-    cached_galley(painter, 7, text, font, color, width, |font| {
+    middle_elided_galley_inner(painter, text, font, color, width, false)
+}
+
+/// Like [`middle_elided_galley`], rendered in italics for secondary entries such as ignored files.
+pub fn middle_elided_galley_italic(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    middle_elided_galley_inner(painter, text, font, color, width, true)
+}
+
+fn middle_elided_galley_inner(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+    italics: bool,
+) -> Arc<egui::Galley> {
+    let kind = if italics { 9 } else { 7 };
+    cached_galley(painter, kind, text, font, color, width, |font| {
         let width = (width.max(0.0) * 2.0).round() * 0.5;
         let layout = |text: String| {
             let mut job = egui::text::LayoutJob::simple_singleline(text, font.clone(), color);
+            if italics {
+                for section in &mut job.sections {
+                    section.format.italics = true;
+                }
+            }
             job.break_on_newline = false;
             painter.layout_job(job)
         };
