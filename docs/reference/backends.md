@@ -83,6 +83,7 @@ Other features have no such field: files, diffs, terminals, schedules, plugins, 
 - **JSON answers.** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent` and plugin answers carry JSON with Paseo's field names. A backend translates its own data into those fields. The readers are in [answers.rs](../../native/tpui/src/answers.rs).
 - **Data types.** `AgentSnapshot`, `TimelineItem` and the other types in `protocol.rs` are named after Paseo's data and are also used to read it. A backend can fill them directly.
 - **Plugins.** The Manager, subscriptions, aliases, Computer Use and the Board are Paseo plugins or features. Without them their pages stay empty or off.
+- **Parquet recorder.** The plugin runs in the Paseo daemon. Another server can [send its events to the same writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
 - **Port forwarding.** [port_forward.rs](../../native/tpui/src/port_forward.rs) opens its own Paseo connection. Leave `network_tunnel` and `reverse_network_tunnel` off.
 - **Local files.** Transcript cache, storage, session import and process pages read `PASEO_HOME` for a Paseo daemon on the same machine. TPUI treats an address with an unknown scheme as another machine.
 - **Setup, updates and daemon control.** These manage the local Paseo or TurboPaseo installation, whatever host the window shows.
