@@ -2763,8 +2763,7 @@ pub fn select(
         // A row closes the menu when it is picked, and a filter in it stays open.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            // Less the frame's margin and stroke.
-            ui.set_width(menu_width - 10.0);
+            ui.set_width(menu_width - egui::Frame::menu(ui.style()).total_margin().sum().x);
             ui.spacing_mut().item_spacing.y = 0.0;
             let menu_style = ui.style().clone();
             // Less the gap, the frame and some space at the edge of the window.
@@ -5790,6 +5789,31 @@ mod tests {
         }
         let (visible, all) = heights[heights.len() - 1];
         assert!(all > 200.0 && visible >= all, "{heights:?}");
+    }
+
+    #[test]
+    fn a_menu_is_as_wide_as_its_field_in_every_theme() {
+        for kind in [ThemeKind::Light, ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::MacOs9] {
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, kind, &fastframe_text::detect());
+            let p = Palette::for_theme(kind);
+            let mut widths = (0.0, 0.0);
+            for pass in 0..3 {
+                frame(&ctx, Vec::new(), |ui| {
+                    let id = ui.make_persistent_id("menu");
+                    if pass == 0 {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    let style = SelectStyle { width: Some(300.0), ..Default::default() };
+                    let field = select(ui, &p, "menu", "Menu", style, |ui| {
+                        menu_row(ui, &p, MenuRow { label: "Row", ..Default::default() });
+                    });
+                    let menu = ui.ctx().memory(|m| m.area_rect(id));
+                    widths = (field.rect.width(), menu.map_or(0.0, |menu| menu.width()));
+                });
+            }
+            assert_eq!(widths.0, widths.1, "{kind:?}");
+        }
     }
 
     #[test]
