@@ -367,11 +367,11 @@ test("a missing guide or heading fails", () => {
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
 });
 
-test("the browser button links to the bundled WASM app in demo mode", () => {
+test("the browser button stays hidden until the web app overhaul lands", () => {
   expect(readFileSync(join(import.meta.dir, "index.html"), "utf8")).toContain("{{try-in-browser}}");
-  expect(WEB_APP).toBe("app/?demo");
-  expect(tryInBrowser()).toBe('<a class="button second" href="app/?demo">Try in your browser</a>');
-  expect(tryInBrowser("")).toBe("");
+  expect(WEB_APP).toBe("");
+  expect(tryInBrowser()).toBe("");
+  expect(tryInBrowser("app/?demo")).toBe('<a class="button second" href="app/?demo">Try in your browser</a>');
   expect(tryInBrowser("try/?a=1&b=2")).toBe('<a class="button second" href="try/?a=1&amp;b=2">Try in your browser</a>');
 });
 
