@@ -1,6 +1,6 @@
 # Native Porffor Runtime, Compiler Patches, and Subsystems Performance
 
-Node.js vs native Paseo CLI/daemon/workers, plus terminals, speech, and storage.
+Node.js vs native Paseo CLI/daemon/workers, terminals, speech, storage.
 
 [Docs](../README.md) · [Measurement log](performance.md#measurement-log) · [Patches](#2-porffor-compiler-patches-and-differential-daemon-flamegraph) · [Terminals](#3-native-pty-sqlite-statement-cache-and-native-xterm) · [Speech/storage](#4-subsystem-lab-studies-speech-recognition-and-embedded-storage) · [Reproduction](#reproduction)
 
@@ -12,17 +12,17 @@ Node.js vs native Paseo CLI/daemon/workers, plus terminals, speech, and storage.
 - HTTP (p50/100-req CPU): 5.7 KB HTML `0.56-0.78/170-320 → 0.16-0.17/30-40 ms`; 2.69 MB Brotli `5.10-6.84/2,390-2,400 → 0.78-1.23/60-90 ms`.
 - WS/Git: serial `readFile` `0.81-0.89 → 0.55-0.69`, `fetchAgents` `0.40-0.53 → 0.26-0.49 ms`; burst `fetchAgents c=16` `6,296-8,189 (4.29-4.54 p95) → 3,799-6,081 rps (7.54-9.14)` (Node JIT); `checkoutStatus` (500f/50m/10u) `11.11-11.58 → 13.62-14.67 ms` (libuv <1.53); warm `checkoutDiff` `436.7-438.8 (526-528 p95) → 43.25-43.31 (53.5-57.3) ms`.
 
-Same-VM subsystems (med 3 alt): **PTY (`make porffor-pty-bench`):** 1 MB `68.9 ms` (13.1 CPU, 26 evts, 12 MB RSS), 10 MB `541.7 ms` (110.4 CPU), echo `0.317/0.396 ms` p50/p95, idle `0.042 ms/s`; **`node:sqlite` (Node/Porffor):** 50K `.all()` `68.4/51.9`, 5K `.get()` `14.3/15.2`, 5K `.run()` `4.75/13.02 ms` (FFI-heavy single-row inserts); **JSON (135.8 KB 40f diff):** `stringify` `251/258 µs`, `parse` `192/620 µs` (V8 JIT).
+Subsystems (same VM, med 3 alt): **PTY (`make porffor-pty-bench`):** 1 MB `68.9 ms` (13.1 CPU, 26 evts, 12 MB RSS), 10 MB `541.7 ms` (110.4 CPU), echo `0.317/0.396 ms` p50/p95, idle `0.042 ms/s`; **`node:sqlite` (Node/Porffor):** 50K `.all()` `68.4/51.9`, 5K `.get()` `14.3/15.2`, 5K `.run()` `4.75/13.02 ms` (FFI single-row inserts); **JSON (135.8 KB 40f diff):** `stringify` `251/258 µs`, `parse` `192/620 µs` (V8 JIT).
 
 ## 1. Native Porffor vs Node.js (Quiet-Host 3-Way Study)
 
-`v0.22.4-8` vs `-3` vs Node `v24.22.3` ([details](performance.md#paseo-v0224-8)): vs Node, `-8` is 10.15× `--version`, 4.71× start (6.91× CPU), 10.61× `checkoutDiff`, 6.99× serial Brotli (31.0× CPU), 1.31-2.67× WS `c=16`, 3.27× less idle RSS; Node leads `fs.readFileSync` >=10 MB and 3 h soaks (JIT).
+`v0.22.4-8` vs `-3` vs Node `v24.22.3` ([details](performance.md#paseo-v0224-8)): `-8` vs Node is 10.15× `--version`, 4.71× start (6.91× CPU), 10.61× `checkoutDiff`, 6.99× serial Brotli (31.0× CPU), 1.31-2.67× WS `c=16`, 3.27× less idle RSS; Node leads `fs.readFileSync` >=10 MB and 3 h soaks (JIT).
 
 ![Porffor native vs Node.js and runtime subsystem speedups](../images/charts/perf-runtime-comparison.svg)
 
 ## 2. Porffor Compiler Patches and Differential Daemon Flamegraph
 
-Patches 24-26 + zero-copy terminal codec cut worker ins 24.4% (`scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-2426-and-the-terminal-codec)).
+Patches 24-26 + zero-copy terminal codec: -24.4% worker ins (`scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-2426-and-the-terminal-codec)).
 
 ![Porffor native daemon worker differential CPU flamegraph](../images/charts/perf-flamegraph-porffor.svg)
 
@@ -37,11 +37,11 @@ Patches 24-26 + zero-copy terminal codec cut worker ins 24.4% (`scripts/porffor-
 ![Local speech recognition and embedded storage benchmark summary](../images/charts/perf-speech-and-storage.svg)
 
 - **STT ([benchmark](../research/transcription-benchmark.md)):** `transcribe.cpp` leads GPU; `sherpa-onnx` CPU.
-- **Storage ([study](../research/turso-vs-sqlite.md)):** SQLite 3.55.0 beat Turso 0.8.4/libSQL on every local metric; keep `node:sqlite` + `rusqlite`.
+- **Storage ([study](../research/turso-vs-sqlite.md)):** SQLite 3.55.0 beat Turso 0.8.4/libSQL on all local metrics; keep `node:sqlite` + `rusqlite`.
 
 ## Reproduction
 
-Run from repo root; save `--perf` outputs as `before.data`/`after.data`:
+Repo root; save `--perf` outputs as `before.data`/`after.data`:
 
 ```sh
 bun scripts/perf-charts.ts

@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.png" alt="" width="36" height="36"></p>
 <h1 align="center">TurboPaseo</h1>
 
-<p align="center"><strong>Native Rust desktop for Paseo on Linux, macOS, and Windows.</strong><br>Run coding agents, review diffs, and keep a shell beside the conversation. Keep your daemon or use the optional native one.</p>
+<p align="center"><strong>Native Rust desktop for Paseo on Linux, macOS, and Windows.</strong><br>Run coding agents, review diffs, and keep a shell beside chat. Keep your daemon or use the optional native one.</p>
 
 <div align="center">
 
@@ -13,9 +13,9 @@
 
 | Component | Latest | What it is |
 | --- | --- | --- |
-| **TurboPaseo (`tpui`)** | [![TPUI](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tpui&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) | Native Rust desktop app for Linux, macOS, and Windows (no Electron/WebView). |
-| **`tp` CLI** | [![tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tp&filter=tp-v*&sort=date&color=2b7a78)](https://github.com/maci0/turbopaseo/releases) | Standalone Rust CLI for installs, updates, daemon control, resource limits, SSH, and `tp doctor`. |
-| **`paseo-tp` daemon** | [![paseo-tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=paseo-tp&filter=v*-tp-*&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases) | Optional experimental Paseo daemon compiled ahead of time with Porffor (runs without Node.js). |
+| **TurboPaseo (`tpui`)** | [![TPUI](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tpui&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) | Native Rust desktop app for Linux/macOS/Windows (no Electron/WebView). |
+| **`tp` CLI** | [![tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=tp&filter=tp-v*&sort=date&color=2b7a78)](https://github.com/maci0/turbopaseo/releases) | Standalone Rust CLI: install, update, daemon control, limits, SSH, `tp doctor`. |
+| **`paseo-tp` daemon** | [![paseo-tp](https://img.shields.io/github/v/release/maci0/turbopaseo?label=paseo-tp&filter=v*-tp-*&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases) | Optional experimental Porffor AOT Paseo daemon (no Node.js). |
 
 <p align="center"><a href="docs/guides/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-hero-dark.webp"><img src="docs/images/screenshots/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>Demo workspace in TPUI v0.23.0-tp-6</sub></p>
 
@@ -25,12 +25,12 @@
 
 ### Connect TPUI to an existing daemon
 
-Keep [Paseo](https://github.com/getpaseo/paseo) running, [download TPUI](docs/guides/tpui.md#install-or-build), open it, and click **Connect** (or [pick another host](docs/guides/tpui.md#connect-to-a-daemon)). Chat, workspaces, and terminals work on [Standard Paseo](docs/guides/tpui.md#daemon-compatibility) without migration.
+Keep [Paseo](https://github.com/getpaseo/paseo) running, [download TPUI](docs/guides/tpui.md#install-or-build), open it, click **Connect** (or [pick a host](docs/guides/tpui.md#connect-to-a-daemon)). Chat, workspaces, and terminals work on [Standard Paseo](docs/guides/tpui.md#daemon-compatibility) without migration.
 
 ### Try the experimental native daemon
 
 > [!IMPORTANT]
-> **Already use Paseo?** The `main` launcher installs alongside Paseo without touching its command, config, plugins, or service; older released launchers can modify an existing home. Both default to `~/.paseo` and port `6767`. Use a [side-by-side trial](docs/guides/daemon.md#side-by-side-trial) or TPUI alone, and preview with `tp migrate --dry-run` before [`tp migrate`](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun).
+> **Already use Paseo?** `main` installs alongside Paseo without touching its command, config, plugins, or service; older released launchers can modify an existing home. Both default to `~/.paseo` and port `6767`. Use a [side-by-side trial](docs/guides/daemon.md#side-by-side-trial) or TPUI alone, and run `tp migrate --dry-run` before [`tp migrate`](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun).
 
 Fresh setup: let the [setup wizard](docs/guides/tpui.md#setup-wizard) install and start the daemon, or install `tp`, `paseo-tp`, and TPUI with the [installer](install.sh) (Linux x64, macOS 13+):
 
@@ -38,42 +38,37 @@ Fresh setup: let the [setup wizard](docs/guides/tpui.md#setup-wizard) install an
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
 ```
 
-Windows x64: [download `tp`](docs/guides/daemon.md#installation) and run `tp install`.
-
-On a fresh home, run `tp start`, then `tp status`, and open `tpui` (`open -a TurboPaseo` on macOS). The [setup wizard](docs/guides/tpui.md#setup-wizard) installs coding tools (checking `PATH`, Homebrew, winget, MSYS2) or imports sign-ins.
+Windows x64: [download `tp`](docs/guides/daemon.md#installation), run `tp install`. On a fresh home: `tp start`, `tp status`, then `tpui` (`open -a TurboPaseo` on macOS). The wizard installs coding tools (checking `PATH`, Homebrew, winget, MSYS2) or imports sign-ins.
 
 ## TPUI
 
-[TPUI](native/tpui/Cargo.toml): Rust + fastframe (no Electron/WebView), on an [independent release track](docs/releases/releases.md#release-tracks).
+[TPUI](native/tpui/Cargo.toml): Rust + fastframe (no Electron/WebView), [independent release track](docs/releases/releases.md#release-tracks).
 
 | [Spydr](docs/guides/tpui.md#spydr) | [Subscriptions](docs/guides/tpui.md#subscriptions) |
 | --- | --- |
 | [![Spydr task tree with active workers and reviews](docs/images/screenshots/tpui-spydr.png)](docs/guides/tpui.md#spydr) | [![Account usage, reset times and routing priorities](docs/images/screenshots/tpui-subscriptions.png)](docs/guides/tpui.md#subscriptions) |
-| Split one task across agents; check workload warning before launch; track runs and approvals. | Import sign-ins, compare quota, switch accounts in composer. |
+| Split tasks across agents; check workload warning before launch; track runs/approvals. | Import sign-ins, compare quota, switch accounts in composer. |
 | **[Split panes](docs/guides/tpui.md#terminals-and-browser-tabs)** | **[Vibe mode](docs/guides/tpui.md#vibe-mode)** |
 | [![Conversation, browser and terminal side by side](docs/images/screenshots/tpui-split.png)](docs/guides/tpui.md#terminals-and-browser-tabs) | [![Vibe mode with a groove for each agent](docs/images/screenshots/tpui-vibe-full.webp)](docs/guides/tpui.md#vibe-mode) |
-| Browser, shell, or [Computer Use](docs/guides/tpui.md#computer-use) beside diffs; maximize, custom shortcuts. | Hear agent activity; minimize to [dock orb](docs/images/screenshots/tpui-vibe-dock.webp), or use [Zen mode](docs/guides/tpui.md#appearance-and-motion) (still, grayscale). |
+| Browser, shell, or [Computer Use](docs/guides/tpui.md#computer-use) beside diffs; maximize, custom shortcuts. | Hear activity; minimize to [dock orb](docs/images/screenshots/tpui-vibe-dock.webp), or [Zen mode](docs/guides/tpui.md#appearance-and-motion) (still, grayscale). |
 
-- **Workspace:** pinned [Manager](docs/guides/tpui.md#manager) (voice, Inbox, Spydr, layout, schedules, Memory), [Agent profiles](docs/guides/tpui.md#agent-profiles), [schedules](docs/guides/tpui.md#schedules), [Sweep](docs/guides/tpui.md#sweep) (undo Keep/Snooze).
-- **Review:** cross-block Markdown copy & checkboxes, waiting command pill ([changes](docs/guides/tpui.md#agents-and-changes)), [Daybreak](docs/guides/tpui.md#plugin-controls).
-- **Remote:** [terminals](docs/guides/tpui.md#terminals-and-browser-tabs) (Find, OSC 8/URL/path links, inline IME, pixel-aligned box glyphs), [resume without losing output while daemon retains it, port/reverse forwarding, uploads, opt-in clipboard sync](docs/guides/tpui.md#remote-terminals).
+- **Workspace:** pinned [Manager](docs/guides/tpui.md#manager) (voice, Inbox, Spydr, layout, schedules, Memory), [profiles](docs/guides/tpui.md#agent-profiles), [schedules](docs/guides/tpui.md#schedules), [Sweep](docs/guides/tpui.md#sweep) (undo Keep/Snooze).
+- **Review:** cross-block Markdown copy/checkboxes, waiting-command pill ([changes](docs/guides/tpui.md#agents-and-changes)), [Daybreak](docs/guides/tpui.md#plugin-controls).
+- **Remote:** [terminals](docs/guides/tpui.md#terminals-and-browser-tabs) (Find, OSC 8/URL/path links, inline IME, pixel-aligned box glyphs), [resume without output loss while daemon retains it, port/reverse forwarding, uploads, opt-in clipboard sync](docs/guides/tpui.md#remote-terminals).
 - **Look:** [Light, Dark, Liquid Glass, Vista Aero, XP Luna, Win2k](docs/guides/tpui.md#appearance-and-motion), [notifications](docs/guides/tpui.md#find-a-setting), [dictation mute](docs/guides/tpui.md#budgets-and-voice).
 
 ## Native daemon and CLI
 
-Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/maci0/paseo/tree/0.23.2-tp) without Node.js (check `tp --version`; releases can lag).
-
-- [`tp status` / `tp doctor`](docs/guides/daemon.md#diagnostics); review Standard Paseo warning before [switching local daemons](docs/guides/tpui.md#local-daemon-control) or setting [resource limits](docs/guides/daemon.md#memory-and-cpu-limits)
-- [`tp ssh`](docs/guides/daemon.md#connect-over-ssh-tp-ssh), [`tp term` / `tp events`](docs/guides/daemon.md#scriptable-terminals-and-events), [`tp update --only ui|daemon`](docs/guides/daemon.md#updates-and-rollback)
+Experimental Porffor build on `main` tracks [Paseo v0.23.2](https://github.com/maci0/paseo/tree/0.23.2-tp) without Node.js (check `tp --version`; releases can lag).
+- [`tp status`/`tp doctor`](docs/guides/daemon.md#diagnostics); review Standard Paseo warning before [switching daemons](docs/guides/tpui.md#local-daemon-control) or setting [limits](docs/guides/daemon.md#memory-and-cpu-limits)
+- [`tp ssh`](docs/guides/daemon.md#connect-over-ssh-tp-ssh), [`tp term`/`tp events`](docs/guides/daemon.md#scriptable-terminals-and-events), [`tp update --only ui|daemon`](docs/guides/daemon.md#updates-and-rollback)
 
 ### Service management
 
-Keep `paseo-tp` starting automatically after a reboot with `tp service`:
-
-- `tp service install`: registers the user service (`~/.config/systemd/user/paseo.service` on Linux, LaunchAgent on macOS, Scheduled Task on Windows) without stopping a running daemon. On Linux, run `loginctl enable-linger "$USER"` if you want it to start before login.
-- `tp service status`: checks whether the user service is registered, enabled, and active.
-- `tp service remove`: disables and removes the TurboPaseo user service.
-- `tp start` / `tp stop` / `tp restart` / `tp reload`: manage the running daemon directly (see [daemon guide](docs/guides/daemon.md)).
+Autostart `paseo-tp` on reboot via `tp service`:
+- `tp service install`: registers user service (`~/.config/systemd/user/paseo.service` Linux, LaunchAgent macOS, Scheduled Task Windows) without stopping a running daemon. Linux pre-login start: `loginctl enable-linger "$USER"`.
+- `tp service status`: check registered, enabled, and active; `tp service remove`: disable and remove service.
+- `tp start` / `stop` / `restart` / `reload`: direct daemon control ([daemon guide](docs/guides/daemon.md)).
 
 ## Performance
 
@@ -92,13 +87,13 @@ Paseo v0.23.0 vs TurboPaseo v0.23.0-tp-6, 4-core Linux VM, 3 alternating rounds,
 
 </details>
 
-Separate [runtime tests](docs/performance/performance-runtime.md): warm median `checkoutDiff` `43.25–43.31` ms native vs `436.7–438.8` ms Node; Node led concurrent `fetchAgents` and median `checkoutStatus`.
+[Runtime tests](docs/performance/performance-runtime.md): warm median `checkoutDiff` `43.25–43.31` ms native vs `436.7–438.8` ms Node; Node led concurrent `fetchAgents` and median `checkoutStatus`.
 
 [Frames/scaling](docs/performance/performance-tpui.md) · [Pickers](docs/research/picker-performance.md) · [Speech/storage](docs/performance/performance-runtime.md#4-subsystem-lab-studies-speech-recognition-and-embedded-storage) · [All reports](docs/performance/performance.md#performance-document-set)
 
 ### Wire protocol: Standard Paseo JSON vs TP3
 
-[Full network and wire protocol benchmarks](docs/performance/performance-network.md)
+[Full benchmarks](docs/performance/performance-network.md)
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/charts/perf-wire-tp3-dark.svg"><img src="docs/images/charts/perf-wire-tp3-light.svg" alt="Bar charts comparing Standard Paseo JSON and TP3 wire benchmarks and Dict-Zstd encode latency. Exact values are in the table below." width="640"></picture><br><sub>Lower is better</sub></p>
 

@@ -1,0 +1,1434 @@
+{
+  "source": "docs/performance/performance.md#sub-1-ms-zen-find-settings-platinum-and-agent-graph-frames",
+  "tables": [
+    {
+      "id": "whole_frame_measurements_gpu_panes_wgpu_4_balanced_ab_ba_pairs_240_frames_1",
+      "heading": "Whole-frame measurements",
+      "label": "Whole-frame measurements — GPU panes (`wgpu`, 4 balanced AB/BA pairs, 240 frames)",
+      "columns": [
+        "Scene",
+        "CPU µs (p50/p95/p99)",
+        "GPU µs (p50/p95/p99)",
+        "Ins p50 (M)",
+        "Cyc p50 (M)"
+      ],
+      "rowCount": 20,
+      "rows": [
+        {
+          "Scene": "ZenFlight",
+          "CPU µs (p50/p95/p99)": "532/1,206/1,579 → 298/817/1,446",
+          "GPU µs (p50/p95/p99)": "16/17/17 → 16/19/19",
+          "Ins p50 (M)": "2.06 → 1.48",
+          "Cyc p50 (M)": "2.58 → 1.40"
+        },
+        {
+          "Scene": "DenseFind",
+          "CPU µs (p50/p95/p99)": "1,165/2,084/2,541 → 124/572/1,855",
+          "GPU µs (p50/p95/p99)": "24/25/25 → 21/21/21",
+          "Ins p50 (M)": "8.21 → 0.58",
+          "Cyc p50 (M)": "5.56 → 0.56"
+        },
+        {
+          "Scene": "Settings",
+          "CPU µs (p50/p95/p99)": "83/823/1,174 → 79/446/649",
+          "GPU µs (p50/p95/p99)": "20/20/20 → 20/20/20",
+          "Ins p50 (M)": "0.42 → 0.42",
+          "Cyc p50 (M)": "0.38 → 0.35"
+        },
+        {
+          "Scene": "PlatinumSettings",
+          "CPU µs (p50/p95/p99)": "90/873/1,319 → 87/464/945",
+          "GPU µs (p50/p95/p99)": "23/23/23 → 22/23/23",
+          "Ins p50 (M)": "0.46 → 0.44",
+          "Cyc p50 (M)": "0.39 → 0.38"
+        },
+        {
+          "Scene": "Platinum",
+          "CPU µs (p50/p95/p99)": "148/397/635 → 147/305/542",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 16/16/16",
+          "Ins p50 (M)": "0.75 → 0.69",
+          "Cyc p50 (M)": "0.71 → 0.68"
+        },
+        {
+          "Scene": "PlatinumBoard",
+          "CPU µs (p50/p95/p99)": "144/372/602 → 139/311/466",
+          "GPU µs (p50/p95/p99)": "16/16/16 → 15/16/16",
+          "Ins p50 (M)": "0.74 → 0.69",
+          "Cyc p50 (M)": "0.68 → 0.64"
+        },
+        {
+          "Scene": "GraphOrbit",
+          "CPU µs (p50/p95/p99)": "244/521/659 → 208/393/800",
+          "GPU µs (p50/p95/p99)": "32/33/33 → 32/33/33",
+          "Ins p50 (M)": "1.77 → 1.72",
+          "Cyc p50 (M)": "1.20 → 1.01"
+        },
+        {
+          "Scene": "GraphNear",
+          "CPU µs (p50/p95/p99)": "370/770/962 → 353/575/986",
+          "GPU µs (p50/p95/p99)": "41/42/42 → 41/41/42",
+          "Ins p50 (M)": "2.65 → 2.58",
+          "Cyc p50 (M)": "1.76 → 1.69"
+        },
+        {
+          "Scene": "GraphGuild",
+          "CPU µs (p50/p95/p99)": "75/234/385 → 69/178/326",
+          "GPU µs (p50/p95/p99)": "24/24/24 → 22/22/22",
+          "Ins p50 (M)": "0.46 → 0.43",
+          "Cyc p50 (M)": "0.33 → 0.31"
+        },
+        {
+          "Scene": "GraphPlatinum",
+          "CPU µs (p50/p95/p99)": "63/303/722 → 66/235/492",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 16/19/19",
+          "Ins p50 (M)": "0.42 → 0.43",
+          "Cyc p50 (M)": "0.28 → 0.30"
+        },
+        {
+          "Scene": "GraphSortie",
+          "CPU µs (p50/p95/p99)": "80/471/776 → 80/403/741",
+          "GPU µs (p50/p95/p99)": "21/21/21 → 18/19/19",
+          "Ins p50 (M)": "0.44 → 0.41",
+          "Cyc p50 (M)": "0.36 → 0.35"
+        },
+        {
+          "Scene": "GraphSpydr",
+          "CPU µs (p50/p95/p99)": "76/337/541 → 77/296/503",
+          "GPU µs (p50/p95/p99)": "21/21/21 → 17/18/19",
+          "Ins p50 (M)": "0.46 → 0.42",
+          "Cyc p50 (M)": "0.32 → 0.35"
+        },
+        {
+          "Scene": "GlassSortie",
+          "CPU µs (p50/p95/p99)": "176/457/629 → 196/537/1,062",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 17/17/17",
+          "Ins p50 (M)": "0.93 → 0.92",
+          "Cyc p50 (M)": "0.84 → 0.94"
+        },
+        {
+          "Scene": "GlassBoard",
+          "CPU µs (p50/p95/p99)": "189/415/623 → 204/499/780",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 17/17/17",
+          "Ins p50 (M)": "0.97 → 0.96",
+          "Cyc p50 (M)": "0.89 → 0.95"
+        },
+        {
+          "Scene": "GlassSpydr",
+          "CPU µs (p50/p95/p99)": "189/417/705 → 207/496/933",
+          "GPU µs (p50/p95/p99)": "21/22/22 → 21/22/22",
+          "Ins p50 (M)": "0.99 → 0.99",
+          "Cyc p50 (M)": "0.89 → 0.95"
+        },
+        {
+          "Scene": "AeroSortie",
+          "CPU µs (p50/p95/p99)": "172/471/752 → 181/447/762",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 17/17/17",
+          "Ins p50 (M)": "0.89 → 0.88",
+          "Cyc p50 (M)": "0.81 → 0.87"
+        },
+        {
+          "Scene": "AeroBoard",
+          "CPU µs (p50/p95/p99)": "178/454/644 → 182/429/698",
+          "GPU µs (p50/p95/p99)": "17/17/17 → 17/17/17",
+          "Ins p50 (M)": "0.93 → 0.92",
+          "Cyc p50 (M)": "0.84 → 0.89"
+        },
+        {
+          "Scene": "AeroSpydr",
+          "CPU µs (p50/p95/p99)": "203/477/730 → 200/461/754",
+          "GPU µs (p50/p95/p99)": "21/22/22 → 21/21/22",
+          "Ins p50 (M)": "1.02 → 1.02",
+          "Cyc p50 (M)": "0.95 → 0.97"
+        },
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs (p50/p95/p99)": "203/456/752 → 210/541/1,140",
+          "GPU µs (p50/p95/p99)": "19/19/19 → 19/19/19",
+          "Ins p50 (M)": "0.97 → 0.97",
+          "Cyc p50 (M)": "0.96 → 0.96"
+        },
+        {
+          "Scene": "VistaAero",
+          "CPU µs (p50/p95/p99)": "193/445/666 → 201/511/764",
+          "GPU µs (p50/p95/p99)": "19/19/19 → 19/20/20",
+          "Ins p50 (M)": "0.93 → 0.93",
+          "Cyc p50 (M)": "0.92 → 0.95"
+        }
+      ]
+    },
+    {
+      "id": "whole_frame_measurements_cpu_fallback_tpui_bench_shapes_1_4_balanced_ab_ba_pairs_120_frames_2",
+      "heading": "Whole-frame measurements",
+      "label": "Whole-frame measurements — CPU fallback (`TPUI_BENCH_SHAPES=1`, 4 balanced AB/BA pairs, 120 frames)",
+      "columns": [
+        "Scene",
+        "CPU µs (p50/p95/p99)",
+        "GPU µs (p50/p95/p99)",
+        "Ins p50 (M)",
+        "Cyc p50 (M)"
+      ],
+      "rowCount": 20,
+      "rows": [
+        {
+          "Scene": "ZenFlight",
+          "CPU µs (p50/p95/p99)": "490/727/1,048 → 387/643/991",
+          "GPU µs (p50/p95/p99)": "17/20/21 → 17/20/21",
+          "Ins p50 (M)": "3.14 → 2.49",
+          "Cyc p50 (M)": "2.51 → 1.93"
+        },
+        {
+          "Scene": "DenseFind",
+          "CPU µs (p50/p95/p99)": "955/1,521/1,977 → 335/1,109/1,300",
+          "GPU µs (p50/p95/p99)": "24/25/25 → 24/24/24",
+          "Ins p50 (M)": "8.27 → 0.87",
+          "Cyc p50 (M)": "4.74 → 1.58"
+        },
+        {
+          "Scene": "Settings",
+          "CPU µs (p50/p95/p99)": "162/761/1,038 → 139/359/724",
+          "GPU µs (p50/p95/p99)": "21/21/21 → 21/21/21",
+          "Ins p50 (M)": "0.50 → 0.51",
+          "Cyc p50 (M)": "0.80 → 0.66"
+        },
+        {
+          "Scene": "PlatinumSettings",
+          "CPU µs (p50/p95/p99)": "164/851/1,093 → 135/376/490",
+          "GPU µs (p50/p95/p99)": "20/21/21 → 20/21/21",
+          "Ins p50 (M)": "0.51 → 0.49",
+          "Cyc p50 (M)": "0.80 → 0.61"
+        },
+        {
+          "Scene": "Platinum",
+          "CPU µs (p50/p95/p99)": "162/433/704 → 135/259/382",
+          "GPU µs (p50/p95/p99)": "24/24/24 → 24/24/24",
+          "Ins p50 (M)": "0.82 → 0.78",
+          "Cyc p50 (M)": "0.75 → 0.67"
+        },
+        {
+          "Scene": "PlatinumBoard",
+          "CPU µs (p50/p95/p99)": "163/349/670 → 150/258/420",
+          "GPU µs (p50/p95/p99)": "24/24/24 → 23/24/24",
+          "Ins p50 (M)": "0.81 → 0.77",
+          "Cyc p50 (M)": "0.80 → 0.72"
+        },
+        {
+          "Scene": "GraphOrbit",
+          "CPU µs (p50/p95/p99)": "418/727/1,292 → 371/520/643",
+          "GPU µs (p50/p95/p99)": "34/34/34 → 34/34/34",
+          "Ins p50 (M)": "3.64 → 3.48",
+          "Cyc p50 (M)": "2.11 → 1.88"
+        },
+        {
+          "Scene": "GraphNear",
+          "CPU µs (p50/p95/p99)": "696/1,086/1,389 → 631/937/1,316",
+          "GPU µs (p50/p95/p99)": "42/43/43 → 42/43/43",
+          "Ins p50 (M)": "6.32 → 6.32",
+          "Cyc p50 (M)": "3.54 → 3.26"
+        },
+        {
+          "Scene": "GraphGuild",
+          "CPU µs (p50/p95/p99)": "116/211/285 → 114/195/370",
+          "GPU µs (p50/p95/p99)": "30/30/31 → 26/27/27",
+          "Ins p50 (M)": "0.56 → 0.53",
+          "Cyc p50 (M)": "0.57 → 0.55"
+        },
+        {
+          "Scene": "GraphPlatinum",
+          "CPU µs (p50/p95/p99)": "117/293/597 → 110/265/563",
+          "GPU µs (p50/p95/p99)": "32/35/35 → 31/31/31",
+          "Ins p50 (M)": "0.49 → 0.55",
+          "Cyc p50 (M)": "0.56 → 0.53"
+        },
+        {
+          "Scene": "GraphSortie",
+          "CPU µs (p50/p95/p99)": "170/477/656 → 146/322/487",
+          "GPU µs (p50/p95/p99)": "26/26/26 → 24/24/24",
+          "Ins p50 (M)": "0.50 → 0.50",
+          "Cyc p50 (M)": "0.77 → 0.72"
+        },
+        {
+          "Scene": "GraphSpydr",
+          "CPU µs (p50/p95/p99)": "132/242/412 → 119/248/528",
+          "GPU µs (p50/p95/p99)": "26/26/26 → 23/23/23",
+          "Ins p50 (M)": "0.51 → 0.50",
+          "Cyc p50 (M)": "0.64 → 0.59"
+        },
+        {
+          "Scene": "GlassSortie",
+          "CPU µs (p50/p95/p99)": "199/439/606 → 188/358/507",
+          "GPU µs (p50/p95/p99)": "17/18/18 → 17/18/18",
+          "Ins p50 (M)": "0.92 → 0.92",
+          "Cyc p50 (M)": "0.95 → 0.90"
+        },
+        {
+          "Scene": "GlassBoard",
+          "CPU µs (p50/p95/p99)": "177/328/464 → 193/338/636",
+          "GPU µs (p50/p95/p99)": "17/18/18 → 17/18/18",
+          "Ins p50 (M)": "0.93 → 0.93",
+          "Cyc p50 (M)": "0.88 → 0.92"
+        },
+        {
+          "Scene": "GlassSpydr",
+          "CPU µs (p50/p95/p99)": "185/320/601 → 157/304/479",
+          "GPU µs (p50/p95/p99)": "22/22/22 → 22/22/22",
+          "Ins p50 (M)": "0.99 → 0.99",
+          "Cyc p50 (M)": "0.91 → 0.78"
+        },
+        {
+          "Scene": "AeroSortie",
+          "CPU µs (p50/p95/p99)": "210/433/766 → 162/319/529",
+          "GPU µs (p50/p95/p99)": "17/18/18 → 17/18/18",
+          "Ins p50 (M)": "0.88 → 0.89",
+          "Cyc p50 (M)": "0.97 → 0.80"
+        },
+        {
+          "Scene": "AeroBoard",
+          "CPU µs (p50/p95/p99)": "179/319/461 → 181/283/423",
+          "GPU µs (p50/p95/p99)": "17/18/18 → 17/18/18",
+          "Ins p50 (M)": "0.90 → 0.90",
+          "Cyc p50 (M)": "0.89 → 0.86"
+        },
+        {
+          "Scene": "AeroSpydr",
+          "CPU µs (p50/p95/p99)": "189/431/574 → 160/321/719",
+          "GPU µs (p50/p95/p99)": "21/21/21 → 21/21/21",
+          "Ins p50 (M)": "1.01 → 1.01",
+          "Cyc p50 (M)": "0.94 → 0.78"
+        },
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs (p50/p95/p99)": "222/494/717 → 186/304/488",
+          "GPU µs (p50/p95/p99)": "19/20/20 → 19/20/20",
+          "Ins p50 (M)": "0.92 → 0.92",
+          "Cyc p50 (M)": "1.07 → 0.92"
+        },
+        {
+          "Scene": "VistaAero",
+          "CPU µs (p50/p95/p99)": "218/463/721 → 195/358/503",
+          "GPU µs (p50/p95/p99)": "19/19/19 → 19/19/19",
+          "Ins p50 (M)": "0.89 → 0.89",
+          "Cyc p50 (M)": "1.07 → 0.90"
+        }
+      ]
+    },
+    {
+      "id": "whole_frames_and_memory_3",
+      "heading": "Whole frames and memory",
+      "label": "Whole frames and memory",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 7,
+      "rows": [
+        {
+          "Scene": "GroupedTabs",
+          "CPU µs": "548/756/920 → 417/565/625",
+          "GPU µs": "33/33/34 → 33/33/34",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.97/5.14",
+          "Cycles (M)": "2.67/3.66/4.39 → 2.02/2.69/2.89"
+        },
+        {
+          "Scene": "OpenTabs",
+          "CPU µs": "445/633/723 → 410/489/607",
+          "GPU µs": "33/33/34 → 33/33/34",
+          "Instructions (M)": "4.18/4.59/4.75 → 4.02/4.43/4.59",
+          "Cycles (M)": "2.16/3.06/3.46 → 1.99/2.31/2.65"
+        },
+        {
+          "Scene": "LongFind",
+          "CPU µs": "588/813/905 → 563/733/824",
+          "GPU µs": "43/44/45 → 43/44/45",
+          "Instructions (M)": "5.14/5.23/5.23 → 5.13/5.21/5.22",
+          "Cycles (M)": "2.88/3.93/4.23 → 2.77/3.31/3.60"
+        },
+        {
+          "Scene": "DenseFind",
+          "CPU µs": "824/1,033/1,183 → 773/1,167/1,619",
+          "GPU µs": "51/52/53 → 51/52/53",
+          "Instructions (M)": "8.47/8.49/8.50 → 8.24/8.26/8.27",
+          "Cycles (M)": "4.06/5.06/5.70 → 3.83/5.64/7.53"
+        },
+        {
+          "Scene": "LongChat",
+          "CPU µs": "675/949/1,079 → 672/870/1,121",
+          "GPU µs": "35/36/37 → 35/36/37",
+          "Instructions (M)": "6.10/6.57/6.74 → 6.10/6.55/6.73",
+          "Cycles (M)": "3.24/4.41/5.10 → 3.24/4.12/5.18"
+        },
+        {
+          "Scene": "Sidebar",
+          "CPU µs": "130/211/261 → 124/199/235",
+          "GPU µs": "28/28/29 → 28/28/29",
+          "Instructions (M)": "0.57/0.99/1.17 → 0.57/0.99/1.17",
+          "Cycles (M)": "0.56/0.96/1.18 → 0.54/0.93/1.09"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "159/245/312 → 144/210/238",
+          "GPU µs": "35/35/36 → 35/35/36",
+          "Instructions (M)": "0.64/1.17/1.21 → 0.64/1.17/1.22",
+          "Cycles (M)": "0.69/1.11/1.35 → 0.65/0.98/1.08"
+        }
+      ]
+    },
+    {
+      "id": "calling_thread_measurements_4",
+      "heading": "Calling-thread measurements",
+      "label": "Calling-thread measurements",
+      "columns": [
+        "Case",
+        "Size",
+        "CPU µs",
+        "Instructions (M)",
+        "Cycles (M)",
+        "Cache misses",
+        "Allocated bytes"
+      ],
+      "rowCount": 11,
+      "rows": [
+        {
+          "Case": "`sort.agents`",
+          "Size": "10K",
+          "CPU µs": "5,460.83 → 4,301.09",
+          "Instructions (M)": "25.89 → 24.81",
+          "Cycles (M)": "27.83 → 22.13",
+          "Cache misses": "282,802 → 272,411",
+          "Allocated bytes": "272,000 → 272,000"
+        },
+        {
+          "Case": "`sort.sidebar`",
+          "Size": "10K",
+          "CPU µs": "10,565.21 → 6,993.99",
+          "Instructions (M)": "45.96 → 31.32",
+          "Cycles (M)": "53.89 → 35.90",
+          "Cache misses": "450,699 → 318,685",
+          "Allocated bytes": "820,970 → 1,082,730"
+        },
+        {
+          "Case": "`subagents.chain`",
+          "Size": "10K",
+          "CPU µs": "7,501.36 → 1,677.14",
+          "Instructions (M)": "57.92 → 16.90",
+          "Cycles (M)": "36.80 → 8.58",
+          "Cache misses": "356,374 → 177,088",
+          "Allocated bytes": "5,756,838 → 2,749,280"
+        },
+        {
+          "Case": "`tabs.grouped`",
+          "Size": "10K",
+          "CPU µs": "1,994.89 → 1,368.09",
+          "Instructions (M)": "23.68 → 18.37",
+          "Cycles (M)": "10.06 → 6.90",
+          "Cache misses": "78,910 → 64,052",
+          "Allocated bytes": "1,186,235 → 946,261"
+        },
+        {
+          "Case": "`tabs.broadcast`",
+          "Size": "10K",
+          "CPU µs": "981.53 → 679.09",
+          "Instructions (M)": "12.44 → 9.84",
+          "Cycles (M)": "4.85 → 3.41",
+          "Cache misses": "62,136 → 62,547",
+          "Allocated bytes": "775,252 → 765,252"
+        },
+        {
+          "Case": "`sort.one_workspace`",
+          "Size": "10K",
+          "CPU µs": "2,808.59 → 2,492.74",
+          "Instructions (M)": "29.04 → 24.37",
+          "Cycles (M)": "14.12 → 12.71",
+          "Cache misses": "288,972 → 196,926",
+          "Allocated bytes": "272,000 → 272,000"
+        },
+        {
+          "Case": "`find.type`",
+          "Size": "10K",
+          "CPU µs": "18,430.92 → 15,639.26",
+          "Instructions (M)": "167.05 → 166.91",
+          "Cycles (M)": "90.08 → 78.52",
+          "Cache misses": "500,241 → 482,890",
+          "Allocated bytes": "39,487,157 → 39,376,762"
+        },
+        {
+          "Case": "`subagents.chain`",
+          "Size": "100K",
+          "CPU µs": "170,344.75 → 75,981.80",
+          "Instructions (M)": "559.11 → 170.90",
+          "Cycles (M)": "850.86 → 351.22",
+          "Cache misses": "5,432,858 → 2,868,175",
+          "Allocated bytes": "47,935,254 → 24,314,016"
+        },
+        {
+          "Case": "`tabs.grouped`",
+          "Size": "100K",
+          "CPU µs": "48,452.27 → 36,399.07",
+          "Instructions (M)": "227.32 → 177.13",
+          "Cycles (M)": "249.99 → 189.75",
+          "Cache misses": "1,433,947 → 1,181,347",
+          "Allocated bytes": "10,845,627 → 8,445,653"
+        },
+        {
+          "Case": "`tabs.broadcast`",
+          "Size": "100K",
+          "CPU µs": "25,274.73 → 25,443.49",
+          "Instructions (M)": "121.53 → 98.14",
+          "Cycles (M)": "130.84 → 128.49",
+          "Cache misses": "705,131 → 722,007",
+          "Allocated bytes": "7,657,444 → 7,557,444"
+        },
+        {
+          "Case": "`sort.one_workspace`",
+          "Size": "100K",
+          "CPU µs": "92,643.61 → 84,308.22",
+          "Instructions (M)": "346.53 → 278.32",
+          "Cycles (M)": "477.11 → 430.92",
+          "Cache misses": "4,663,057 → 1,771,184",
+          "Allocated bytes": "2,720,000 → 2,720,000"
+        }
+      ]
+    },
+    {
+      "id": "calling_thread_measurements_5",
+      "heading": "Calling-thread measurements",
+      "label": "Calling-thread measurements (100K case, Peak process RSS (KiB); 4 rows)",
+      "columns": [
+        "100K case",
+        "Peak process RSS (KiB)"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "100K case": "Build subagent chain",
+          "Peak process RSS (KiB)": "292,996 → 275,896"
+        },
+        {
+          "100K case": "Order grouped tabs",
+          "Peak process RSS (KiB)": "323,760 → 321,552"
+        },
+        {
+          "100K case": "Set multi-send targets",
+          "Peak process RSS (KiB)": "351,012 → 349,268"
+        },
+        {
+          "100K case": "Sort one workspace",
+          "Peak process RSS (KiB)": "323,520 → 320,648"
+        }
+      ]
+    },
+    {
+      "id": "narrowing_the_timestamp_optimization_measurements_before_removing_packing_from_the_cross_workspace_sort_6",
+      "heading": "Narrowing the timestamp optimization",
+      "label": "Narrowing the timestamp optimization — Measurements before removing packing from the cross-workspace sort",
+      "columns": [
+        "Scene",
+        "Frames",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 14,
+      "rows": [
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "960",
+          "CPU µs": "1,016/1,418/1,750 → 908/1,888/3,973",
+          "GPU µs": "33/34/34 → 33/34/35",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.98/5.14",
+          "Cycles (M)": "4.84/6.74/7.95 → 4.13/7.89/10.73"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "960",
+          "CPU µs": "836/1,224/1,948 → 923/1,892/6,099",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "4.17/4.59/4.75 → 4.02/4.43/4.60",
+          "Cycles (M)": "3.89/5.31/6.95 → 4.15/6.71/9.56"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "960",
+          "CPU µs": "1,679/2,605/3,223 → 1,810/2,825/4,598",
+          "GPU µs": "43/45/45 → 43/45/45",
+          "Instructions (M)": "4.71/5.18/5.23 → 4.70/5.17/5.22",
+          "Cycles (M)": "8.02/12.24/14.89 → 8.21/11.72/14.10"
+        },
+        {
+          "Scene": "DenseFind",
+          "Frames": "960",
+          "CPU µs": "1,766/2,571/3,738 → 1,977/5,668/10,394",
+          "GPU µs": "51/53/53 → 52/53/53",
+          "Instructions (M)": "8.46/8.48/8.49 → 8.22/8.25/8.27",
+          "Cycles (M)": "8.20/10.52/12.50 → 9.08/12.40/13.80"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "960",
+          "CPU µs": "2,284/3,834/7,262 → 2,122/4,187/15,771",
+          "GPU µs": "35/37/37 → 35/37/37",
+          "Instructions (M)": "5.39/6.43/6.62 → 5.38/6.40/6.62",
+          "Cycles (M)": "10.38/14.81/16.48 → 9.65/15.61/18.64"
+        },
+        {
+          "Scene": "Sidebar",
+          "Frames": "960",
+          "CPU µs": "209/501/909 → 216/560/951",
+          "GPU µs": "28/28/29 → 28/28/29",
+          "Instructions (M)": "0.57/0.98/1.17 → 0.57/0.98/1.17",
+          "Cycles (M)": "0.81/1.80/2.34 → 0.82/1.82/2.23"
+        },
+        {
+          "Scene": "Conversation",
+          "Frames": "960",
+          "CPU µs": "216/524/895 → 232/726/1,884",
+          "GPU µs": "35/35/36 → 35/36/36",
+          "Instructions (M)": "0.58/1.13/1.21 → 0.58/1.13/1.21",
+          "Cycles (M)": "0.85/1.98/2.59 → 0.90/2.17/3.00"
+        },
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "480",
+          "CPU µs": "512/577/692 → 403/472/532",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.97/5.14",
+          "Cycles (M)": "2.54/2.85/3.11 → 1.99/2.33/2.53"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "480",
+          "CPU µs": "420/506/655 → 405/473/534",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "4.17/4.59/4.75 → 4.02/4.43/4.59",
+          "Cycles (M)": "2.07/2.42/3.09 → 2.00/2.31/2.51"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "480",
+          "CPU µs": "528/596/717 → 530/578/641",
+          "GPU µs": "43/44/45 → 43/44/45",
+          "Instructions (M)": "4.76/5.21/5.23 → 4.76/5.20/5.22",
+          "Cycles (M)": "2.62/2.87/3.46 → 2.64/2.86/3.06"
+        },
+        {
+          "Scene": "DenseFind",
+          "Frames": "480",
+          "CPU µs": "757/791/908 → 761/852/978",
+          "GPU µs": "51/52/53 → 51/53/53",
+          "Instructions (M)": "8.46/8.49/8.49 → 8.23/8.25/8.27",
+          "Cycles (M)": "3.82/3.92/4.21 → 3.84/4.21/4.78"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "480",
+          "CPU µs": "585/700/874 → 580/663/714",
+          "GPU µs": "35/36/37 → 35/37/37",
+          "Instructions (M)": "5.94/6.51/6.64 → 5.93/6.50/6.63",
+          "Cycles (M)": "2.88/3.24/4.17 → 2.85/3.09/3.21"
+        },
+        {
+          "Scene": "Sidebar",
+          "Frames": "480",
+          "CPU µs": "124/197/240 → 123/194/230",
+          "GPU µs": "28/28/29 → 28/29/30",
+          "Instructions (M)": "0.57/0.99/1.17 → 0.57/0.99/1.17",
+          "Cycles (M)": "0.54/0.92/1.05 → 0.54/0.91/1.03"
+        },
+        {
+          "Scene": "Conversation",
+          "Frames": "480",
+          "CPU µs": "135/206/222 → 137/205/219",
+          "GPU µs": "35/36/36 → 35/36/36",
+          "Instructions (M)": "0.59/1.17/1.21 → 0.59/1.17/1.21",
+          "Cycles (M)": "0.59/0.95/1.02 → 0.61/0.95/1.02"
+        }
+      ]
+    },
+    {
+      "id": "earlier_comparisons_earlier_frame_measurements_and_controls_7",
+      "heading": "Earlier comparisons",
+      "label": "Earlier comparisons — Earlier frame measurements and controls",
+      "columns": [
+        "Scene",
+        "Frames",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 16,
+      "rows": [
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "360",
+          "CPU µs": "554/704/822 → 422/563/636",
+          "GPU µs": "33/33/34 → 33/34/34",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.97/5.14",
+          "Cycles (M)": "2.73/3.49/4.12 → 2.05/2.74/3.12"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "360",
+          "CPU µs": "456/640/832 → 417/614/672",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "4.18/4.59/4.75 → 4.03/4.44/4.60",
+          "Cycles (M)": "2.21/3.10/3.47 → 2.04/3.02/3.31"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "360",
+          "CPU µs": "646/942/1,469 → 626/1,069/1,352",
+          "GPU µs": "43/45/45 → 43/44/45",
+          "Instructions (M)": "5.14/5.22/5.23 → 5.13/5.22/5.23",
+          "Cycles (M)": "3.20/4.52/7.26 → 3.10/5.31/6.67"
+        },
+        {
+          "Scene": "DenseFind",
+          "Frames": "360",
+          "CPU µs": "839/1,259/1,573 → 822/1,132/1,487",
+          "GPU µs": "51/53/53 → 51/53/53",
+          "Instructions (M)": "8.47/8.49/8.49 → 8.21/8.26/8.27",
+          "Cycles (M)": "4.18/5.60/6.26 → 4.10/5.55/7.36"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "360",
+          "CPU µs": "1,133/3,083/3,501 → 751/1,244/1,588",
+          "GPU µs": "35/37/37 → 35/37/37",
+          "Instructions (M)": "6.10/6.57/6.74 → 6.10/6.56/6.73",
+          "Cycles (M)": "5.46/15.28/16.85 → 3.63/5.92/7.81"
+        },
+        {
+          "Scene": "Sidebar",
+          "Frames": "360",
+          "CPU µs": "149/238/270 → 137/226/260",
+          "GPU µs": "28/29/29 → 28/28/30",
+          "Instructions (M)": "0.57/0.99/1.17 → 0.57/0.99/1.17",
+          "Cycles (M)": "0.63/1.07/1.26 → 0.60/1.05/1.21"
+        },
+        {
+          "Scene": "Conversation",
+          "Frames": "360",
+          "CPU µs": "168/271/387 → 153/233/270",
+          "GPU µs": "35/35/36 → 35/36/36",
+          "Instructions (M)": "0.64/1.17/1.22 → 0.64/1.17/1.21",
+          "Cycles (M)": "0.75/1.24/1.78 → 0.67/1.06/1.30"
+        },
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "480",
+          "CPU µs": "504/575/704 → 397/512/614",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.97/5.14",
+          "Cycles (M)": "2.59/2.89/3.17 → 2.03/2.48/2.84"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "480",
+          "CPU µs": "410/479/611 → 390/482/685",
+          "GPU µs": "33/34/34 → 33/34/34",
+          "Instructions (M)": "4.18/4.59/4.75 → 4.00/4.41/4.57",
+          "Cycles (M)": "2.10/2.39/2.79 → 2.00/2.41/2.86"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "480",
+          "CPU µs": "539/657/978 → 537/618/776",
+          "GPU µs": "43/45/45 → 43/44/45",
+          "Instructions (M)": "4.77/5.21/5.23 → 4.76/5.21/5.23",
+          "Cycles (M)": "2.77/3.24/3.63 → 2.75/3.12/3.51"
+        },
+        {
+          "Scene": "DenseFind",
+          "Frames": "480",
+          "CPU µs": "749/791/896 → 728/836/1,046",
+          "GPU µs": "51/53/53 → 51/53/53",
+          "Instructions (M)": "8.48/8.51/8.51 → 8.19/8.25/8.26",
+          "Cycles (M)": "3.89/4.10/4.41 → 3.80/4.04/4.76"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "480",
+          "CPU µs": "576/669/754 → 588/702/864",
+          "GPU µs": "35/37/37 → 35/36/37",
+          "Instructions (M)": "5.94/6.51/6.64 → 5.94/6.51/6.64",
+          "Cycles (M)": "2.92/3.27/3.51 → 2.98/3.33/3.88"
+        },
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "960",
+          "CPU µs": "496/571/666 → 390/464/538",
+          "GPU µs": "33/33/34 → 33/33/34",
+          "Instructions (M)": "6.34/6.75/6.92 → 4.56/4.97/5.14",
+          "Cycles (M)": "2.57/2.90/3.20 → 2.00/2.37/2.71"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "960",
+          "CPU µs": "405/472/587 → 390/467/553",
+          "GPU µs": "33/33/34 → 33/33/34",
+          "Instructions (M)": "4.17/4.59/4.75 → 4.00/4.41/4.57",
+          "Cycles (M)": "2.09/2.43/2.79 → 2.00/2.40/2.69"
+        },
+        {
+          "Scene": "DenseFind",
+          "Frames": "960",
+          "CPU µs": "732/780/869 → 723/851/1,025",
+          "GPU µs": "51/52/53 → 51/52/53",
+          "Instructions (M)": "8.46/8.51/8.51 → 8.21/8.26/8.28",
+          "Cycles (M)": "3.85/4.05/4.46 → 3.79/4.06/4.45"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "960",
+          "CPU µs": "542/660/855 → 550/649/769",
+          "GPU µs": "35/36/37 → 35/36/37",
+          "Instructions (M)": "5.39/6.42/6.62 → 5.39/6.42/6.62",
+          "Cycles (M)": "2.76/3.14/3.82 → 2.78/3.16/3.44"
+        }
+      ]
+    },
+    {
+      "id": "isolated_work_and_rejected_variants_8",
+      "heading": "Isolated work and rejected variants",
+      "label": "Isolated work and rejected variants",
+      "columns": [
+        "Operation",
+        "Synthetic input",
+        "#254 → optimized"
+      ],
+      "rowCount": 12,
+      "rows": [
+        {
+          "Operation": "[Build strip entries](../../native/tpui/src/tabs_layout.rs) from existing tab IDs",
+          "Synthetic input": "100K tabs, 99,999 in one group",
+          "#254 → optimized": "11.76 → 5.03 ms"
+        },
+        {
+          "Operation": "[Set up multi-send](../../native/tpui/src/state/tabs.rs), including target count and subscription IDs",
+          "Synthetic input": "100K targets in reverse order",
+          "#254 → optimized": "66.98 → 27.74 ms"
+        },
+        {
+          "Operation": "Reopen active tabs, two pairs",
+          "Synthetic input": "10K open and 10K closed",
+          "#254 → optimized": "120–139 → 2.55–2.96 ms"
+        },
+        {
+          "Operation": "[Prepare work card and select edits](../../native/tpui/src/ui/timeline/work_card.rs)",
+          "Synthetic input": "10K rows, one expanded file",
+          "#254 → optimized": "9,289 → 41 µs"
+        },
+        {
+          "Operation": "Same, three expanded files",
+          "Synthetic input": "10K rows",
+          "#254 → optimized": "14,287 → 178 µs"
+        },
+        {
+          "Operation": "Same, three collapsed files",
+          "Synthetic input": "10K rows",
+          "#254 → optimized": "149 → 68 µs"
+        },
+        {
+          "Operation": "Find sparse matches in ASCII",
+          "Synthetic input": "1 MB with 1,000 matches",
+          "#254 → optimized": "727 → 32 µs"
+        },
+        {
+          "Operation": "Find an absent ASCII query",
+          "Synthetic input": "1 MB",
+          "#254 → optimized": "24.1 → 25.4 µs"
+        },
+        {
+          "Operation": "Find `te` in mixed-script text",
+          "Synthetic input": "10K repetitions of `test: Grüße 東京`",
+          "#254 → optimized": "1,378 → 464 µs"
+        },
+        {
+          "Operation": "Find 1,000 `é` characters followed by `x`",
+          "Synthetic input": "50K repetitions of `É`",
+          "#254 → optimized": "2,262 → 362 µs"
+        },
+        {
+          "Operation": "Find 100 consecutive `é` characters",
+          "Synthetic input": "Same text",
+          "#254 → optimized": "339 → 390 µs"
+        },
+        {
+          "Operation": "Find `éx`",
+          "Synthetic input": "Same text",
+          "#254 → optimized": "445 → 656 µs"
+        }
+      ]
+    },
+    {
+      "id": "release_frame_measurements_9",
+      "heading": "Release frame measurements",
+      "label": "Release frame measurements",
+      "columns": [
+        "Scene",
+        "Frames",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 13,
+      "rows": [
+        {
+          "Scene": "OpenTabs",
+          "Frames": "150",
+          "CPU µs": "690/764/857 → 407/515/628",
+          "GPU µs": "16/17/17 → 16/17/17",
+          "Instructions (M)": "6.88/7.28/7.45 → 4.17/4.58/4.75",
+          "Cycles (M)": "3.53/3.91/4.38 → 2.04/2.54/2.73"
+        },
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "150",
+          "CPU µs": "606/695/781 → 511/596/653",
+          "GPU µs": "16/17/17 → 16/17/17",
+          "Instructions (M)": "7.70/8.11/8.28 → 6.41/6.75/6.92",
+          "Cycles (M)": "3.08/3.53/3.95 → 2.60/3.02/3.33"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "150",
+          "CPU µs": "662/779/861 → 620/762/817",
+          "GPU µs": "17/18/18 → 17/18/18",
+          "Instructions (M)": "6.36/6.64/6.76 → 6.35/6.63/6.75",
+          "Cycles (M)": "3.25/3.86/4.28 → 3.08/3.62/4.07"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "150",
+          "CPU µs": "571/650/720 → 551/648/694",
+          "GPU µs": "21/22/22 → 21/22/22",
+          "Instructions (M)": "5.15/5.23/5.23 → 5.15/5.23/5.23",
+          "Cycles (M)": "2.89/3.25/3.70 → 2.81/3.11/3.52"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "480",
+          "CPU µs": "701/817/1,008 → 413/497/582",
+          "GPU µs": "16/17/17 → 16/33/34",
+          "Instructions (M)": "6.88/7.29/7.46 → 4.17/4.59/4.75",
+          "Cycles (M)": "3.59/4.14/4.52 → 2.09/2.51/2.86"
+        },
+        {
+          "Scene": "GroupedTabs",
+          "Frames": "480",
+          "CPU µs": "616/733/912 → 505/644/785",
+          "GPU µs": "16/17/17 → 16/17/17",
+          "Instructions (M)": "7.71/8.12/8.29 → 6.34/6.75/6.92",
+          "Cycles (M)": "3.15/3.58/4.15 → 2.58/3.20/3.95"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "480",
+          "CPU µs": "595/699/825 → 594/777/881",
+          "GPU µs": "17/18/18 → 17/18/18",
+          "Instructions (M)": "5.94/6.52/6.65 → 5.94/6.51/6.64",
+          "Cycles (M)": "2.99/3.39/3.93 → 2.97/3.78/4.47"
+        },
+        {
+          "Scene": "LongFind",
+          "Frames": "480",
+          "CPU µs": "545/676/807 → 533/600/706",
+          "GPU µs": "21/22/22 → 21/22/22",
+          "Instructions (M)": "4.76/5.21/5.23 → 4.77/5.21/5.23",
+          "Cycles (M)": "2.79/3.30/3.97 → 2.73/3.05/3.52"
+        },
+        {
+          "Scene": "OpenTabs",
+          "Frames": "960",
+          "CPU µs": "704/843/1,081 → 412/493/582",
+          "GPU µs": "16/17/17 → 16/17/17",
+          "Instructions (M)": "6.88/7.29/7.46 → 4.18/4.59/4.75",
+          "Cycles (M)": "3.60/4.28/5.49 → 2.08/2.48/2.85"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "960",
+          "CPU µs": "579/742/893 → 570/732/1,232",
+          "GPU µs": "17/18/18 → 17/35/36",
+          "Instructions (M)": "5.40/6.43/6.63 → 5.39/6.42/6.62",
+          "Cycles (M)": "2.87/3.66/4.42 → 2.85/3.62/6.00"
+        },
+        {
+          "Scene": "LongChat",
+          "Frames": "1920",
+          "CPU µs": "282/659/847 → 285/682/815",
+          "GPU µs": "17/26/27 → 17/34/35",
+          "Instructions (M)": "2.58/6.28/6.55 → 2.58/6.28/6.55",
+          "Cycles (M)": "1.39/3.20/4.01 → 1.41/3.34/3.99"
+        },
+        {
+          "Scene": "Conversation",
+          "Frames": "150",
+          "CPU µs": "158/215/233 → 158/208/248",
+          "GPU µs": "17/17/18 → 17/17/18",
+          "Instructions (M)": "0.74/1.20/1.22 → 0.74/1.20/1.21",
+          "Cycles (M)": "0.75/1.02/1.13 → 0.74/0.97/1.04"
+        },
+        {
+          "Scene": "Sidebar",
+          "Frames": "150",
+          "CPU µs": "127/199/225 → 122/197/224",
+          "GPU µs": "14/14/14 → 14/14/14",
+          "Instructions (M)": "0.57/1.00/1.17 → 0.57/1.00/1.17",
+          "Cycles (M)": "0.57/0.97/1.10 → 0.55/0.95/1.09"
+        }
+      ]
+    },
+    {
+      "id": "tab_operations_at_scale_10",
+      "heading": "Tab operations at scale",
+      "label": "Tab operations at scale",
+      "columns": [
+        "Operation",
+        "Size",
+        "CPU ms",
+        "Instructions (M)",
+        "Cycles (M)",
+        "Cache misses",
+        "Allocated bytes"
+      ],
+      "rowCount": 17,
+      "rows": [
+        {
+          "Operation": "`tabs.grouped`",
+          "Size": "10K",
+          "CPU ms": "2.53 → 1.97",
+          "Instructions (M)": "30.89 → 23.68",
+          "Cycles (M)": "13.39 → 10.36",
+          "Cache misses": "139,322 → 76,777",
+          "Allocated bytes": "1,495,125 → 1,186,235"
+        },
+        {
+          "Operation": "`tabs.broadcast`",
+          "Size": "10K",
+          "CPU ms": "0.86 → 0.83",
+          "Instructions (M)": "12.39 → 12.44",
+          "Cycles (M)": "4.48 → 4.27",
+          "Cache misses": "61,932 → 61,918",
+          "Allocated bytes": "775,252 → 775,252"
+        },
+        {
+          "Operation": "`tabs.close_others`",
+          "Size": "10K",
+          "CPU ms": "3.61 → 2.75",
+          "Instructions (M)": "40.32 → 27.59",
+          "Cycles (M)": "19.13 → 14.54",
+          "Cache misses": "232,484 → 149,946",
+          "Allocated bytes": "1,399,529 → 970,088"
+        },
+        {
+          "Operation": "`sort.one_workspace`",
+          "Size": "10K",
+          "CPU ms": "2.48 → 2.57",
+          "Instructions (M)": "29.02 → 29.04",
+          "Cycles (M)": "13.10 → 13.61",
+          "Cache misses": "288,261 → 286,091",
+          "Allocated bytes": "272,000 → 272,000"
+        },
+        {
+          "Operation": "`sort.agents`",
+          "Size": "10K",
+          "CPU ms": "5.12 → 5.10",
+          "Instructions (M)": "25.91 → 25.86",
+          "Cycles (M)": "27.38 → 27.26",
+          "Cache misses": "272,619 → 264,608",
+          "Allocated bytes": "272,000 → 272,000"
+        },
+        {
+          "Operation": "`subagents.chain`",
+          "Size": "10K",
+          "CPU ms": "5.31 → 5.65",
+          "Instructions (M)": "57.94 → 57.92",
+          "Cycles (M)": "28.21 → 30.00",
+          "Cache misses": "360,487 → 368,764",
+          "Allocated bytes": "5,756,838 → 5,756,838"
+        },
+        {
+          "Operation": "`palette.type`",
+          "Size": "10K",
+          "CPU ms": "4.37 → 4.18",
+          "Instructions (M)": "20.08 → 20.08",
+          "Cycles (M)": "23.55 → 22.25",
+          "Cache misses": "185,184 → 186,885",
+          "Allocated bytes": "2,145,287 → 2,145,287"
+        },
+        {
+          "Operation": "`frame.hover`",
+          "Size": "10K",
+          "CPU ms": "0.45 → 0.44",
+          "Instructions (M)": "5.68 → 5.67",
+          "Cycles (M)": "2.39 → 2.32",
+          "Cache misses": "70,645 → 72,717",
+          "Allocated bytes": "1,034,555 → 1,034,549"
+        },
+        {
+          "Operation": "`tabs.grouped`",
+          "Size": "100K",
+          "CPU ms": "74.08 → 44.89",
+          "Instructions (M)": "300.94 → 227.89",
+          "Cycles (M)": "373.42 → 227.78",
+          "Cache misses": "1,980,163 → 1,419,244",
+          "Allocated bytes": "14,034,517 → 10,845,627"
+        },
+        {
+          "Operation": "`tabs.broadcast`",
+          "Size": "100K",
+          "CPU ms": "24.87 → 25.40",
+          "Instructions (M)": "122.85 → 122.53",
+          "Cycles (M)": "127.60 → 132.69",
+          "Cache misses": "709,435 → 708,824",
+          "Allocated bytes": "7,657,444 → 7,657,444"
+        },
+        {
+          "Operation": "`tabs.close_others`",
+          "Size": "100K",
+          "CPU ms": "92.99 → 64.62",
+          "Instructions (M)": "385.16 → 262.51",
+          "Cycles (M)": "502.31 → 349.38",
+          "Cache misses": "3,058,257 → 2,097,804",
+          "Allocated bytes": "12,432,649 → 8,685,512"
+        },
+        {
+          "Operation": "`sort.one_workspace`",
+          "Size": "100K",
+          "CPU ms": "73.29 → 75.32",
+          "Instructions (M)": "346.56 → 346.53",
+          "Cycles (M)": "392.64 → 402.59",
+          "Cache misses": "4,352,042 → 4,440,011",
+          "Allocated bytes": "2,720,000 → 2,720,000"
+        },
+        {
+          "Operation": "`subagents.chain`",
+          "Size": "10K repeat",
+          "CPU ms": "6.18 → 5.64",
+          "Instructions (M)": "58.02 → 58.02",
+          "Cycles (M)": "32.86 → 29.97",
+          "Cache misses": "380,275 → 372,423",
+          "Allocated bytes": "5,756,838 → 5,756,838"
+        },
+        {
+          "Operation": "`tabs.grouped`",
+          "Size": "100K repeat",
+          "CPU ms": "69.94 → 45.89",
+          "Instructions (M)": "300.97 → 228.32",
+          "Cycles (M)": "352.11 → 231.24",
+          "Cache misses": "1,962,379 → 1,349,011",
+          "Allocated bytes": "14,034,517 → 10,845,627"
+        },
+        {
+          "Operation": "`tabs.broadcast`",
+          "Size": "100K repeat",
+          "CPU ms": "26.27 → 27.21",
+          "Instructions (M)": "122.84 → 123.34",
+          "Cycles (M)": "135.79 → 137.14",
+          "Cache misses": "695,516 → 646,899",
+          "Allocated bytes": "7,657,444 → 7,657,444"
+        },
+        {
+          "Operation": "`tabs.close_others`",
+          "Size": "100K repeat",
+          "CPU ms": "98.23 → 66.01",
+          "Instructions (M)": "385.16 → 262.52",
+          "Cycles (M)": "524.35 → 353.41",
+          "Cache misses": "3,082,728 → 2,159,499",
+          "Allocated bytes": "12,432,649 → 8,685,512"
+        },
+        {
+          "Operation": "`sort.one_workspace`",
+          "Size": "100K repeat",
+          "CPU ms": "75.88 → 76.04",
+          "Instructions (M)": "346.50 → 346.70",
+          "Cycles (M)": "402.87 → 406.66",
+          "Cache misses": "4,181,034 → 4,352,103",
+          "Allocated bytes": "2,720,000 → 2,720,000"
+        }
+      ]
+    },
+    {
+      "id": "isolated_work_and_storage_11",
+      "heading": "Isolated work and storage",
+      "label": "Isolated work and storage",
+      "columns": [
+        "Operation",
+        "Size",
+        "Before → after"
+      ],
+      "rowCount": 12,
+      "rows": [
+        {
+          "Operation": "Resolve each tab group ID once, including index construction",
+          "Size": "10K groups",
+          "Before → after": "113,115 → 624 µs"
+        },
+        {
+          "Operation": "[List tabs](../../native/tpui/src/tabbar.rs), including JSON construction, five pairs",
+          "Size": "10K tabs, one per group",
+          "Before → after": "222,287 → 11,969 µs"
+        },
+        {
+          "Operation": "Split-pane picker membership checks, all agents already open",
+          "Size": "10K tabs",
+          "Before → after": "95,946 → 261 µs"
+        },
+        {
+          "Operation": "[Drain prefetch queue](../../native/tpui/src/state/history.rs), already current",
+          "Size": "10K tabs",
+          "Before → after": "97,940 → 375 µs"
+        },
+        {
+          "Operation": "Drain prefetch queue, stale and closed",
+          "Size": "10K tabs",
+          "Before → after": "210,950 → 1,022 µs"
+        },
+        {
+          "Operation": "[Check pending archives](../../native/tpui/src/state/archive.rs), all direct children pending",
+          "Size": "10K requests",
+          "Before → after": "120,478 → 296 µs"
+        },
+        {
+          "Operation": "Check pending provider archives",
+          "Size": "10K requests",
+          "Before → after": "198,373 → 348 µs"
+        },
+        {
+          "Operation": "[Check requested cleanup IDs](../../native/tpui/src/state/cleanup.rs) against fresh results",
+          "Size": "10K requested, 10K candidates",
+          "Before → after": "96,569 → 315 µs"
+        },
+        {
+          "Operation": "[Select four recent agents](../../native/tpui/src/ui/timeline/empty.rs)",
+          "Size": "10K agents",
+          "Before → after": "3,674 → 165 µs"
+        },
+        {
+          "Operation": "[Refresh workspace totals](../../native/tpui/src/state/index.rs) on agent update, five pairs",
+          "Size": "10K agents",
+          "Before → after": "440 → 176 µs"
+        },
+        {
+          "Operation": "Find the latest open agent, five pairs",
+          "Size": "10K agents",
+          "Before → after": "496 → 183 µs"
+        },
+        {
+          "Operation": "Move one changed creation time from the middle to the end, five pairs",
+          "Size": "10K agents",
+          "Before → after": "511 → 11.8 µs"
+        }
+      ]
+    },
+    {
+      "id": "tab_and_agent_operations_12",
+      "heading": "Tab and agent operations",
+      "label": "Tab and agent operations",
+      "columns": [
+        "Case",
+        "CPU µs",
+        "Instructions (M)",
+        "Cycles (M)",
+        "Cache misses"
+      ],
+      "rowCount": 9,
+      "rows": [
+        {
+          "Case": "`tabs.grouped`",
+          "CPU µs": "192,452 → 2,434",
+          "Instructions (M)": "2,483.94 → 30.88",
+          "Cycles (M)": "1,015.09 → 12.88",
+          "Cache misses": "10,037,828 → 146,567"
+        },
+        {
+          "Case": "`tabs.broadcast`",
+          "CPU µs": "195,364 → 823",
+          "Instructions (M)": "2,475.75 → 12.39",
+          "Cycles (M)": "1,030.49 → 4.28",
+          "Cache misses": "106,602 → 61,490"
+        },
+        {
+          "Case": "`tabs.close_others`",
+          "CPU µs": "311,289 → 4,760",
+          "Instructions (M)": "4,231.07 → 40.27",
+          "Cycles (M)": "1,632.39 → 25.28",
+          "Cache misses": "71,297,748 → 239,862"
+        },
+        {
+          "Case": "`sort.one_workspace`",
+          "CPU µs": "8,541 → 2,479",
+          "Instructions (M)": "116.89 → 29.03",
+          "Cycles (M)": "44.52 → 13.17",
+          "Cache misses": "429,583 → 288,052"
+        },
+        {
+          "Case": "`sort.agents`",
+          "CPU µs": "6,885 → 4,777",
+          "Instructions (M)": "36.08 → 25.88",
+          "Cycles (M)": "36.78 → 25.73",
+          "Cache misses": "336,810 → 262,217"
+        },
+        {
+          "Case": "`palette.type`",
+          "CPU µs": "4,801 → 3,656",
+          "Instructions (M)": "27.29 → 20.33",
+          "Cycles (M)": "25.26 → 19.74",
+          "Cache misses": "189,456 → 184,813"
+        },
+        {
+          "Case": "`stream.table`",
+          "CPU µs": "281 → 269",
+          "Instructions (M)": "2.88 → 2.69",
+          "Cycles (M)": "1.50 → 1.43",
+          "Cache misses": "50,530 → 49,173"
+        },
+        {
+          "Case": "`frame.hover`",
+          "CPU µs": "480 → 475",
+          "Instructions (M)": "6.02 → 6.05",
+          "Cycles (M)": "2.53 → 2.53",
+          "Cache misses": "88,309 → 85,844"
+        },
+        {
+          "Case": "`first.graph`",
+          "CPU µs": "3,939 → 3,650",
+          "Instructions (M)": "39.59 → 28.60",
+          "Cycles (M)": "20.63 → 19.07",
+          "Cache misses": "123,444 → 121,593"
+        }
+      ]
+    },
+    {
+      "id": "tab_and_agent_operations_13",
+      "heading": "Tab and agent operations",
+      "label": "Tab and agent operations (Case, Allocation calls, Allocated bytes; 9 rows)",
+      "columns": [
+        "Case",
+        "Allocation calls",
+        "Allocated bytes",
+        "Peak extra bytes"
+      ],
+      "rowCount": 9,
+      "rows": [
+        {
+          "Case": "`tabs.grouped`",
+          "Allocation calls": "20,019 → 20,009",
+          "Allocated bytes": "2,162,749 → 1,495,125",
+          "Peak extra bytes": "1,769,629 → 1,267,653"
+        },
+        {
+          "Case": "`tabs.broadcast`",
+          "Allocation calls": "20,003 → 20,004",
+          "Allocated bytes": "857,780 → 775,252",
+          "Peak extra bytes": "617,780 → 617,780"
+        },
+        {
+          "Case": "`tabs.close_others`",
+          "Allocation calls": "29,040 → 20,018",
+          "Allocated bytes": "2,151,542 → 1,399,529",
+          "Peak extra bytes": "970,950 → 587,631"
+        },
+        {
+          "Case": "`sort.one_workspace`",
+          "Allocation calls": "12,003 → 2",
+          "Allocated bytes": "674,668 → 272,000",
+          "Peak extra bytes": "320,000 → 240,000"
+        },
+        {
+          "Case": "`sort.agents`",
+          "Allocation calls": "12,002 → 2",
+          "Allocated bytes": "434,668 → 272,000",
+          "Peak extra bytes": "320,000 → 240,000"
+        },
+        {
+          "Case": "`palette.type`",
+          "Allocation calls": "2,660 → 2,649",
+          "Allocated bytes": "2,153,321 → 2,142,265",
+          "Peak extra bytes": "1,306,087 → 1,255,015"
+        },
+        {
+          "Case": "`stream.table`",
+          "Allocation calls": "1,257 → 1,184",
+          "Allocated bytes": "859,347 → 832,452",
+          "Peak extra bytes": "1,767,324 → 1,767,328"
+        },
+        {
+          "Case": "`frame.hover`",
+          "Allocation calls": "1,222 → 1,222",
+          "Allocated bytes": "1,136,883 → 1,136,856",
+          "Peak extra bytes": "1,125,078 → 1,125,078"
+        },
+        {
+          "Case": "`first.graph`",
+          "Allocation calls": "10,471 → 10,468",
+          "Allocated bytes": "29,819,999 → 29,823,723",
+          "Peak extra bytes": "27,735,189 → 27,738,933"
+        }
+      ]
+    },
+    {
+      "id": "whole_frames_with_tabs_14",
+      "heading": "Whole frames with tabs",
+      "label": "Whole frames with tabs",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 6,
+      "rows": [
+        {
+          "Scene": "GroupedTabs",
+          "CPU µs": "8,263/9,387/10,096 → 630/755/1,024",
+          "GPU µs": "39/41/41 → 38/40/40",
+          "Instructions (M)": "104.55/104.76/105.00 → 7.77/7.98/8.22",
+          "Cycles (M)": "42.53/48.42/53.13 → 3.23/3.84/5.17"
+        },
+        {
+          "Scene": "OpenTabs",
+          "CPU µs": "766/935/1,154 → 700/796/860",
+          "GPU µs": "38/40/41 → 38/40/40",
+          "Instructions (M)": "7.70/7.90/8.12 → 6.96/7.17/7.41",
+          "Cycles (M)": "3.96/4.77/6.01 → 3.64/4.06/4.41"
+        },
+        {
+          "Scene": "StreamTable",
+          "CPU µs": "384/485/525 → 371/396/465",
+          "GPU µs": "41/42/43 → 41/42/43",
+          "Instructions (M)": "3.14/3.16/3.17 → 3.09/3.09/3.10",
+          "Cycles (M)": "1.95/2.26/2.61 → 1.89/2.02/2.36"
+        },
+        {
+          "Scene": "AgentGraph",
+          "CPU µs": "162/195/215 → 164/205/220",
+          "GPU µs": "36/37/37 → 36/37/38",
+          "Instructions (M)": "0.96/0.96/0.96 → 0.97/0.97/0.97",
+          "Cycles (M)": "0.75/0.86/0.96 → 0.75/0.92/0.99"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "173/231/299 → 181/258/354",
+          "GPU µs": "41/42/44 → 41/42/44",
+          "Instructions (M)": "0.94/1.17/1.26 → 0.94/1.17/1.26",
+          "Cycles (M)": "0.82/1.07/1.23 → 0.85/1.20/1.52"
+        },
+        {
+          "Scene": "LongChat",
+          "CPU µs": "617/979/1,299 → 591/737/913",
+          "GPU µs": "41/42/43 → 41/42/43",
+          "Instructions (M)": "6.00/6.27/6.39 → 6.03/6.30/6.42",
+          "Cycles (M)": "3.06/4.63/5.49 → 2.98/3.80/4.59"
+        }
+      ]
+    }
+  ]
+}

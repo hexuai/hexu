@@ -1,51 +1,41 @@
 # Bounded Rust history reads
 
-The native [driver](src/main.rs) now supports two additional workloads. **Scan** reads ordinary SpacetimeDB rows over one connection with a bounded client cache. **Unpack** reads a separate compressed archive with 100,000 logical records per physical row. The latter verified one billion synthetic records twice. It never subscribed to one billion individual database rows.
+[main.rs](src/main.rs) adds **Scan** (ordinary rows, 1 conn, bounded cache) & **Unpack** (compressed archive, 100,000 logical/physical row; verified 1B synthetic records twice without subscribing to 1B rows).
 
 ## Why the first client peaked at 4.21 GiB
 
-One million unique 1,024-byte text values already contain 976.56 MiB before keys or allocator overhead. In [the original run](README.md) the subscription requested every row. SpacetimeDB SDK 2.19.0 applied the entire snapshot before reporting it ready.
-
-The [Rust SDK cache source](https://docs.rs/crate/spacetimedb-sdk/2.19.0/source/src/client_cache.rs) retains encoded row keys, clones decoded rows into the cache and clones rows for unique indexes. Incoming data and the decoded update can overlap those allocations. The fixture has a primary key and owned strings. The measurements do not allocate a precise fraction of memory to each structure.
-
-The table iterator also collects cloned rows into a vector. The original measurement sampled the high-water mark **before** iterating, so that later copy cannot explain the recorded 4.21 GiB.
+1M×1,024 B=976.56 MiB pre-overhead. [Original run](README.md) subbed all rows; SDK 2.19.0 applied full snapshot pre-ready. [client_cache.rs](https://docs.rs/crate/spacetimedb-sdk/2.19.0/source/src/client_cache.rs) keeps encoded keys, clones decoded rows into cache/unique indexes, overlapping wire/update buffers (PK+owned strings; split unmeasured). Iterator clones into `Vec`, but `VmHWM` sampled **before** iterating (doesn’t explain 4.21 GiB).
 
 ## One connection with bounded memory
 
-[The reader](src/window.rs) subscribes to one half-open primary-key range. It waits for application, checks the row count and retrieves one row at a time by ID. It verifies the page and body, unsubscribes and waits for the end callback. It asserts the local table has zero rows before requesting the next range. The check assumes an isolated connection and a static fixture. A live implementation needs a stable cutoff and separate handling of overlapping subscriptions.
+[window.rs](src/window.rs) subs 1 half-open PK range, awaits apply, checks count, reads by ID, verifies page/body, unsubs, awaits end callback, asserts 0 local rows pre-next range (assumes isolated conn/static fixture; live needs stable cutoff+overlap handling).
 
 ### Ordinary rows
 
-The original [single snapshot](README.md#single-subscription-measurements) timed through application. The new reader times the entire scan including verification and cache release. The two runs used different isolated VMs. Compare peak memory, not the times as a throughput benchmark.
-
-The 20,000-row window verified all 1,000,000 ordinary records in 50 windows over one connection. Peak RSS was 124,152 KiB (121.24 MiB), about 97.2% lower than 4,417,928 KiB for the single subscription. The scan took 187.15 seconds including all releases. A prior fill timed out during a server snapshot. The partial scan detected the missing rows, and the writer resumed at the verified count of 519,900 before the full test.
+Unlike [single snapshot](README.md#single-subscription-measurements) (timed to apply on another VM), scan includes verify+release—compare peak RAM, not throughput. 20,000-row window verified 1,000,000 rows in 50 windows (1 conn): peak RSS 124,152 KiB (121.24 MiB, ~97.2%<4,417,928 KiB), 187.15 s incl. releases. Earlier fill timed out during server snapshot; partial scan caught missing rows, writer resumed at 519,900.
 
 ### Packed archive
 
-[The fixture codec](src/blocks.rs) stores every ID and page as little-endian integers and the first nine bytes of each body in separate byte columns. Every body in this synthetic dataset ends in the same 1,015 padding bytes. Each block stores that suffix once. The writer compresses the columns with Zstandard level 1 and Base64 encodes them for the unchanged string field. Block keys 0 through 9,999 cover logical IDs 0 through 999,999,999.
+[blocks.rs](src/blocks.rs): little-endian ID/page columns, first 9 body B, shared 1,015 B padding suffix once/block, Zstd level 1+Base64 in unchanged string field; keys 0–9,999→logical IDs 0–999,999,999. Verifies every ID, page, 9 B prefix, shared suffix once/block without expanding 1 TB (stored bodies: 179,126,544 B; fixture-specific, unsuitable for real chat; builds columns directly without ingesting 1 TB).
 
-Verification reads every stored ID, page and text prefix and checks the shared suffix once per block. It never materializes or transfers a terabyte of expanded strings. The stored body fields total 179,126,544 bytes. This is a fixture-specific layout, unsuitable for arbitrary chat text. The writer constructs the columns directly and never ingests a terabyte of raw input.
+|Run|Rows/win|Win|Verified logical|Elapsed|Peak RSS|
+|---|---:|---:|---:|---:|---:|
+|First scan|100|100|1,000,000,000|45.14 s|24.51 MiB|
+|Post-restart+last block|10|1,000|1,000,000,000|59.89 s|15.01 MiB|
 
-| Run | Physical rows per window | Windows | Verified logical records | Elapsed | Peak client RSS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| First scan | 100 | 100 | 1,000,000,000 | 45.14 s | 24.51 MiB |
-| After restart and a last-block read | 10 | 1,000 | 1,000,000,000 | 59.89 s | 15.01 MiB |
-
-Writing 10,000 blocks took 35.53 seconds. The data directory occupied 351,548 KiB after the first scan. A fresh connection after restart retrieved and verified the last block in 1.01 seconds. Each figure is one observation on a four-vCPU VM running other probe work. It cannot establish a production latency distribution.
-
-The smaller window limits client memory at the cost of more subscription changes. A display should fetch only visible details. For real history, build blocks by byte size, retain a small searchable index for event IDs, timestamps and provenance, and measure representative content. A block cannot answer an arbitrary per-event SQL predicate without an auxiliary index or decoding.
+Write 10,000 blocks: 35.53 s; data dir after first scan: 351,548 KiB; fresh post-restart last-block verify: 1.01 s (single obs on shared 4-vCPU VM, not prod latency distribution). Smaller windows trade sub churn for lower RAM; display should fetch only visible detail. Real history: size blocks by bytes, keep small index (IDs/timestamps/provenance), measure real content (blocks need index/decode for per-event SQL).
 
 ## Reproduce
 
-Follow the [native build and server steps](README.md#reproduction) with the updated lockfile and generated bindings. Run the unit tests in the disposable build directory with `cargo test --locked --release --manifest-path native/Cargo.toml`. The tests cover the first and last blocks and reject a swapped block.
+[Setup](README.md#reproduction) (updated lockfile+bindings); unit tests in disposable build dir (first/last blocks, rejects swapped): `cargo test --locked --release --manifest-path native/Cargo.toml`.
 
-For a populated one-million-row ordinary fixture, use the same server and run:
+Populated 1M ordinary fixture (same server):
 
 ```sh
 "$probe" scan 0 1000000 20000
 ```
 
-For the packed fixture, publish the same module to a **separate empty database instance** with its own data directory. Reusing the ordinary table would collide with existing keys. The driver accepts a loopback port through `PROBE_PORT` and uses 19877 by default. Start and publish on the selected port before running these commands.
+Packed fixture: start and publish on selected loopback port to **separate empty DB+data dir** (avoids key collisions; `PROBE_PORT` default 19877):
 
 ```sh
 export PROBE_PORT=19878
@@ -53,11 +43,11 @@ export PROBE_PORT=19878
 "$probe" unpack 0 10000 100
 ```
 
-Restart the packed server using the same keys and data directory, then check the last block and scan again.
+Restart with same keys/data dir:
 
 ```sh
 "$probe" unpack 9999 1 1
 "$probe" unpack 0 10000 10
 ```
 
-For `pack` and `unpack` the first two numbers are the starting block ID and block count. The last argument of `unpack` and `scan` bounds physical rows per window. Stop the test instance after verification.
+Args: `pack <start_block> <count>`; `unpack <start_block> <count> <rows_per_window>` (`scan` last arg=required rows/window). Stop server afterward.

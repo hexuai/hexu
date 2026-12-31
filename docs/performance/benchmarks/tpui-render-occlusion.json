@@ -1,0 +1,994 @@
+{
+  "source": "docs/performance/performance.md#render-pipeline-and-occlusion",
+  "tables": [
+    {
+      "id": "inputs_and_counting_1",
+      "heading": "Inputs and counting",
+      "label": "Inputs and counting",
+      "columns": [
+        "Mode",
+        "Order",
+        "Peak RSS in KiB, A → B"
+      ],
+      "rowCount": 6,
+      "rows": [
+        {
+          "Mode": "Radeon with retained GPU panes (37 scenes, 120 frames)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "804280, 649416, 630380 → 551596, 688380, 876648"
+        },
+        {
+          "Mode": "Radeon with CPU shapes (`TPUI_BENCH_SHAPES=1`, 37 scenes, 120 frames)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "328720, 664552, 425204 → 580136, 274928, 285520"
+        },
+        {
+          "Mode": "Software Vulkan `llvmpipe` with retained GPU panes (10 scenes, 40 frames)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "221396, 216776, 217860 → 255788, 246400, 229728"
+        },
+        {
+          "Mode": "Software Vulkan `llvmpipe` with CPU shapes (10 scenes, 40 frames)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "208084, 210068, 217264 → 227932, 218904, 218924"
+        },
+        {
+          "Mode": "Windowed OpenGL `glow` on GPU (`warm+hover` Home & Settings)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "142392, 144864, 144376 → 144080, 143592, 141744"
+        },
+        {
+          "Mode": "Windowed OpenGL `glow` software (`LIBGL_ALWAYS_SOFTWARE=1`)",
+          "Order": "ABABAB",
+          "Peak RSS in KiB, A → B": "188228, 187600, 188572 → 187748, 189712, 188496"
+        }
+      ]
+    },
+    {
+      "id": "radeon_with_retained_gpu_panes_e72cbe59_candidate_2",
+      "heading": "Radeon with retained GPU panes (`e72cbe59` → candidate)",
+      "label": "Radeon with retained GPU panes (`e72cbe59` → candidate)",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "Pass µs",
+        "Instructions",
+        "Cycles",
+        "Mesh B",
+        "Allocations"
+      ],
+      "rowCount": 37,
+      "rows": [
+        {
+          "Scene": "VistaAero",
+          "CPU µs": "359/1527/1929 → 216/483/864",
+          "Pass µs": "23/23/23 → 19/20/20",
+          "Instructions": "1063038 → 945108",
+          "Cycles": "1643395 → 1017286",
+          "Mesh B": "84624 → 52856",
+          "Allocations": "791 → 572"
+        },
+        {
+          "Scene": "Spydr",
+          "CPU µs": "307/697/1289 → 272/1363/2502",
+          "Pass µs": "19/19/20 → 18/18/18",
+          "Instructions": "1298358 → 1161700",
+          "Cycles": "1412121 → 1315630",
+          "Mesh B": "146092 → 131084",
+          "Allocations": "914 → 913"
+        },
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs": "272/1248/1876 → 239/1160/1544",
+          "Pass µs": "21/22/22 → 19/19/20",
+          "Instructions": "1083769 → 997217",
+          "Cycles": "1341263 → 1099307",
+          "Mesh B": "101720 → 52792",
+          "Allocations": "801 → 619"
+        },
+        {
+          "Scene": "Settings",
+          "CPU µs": "253/357/451 → 70/679/911",
+          "Pass µs": "22/22/22 → 20/20/20",
+          "Instructions": "2128232 → 424116",
+          "Cycles": "1219000 → 309072",
+          "Mesh B": "214016 → 7376",
+          "Allocations": "908 → 209"
+        },
+        {
+          "Scene": "BetterPaseoTasks",
+          "CPU µs": "239/403/962 → 117/1252/2065",
+          "Pass µs": "17/18/18 → 16/17/17",
+          "Instructions": "1717604 → 425183",
+          "Cycles": "1194156 → 515913",
+          "Mesh B": "245984 → 7376",
+          "Allocations": "967 → 316"
+        },
+        {
+          "Scene": "Arena",
+          "CPU µs": "237/698/1001 → 245/946/1316",
+          "Pass µs": "18/19/19 → 16/16/17",
+          "Instructions": "1180005 → 982902",
+          "Cycles": "1131643 → 1201037",
+          "Mesh B": "111272 → 91680",
+          "Allocations": "1324 → 1386"
+        },
+        {
+          "Scene": "Skills",
+          "CPU µs": "235/458/825 → 75/394/524",
+          "Pass µs": "16/16/16 → 14/14/14",
+          "Instructions": "1244991 → 397741",
+          "Cycles": "1160112 → 312539",
+          "Mesh B": "157736 → 7376",
+          "Allocations": "750 → 231"
+        },
+        {
+          "Scene": "Statistics",
+          "CPU µs": "229/363/521 → 60/497/586",
+          "Pass µs": "16/16/16 → 14/15/15",
+          "Instructions": "2205005 → 385660",
+          "Cycles": "1111266 → 251094",
+          "Mesh B": "167944 → 7376",
+          "Allocations": "1205 → 364"
+        },
+        {
+          "Scene": "NewWorkspace",
+          "CPU µs": "222/725/1094 → 173/637/1426",
+          "Pass µs": "20/20/20 → 18/18/19",
+          "Instructions": "1092167 → 958294",
+          "Cycles": "1072168 → 809505",
+          "Mesh B": "108820 → 93084",
+          "Allocations": "689 → 576"
+        },
+        {
+          "Scene": "Diff",
+          "CPU µs": "219/315/392 → 166/392/472",
+          "Pass µs": "46/47/47 → 32/33/33",
+          "Instructions": "1811211 → 919731",
+          "Cycles": "1068165 → 770885",
+          "Mesh B": "146200 → 41880",
+          "Allocations": "774 → 468"
+        },
+        {
+          "Scene": "Sweep",
+          "CPU µs": "211/505/1033 → 85/585/863",
+          "Pass µs": "16/16/16 → 14/14/14",
+          "Instructions": "1431119 → 366634",
+          "Cycles": "1049563 → 368579",
+          "Mesh B": "168464 → 7376",
+          "Allocations": "641 → 217"
+        },
+        {
+          "Scene": "Yolo",
+          "CPU µs": "206/1110/1475 → 87/372/776",
+          "Pass µs": "15/15/15 → 13/13/13",
+          "Instructions": "904825 → 352500",
+          "Cycles": "964685 → 391272",
+          "Mesh B": "86932 → 7376",
+          "Allocations": "506 → 216"
+        },
+        {
+          "Scene": "Vibe",
+          "CPU µs": "203/740/1044 → 179/621/857",
+          "Pass µs": "59/59/60 → 56/57/57",
+          "Instructions": "848864 → 829880",
+          "Cycles": "950161 → 816951",
+          "Mesh B": "191932 → 191932",
+          "Allocations": "526 → 458"
+        },
+        {
+          "Scene": "Map",
+          "CPU µs": "198/329/374 → 68/274/987",
+          "Pass µs": "14/14/15 → 13/13/13",
+          "Instructions": "1208072 → 368860",
+          "Cycles": "939886 → 272753",
+          "Mesh B": "155344 → 7376",
+          "Allocations": "433 → 246"
+        },
+        {
+          "Scene": "AgentGraph",
+          "CPU µs": "181/315/445 → 156/335/432",
+          "Pass µs": "18/18/18 → 16/16/17",
+          "Instructions": "890768 → 795708",
+          "Cycles": "895052 → 731280",
+          "Mesh B": "125972 → 110444",
+          "Allocations": "839 → 1459"
+        },
+        {
+          "Scene": "Split",
+          "CPU µs": "151/292/337 → 162/276/365",
+          "Pass µs": "20/21/21 → 17/17/17",
+          "Instructions": "1008495 → 877987",
+          "Cycles": "727118 → 755151",
+          "Mesh B": "32160 → 7936",
+          "Allocations": "552 → 459"
+        },
+        {
+          "Scene": "Aliases",
+          "CPU µs": "141/510/1103 → 103/339/793",
+          "Pass µs": "14/14/14 → 12/13/13",
+          "Instructions": "737780 → 349011",
+          "Cycles": "641320 → 457090",
+          "Mesh B": "68824 → 7376",
+          "Allocations": "419 → 214"
+        },
+        {
+          "Scene": "Explorer.Tasks",
+          "CPU µs": "138/243/262 → 130/245/295",
+          "Pass µs": "16/17/18 → 15/15/15",
+          "Instructions": "864583 → 749012",
+          "Cycles": "644688 → 600374",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "463 → 383"
+        },
+        {
+          "Scene": "BugReports",
+          "CPU µs": "137/667/1060 → 78/269/633",
+          "Pass µs": "14/14/15 → 12/12/13",
+          "Instructions": "842516 → 363564",
+          "Cycles": "646250 → 337647",
+          "Mesh B": "96376 → 7376",
+          "Allocations": "453 → 251"
+        },
+        {
+          "Scene": "Schedules",
+          "CPU µs": "137/433/777 → 69/214/603",
+          "Pass µs": "13/14/14 → 12/12/13",
+          "Instructions": "594676 → 347489",
+          "Cycles": "614566 → 286968",
+          "Mesh B": "44248 → 7376",
+          "Allocations": "463 → 244"
+        },
+        {
+          "Scene": "Explorer.Board",
+          "CPU µs": "134/226/254 → 116/228/333",
+          "Pass µs": "17/17/18 → 15/15/15",
+          "Instructions": "894141 → 779664",
+          "Cycles": "635530 → 534474",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "483 → 407"
+        },
+        {
+          "Scene": "Subscriptions",
+          "CPU µs": "133/730/1169 → 89/262/603",
+          "Pass µs": "13/14/14 → 12/12/12",
+          "Instructions": "610453 → 351213",
+          "Cycles": "588595 → 386759",
+          "Mesh B": "38568 → 7376",
+          "Allocations": "357 → 252"
+        },
+        {
+          "Scene": "Explorer.Changes",
+          "CPU µs": "132/231/255 → 130/269/347",
+          "Pass µs": "17/17/18 → 15/15/15",
+          "Instructions": "894949 → 780634",
+          "Cycles": "612846 → 607123",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "483 → 407"
+        },
+        {
+          "Scene": "Explorer.Files",
+          "CPU µs": "130/246/317 → 130/250/312",
+          "Pass µs": "17/18/18 → 15/15/16",
+          "Instructions": "894623 → 779677",
+          "Cycles": "608083 → 615497",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "483 → 407"
+        },
+        {
+          "Scene": "Explorer.Cua",
+          "CPU µs": "128/220/251 → 133/237/303",
+          "Pass µs": "17/17/18 → 15/15/15",
+          "Instructions": "897317 → 784034",
+          "Cycles": "587428 → 616323",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "483 → 407"
+        },
+        {
+          "Scene": "ImportSessions",
+          "CPU µs": "128/336/823 → 72/155/807",
+          "Pass µs": "13/14/14 → 12/12/12",
+          "Instructions": "569240 → 347141",
+          "Cycles": "572149 → 315000",
+          "Mesh B": "44240 → 7376",
+          "Allocations": "328 → 226"
+        },
+        {
+          "Scene": "Explorer.Sortie",
+          "CPU µs": "126/227/270 → 114/232/300",
+          "Pass µs": "16/17/17 → 15/15/15",
+          "Instructions": "861854 → 747377",
+          "Cycles": "614996 → 527183",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "463 → 383"
+        },
+        {
+          "Scene": "Explorer.Memory",
+          "CPU µs": "123/222/263 → 128/220/271",
+          "Pass µs": "16/17/17 → 15/15/15",
+          "Instructions": "861959 → 747369",
+          "Cycles": "604487 → 604402",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "463 → 383"
+        },
+        {
+          "Scene": "Explorer.Disk",
+          "CPU µs": "118/204/237 → 128/238/265",
+          "Pass µs": "17/17/18 → 15/15/15",
+          "Instructions": "893079 → 779635",
+          "Cycles": "579174 → 619983",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "484 → 408"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "118/217/248 → 133/234/273",
+          "Pass µs": "20/20/21 → 17/17/17",
+          "Instructions": "910646 → 776922",
+          "Cycles": "576298 → 651038",
+          "Mesh B": "70488 → 49856",
+          "Allocations": "472 → 397"
+        },
+        {
+          "Scene": "Explorer.Subagents",
+          "CPU µs": "116/201/240 → 132/224/270",
+          "Pass µs": "16/17/17 → 15/15/15",
+          "Instructions": "861365 → 748088",
+          "Cycles": "548013 → 641843",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "463 → 383"
+        },
+        {
+          "Scene": "Explorer.Processes",
+          "CPU µs": "115/203/237 → 137/255/313",
+          "Pass µs": "17/17/18 → 15/15/15",
+          "Instructions": "892874 → 779633",
+          "Cycles": "564324 → 637769",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "484 → 408"
+        },
+        {
+          "Scene": "Sidebar",
+          "CPU µs": "93/204/315 → 110/245/304",
+          "Pass µs": "19/20/20 → 13/14/14",
+          "Instructions": "676789 → 591473",
+          "Cycles": "443273 → 505158",
+          "Mesh B": "58528 → 44144",
+          "Allocations": "359 → 307"
+        },
+        {
+          "Scene": "Browser",
+          "CPU µs": "85/171/222 → 51/135/163",
+          "Pass µs": "14/14/14 → 12/12/12",
+          "Instructions": "673325 → 362687",
+          "Cycles": "394400 → 211817",
+          "Mesh B": "62800 → 7376",
+          "Allocations": "358 → 208"
+        },
+        {
+          "Scene": "Processes",
+          "CPU µs": "79/104/187 → 54/149/226",
+          "Pass µs": "14/14/14 → 12/12/13",
+          "Instructions": "647034 → 357428",
+          "Cycles": "374058 → 224448",
+          "Mesh B": "55976 → 7376",
+          "Allocations": "357 → 211"
+        },
+        {
+          "Scene": "Terminal",
+          "CPU µs": "65/161/171 → 52/128/157",
+          "Pass µs": "13/13/13 → 12/12/12",
+          "Instructions": "507901 → 356597",
+          "Cycles": "293095 → 216345",
+          "Mesh B": "34712 → 7376",
+          "Allocations": "301 → 208"
+        },
+        {
+          "Scene": "Home",
+          "CPU µs": "56/121/176 → 52/133/152",
+          "Pass µs": "16/17/17 → 12/12/12",
+          "Instructions": "440932 → 361037",
+          "Cycles": "251834 → 222622",
+          "Mesh B": "22320 → 7936",
+          "Allocations": "246 → 193"
+        }
+      ]
+    },
+    {
+      "id": "radeon_with_cpu_shapes_e72cbe59_candidate_3",
+      "heading": "Radeon with CPU shapes (`e72cbe59` → candidate)",
+      "label": "Radeon with CPU shapes (`e72cbe59` → candidate)",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "Pass µs",
+        "Instructions",
+        "Cycles",
+        "Mesh B",
+        "Allocations"
+      ],
+      "rowCount": 37,
+      "rows": [
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs": "373/604/743 → 204/614/1028",
+          "Pass µs": "20/21/21 → 19/20/20",
+          "Instructions": "1763709 → 1058637",
+          "Cycles": "1799429 → 966455",
+          "Mesh B": "400764 → 400996",
+          "Allocations": "991 → 654"
+        },
+        {
+          "Scene": "Vibe",
+          "CPU µs": "353/660/997 → 432/796/1042",
+          "Pass µs": "37/37/37 → 36/37/37",
+          "Instructions": "3607603 → 3586248",
+          "Cycles": "1804403 → 2108956",
+          "Mesh B": "792420 → 792420",
+          "Allocations": "744 → 1045"
+        },
+        {
+          "Scene": "Statistics",
+          "CPU µs": "329/946/1482 → 62/145/163",
+          "Pass µs": "17/17/18 → 13/14/14",
+          "Instructions": "2391699 → 424827",
+          "Cycles": "1642473 → 270167",
+          "Mesh B": "272400 → 150192",
+          "Allocations": "1686 → 214"
+        },
+        {
+          "Scene": "Settings",
+          "CPU µs": "316/409/458 → 137/466/555",
+          "Pass µs": "22/23/23 → 21/21/21",
+          "Instructions": "2928712 → 748817",
+          "Cycles": "1547270 → 680540",
+          "Mesh B": "523328 → 523328",
+          "Allocations": "994 → 271"
+        },
+        {
+          "Scene": "BetterPaseoTasks",
+          "CPU µs": "292/565/1034 → 145/680/1120",
+          "Pass µs": "18/18/19 → 17/18/18",
+          "Instructions": "1907668 → 601173",
+          "Cycles": "1426520 → 643170",
+          "Mesh B": "351064 → 351064",
+          "Allocations": "1116 → 496"
+        },
+        {
+          "Scene": "Diff",
+          "CPU µs": "269/353/383 → 218/276/487",
+          "Pass µs": "46/46/47 → 42/44/44",
+          "Instructions": "2434378 → 1914717",
+          "Cycles": "1371795 → 1068964",
+          "Mesh B": "406916 → 406916",
+          "Allocations": "926 → 767"
+        },
+        {
+          "Scene": "VistaAero",
+          "CPU µs": "241/378/541 → 180/391/476",
+          "Pass µs": "20/21/21 → 19/19/19",
+          "Instructions": "1729088 → 1015598",
+          "Cycles": "1181418 → 836899",
+          "Mesh B": "361452 → 361684",
+          "Allocations": "912 → 678"
+        },
+        {
+          "Scene": "Spydr",
+          "CPU µs": "234/532/805 → 180/244/307",
+          "Pass µs": "20/20/21 → 19/19/19",
+          "Instructions": "1485965 → 1217178",
+          "Cycles": "1137393 → 861821",
+          "Mesh B": "251172 → 251172",
+          "Allocations": "946 → 1351"
+        },
+        {
+          "Scene": "Map",
+          "CPU µs": "227/390/552 → 87/229/699",
+          "Pass µs": "15/15/15 → 14/14/15",
+          "Instructions": "1387569 → 505297",
+          "Cycles": "1065149 → 382432",
+          "Mesh B": "260424 → 260424",
+          "Allocations": "599 → 259"
+        },
+        {
+          "Scene": "Sweep",
+          "CPU µs": "223/561/1187 → 87/280/696",
+          "Pass µs": "17/17/17 → 16/16/17",
+          "Instructions": "1611760 → 511276",
+          "Cycles": "1079101 → 387297",
+          "Mesh B": "273544 → 273544",
+          "Allocations": "724 → 260"
+        },
+        {
+          "Scene": "Split",
+          "CPU µs": "213/310/346 → 160/247/264",
+          "Pass µs": "21/21/21 → 17/19/20",
+          "Instructions": "1825953 → 1243661",
+          "Cycles": "1034030 → 812649",
+          "Mesh B": "315396 → 315396",
+          "Allocations": "819 → 595"
+        },
+        {
+          "Scene": "Arena",
+          "CPU µs": "186/310/482 → 197/352/506",
+          "Pass µs": "19/19/19 → 17/17/18",
+          "Instructions": "1360118 → 1045832",
+          "Cycles": "885577 → 926637",
+          "Mesh B": "216352 → 216352",
+          "Allocations": "822 → 1205"
+        },
+        {
+          "Scene": "Skills",
+          "CPU µs": "183/386/813 → 134/435/658",
+          "Pass µs": "17/17/17 → 16/16/17",
+          "Instructions": "1423290 → 819605",
+          "Cycles": "901431 → 634687",
+          "Mesh B": "262816 → 262816",
+          "Allocations": "799 → 436"
+        },
+        {
+          "Scene": "NewWorkspace",
+          "CPU µs": "183/347/495 → 156/290/453",
+          "Pass µs": "20/21/21 → 20/20/20",
+          "Instructions": "1279910 → 1012536",
+          "Cycles": "869280 → 738009",
+          "Mesh B": "216612 → 216612",
+          "Allocations": "791 → 659"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "179/254/313 → 135/211/239",
+          "Pass µs": "20/21/21 → 17/19/20",
+          "Instructions": "1497829 → 947658",
+          "Cycles": "863640 → 630819",
+          "Mesh B": "294164 → 294164",
+          "Allocations": "610 → 416"
+        },
+        {
+          "Scene": "Explorer.Files",
+          "CPU µs": "175/251/340 → 149/241/285",
+          "Pass µs": "17/17/18 → 15/16/16",
+          "Instructions": "1454985 → 976864",
+          "Cycles": "843234 → 705427",
+          "Mesh B": "308052 → 308052",
+          "Allocations": "602 → 427"
+        },
+        {
+          "Scene": "Explorer.Memory",
+          "CPU µs": "173/235/290 → 129/178/282",
+          "Pass µs": "17/18/18 → 14/16/16",
+          "Instructions": "1476343 → 956774",
+          "Cycles": "846252 → 612710",
+          "Mesh B": "297588 → 297588",
+          "Allocations": "598 → 417"
+        },
+        {
+          "Scene": "Explorer.Disk",
+          "CPU µs": "173/244/273 → 131/170/264",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1455426 → 966788",
+          "Cycles": "838017 → 624646",
+          "Mesh B": "290340 → 290340",
+          "Allocations": "601 → 428"
+        },
+        {
+          "Scene": "Explorer.Processes",
+          "CPU µs": "173/259/297 → 137/224/259",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1454762 → 966989",
+          "Cycles": "839305 → 658445",
+          "Mesh B": "290340 → 290340",
+          "Allocations": "601 → 428"
+        },
+        {
+          "Scene": "Explorer.Changes",
+          "CPU µs": "172/237/269 → 141/252/301",
+          "Pass µs": "17/17/17 → 14/16/16",
+          "Instructions": "1449585 → 973017",
+          "Cycles": "831269 → 666717",
+          "Mesh B": "300804 → 300804",
+          "Allocations": "600 → 427"
+        },
+        {
+          "Scene": "Explorer.Board",
+          "CPU µs": "172/253/321 → 131/191/234",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1456682 → 966269",
+          "Cycles": "832873 → 620265",
+          "Mesh B": "290444 → 290444",
+          "Allocations": "600 → 427"
+        },
+        {
+          "Scene": "Explorer.Tasks",
+          "CPU µs": "172/224/277 → 132/191/241",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1454955 → 965250",
+          "Cycles": "835928 → 623759",
+          "Mesh B": "310092 → 310092",
+          "Allocations": "594 → 417"
+        },
+        {
+          "Scene": "Explorer.Subagents",
+          "CPU µs": "171/207/290 → 140/242/268",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1473059 → 956343",
+          "Cycles": "828801 → 656154",
+          "Mesh B": "295820 → 295820",
+          "Allocations": "598 → 417"
+        },
+        {
+          "Scene": "Explorer.Cua",
+          "CPU µs": "170/206/252 → 127/160/207",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1459802 → 970503",
+          "Cycles": "822756 → 606052",
+          "Mesh B": "288052 → 288052",
+          "Allocations": "608 → 429"
+        },
+        {
+          "Scene": "Explorer.Sortie",
+          "CPU µs": "167/196/237 → 125/153/183",
+          "Pass µs": "17/17/18 → 14/16/16",
+          "Instructions": "1454542 → 953464",
+          "Cycles": "815554 → 594746",
+          "Mesh B": "292804 → 292804",
+          "Allocations": "592 → 417"
+        },
+        {
+          "Scene": "AgentGraph",
+          "CPU µs": "158/283/551 → 108/153/214",
+          "Pass µs": "18/18/19 → 18/18/18",
+          "Instructions": "1072076 → 849926",
+          "Cycles": "725772 → 508685",
+          "Mesh B": "231052 → 231052",
+          "Allocations": "576 → 486"
+        },
+        {
+          "Scene": "BugReports",
+          "CPU µs": "137/278/1105 → 80/148/317",
+          "Pass µs": "15/15/16 → 14/15/15",
+          "Instructions": "1024685 → 456795",
+          "Cycles": "637747 → 338714",
+          "Mesh B": "201456 → 201456",
+          "Allocations": "458 → 220"
+        },
+        {
+          "Scene": "Yolo",
+          "CPU µs": "134/221/248 → 77/133/243",
+          "Pass µs": "16/16/16 → 15/15/15",
+          "Instructions": "1096586 → 446500",
+          "Cycles": "630869 → 317893",
+          "Mesh B": "192012 → 192012",
+          "Allocations": "549 → 216"
+        },
+        {
+          "Scene": "Aliases",
+          "CPU µs": "126/225/247 → 80/312/426",
+          "Pass µs": "15/15/15 → 14/14/14",
+          "Instructions": "924887 → 442928",
+          "Cycles": "574597 → 332131",
+          "Mesh B": "173904 → 173904",
+          "Allocations": "445 → 218"
+        },
+        {
+          "Scene": "Schedules",
+          "CPU µs": "123/502/1169 → 75/107/118",
+          "Pass µs": "14/14/15 → 14/14/14",
+          "Instructions": "775691 → 424884",
+          "Cycles": "584093 → 307528",
+          "Mesh B": "149328 → 149328",
+          "Allocations": "691 → 330"
+        },
+        {
+          "Scene": "ImportSessions",
+          "CPU µs": "111/243/336 → 68/101/203",
+          "Pass µs": "14/14/14 → 13/14/14",
+          "Instructions": "751126 → 424921",
+          "Cycles": "506110 → 284164",
+          "Mesh B": "149320 → 149320",
+          "Allocations": "402 → 257"
+        },
+        {
+          "Scene": "Sidebar",
+          "CPU µs": "106/172/258 → 82/165/257",
+          "Pass µs": "17/17/17 → 17/17/17",
+          "Instructions": "943129 → 606245",
+          "Cycles": "502647 → 365454",
+          "Mesh B": "131128 → 131128",
+          "Allocations": "389 → 298"
+        },
+        {
+          "Scene": "Browser",
+          "CPU µs": "104/183/208 → 64/70/160",
+          "Pass µs": "14/15/15 → 13/13/13",
+          "Instructions": "866748 → 436056",
+          "Cycles": "490296 → 283654",
+          "Mesh B": "170592 → 170592",
+          "Allocations": "403 → 214"
+        },
+        {
+          "Scene": "Subscriptions",
+          "CPU µs": "101/148/327 → 63/69/84",
+          "Pass µs": "14/14/14 → 14/14/14",
+          "Instructions": "800303 → 426468",
+          "Cycles": "463986 → 267853",
+          "Mesh B": "143648 → 143648",
+          "Allocations": "411 → 218"
+        },
+        {
+          "Scene": "Processes",
+          "CPU µs": "100/120/199 → 64/146/173",
+          "Pass µs": "14/14/15 → 14/14/14",
+          "Instructions": "829351 → 434652",
+          "Cycles": "466531 → 283996",
+          "Mesh B": "161056 → 161056",
+          "Allocations": "399 → 219"
+        },
+        {
+          "Scene": "Terminal",
+          "CPU µs": "86/89/123 → 60/66/151",
+          "Pass µs": "14/14/14 → 13/13/13",
+          "Instructions": "699171 → 412651",
+          "Cycles": "396669 → 261381",
+          "Mesh B": "142504 → 142504",
+          "Allocations": "348 → 212"
+        },
+        {
+          "Scene": "Home",
+          "CPU µs": "77/82/168 → 62/95/160",
+          "Pass µs": "17/17/17 → 17/17/17",
+          "Instructions": "629944 → 441593",
+          "Cycles": "356572 → 269406",
+          "Mesh B": "125704 → 125704",
+          "Allocations": "298 → 220"
+        }
+      ]
+    },
+    {
+      "id": "llvmpipe_with_cpu_shapes_4",
+      "heading": "`llvmpipe` with CPU shapes",
+      "label": "`llvmpipe` with CPU shapes",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "Pass µs",
+        "Instructions",
+        "Cycles",
+        "Allocations"
+      ],
+      "rowCount": 10,
+      "rows": [
+        {
+          "Scene": "Settings",
+          "CPU µs": "505/652/889 → 317/518/892",
+          "Pass µs": "3590/4501/5622 → 2970/3962/4054",
+          "Instructions": "2803263 → 2419810",
+          "Cycles": "2511783 → 1576388",
+          "Allocations": "989 → 272"
+        },
+        {
+          "Scene": "BetterPaseoTasks",
+          "CPU µs": "426/579/1449 → 201/594/670",
+          "Pass µs": "2691/3143/8239 → 1735/2690/3651",
+          "Instructions": "1811731 → 978365",
+          "Cycles": "2155780 → 1069348",
+          "Allocations": "843 → 254"
+        },
+        {
+          "Scene": "Diff",
+          "CPU µs": "411/678/892 → 295/488/594",
+          "Pass µs": "4393/5096/6732 → 1895/2363/2894",
+          "Instructions": "2282459 → 2613390",
+          "Cycles": "2066857 → 1523266",
+          "Allocations": "927 → 767"
+        },
+        {
+          "Scene": "Split",
+          "CPU µs": "402/593/760 → 303/478/537",
+          "Pass µs": "3021/4006/5156 → 1876/2792/3037",
+          "Instructions": "1726439 → 1971761",
+          "Cycles": "2037248 → 1617995",
+          "Allocations": "819 → 614"
+        },
+        {
+          "Scene": "Explorer.Files",
+          "CPU µs": "377/557/1253 → 228/321/492",
+          "Pass µs": "2804/3603/5097 → 1643/2388/4426",
+          "Instructions": "1355252 → 1428272",
+          "Cycles": "1919295 → 1172515",
+          "Allocations": "600 → 434"
+        },
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs": "348/460/536 → 231/317/380",
+          "Pass µs": "2837/3381/5059 → 2042/2721/4175",
+          "Instructions": "1645133 → 1423511",
+          "Cycles": "1750908 → 1184947",
+          "Allocations": "707 → 413"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "324/429/463 → 245/364/504",
+          "Pass µs": "2903/3299/4740 → 1942/2674/4042",
+          "Instructions": "1444839 → 1416635",
+          "Cycles": "1731988 → 1251479",
+          "Allocations": "646 → 426"
+        },
+        {
+          "Scene": "VistaAero",
+          "CPU µs": "315/407/554 → 215/271/322",
+          "Pass µs": "2615/3865/6864 → 1908/2579/3388",
+          "Instructions": "1539704 → 1401187",
+          "Cycles": "1576606 → 1095242",
+          "Allocations": "659 → 395"
+        },
+        {
+          "Scene": "Sidebar",
+          "CPU µs": "170/328/528 → 157/295/388",
+          "Pass µs": "1785/3458/4189 → 890/1211/1471",
+          "Instructions": "877579 → 990604",
+          "Cycles": "859861 → 756417",
+          "Allocations": "390 → 304"
+        },
+        {
+          "Scene": "Home",
+          "CPU µs": "128/214/274 → 119/144/161",
+          "Pass µs": "1737/2110/3026 → 848/1085/2634",
+          "Instructions": "562409 → 687851",
+          "Cycles": "682238 → 605865",
+          "Allocations": "298 → 224"
+        }
+      ]
+    },
+    {
+      "id": "llvmpipe_with_retained_gpu_panes_5",
+      "heading": "`llvmpipe` with retained GPU panes",
+      "label": "`llvmpipe` with retained GPU panes",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "Pass µs",
+        "Instructions",
+        "Cycles",
+        "Mesh B",
+        "Allocations"
+      ],
+      "rowCount": 10,
+      "rows": [
+        {
+          "Scene": "Settings",
+          "CPU µs": "552/721/728 → 213/863/1672",
+          "Pass µs": "3491/4026/5281 → 2991/3674/3801",
+          "Instructions": "2000406 → 465349",
+          "Cycles": "2799825 → 1127827",
+          "Mesh B": "214016 → 7376",
+          "Allocations": "903 → 211"
+        },
+        {
+          "Scene": "Diff",
+          "CPU µs": "446/637/803 → 332/667/793",
+          "Pass µs": "4271/5006/5502 → 2096/2888/3343",
+          "Instructions": "1688258 → 997968",
+          "Cycles": "2229887 → 1773995",
+          "Mesh B": "146200 → 41880",
+          "Allocations": "775 → 477"
+        },
+        {
+          "Scene": "VistaAero",
+          "CPU µs": "325/456/720 → 278/424/477",
+          "Pass µs": "2645/3959/4943 → 2150/2793/4581",
+          "Instructions": "888700 → 841224",
+          "Cycles": "1634710 → 1406443",
+          "Mesh B": "84624 → 52856",
+          "Allocations": "508 → 388"
+        },
+        {
+          "Scene": "BetterPaseoTasks",
+          "CPU µs": "302/460/525 → 173/694/902",
+          "Pass µs": "2575/3039/5119 → 1956/2659/3066",
+          "Instructions": "1630973 → 464859",
+          "Cycles": "1544388 → 870702",
+          "Mesh B": "245984 → 7376",
+          "Allocations": "801 → 232"
+        },
+        {
+          "Scene": "LiquidGlass",
+          "CPU µs": "277/436/673 → 327/476/573",
+          "Pass µs": "2674/3204/4786 → 2342/2865/5563",
+          "Instructions": "989193 → 1102850",
+          "Cycles": "1374954 → 1732134",
+          "Mesh B": "101720 → 52792",
+          "Allocations": "587 → 469"
+        },
+        {
+          "Scene": "Split",
+          "CPU µs": "243/565/799 → 253/402/468",
+          "Pass µs": "2737/3203/4861 → 2389/3025/3589",
+          "Instructions": "956985 → 1047488",
+          "Cycles": "1303966 → 1359972",
+          "Mesh B": "32160 → 7936",
+          "Allocations": "548 → 519"
+        },
+        {
+          "Scene": "Explorer.Files",
+          "CPU µs": "231/298/331 → 282/424/630",
+          "Pass µs": "2407/2808/4451 → 2003/2906/3651",
+          "Instructions": "804244 → 903460",
+          "Cycles": "1237835 → 1432245",
+          "Mesh B": "51208 → 30576",
+          "Allocations": "465 → 451"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "209/309/933 → 268/395/440",
+          "Pass µs": "2584/2962/4807 → 2071/3031/4893",
+          "Instructions": "878919 → 995857",
+          "Cycles": "1062687 → 1368700",
+          "Mesh B": "70488 → 49856",
+          "Allocations": "513 → 444"
+        },
+        {
+          "Scene": "Sidebar",
+          "CPU µs": "149/319/387 → 140/342/449",
+          "Pass µs": "1694/2106/2769 → 1046/1673/3135",
+          "Instructions": "603296 → 691240",
+          "Cycles": "764677 → 708413",
+          "Mesh B": "72160 → 57776",
+          "Allocations": "359 → 311"
+        },
+        {
+          "Scene": "Home",
+          "CPU µs": "106/118/143 → 106/139/184",
+          "Pass µs": "1438/2106/3838 → 958/1247/2998",
+          "Instructions": "390737 → 390472",
+          "Cycles": "540943 → 567249",
+          "Mesh B": "22320 → 7936",
+          "Allocations": "246 → 198"
+        }
+      ]
+    },
+    {
+      "id": "windowed_opengl_glow_e72cbe59_candidate_6",
+      "heading": "Windowed OpenGL `glow` (`e72cbe59` → candidate)",
+      "label": "Windowed OpenGL `glow` (`e72cbe59` → candidate)",
+      "columns": [
+        "Renderer",
+        "Scene",
+        "Total frame µs",
+        "Layout µs",
+        "Cycles"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Renderer": "`glow` GPU",
+          "Scene": "Home hover",
+          "Total frame µs": "481/946/1066 → 221/393/568",
+          "Layout µs": "249/453/521 → 107/217/302",
+          "Cycles": "2694583 → 1144895"
+        },
+        {
+          "Renderer": "`glow` GPU",
+          "Scene": "Settings hover",
+          "Total frame µs": "947/1602/2145 → 788/1149/1399",
+          "Layout µs": "420/749/1011 → 331/533/652",
+          "Cycles": "4292669 → 3069475"
+        },
+        {
+          "Renderer": "`glow` SW (`LIBGL_ALWAYS_SOFTWARE=1`)",
+          "Scene": "Home hover",
+          "Total frame µs": "1180/1430/1862 → 910/1215/1342",
+          "Layout µs": "389/477/615 → 303/400/423",
+          "Cycles": "10725873 → 7172613"
+        },
+        {
+          "Renderer": "`glow` SW (`LIBGL_ALWAYS_SOFTWARE=1`)",
+          "Scene": "Settings hover",
+          "Total frame µs": "2540/3310/3440 → 2481/2892/3764",
+          "Layout µs": "581/775/887 → 526/647/986",
+          "Cycles": "16104551 → 15051725"
+        }
+      ]
+    }
+  ]
+}
