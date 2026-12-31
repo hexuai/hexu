@@ -1473,6 +1473,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Sweep => "tpui-sweep",
         Page::ImportSessions => "tpui-import-sessions",
         Page::BugReports => "tpui-bug-reports",
+        Page::VisualAsk => super::visual_ask::model::PLUGIN_ID,
     }
 }
 
@@ -1542,6 +1543,7 @@ fn show_nav_menu(
                 };
                 if menu_row(ui, p, collapse_all).clicked() {
                     action = Some(ToolMenuAction::SetAllToolGroups { open: false });
+                    Page::VisualAsk => {}
                 }
                 menu_separator(ui, p);
                 let customize = MenuRow {
