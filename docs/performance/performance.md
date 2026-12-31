@@ -1515,6 +1515,10 @@ Four requests change a setting. Before, the model gave up on them, as the stand-
 
 Low effort gained little (p50 2.4 against 2.5 s over six requests, with every tool loaded and no settings named). Haiku 5.5 had p50 1.7 s in that setup but did not finish one request.
 
+The Manager operating prompt without saved notes shrank from 3,787 to 2,968 bytes. It uses the dictation snapshot when it identifies the target and names the two sidebar grouping settings in the setting tool. A warm Opus context trial with other MCP servers and skills excluded first reported p50 2.40 s versus 2.69 s with them included (10 requests per setup). The harness counted a read-only layout lookup in one case, and a provider limit interrupted the repeat. The trial did not establish a speedup.
+
+DeepSeek Flash through microagent v0.73.1 over ACP made the expected tool call on five synthetic brightness requests. From the warm request to the first matching call, min/p50/max were 0.50/0.78/1.77 s. With reasoning disabled, the same fixture returned all five expected calls at 0.48/0.72/1.04 s. Each setup used one stub MCP tool and excluded TPUI execution. Five requests per setup give no reliable estimate of the effect of reasoning.
+
 ## Agent graph label placement
 
 2026-12-29, Xvfb 1440×900, 15 mock agents, opt-level 1 no-LTO release (3 s post-1 s warm; times are p50/p95/p99; pre-change debug placement `76/154/1,961 µs` / 306 renders; GPU unmeasured):

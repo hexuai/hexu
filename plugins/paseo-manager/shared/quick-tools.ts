@@ -33,6 +33,7 @@ export const QUICK_SETTINGS: Readonly<Record<string, string>> = {
   "desktopAlerts": "boolean",
   "tabsOnLeft": "boolean",
   "nestedWorkspaces": "boolean",
+  "bundleWorkspaces": "boolean",
   "sidebarShowAgents": "boolean",
   "showFpsHud": "boolean",
   "showCpuUse": "boolean",
