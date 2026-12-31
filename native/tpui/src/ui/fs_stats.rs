@@ -1648,7 +1648,12 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
         &[
             KpiCell { label: "Read / written", value: &rw, color: p.foreground, tip: None },
             KpiCell { label: "RPC rate", value: &ops, color: p.foreground, tip: None },
-            KpiCell { label: "Average latency", value: &rtt, color: p.foreground, tip: None },
+            KpiCell {
+                label: "Average latency",
+                value: &rtt,
+                color: p.foreground,
+                tip: Some("Of the read (R), write (W) and commit (C) calls"),
+            },
             KpiCell { label: "RPC health", value: &errs, color: err_color, tip: None },
         ],
     );
@@ -1761,6 +1766,15 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, title: &str, mounts: &[&Mounte
 // ---------------------------------------------------------------------------
 // Git Worktrees card with Workspace / Agent / Subagent linking
 // ---------------------------------------------------------------------------
+
+fn paint_filter_pill(ui: &Ui, p: &Palette, rect: Rect, active: bool, hovered: bool) {
+    let (fill, border) = if active {
+        (p.accent_tint(0.18), p.accent_tint(0.55))
+    } else {
+        (if hovered { hover_fill(p) } else { neutral_fill(p) }, p.border)
+    };
+    ui.painter().rect(rect, CornerRadius::same(4), fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+}
 
 #[expect(clippy::too_many_arguments)]
 fn show_worktrees_card(
@@ -2000,10 +2014,10 @@ fn show_worktrees_card(
                 .size()
                 .x
                 .ceil()
-                + 16.0;
+                + 12.0;
             let sort_rect = Rect::from_min_max(
-                Pos2::new(rect.right() - 36.0 - sort_w, rect.top() + 6.0),
-                Pos2::new(rect.right() - 36.0, rect.bottom() - 6.0),
+                Pos2::new(rect.right() - 36.0 - sort_w, (cy - 9.0).round_to_pixels(ui.pixels_per_point())),
+                Pos2::new(rect.right() - 36.0, (cy + 9.0).round_to_pixels(ui.pixels_per_point())),
             );
             let sort_resp = open.then(|| {
                 ui.interact(sort_rect, slot.id.with("wt_sort"), Sense::click())
@@ -2062,20 +2076,7 @@ fn show_worktrees_card(
                         page.bump();
                         slice_clicked = true;
                     }
-                    let fill = if active {
-                        p.accent_tint(0.18)
-                    } else if resp.hovered() {
-                        hover_fill(p)
-                    } else {
-                        neutral_fill(p)
-                    };
-                    ui.painter().rect(
-                        srect,
-                        CornerRadius::same(4),
-                        fill,
-                        Stroke::new(1.0, if active { p.accent_tint(0.55) } else { p.border }),
-                        egui::StrokeKind::Inside,
-                    );
+                    paint_filter_pill(ui, p, srect, active, resp.hovered());
                     ui.painter().galley(
                         srect.center() - g.size() * 0.5,
                         g,
@@ -2103,11 +2104,7 @@ fn show_worktrees_card(
                 page.bump();
             }
             if let Some(sr) = sort_resp {
-                ui.painter().rect_filled(
-                    sort_rect,
-                    CornerRadius::same(4),
-                    if sr.hovered() { hover_fill(p) } else { neutral_fill(p) },
-                );
+                paint_filter_pill(ui, p, sort_rect, false, sr.hovered());
                 paint_cached_text(
                     ui.painter(),
                     sort_rect.center(),
@@ -3301,6 +3298,77 @@ mod tests {
         let local = texts(&kernel);
         assert_eq!(count(&local, "Block I/O"), 1);
         assert_eq!(count(&local, "n/a"), 2, "pressure and watches");
+    }
+
+    #[test]
+    fn the_worktree_card_names_its_controls_and_what_is_gone() {
+        use crate::fs_stats::{RepoWorktrees, WorktreeEntry};
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let gone = WorktreeEntry {
+            name: "old-spike".into(),
+            path: "/w/old-spike".into(),
+            branch: "old-spike".into(),
+            origin: "paseo".into(),
+            exists: false,
+            locked: false,
+            files: 0,
+            index_bytes: 0,
+            mtime_secs: 0,
+            link: None,
+        };
+        let repo = RepoWorktrees {
+            name: "orbit".into(),
+            path: "/w/orbit".into(),
+            live: 1,
+            ghost: 1,
+            prunable: 1,
+            locked: 0,
+            linked_count: 0,
+            tracked_files: 12,
+            index_bytes: 0,
+            loose_objects: 0,
+            pack_count: 0,
+            pack_bytes: 0,
+            worktrees: vec![gone],
+        };
+        let worktrees = WorktreeSummary {
+            repos_count: 1,
+            live: 1,
+            ghost: 1,
+            prunable: 1,
+            origins: vec![("paseo".into(), 1)],
+            repos: vec![repo],
+            ..Default::default()
+        };
+        let mut page = FsPage { repos_open: true, ..Default::default() };
+        page.expanded_repos.insert("/w/orbit".into());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            show_worktrees_card(ui, &p, &worktrees, &mut page, "", false, None, 0, &mut false, &mut None);
+        });
+        let update = output.platform_output.accesskit_update.take().unwrap();
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        let named = |name: &str| update.nodes.iter().any(|(_, node)| node.label() == Some(name));
+        for name in ["Prune 1 missing", "Paseo 1", "Repositories", "All", "Missing", "Sort by worktrees", "orbit"] {
+            assert!(named(name), "{name}: {:?}", update.nodes.iter().filter_map(|(_, n)| n.label()).collect::<Vec<_>>());
+        }
+        for text in ["1 live", "1 missing", "12 files", "old-spike", "missing"] {
+            assert!(texts.iter().any(|shown| shown == text), "{text}: {texts:?}");
+        }
     }
 
     #[test]
