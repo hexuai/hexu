@@ -121,12 +121,12 @@
     desks.style.setProperty("--y", press ? `${press.clientY - box.top}px` : "50%");
   });
 
-  // The start times race in real time: a bar takes as long to fill as the start it stands for.
+  // The start times race: a bar takes as long to fill as the time it stands for, or data-slow times as long.
   for (const charts of document.querySelectorAll(".charts, .amber")) {
     const replay = charts.querySelector(".replay");
     const race = () => {
       for (const row of charts.querySelectorAll("[data-ms]")) {
-        row.querySelector("rect").animate([{ transform: "scaleX(0)" }, { transform: "none" }], { duration: Number(row.dataset.ms) });
+        row.querySelector("g, rect").animate([{ transform: "scaleX(0)" }, { transform: "none" }], { duration: Number(row.dataset.ms) * (charts.dataset.slow ?? 1) });
       }
     };
     replay.onclick = race;
