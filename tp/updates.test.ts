@@ -488,6 +488,18 @@ describe("buildUpdateCheckReport and CLI parsing", () => {
       daemonTag: "v0.23.0-tp-12",
       uiTag: "v0.23.0-tp-12",
     });
+
+    // /releases/latest pointing at a tpui-v* tag still resolves the daemon from the releases list.
+    expect(
+      resolveReleaseTags({
+        releases: mixed,
+        fallbackLatest: "tpui-v1.0.1",
+        daemonAssets: ["paseo-tp-linux-x64"],
+      }),
+    ).toEqual({
+      daemonTag: "v0.23.0-tp-12",
+      uiTag: "v0.23.0-tp-12",
+    });
   });
 
   test("reports separate daemon and TPUI versions and avoids downgrading newer tpui-v* on fallback", () => {

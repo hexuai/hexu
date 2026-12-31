@@ -3031,7 +3031,7 @@ fn show_connection_section(
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
-    group_heading(ui, p, Icon::Plug, "Daemon", "Connect this window to a daemon.");
+    group_heading(ui, p, Icon::Plug, "Connection", "Connect this window to a daemon.");
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {

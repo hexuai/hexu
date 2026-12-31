@@ -17,6 +17,7 @@ use std::time::Duration;
 const NETWORK: &str = "The download failed. Check your internet connection and try again.";
 const VERIFY: &str = "We couldn’t verify the download. Update TurboPaseo or pick another tool.";
 const NPM: &str = "Install Node.js with npm, then retry or choose Grok Build to install without npm.";
+const NPM_NOTICE: &str = "Node.js with npm isn’t installed on this computer. Install Node.js with npm first, or choose Grok Build to install without npm.";
 const WRITE: &str = "We couldn’t write to your programs folder. Check its permissions and available space.";
 const INSTALL: &str = "Installation didn’t finish. Check your internet connection and update Node.js, then retry.";
 const NOT_FOUND: &str = "We couldn’t find the new tool. Check your installation in Details and scan again.";
@@ -127,6 +128,8 @@ enum Update {
 #[derive(Default)]
 pub(super) struct Installer {
     selected: usize,
+    user_selected: bool,
+    npm_available: Option<bool>,
     details: bool,
     updates: Option<Receiver<Update>>,
     progress: String,
@@ -134,6 +137,15 @@ pub(super) struct Installer {
 }
 
 impl Installer {
+    pub fn set_npm_available(&mut self, available: bool) {
+        self.npm_available = Some(available);
+        if !available && !self.user_selected && AGENTS[self.selected].package.is_some()
+            && let Some(index) = AGENTS.iter().position(|agent| agent.package.is_none())
+        {
+            self.selected = index;
+        }
+    }
+
     pub fn selected_id(&self) -> &'static str {
         AGENTS[self.selected].id
     }
@@ -169,8 +181,14 @@ impl Installer {
                 if index > 0 {
                     row_rule(ui, p);
                 }
-                if radio_row(ui, p, self.selected == index, Some(agent.id), agent.name, agent.description).clicked() {
+                let description = if self.npm_available == Some(false) && agent.package.is_some() {
+                    format!("{} Needs Node.js with npm.", agent.description)
+                } else {
+                    agent.description.to_owned()
+                };
+                if radio_row(ui, p, self.selected == index, Some(agent.id), agent.name, &description).clicked() {
                     self.selected = index;
+                    self.user_selected = true;
                     self.error = None;
                 }
             }
@@ -178,6 +196,9 @@ impl Installer {
         ui.add_space(12.0);
         if let Some(reason) = self.error {
             notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
+            ui.add_space(12.0);
+        } else if self.npm_available == Some(false) && agent.package.is_some() {
+            notice(ui, p, Icon::Info, Tone::Info, NPM_NOTICE);
             ui.add_space(12.0);
         }
         if let Some(note) = note {
@@ -479,5 +500,52 @@ mod tests {
         }
         assert_eq!(AGENTS[installer.selected].id, "codex");
         assert!(installer.error.is_none());
+    }
+
+    #[test]
+    fn missing_npm_selects_grok_and_warns_before_installing_npm_tools() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut installer = Installer::default();
+        assert_eq!(installer.selected_id(), "claude");
+        installer.set_npm_available(false);
+        assert_eq!(installer.selected_id(), "grok");
+
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| _ = installer.show(ui, &state.palette, None));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let shapes = frame(vec![]);
+        let position = |name: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos + text.galley.size() * 0.5),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        assert!(!shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == NPM_NOTICE)));
+        let claude = position("Claude Code");
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(claude),
+                egui::Event::PointerButton {
+                    pos: claude,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        let after = frame(vec![]);
+        assert!(after.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == NPM_NOTICE)));
+        assert_eq!(installer.selected_id(), "claude");
+        installer.set_npm_available(false);
+        assert_eq!(installer.selected_id(), "claude");
     }
 }
