@@ -1,7 +1,3 @@
-#tour {
-  padding-top: var(--gap);
-  scroll-margin-top: calc(1.5rem - var(--gap));
-}
 #tour:not([hidden]) {
   display: grid;
   grid-template: "title transport count window" auto "rail rail rail rail" auto "player player player player" minmax(0, 1fr) "notes notes notes notes" auto / auto auto 1fr auto;

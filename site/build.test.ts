@@ -11,7 +11,9 @@ import {
   downloads,
   windowsDownload,
   medians,
+  race,
   renderLooks,
+  renderSlices,
   renderTour,
   selectLatestReleases,
   themeNote,
@@ -19,7 +21,7 @@ import {
   type Release,
 } from "./build.ts";
 import { detectSystem, macChip } from "./assets/install.js";
-import { demos, looks } from "./scenes.ts";
+import { demos, looks, slices } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -357,6 +359,28 @@ test("a missing guide or heading fails", () => {
   expect(docUrl("tpui.md#spydr")).toMatch(/\/blob\/main\/docs\/.*tpui\.md#spydr$/);
   expect(() => docUrl("tpui.md#no-such-heading")).toThrow("no heading");
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
+});
+
+test("the race draws both start times to one scale and rejects other units", () => {
+  const table = "| UI ready and connected | 1,000.0 ms | 500.0 ms | 100.0 ms |";
+  const html = race(table);
+  expect([...html.matchAll(/data-ms="(\d+)".*?width="([\d.]+)"/g)].map(([, ms, width]) => [ms, width])).toEqual([["1000", "100.0"], ["100", "10.0"]]);
+  expect(() => race(table.replaceAll(" ms", " s"))).toThrow("needs milliseconds");
+});
+
+test("the hero strips name their themes and load captures of one size at once", async () => {
+  const html = renderSlices();
+  const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
+  expect(html.match(/class="cut"/g)?.length).toBe(slices.length - 1);
+  for (const { id } of slices) {
+    const look = looks.find(look => look.id === id)!;
+    expect(html).toContain(`{{hero ${look.shot} |`);
+    expect(html).toContain(`aria-label="${look.name}"`);
+    expect(css).toContain(`.slice.${id} `);
+    const capture = new Bun.Glob(`${look.shot}.*`).scanSync(join(import.meta.dir, "../docs/images/screenshots")).next().value!;
+    const { width, height } = await new Bun.Image(await Bun.file(join(import.meta.dir, "../docs/images/screenshots", capture)).arrayBuffer()).metadata();
+    expect([width, height], id).toEqual([2880, 1840]);
+  }
 });
 
 test("bars show the medians of the table", () => {

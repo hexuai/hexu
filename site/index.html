@@ -7,7 +7,8 @@
 <title>TurboPaseo: a native Rust desktop for your coding agents</title>
 <meta name="description" content="TPUI is a full native Rust rewrite of the Paseo desktop app, without Electron or a WebView. TurboPaseo pairs it with an experimental daemon that runs without Node.js.">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0a1122">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#04070f" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="https://maci0.github.io/turbopaseo/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://maci0.github.io/turbopaseo/">
@@ -17,7 +18,6 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="images/logo.png">
 <link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="demos/manager.webp" as="image" type="image/webp">
 <link rel="stylesheet" href="assets/style.css">
 <link rel="stylesheet" href="assets/tour.css">
 <script type="module" src="assets/install.js"></script>
@@ -27,7 +27,7 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="top night">
+<header class="top">
   <div class="wrap">
     <a class="brand" href="#main"><img src="images/logo.png" alt="" width="32" height="32">TurboPaseo</a>
     <nav aria-label="Main">
@@ -43,50 +43,54 @@
 </header>
 
 <main id="main">
-<section class="hero night">
-  <canvas class="lanes" aria-hidden="true"></canvas>
-  <div class="wrap">
-    <h1><span>Run your coding agents</span> <span>in one native window</span></h1>
+<section class="hero" aria-labelledby="hero-title">
+  <div class="pane pitch">
+    <img src="images/logo.png" alt="" width="72" height="72">
+    <h1 id="hero-title">Run your coding agents in one native window</h1>
     <p class="lead">Run a review across several agents, check their changes and test the result in a split terminal. TPUI brings the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop to Rust with fastframe, egui and wgpu. No Electron or WebView.</p>
     <div class="actions">
       <a class="button" href="#install">Install TurboPaseo</a>
       <a class="button second tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>Launch Interactive Tour</a>
     </div>
-    <div class="get">
-      <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
-      <p>For Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
-    </div>
-    <ul class="proof">
-      <li><a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners"><strong>Under 1 ms</strong> median UI CPU time in Linux frame tests</a></li>
-      <li><a href="#benchmarks"><strong>{{ready-tpui}}</strong> to connect in a Linux VM vs {{ready-electron}} with Electron</a></li>
-      <li><a href="#parts"><strong>No Node.js</strong> Porffor compiles the native daemon ahead of time</a></li>
-      <li><a href="#themes"><strong>16 themes</strong> from Mac OS 9 Platinum to Liquid Glass, plus Auto</a></li>
-    </ul>
-    <nav class="highlights" aria-label="Featured recordings" data-needs-script hidden>
-      <a href="#tour/themes">Themes &amp; Zen</a>
-      <a href="#tour/spydr">Spydr</a>
-      <a href="#tour/sortie">Sortie</a>
-      <a href="#tour/resources">Auto-optimize</a>
-      <a href="#tour/native-speed">Frame Timing</a>
-    </nav>
-    <section id="manager" class="spotlight" aria-labelledby="manager-title">
-      {{demo manager}}
-      <div class="say">
-        <h2 id="manager-title">Pinned Manager</h2>
-        <p class="ask">“Where can I change the terminal font size?”</p>
-        <p>Tap <kbd>Ctrl+Space</kbd> to dictate to Manager, then tap again to send after transcription. You can also hold and release to send. Turn on Review before sending in Settings to keep a draft. Ask for a setting and follow the radar ping to the control.</p>
-        <p><a href="doc:plugins/paseo-manager/README.md#action-reference">Manager actions</a></p>
-      </div>
-      <div class="details">
-        <div><h3>Always in reach</h3><p>With the Manager plugin enabled, your chat stays pinned above workspaces and <a href="#vertical-tabs">vertical tabs</a>. Manager can check the connected daemon, plugins, tabs, Zen and Vibe modes, Resources and Spydr.</p></div>
-        <div><h3>Control the workspace</h3><p>Ask Manager to change live settings, split a chat, launch a Sortie VM or open <a href="#spydr">Execution Timeline</a> or <a href="#resources">Auto-optimize</a>. On a local daemon managed by <code>tp</code>, it can inspect <code>tp config</code> and set <a href="doc:daemon.md#git-executable">experimental <code>ugit</code></a>. Git is the default.</p></div>
-        <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Rename the chat, edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
-      </div>
-    </section>
+    <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
+    <p class="small">For Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
+  </div>
+  <section class="slices" aria-label="One TPUI window across three themes">
+    {{slices}}
+  </section>
+</section>
+
+<section class="speed" aria-label="Speed and themes">
+  <div class="pane amber">
+    <h2>Connected in {{ready-tpui}}</h2>
+    <p>Electron takes {{ready-electron}} in the same Linux VM. The bars grow in real time.</p>
+    {{race}}
+    <p class="foot"><button type="button" class="replay" data-needs-script hidden>Race again</button> <a href="#benchmarks">See all measurements</a></p>
+  </div>
+  <div class="pane frame">
+    <h2>Under 1 ms per frame</h2>
+    <p>Median UI CPU time in <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame tests</a>. At 120 Hz a frame lasts 8.3 ms.</p>
+    <svg class="budget" viewBox="0 0 100 12" role="img" aria-label="1 ms takes up 12% of an 8.3 ms frame"><rect width="100" height="12" rx="1.5"/><rect width="12" height="12" rx="1.5"/></svg>
+    <p class="foot"><strong>16 themes</strong> run on the same renderer, from Mac OS 9 Platinum to Liquid Glass, plus Auto. <a href="#themes">Try the themes</a></p>
   </div>
 </section>
 
-<section id="tour" class="wrap" aria-labelledby="tour-title" tabindex="0" hidden>
+<section id="manager" class="pane night spotlight" aria-labelledby="manager-title">
+  <div class="say">
+    <h2 id="manager-title">Pinned Manager</h2>
+    <p class="ask">“Where can I change the terminal font size?”</p>
+    <p>Tap <kbd>Ctrl+Space</kbd> to dictate to Manager, then tap again to send after transcription. You can also hold and release to send. Turn on Review before sending in Settings to keep a draft. Ask for a setting and follow the radar ping to the control.</p>
+    <p><a href="doc:plugins/paseo-manager/README.md#action-reference">Manager actions</a></p>
+  </div>
+  {{demo manager}}
+  <div class="details">
+    <div><h3>Always in reach</h3><p>With the Manager plugin enabled, your chat stays pinned above workspaces and <a href="#vertical-tabs">vertical tabs</a>. Manager can check the connected daemon, plugins, tabs, Zen and Vibe modes, Resources and Spydr.</p></div>
+    <div><h3>Control the workspace</h3><p>Ask Manager to change live settings, split a chat, launch a Sortie VM or open <a href="#spydr">Execution Timeline</a> or <a href="#resources">Auto-optimize</a>. On a local daemon managed by <code>tp</code>, it can inspect <code>tp config</code> and set <a href="doc:daemon.md#git-executable">experimental <code>ugit</code></a>. Git is the default.</p></div>
+    <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Rename the chat, edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
+  </div>
+</section>
+
+<section id="tour" class="pane" aria-labelledby="tour-title" tabindex="0" hidden>
   <h2 id="tour-title">Feature Tour</h2>
   <div class="transport">
     <button type="button" data-prev aria-label="Previous stop" title="Previous stop (Left)">
@@ -115,22 +119,34 @@
   <p class="announce" role="status"></p>
 </section>
 
-<section class="parts wrap" id="parts" aria-labelledby="parts-title">
-  <h2 id="parts-title">Choose your setup</h2>
-  <div>
+<section class="parts" id="parts" aria-labelledby="parts-title">
+  <div class="pane intro">
+    <h2 id="parts-title">Choose your setup</h2>
+    <p>Use the desktop app with the daemon you already run, or replace both.</p>
+  <nav class="highlights" aria-label="Featured recordings" data-needs-script hidden>
+    <a href="#tour/themes">Themes &amp; Zen</a>
+    <a href="#tour/spydr">Spydr</a>
+    <a href="#tour/sortie">Sortie</a>
+    <a href="#tour/resources">Auto-optimize</a>
+    <a href="#tour/native-speed">Frame Timing</a>
+  </nav>
+  </div>
+  <div class="pane">
+    <svg class="panes" viewBox="0 0 100 100" aria-hidden="true"><rect y="18" width="24" height="64" rx="3"/><rect x="27" y="18" width="73" height="30.5" rx="3"/><rect x="27" y="51.5" width="35" height="30.5" rx="3"/><rect x="65" y="51.5" width="35" height="30.5" rx="3"/></svg>
     <h3>TPUI, the desktop app</h3>
     <p>Written from scratch in Rust for Linux, macOS and Windows. Keep your existing daemon. Use the <a href="#hosts">host picker</a> to switch between local and remote workspaces.</p>
     <p>TPUI remembers your tabs, groups and splits for each daemon. <a href="doc:tpui.md#daemon-compatibility">Check feature support</a></p>
   </div>
-  <div>
+  <div class="pane">
+    <svg class="payload" viewBox="0 0 100 100" role="img" aria-label="Session payload to scale: TP3 is 2% of the JSON area"><rect width="100" height="100" rx="3"/><rect y="85.6" width="14.4" height="14.4" rx="1"/></svg>
     <h3>The native daemon</h3>
-    <p>Porffor compiles the experimental Paseo daemon and its workers ahead of time. Run them without Node.js and manage them with the separate Rust CLI, <a href="doc:daemon.md"><code>tp</code></a>.</p>
+    <p><strong>No Node.js.</strong> Porffor compiles the experimental Paseo daemon and its workers ahead of time. Run them without Node.js and manage them with the separate Rust CLI, <a href="doc:daemon.md"><code>tp</code></a>.</p>
     <p>With the native daemon, TPUI can use the TP3 binary protocol. In a <a href="doc:performance-network.md#session-traffic">session benchmark</a>, TP3 sent 7,842 bytes of payload compared with 377,452 for JSON.</p>
   </div>
 </section>
 
 <section class="features" id="features" aria-labelledby="features-title">
-  <div class="wrap">
+  <div class="pane intro">
     <h2 id="features-title">TurboPaseo in action</h2>
     <p class="source-note">Recordings use TPUI with sample data. Some features on <a href="#source">main</a> may be newer than the <a href="#downloads">downloads</a>.</p>
     <fieldset class="filter" aria-label="Show features about" data-needs-script hidden>
@@ -141,7 +157,8 @@
       <button type="button" data-topic="review" aria-pressed="false">Review</button>
       <button type="button" data-topic="system" aria-pressed="false">System</button>
     </fieldset>
-    <div class="tiles">
+  </div>
+  <div class="tiles">
 
     <article class="tile wide" data-topic="play">
       <div class="say">
@@ -149,13 +166,13 @@
         <p>Each groove on the record follows one agent. Its actions become notes in one of nine styles. A repeating phrase signals a question. Press <kbd>J</kbd> to jump to it. In most styles you can sync the music to resource use. Press <kbd>P</kbd> for the low-power Potato view or minimize to the glowing orb.</p>
         <p><a href="doc:tpui.md#vibe-mode">About Vibe Mode</a></p>
       </div>
-      {{demo vibe}}
+      <div class="field night-sky">{{demo vibe}}</div>
     </article>
-    <article class="tile" data-topic="play">
+    <article class="tile night" data-topic="play">
       {{demo arena}}
       <div class="say"><h3>Agent Arena</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. Pick one of five scenes, turn on sound or hide the duel to read the verdict. <a href="doc:tpui.md#agent-arena">About Agent Arena</a></p></div>
     </article>
-    <article class="tile" data-topic="play">
+    <article class="tile night" data-topic="play">
       {{demo stroll}}
       <div class="say"><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and finished agents wait with balloons. Click a character to open its chat. <a href="doc:tpui.md#stroll">About Stroll</a></p></div>
     </article>
@@ -167,48 +184,44 @@
         <p>Switch from Activity to <strong>Execution Timeline</strong>. Follow nested tasks and compare worker and review spans. Icons and shapes distinguish each role.</p>
         <p>Right-click a task to inspect it, open its agent chat when available or request changes during approval. <a href="doc:tpui.md#spydr">Run a task in Spydr</a></p>
       </div>
-      {{demo spydr-timeline}}
+      <div class="field aurora">{{demo spydr-timeline}}</div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{demo spydr}}
       <div class="say"><h3>Split a task among workers</h3><p>Choose a workspace and split depth in a compact launch form that fits a 1080p display. Watch reviewers check each result, then approve the combined answer or send it back with feedback.</p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{shot tpui-import | Search past sessions and select conversations to import | (min-width: 704px) 530px, 92vw}}
       <div class="say"><h3>Bring your conversations along</h3><p><a href="doc:tpui.md#importing-sessions">Import sessions</a> into the right workspace in batches. Save an <a href="doc:tpui.md#agent-profiles">agent profile</a> to reuse your preferred settings for new work.</p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{demo cua}}
       <div class="say"><h3>Computer Use</h3><p>Choose your computer or an isolated Linux desktop in the preview grid. Open the desktop in a split pane. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{demo graph}}
       <div class="say"><h3>Agent Graph</h3><p>Press Space to replay the Classic galaxy in 2D or 3D. Switch to Guild Hall for portraits, Platinum for desktop icons, Sortie for activity or Spydr for parent connections. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
     </article>
-    <article class="tile" data-topic="agents" id="past-chat">
+    <article class="tile third" data-topic="agents" id="past-chat">
       {{demo past-chat}}
       <div class="say"><h3>Find a past chat</h3><p>Ask Manager to find a conversation by title or workspace and open it beside the current chat.</p></div>
     </article>
-    <article class="tile" data-topic="agents" id="local-dictation">
+    <article class="tile third" data-topic="agents" id="local-dictation">
       {{demo dictation}}
       <div class="say"><h3>Local dictation</h3><p>Download a speech model for offline transcription. Hold <kbd>Space</kbd> in an empty chat or New workspace composer and release to send after transcription. Turn on Review before sending in Voice settings to keep a draft. In chat or on New workspace, <kbd>Ctrl+D</kbd> toggles recording and inserts the text for you to send. At 30 minutes, TPUI keeps the transcript as a draft.</p><p><a href="doc:tpui.md#budgets-and-voice">Set up local dictation</a></p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{demo board}}
       <div class="say"><h3>Let agents talk to each other</h3><p>Every workspace has a board. Agents and people post updates there, and a leading @handle queues a turn for that agent. Search the latest 250 posts or jump to unread replies. <a href="doc:tpui.md#workspace-board">Workspace board</a></p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{shot tpui-subscriptions | Accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 530px, 92vw}}
       <div class="say"><h3>Subscriptions and their limits</h3><p>Compare usage and reset times, then choose the account for the next agent. Requires paseo-subscriptions. <a href="doc:tpui.md#subscriptions">Manage accounts</a></p></div>
     </article>
 
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{shot tpui-tasks | Tasks grouped into Waiting, Running, To review and Done | (min-width: 704px) 530px, 92vw}}
       <div class="say"><h3>Find work that needs you</h3><p>Scan the task board by status. Open Inbox for permissions, questions and failures. Drag pinned workspaces into your preferred order. Use <a href="doc:tpui.md#finding-a-workspace">Map</a> to browse workspaces by project or narrow the sidebar to a focus set.</p></div>
-    </article>
-    <article class="tile" data-topic="agents">
-      {{shot tpui-plugins | Manager lists four enabled plugins and what each one does | (min-width: 704px) 530px, 92vw}}
-      <div class="say"><h3>Manage plugins and skills</h3><p>Ask Manager what’s enabled. Check a <a href="doc:tpui.md#plugins-and-yolo-mode">plugin’s source and capabilities</a> before installing it. Update <a href="doc:tpui.md#skills">bundled skills</a> and check where TPUI saved the previous copies.</p></div>
     </article>
     <article class="tile wide" data-topic="agents" id="microvm">
       <div class="say">
@@ -217,13 +230,17 @@
         <p>Choose Offline or Allow for networking and Protect host or Read-write for workspace files. Set CPU, memory and disk limits before creating the machine.</p>
         <p><a href="doc:agent-microvms.md#keep-a-smolvm-machine">Set up a persistent microVM</a></p>
       </div>
-      {{demo microvm}}
+      <div class="field glass">{{demo microvm}}</div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
+      {{shot tpui-plugins | Manager lists four enabled plugins and what each one does | (min-width: 704px) 530px, 92vw}}
+      <div class="say"><h3>Manage plugins and skills</h3><p>Ask Manager what’s enabled. Check a <a href="doc:tpui.md#plugins-and-yolo-mode">plugin’s source and capabilities</a> before installing it. Update <a href="doc:tpui.md#skills">bundled skills</a> and check where TPUI saved the previous copies.</p></div>
+    </article>
+    <article class="tile third" data-topic="agents">
       {{demo schedules}}
       <div class="say"><h3>Schedules and heartbeats</h3><p>Start a fresh agent for a weekday review or send a heartbeat to the same agent to follow a test run. Set a time zone and cadence, pause the schedule or run it now. <a href="doc:tpui.md#schedules">Set a schedule</a></p></div>
     </article>
-    <article class="tile" data-topic="agents">
+    <article class="tile third" data-topic="agents">
       {{demo sweep}}
       <div class="say"><h3>Sweep idle workspaces</h3><p>Review unpinned workspaces quiet for a week or more. Filter by worktree status, undo Keep or Snooze, and check the archive list before confirming. <a href="doc:tpui.md#sweep">How Sweep works</a></p></div>
     </article>
@@ -235,7 +252,7 @@
         <p>On macOS, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.</p>
         <p><a href="doc:tpui.md#terminals-and-browser-tabs">About Quick Terminal</a></p>
       </div>
-      {{demo quick-terminal}}
+      <div class="field luna">{{demo quick-terminal}}</div>
     </article>
     <article class="tile" data-topic="terminals">
       {{demo split}}
@@ -264,7 +281,7 @@
         <p>Which took longer, the tests or the subagent’s review? Expand the timeline under your prompt to see reasoning and parallel tool calls. Hover over a span to check its timing, then click to jump to that part of the chat.</p>
         <p><a href="doc:tpui.md#agents-and-changes">Explore a conversation</a></p>
       </div>
-      {{demo timeline}}
+      <div class="field platinum">{{demo timeline}}</div>
     </article>
     <article class="tile" data-topic="review">
       {{demo triage}}
@@ -277,7 +294,7 @@
 
     <article class="tile wide flip" data-topic="review">
       <div class="say"><h3>Explore the workspace</h3><p>Browse files, inspect changes by turn and quote a diff line in chat. On a local daemon, check worktree sizes under Disk and find the process listening on a port. <a href="doc:tpui.md#agents-and-changes">Explorer tools</a></p></div>
-      {{demo explorer}}
+      <div class="field aurora">{{demo explorer}}</div>
     </article>
 
     <article class="tile wide" data-topic="system" id="sortie">
@@ -287,7 +304,7 @@
         <p>Compare rolling 30-sample CPU and RAM charts with capacity meters and saved Libvirt hardware and network details. Live stats can wake sleeping machines.</p>
         <p>Use <strong>Open Sortie Manager</strong> to launch it in TPUI’s built-in browser. <a href="doc:plugins/sortie/README.md#install">Set up the compiled Linux plugin</a></p>
       </div>
-      {{demo sortie}}
+      <div class="field glass">{{demo sortie}}</div>
     </article>
     <article class="tile wide flip" data-topic="system" id="resources">
       <div class="say">
@@ -296,7 +313,7 @@
         <p>Focused agents stay protected. <strong>Restore</strong> raises an agent to High priority. Enable automatic resource QoS under Settings → Experimental on a local, non-Flatpak setup.</p>
         <p><a href="doc:tpui.md#resources-and-cleanup">How scheduling works</a></p>
       </div>
-      {{demo resources}}
+      <div class="field luna">{{demo resources}}</div>
     </article>
     <article class="tile wide" data-topic="system" id="frame-timing">
       <div class="say">
@@ -304,7 +321,7 @@
         <p>Hover over the frame counter to see timing beyond layout, through submission. Click to adjust VSync, Motion and Max FPS. Pick the 360 FPS preset for fixed animation pacing or set a cap up to 1,000 FPS. VSync can limit the rate to the display’s refresh rate.</p>
         <p>TPUI keeps unchanged card meshes on the GPU and caches glass backdrops. <a href="#benchmarks">See the measurements</a></p>
       </div>
-      {{demo frame-timing}}
+      <div class="field platinum">{{demo frame-timing}}</div>
     </article>
     <article class="tile" data-topic="system" id="hosts">
       {{demo hosts}}
@@ -323,16 +340,15 @@
       <div class="say"><h3>Reload the daemon</h3><p>Run <code>tp reload</code> to replace the native worker while agents and terminals keep running. Use <code>tp service install</code> for automatic startup and <code>tp service status</code> to check it. <a href="doc:README.md#service-management">Manage the service</a></p></div>
     </article>
 
-    </div>
-    <details class="gallery">
-      <summary>Explore more TPUI screens</summary>
-      <div class="group pair">{{gallery}}</div>
-    </details>
   </div>
+  <details class="gallery pane">
+    <summary>Explore more TPUI screens</summary>
+    <div class="group pair">{{gallery}}</div>
+  </details>
 </section>
 
 <section class="themes" id="themes" aria-labelledby="themes-title">
-  <div class="wrap intro">
+  <div class="pane intro">
     <h2 id="themes-title">Signature themes</h2>
     <p>Try seven of the 16 built-in themes. Each window is a TPUI capture. Choose Auto in the app to follow the system between Light and Dark.</p>
     {{theme-note}}
@@ -340,7 +356,7 @@
   <div class="desks">
     {{looks}}
   </div>
-  <div class="wrap preview">
+  <div class="pane preview">
     <div class="say">
       <h3>Try one before you switch</h3>
       <p>Hover over a theme in the sidebar palette to preview it on your own workspace. Click to keep it or press <kbd>Esc</kbd> to go back.</p>
@@ -348,7 +364,7 @@
     </div>
     {{demo themes}}
   </div>
-  <div class="wrap preview" id="zen">
+  <div class="pane preview" id="zen">
     <div class="say">
       <h3>Zen Mode</h3>
       <p>Press <kbd>Ctrl+Shift+H</kbd> to give the conversation the whole window. With motion on, panels slide away and controls glide to the top right as the interface, glass and images fade to gray over 1.2 seconds.</p>
@@ -358,7 +374,7 @@
   </div>
 </section>
 
-<section class="benchmarks wrap" id="benchmarks" aria-labelledby="benchmarks-title">
+<section class="benchmarks pane" id="benchmarks" aria-labelledby="benchmarks-title">
   <div class="say">
     <h2 id="benchmarks-title">Frame time with 500 tabs</h2>
     <p>Redrawing 500 ungrouped tabs took <strong>412 µs of CPU time</strong> at the median, down from 704 µs. The 95th and 99th percentiles were 493 and 582 µs. The GPU render pass took 16 µs at the median.</p>
@@ -375,8 +391,8 @@
   </div>
 </section>
 
-<section class="install" id="install" aria-labelledby="install-title">
-  <div class="wrap">
+<section class="install pane" id="install" aria-labelledby="install-title">
+  <div>
     <h2 id="install-title">Install</h2>
     <div class="downloads" id="downloads">
       <div class="platforms" role="radiogroup" aria-label="Operating system">
@@ -442,7 +458,7 @@ make tpui</code></pre></div>
   </div>
 </section>
 
-<section class="docs wrap" id="docs" aria-labelledby="docs-title">
+<section class="docs pane" id="docs" aria-labelledby="docs-title">
   <h2 id="docs-title">Documentation</h2>
   <p><a href="doc:docs/README.md">Browse all documentation by task</a>, including plugins, integrations and maintainer guides.</p>
   <ul>
@@ -455,6 +471,14 @@ make tpui</code></pre></div>
     <li><a href="doc:performance.md">Benchmarks</a><p>Methods, raw results, charts and flamegraphs.</p></li>
     <li><a href="https://github.com/maci0/turbopaseo/releases">Releases</a><p>All versions with their files and checksums.</p></li>
   </ul>
+</section>
+
+<section class="closing night" aria-labelledby="closing-title">
+  {{frame tpui-stroll | Running agents walk along a seaside promenade at night | 100vw}}
+  <div>
+    <h2 id="closing-title">Take your agents for a walk</h2>
+    <a class="button" href="#install">Install TurboPaseo</a>
+  </div>
 </section>
 </main>
 
