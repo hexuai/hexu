@@ -46,8 +46,8 @@ enum Action {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CardTimestamps {
-    header: String,
-    secondary: Option<String>,
+    age: String,
+    dates: String,
     tooltip: String,
 }
 
@@ -63,13 +63,13 @@ fn format_local_short_in_zone(
     let at = ts.to_zoned_datetime(zone.clone());
     let same_year = jiff::Timestamp::from_second(now_secs)
         .is_ok_and(|now| now.to_zoned_datetime(zone.clone()).year() == at.year());
-    let pattern = if same_year { "%b %-d %H:%M" } else { "%Y-%m-%d %H:%M" };
+    let pattern = if same_year { "%b %-d %H:%M" } else { "%b %-d, %Y %H:%M" };
     at.strftime(pattern).to_string()
 }
 
 fn format_local_full_in_zone(ts: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> String {
     ts.to_zoned_datetime(zone.clone())
-        .strftime("%Y-%m-%d %H:%M:%S (%:z)")
+        .strftime("%b %-d, %Y %H:%M:%S (%:z)")
         .to_string()
 }
 
@@ -101,42 +101,28 @@ fn card_timestamps_in_zone(
 ) -> CardTimestamps {
     let created = parse_timestamp(&entry.created_at);
     let updated = parse_timestamp(&entry.updated_at);
-    let prefer_created = sort == ManagerMemorySort::RecentlyCreated;
-    let (primary, primary_raw, primary_is_created) = if prefer_created {
-        if created.is_some() {
-            (created, entry.created_at.as_str(), true)
-        } else {
-            (updated, entry.updated_at.as_str(), false)
-        }
-    } else if updated.is_some() {
-        (updated, entry.updated_at.as_str(), false)
+    let was_created = ("Created", created, entry.created_at.as_str());
+    let was_updated = ("Updated", updated, entry.updated_at.as_str());
+    // The time the list is sorted by comes first.
+    let mut times = if sort == ManagerMemorySort::RecentlyCreated {
+        [was_created, was_updated]
     } else {
-        (created, entry.created_at.as_str(), true)
+        [was_updated, was_created]
     };
-
-    let header = match primary {
-        Some(ts) => {
-            let short = format_local_short_in_zone(ts, now_secs, zone);
-            // Schedules pane::changes_in for the next relative-time boundary.
-            let rel = relative_time(ts.as_second(), now_secs);
-            if rel == "now" {
-                short
-            } else {
-                format!("{short} · {rel}")
-            }
-        }
-        None if !primary_raw.trim().is_empty() => primary_raw.trim().chars().take(16).collect(),
-        None => "No timestamp".to_owned(),
+    if times[0].1.is_none() && times[1].1.is_some() {
+        times.swap(0, 1);
+    }
+    // Schedules pane::changes_in for the next relative-time boundary.
+    let age = times[0].1.map(|ts| relative_time(ts.as_second(), now_secs)).unwrap_or_default();
+    let named = |(label, ts, raw): (&str, Option<jiff::Timestamp>, &str)| match ts {
+        Some(ts) => Some(format!("{label} {}", format_local_short_in_zone(ts, now_secs, zone))),
+        None if raw.trim().is_empty() => None,
+        None => Some(format!("{label} {}", raw.trim().chars().take(16).collect::<String>())),
     };
-
-    let secondary = if has_meaningful_diff(created, updated) {
-        if primary_is_created {
-            updated.map(|ts| format!("Updated {}", format_local_short_in_zone(ts, now_secs, zone)))
-        } else {
-            created.map(|ts| format!("Created {}", format_local_short_in_zone(ts, now_secs, zone)))
-        }
+    let dates = if has_meaningful_diff(created, updated) {
+        times.into_iter().filter_map(named).collect::<Vec<_>>().join(" · ")
     } else {
-        None
+        times.into_iter().find_map(named).unwrap_or_else(|| "No timestamp".to_owned())
     };
 
     let created_line = format_tip_line("Created", &entry.created_at, created, zone);
@@ -144,8 +130,8 @@ fn card_timestamps_in_zone(
     let tooltip = format!("{created_line}\n{updated_line}");
 
     CardTimestamps {
-        header,
-        secondary,
+        age,
+        dates,
         tooltip,
     }
 }
@@ -654,12 +640,14 @@ fn show_fact(
                     *action = Some(Action::Edit(entry.key.clone()));
                 }
             }
-            let stamp = RichText::new(&timestamps.header)
-                .font(ui_font(Weight::Regular, 11.5))
-                .color(p.foreground_extra_muted);
-            let stamp_resp = ui.add(Label::new(stamp).sense(Sense::hover()));
-            tooltip(stamp_resp, p, &timestamps.tooltip, None);
-            ui.add_space(4.0);
+            if !timestamps.age.is_empty() {
+                let age = RichText::new(&timestamps.age)
+                    .font(ui_font(Weight::Regular, 11.5))
+                    .color(p.foreground_extra_muted);
+                let age = ui.add(Label::new(age).sense(Sense::hover()));
+                tooltip(age, p, &timestamps.tooltip, None);
+                ui.add_space(4.0);
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let key = RichText::new(&entry.key)
                     .font(ui_font(Weight::SemiBold, 13.0))
@@ -671,13 +659,11 @@ fn show_fact(
             .font(ui_font(Weight::Regular, 13.0))
             .color(p.foreground);
         ui.add(Label::new(text).wrap());
-        if let Some(secondary) = &timestamps.secondary {
-            let meta = RichText::new(secondary)
-                .font(ui_font(Weight::Regular, 11.0))
-                .color(p.foreground_extra_muted);
-            let meta_resp = ui.add(Label::new(meta).sense(Sense::hover()));
-            tooltip(meta_resp, p, &timestamps.tooltip, None);
-        }
+        let dates = RichText::new(&timestamps.dates)
+            .font(ui_font(Weight::Regular, 11.0))
+            .color(p.foreground_extra_muted);
+        let dates = ui.add(Label::new(dates).truncate().sense(Sense::hover()));
+        tooltip(dates, p, &timestamps.tooltip, None);
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
@@ -691,7 +677,7 @@ fn show_fact(
             ui.horizontal(|ui| {
                 ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 ui.label(muted(p, "Delete this fact?"));
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 if let Some(is_sure) = confirm_removal(ui, p, "Delete") {
                     *action = Some(Action::Delete(entry.key.clone(), is_sure));
                 }
@@ -714,13 +700,11 @@ fn show_form(
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground));
         let width = ui.available_width();
         let is_complete = !draft.key.trim().is_empty() && !draft.value.trim().is_empty();
-        let is_writing = ui.ctx().memory(|m| m.focused().is_some());
-        if is_writing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            answer = Some(false);
-        } else if is_writing
-            && is_complete
-            && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command))
-        {
+        // Before the field for the text takes the key as a new line.
+        let fields = [("memory_key", id), ("memory_text", id)].map(|salt| ui.make_persistent_id(salt));
+        let is_writing = ui.memory(|m| fields.iter().any(|field| m.has_focus(*field)));
+        let saves = |ui: &Ui| is_complete && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command));
+        if is_writing && saves(ui) {
             answer = Some(true);
         }
         let key = text_field(
@@ -737,9 +721,9 @@ fn show_form(
         let text = growing_field(ui, p, ("memory_text", id), &mut draft.value, hint, width);
         text.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), hint));
         if ui.data_mut(|d| d.remove_temp::<()>(focus_id())).is_some() {
-            if draft.key.is_empty() { key } else { text }.request_focus();
+            if draft.key.is_empty() { &key } else { &text }.request_focus();
         }
-        ui.horizontal(|ui| {
+        let tags = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             show_category(ui, p, id, draft);
             let hint = "Tags: review, writing";
@@ -756,7 +740,18 @@ fn show_form(
             tags.widget_info(|| {
                 WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), "Tags, separated by commas")
             });
+            tags
         });
+        let tags = tags.inner;
+        if tags.has_focus() && saves(ui) {
+            answer = Some(true);
+        }
+        // Escape has taken the focus from the field.
+        if [&key, &text, &tags].iter().any(|field| field.lost_focus())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            answer = Some(false);
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -925,43 +920,40 @@ mod tests {
     }
 
     #[test]
-    fn card_timestamps_format_concrete_local_time_and_secondary_metadata() {
+    fn a_card_has_its_age_beside_the_name_and_the_dates_below_the_text() {
         let utc = jiff::tz::TimeZone::UTC;
         let now = "2026-12-31T10:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
 
-        // Recent entry (< 60s) shows concrete timestamp, never a bare "now".
         let fresh = entry("fresh", "just saved", "note", "2026-12-31T09:59:40Z", "2026-12-31T09:59:40Z");
         let ts = card_timestamps_in_zone(&fresh, ManagerMemorySort::RecentlyUpdated, now, &utc);
-        assert_eq!(ts.header, "Dec 31 09:59");
-        assert!(ts.secondary.is_none());
+        assert_eq!((ts.age.as_str(), ts.dates.as_str()), ("now", "Updated Dec 31 09:59"));
         assert_eq!(
             ts.tooltip,
-            "Created: 2026-12-31 09:59:40 (+00:00)\nUpdated: 2026-12-31 09:59:40 (+00:00)"
+            "Created: Dec 31, 2026 09:59:40 (+00:00)\nUpdated: Dec 31, 2026 09:59:40 (+00:00)"
         );
 
         // Updated entry from an earlier creation time shows both dates clearly.
         let edited = entry("edited", "updated fact", "workflow", "2026-12-30T08:15:00Z", "2026-12-31T09:48:00Z");
         let ts_upd = card_timestamps_in_zone(&edited, ManagerMemorySort::RecentlyUpdated, now, &utc);
-        assert_eq!(ts_upd.header, "Dec 31 09:48 · 12m");
-        assert_eq!(ts_upd.secondary.as_deref(), Some("Created Dec 30 08:15"));
-        assert!(ts_upd.tooltip.contains("Created: 2026-12-30 08:15:00 (+00:00)"));
-        assert!(ts_upd.tooltip.contains("Updated: 2026-12-31 09:48:00 (+00:00)"));
+        assert_eq!(ts_upd.age, "12m");
+        assert_eq!(ts_upd.dates, "Updated Dec 31 09:48 · Created Dec 30 08:15");
+        assert!(ts_upd.tooltip.contains("Created: Dec 30, 2026 08:15:00 (+00:00)"));
+        assert!(ts_upd.tooltip.contains("Updated: Dec 31, 2026 09:48:00 (+00:00)"));
 
-        // Sorting by RecentlyCreated promotes created_at to the header and shows Updated below.
+        // The time the list is sorted by comes first.
         let ts_cre = card_timestamps_in_zone(&edited, ManagerMemorySort::RecentlyCreated, now, &utc);
-        assert_eq!(ts_cre.header, "Dec 30 08:15 · 1d");
-        assert_eq!(ts_cre.secondary.as_deref(), Some("Updated Dec 31 09:48"));
+        assert_eq!(ts_cre.age, "1d");
+        assert_eq!(ts_cre.dates, "Created Dec 30 08:15 · Updated Dec 31 09:48");
 
         // Previous year includes full 4-digit year.
         let old = entry("old", "legacy fact", "note", "2025-11-02T14:05:00Z", "2025-11-02T14:05:00Z");
         let ts_old = card_timestamps_in_zone(&old, ManagerMemorySort::RecentlyUpdated, now, &utc);
-        assert!(ts_old.header.starts_with("2025-11-02 14:05 · "), "{}", ts_old.header);
+        assert_eq!(ts_old.dates, "Updated Nov 2, 2025 14:05");
 
         // Missing timestamps from older daemons degrade gracefully.
         let missing = entry("missing", "legacy daemon entry", "note", "", "");
         let ts_missing = card_timestamps_in_zone(&missing, ManagerMemorySort::RecentlyUpdated, now, &utc);
-        assert_eq!(ts_missing.header, "No timestamp");
-        assert!(ts_missing.secondary.is_none());
+        assert_eq!((ts_missing.age.as_str(), ts_missing.dates.as_str()), ("", "No timestamp"));
         assert_eq!(ts_missing.tooltip, "Created: unavailable\nUpdated: unavailable");
     }
 
@@ -1170,6 +1162,27 @@ mod tests {
     }
 
     #[test]
+    fn escape_leaves_the_form_and_ctrl_enter_saves_it() {
+        use crate::ui::tests::{key_press, press_with, run_pass};
+        let (ctx, mut state, _rx) = manager_memory_state();
+        let entry = state.manager.memory.entries[0].clone();
+        for (key, saves) in [(Key::Escape, false), (Key::Enter, true)] {
+            state.manager.memory.edit_draft = ManagerMemoryDraft::from_entry(&entry);
+            state.manager.memory.editing_key = Some(entry.key.clone());
+            state.focus_composer = false;
+            ctx.data_mut(|d| d.insert_temp(focus_id(), ()));
+            for _ in 0..3 {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            assert!(ctx.text_edit_focused(), "the cursor starts in the text");
+            let press = if saves { press_with(key, Modifiers::COMMAND) } else { key_press(key) };
+            run_pass(&ctx, &mut state, press);
+            assert!(state.manager.memory.editing_key.is_none(), "{key:?}");
+            assert_eq!(state.manager.memory.has_pending_writes(), saves);
+        }
+    }
+
+    #[test]
     fn a_long_name_leaves_room_for_the_age_and_the_buttons() {
         let (ctx, mut state, _rx) = manager_memory_state();
         let entry = &mut state.manager.memory.entries[0];
@@ -1182,7 +1195,7 @@ mod tests {
             state.manager.memory.sort,
             state.frame_now_secs,
         )
-        .header;
+        .age;
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 640.0));
         let mut out = egui::FullOutput::default();
         for _ in 0..3 {
