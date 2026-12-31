@@ -11,12 +11,13 @@ use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::sound::effects::Effects;
 use crate::state::{ActiveView, AppState};
 
-use super::composer::{DISC, composer_frame, composer_text_well, fit_pills, send_disc, take_send_key};
-use super::new_workspace::{agent_pills, provider_menu};
+use super::composer::{DISC, composer_frame, composer_text_well, send_disc, take_send_key};
+use super::model_picker;
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, message_box_height,
-    message_editor, model_menu, model_menu_width, muted, page, page_column, page_header, paint_edge_fade, select, tooltip_text,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row,
+    menu_separator, message_box_height, message_editor, muted, page, page_column, page_header,
+    paint_edge_fade, select, tooltip_text,
 };
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
@@ -377,9 +378,13 @@ fn seen_without_stage(state: &mut AppState) -> Seen {
     Seen { names, ruling, status }
 }
 
-/// Stage colors for both fighters and the judge.
+/// Theme-safe role colors for both fighters and the judge.
 fn role_color(p: &Palette, index: usize) -> Color32 {
-    [Color32::from_rgb(74, 144, 226), Color32::from_rgb(222, 84, 70), p.foreground_muted][index]
+    [
+        p.status_text(p.dot_running, p.surface1),
+        p.status_text(p.dot_danger, p.surface1),
+        p.foreground_muted,
+    ][index]
 }
 
 /// The letter of a role on a disc in its colour, and a title beside it.
@@ -549,61 +554,135 @@ fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize))
     }
 }
 
-/// Who takes a role: its title, its provider and its model. Returns whether the user picked one.
-fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) -> bool {
-    let mut usable = providers.iter().filter(|p| arena::available(p));
-    if choice.provider.is_empty()
-        && let Some(first) = usable.clone().nth(index).or_else(|| usable.next())
-    {
-        choice.provider.clone_from(&first.provider);
+/// Compact model preset selector reusing the shared quota and benchmark ranking helpers.
+fn show_arena_presets(ui: &mut Ui, p: &Palette, state: &mut AppState, selected: Option<&str>) {
+    let eligible = model_picker::eligible_providers(&state.providers, &state.subscriptions);
+    if eligible.providers.is_empty() {
+        return;
     }
-    ui.push_id(("arena-role", index), |ui| {
-        ui.spacing_mut().item_spacing.x = 0.;
-        role_title(ui, p, index, ROLES[index]);
-        ui.add_space(8.);
-        ui.spacing_mut().item_spacing.x = 2.;
-        let mut pills = agent_pills(providers, &choice.provider, choice.model.as_deref());
-        if choice.provider.is_empty() {
-            pills[0].text = "Choose provider".into();
+    let store = crate::benchmarks::current();
+    let pools = model_picker::ranked_pools(&store, &eligible.providers);
+    let current_first = state.arena.session(selected).choices[0].provider.clone();
+    let style = SelectStyle {
+        icon: Some(Icon::Sparkles),
+        tooltip: "Apply a model preset to Agent A, Agent B, and Judge",
+        max_text_width: 96.0,
+        menu_width: 260.0,
+        ..Default::default()
+    };
+    let mut picked: Option<[ModelChoice; 3]> = None;
+    let label = if ui.available_width() < 160.0 { "" } else { "Presets" };
+    let resp = select(ui, p, "arena-presets", label, style, |ui| {
+        if !pools.is_empty() {
+            for (title, value) in [("Highest quality", false), ("Best value", true)] {
+                if let Ok((worker, other)) = pools.pick(value)
+                    && let Some(first) = worker.or(other)
+                {
+                    let choice_of = |c: crate::benchmarks::Candidate<'_>| ModelChoice {
+                        provider: c.provider.into(),
+                        model: Some(c.id.into()),
+                        thinking_option_id: None,
+                    };
+                    let a = choice_of(first);
+                    let b = other
+                        .filter(|o| o.provider != first.provider || o.id != first.id)
+                        .map(choice_of)
+                        .unwrap_or_else(|| a.clone());
+                    let judge = other.map(choice_of).unwrap_or_else(|| a.clone());
+                    let detail = model_picker::benchmark_hint(&store, first.provider, first.id, "")
+                        .map(|h| h.short)
+                        .unwrap_or_default();
+                    let row = MenuRow {
+                        icon: Some(Icon::Star),
+                        label: title,
+                        detail: &detail,
+                        detail_at_edge: true,
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
+                        picked = Some([a, b, judge]);
+                    }
+                }
+            }
+            menu_separator(ui, p);
         }
-        let widths = fit_pills(ui, &pills);
-        let text = |i: usize| if widths[i] > 0. { pills[i].text.as_ref() } else { "" };
-        let style = |i: usize, menu_width: f32| SelectStyle {
-            icon: Some(pills[i].icon),
-            brand: pills[i].brand,
-            tooltip: &pills[i].tooltip,
-            max_text_width: widths[i],
-            menu_width,
-            ..Default::default()
-        };
-        let entry = providers.iter().find(|entry| entry.provider == choice.provider);
-        let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
-        let (mut provider, mut model) = (None, None);
-        select(ui, p, "provider", text(0), style(0, 260.), |ui| {
-            provider = provider_menu(ui, p, providers, &choice.provider);
-        });
-        if !choice.provider.is_empty() {
-            select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
-                model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
-            });
+        if let Some(first) = eligible.providers.first() {
+            let second = model_picker::alternate_provider(&eligible.providers, &first.provider, "codex")
+                .unwrap_or(&first.provider);
+            let judge = model_picker::alternate_provider(&eligible.providers, second, "gemini")
+                .filter(|id| *id != first.provider)
+                .unwrap_or(&first.provider);
+            let make = |id: &str| ModelChoice {
+                provider: id.into(),
+                model: None,
+                thinking_option_id: None,
+            };
+            let row = MenuRow {
+                icon: Some(Icon::GitFork),
+                label: "Diverse mix",
+                detail: "Different providers",
+                detail_at_edge: true,
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some([make(&first.provider), make(second), make(judge)]);
+            }
+            let row = MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Same provider",
+                detail: "All three roles",
+                detail_at_edge: true,
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                let id = if current_first.is_empty() { first.provider.as_str() } else { current_first.as_str() };
+                let c = make(id);
+                picked = Some([c.clone(), c.clone(), c]);
+            }
         }
-        let picked = provider.is_some() || model.is_some();
-        if let Some(model) = model {
-            choice.model = model;
-        }
-        if let Some(provider) = provider {
-            *choice = ModelChoice { provider, model: None };
-        }
-        picked
-    })
-    .inner
+    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), "Arena model presets"));
+    if let Some(choices) = picked {
+        let session = state.arena.session_mut(selected);
+        session.choices = choices;
+        session.remember_setup();
+    }
 }
 
-/// The row of a role on a line as tall as a control. Returns whether the user picked something.
-fn picker_row(ui: &mut Ui, row: Rect, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) -> bool {
-    let layout = Layout::left_to_right(Align::Center);
-    let mut line = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
-    show_picker(&mut line, p, providers, choice, index)
+/// Framed card picker for a fighter slot (role title + shared provider/model/effort fields).
+fn show_contestant_card(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    choice: &mut ModelChoice,
+    index: usize,
+) -> bool {
+    model_picker::ensure_default_provider(choice, providers, index);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        role_title(ui, p, index, ROLES[index]);
+    });
+    ui.add_space(10.);
+    let label = |ui: &mut Ui, text: &str| {
+        ui.label(muted(p, text));
+        ui.add_space(4.);
+    };
+    model_picker::show_fields(ui, p, providers, ("arena-role", index), choice, ROLES[index], &label)
+}
+
+/// Inline judge picker row sized to fit the composer bottom bar.
+fn show_judge_inline(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    choice: &mut ModelChoice,
+    show_benchmark: bool,
+) -> bool {
+    model_picker::ensure_default_provider(choice, providers, 2);
+    ui.spacing_mut().item_spacing.x = 0.;
+    role_title(ui, p, 2, ROLES[2]);
+    ui.add_space(8.);
+    model_picker::show_inline(ui, p, providers, ("arena-role", 2), choice, ROLES[2], show_benchmark)
 }
 
 fn show_setup(ui: &mut Ui, state: &mut AppState) {
@@ -639,29 +718,47 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
             });
         });
         ui.add_space(8.);
-        let size = vec2(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
-        let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-        let disc = pos2(bar.right() - DISC * 0.5, bar.center().y);
-        let keys = config.send_shortcut.label();
-        start |= send_disc(ui, &p, disc, id, lack.unwrap_or("Start round"), keys, lack.is_none());
-        let row = bar.with_min_x(bar.left() + 8.).with_max_x(bar.right() - DISC - 10.);
-        picked |= picker_row(ui, row, &p, providers, &mut session.choices[2], 2);
+        let avail = ui.available_width();
+        let row_h = DISC.max(ui_row(CONTROL_HEIGHT));
+        if avail < 420.0 {
+            ui.horizontal(|ui| {
+                picked |= show_judge_inline(ui, &p, providers, &mut session.choices[2], false);
+            });
+            ui.add_space(6.);
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+            let disc = pos2(bar.right() - DISC * 0.5, bar.center().y);
+            let keys = config.send_shortcut.label();
+            start |= send_disc(ui, &p, disc, id, lack.unwrap_or("Start round"), keys, lack.is_none());
+        } else {
+            let (bar, _) = ui.allocate_exact_size(vec2(avail, row_h), Sense::hover());
+            let disc = pos2(bar.right() - DISC * 0.5, bar.center().y);
+            let keys = config.send_shortcut.label();
+            start |= send_disc(ui, &p, disc, id, lack.unwrap_or("Start round"), keys, lack.is_none());
+            let row = bar.with_min_x(bar.left() + 8.).with_max_x(bar.right() - DISC - 10.);
+            let layout = Layout::left_to_right(Align::Center);
+            let mut line = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
+            picked |= show_judge_inline(&mut line, &p, providers, &mut session.choices[2], true);
+        }
     });
     ui.add_space(GAP);
     show_sides(ui, &p, |ui, side| {
-        let size = vec2(ui.available_width(), ui_row(CONTROL_HEIGHT));
-        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        picked |= picker_row(ui, row, &p, providers, &mut session.choices[side], side);
+        picked |= show_contestant_card(ui, &p, providers, &mut session.choices[side], side);
     });
     if picked {
         session.remember_setup();
     }
     ui.add_space(GAP);
-    // An empty question explains itself.
-    match lack.filter(|_| asked) {
-        Some(lack) => ui.label(muted(&p, lack).color(p.status_warning)),
-        None => ui.label(muted(&p, note)),
-    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        // An empty question explains itself.
+        match lack.filter(|_| asked) {
+            Some(lack) => ui.label(muted(&p, lack).color(p.status_warning)),
+            None => ui.label(muted(&p, note)),
+        };
+        if !state.providers.is_empty() {
+            show_arena_presets(ui, &p, state, selected);
+        }
+    });
     if start {
         arena::start(state);
         ui.ctx().request_repaint();
@@ -732,12 +829,9 @@ fn show_round(ui: &mut Ui, state: &AppState, round: &Round, seen: &Seen) -> Opti
     open
 }
 
-/// The provider and the model of a role, as far as they are known and its `name` does not say them.
+/// The provider, model, and effort of a role, omitting duplicates of `name`.
 fn model_line(providers: &[ProviderSnapshotEntry], choice: &ModelChoice, name: &str) -> String {
-    let pills = agent_pills(providers, &choice.provider, choice.model.as_deref());
-    let parts = pills.iter().map(|pill| pill.text.as_ref());
-    let parts: Vec<_> = parts.filter(|part| *part != name && *part != "Provider default").collect();
-    parts.join(" · ")
+    model_picker::summary_line(providers, choice, name)
 }
 
 /// Who it is and what it runs, and on the right its status and its chat. Returns the chat to open.
@@ -926,6 +1020,7 @@ mod tests {
         let choice = |provider: &str, model: Option<&str>| ModelChoice {
             provider: provider.into(),
             model: model.map(Into::into),
+            thinking_option_id: None,
         };
         let names = |a: ModelChoice, b: ModelChoice| fighter_names(&[], [&a, &b]);
         let [a, b] = names(choice("claude", None), choice("codex", None));
@@ -1107,7 +1202,11 @@ mod tests {
     #[test]
     fn a_stopped_round_is_no_failure_and_a_finished_one_has_no_open_ends() {
         let (_, mut state) = arena_with_a_question();
-        state.arena.session_mut(Some("ws")).choices = std::array::from_fn(|_| ModelChoice { provider: "claude".into(), model: None });
+        state.arena.session_mut(Some("ws")).choices = std::array::from_fn(|_| ModelChoice {
+            provider: "claude".into(),
+            model: None,
+            thinking_option_id: None,
+        });
         arena::start(&mut state);
         let words = |state: &AppState, index: usize, ruling: Ruling, over: bool| {
             let round = state.arena.session(Some("ws")).round.as_ref().unwrap();
@@ -1470,5 +1569,147 @@ mod tests {
         let (has_stage, delay, _) = run(&mut state, 0.1);
         assert!(!has_stage, "stage must stay hidden");
         assert_eq!(delay, Duration::MAX, "no continuous fight repaints when visualizations are off");
+    }
+
+    #[test]
+    fn setup_exposes_benchmarks_thinking_presets_and_palette_role_colors() {
+        use crate::protocol::{AgentModelDefinition, ThinkingOption};
+        let (ctx, mut state) = arena_with_a_question();
+        ctx.enable_accesskit();
+        state.config.arena_visualizations = false;
+        state.providers = vec![
+            ProviderSnapshotEntry {
+                provider: "claude".into(),
+                label: Some("Claude".into()),
+                models: Some(vec![AgentModelDefinition {
+                    id: "claude-opus-5-6".into(),
+                    label: "Opus 5.6".into(),
+                    provider: "claude".into(),
+                    is_default: Some(true),
+                    is_selectable: Some(true),
+                    thinking_options: Some(vec![
+                        ThinkingOption { id: "low".into(), label: "Low".into() },
+                        ThinkingOption { id: "high".into(), label: "High".into() },
+                    ]),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            ProviderSnapshotEntry {
+                provider: "codex".into(),
+                label: Some("Codex".into()),
+                models: Some(vec![AgentModelDefinition {
+                    id: "gpt-6.3-astra".into(),
+                    label: "GPT-6.3 Astra".into(),
+                    provider: "codex".into(),
+                    is_default: Some(true),
+                    is_selectable: Some(true),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+        ];
+        state.arena.session_mut(Some("ws")).choices[0].model = Some("claude-opus-5-6".into());
+
+        // Role colors come from Palette, never hardcoded RGB literals.
+        let p = state.palette;
+        assert_eq!(role_color(&p, 0), p.status_text(p.dot_running, p.surface1));
+        assert_eq!(role_color(&p, 1), p.status_text(p.dot_danger, p.surface1));
+        assert_eq!(role_color(&p, 2), p.foreground_muted);
+
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 1100.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show(ui, state));
+            let tree = out.platform_output.accesskit_update.take().unwrap();
+            let texts: Vec<(String, Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        Rect::from_min_size(text.pos, text.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            (tree, texts)
+        };
+
+        frame(&mut state, vec![]);
+        let (tree, _) = frame(&mut state, vec![]);
+        for expected in [
+            "Agent A provider: Claude",
+            "Agent A model: Opus 5.6",
+            "Agent A thinking: Default",
+            "Arena model presets",
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| node.label() == Some(expected)),
+                "missing accessible node {expected}"
+            );
+        }
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label
+                    && node.value().is_some_and(|value| value.starts_with("Benchmark "))
+            }),
+            "expected benchmark score badge in Arena setup"
+        );
+
+        // Open Arena presets and apply "Same provider".
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Arena model presets"))
+            .unwrap();
+        let rect = node.bounds().unwrap();
+        let pos = pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5);
+        frame(&mut state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        for _ in 0..3 {
+            frame(&mut state, vec![]);
+        }
+        let (_, texts) = frame(&mut state, vec![]);
+        let same = texts
+            .iter()
+            .rev()
+            .find(|(text, _)| text == "Same provider")
+            .unwrap_or_else(|| panic!("Same provider preset not in {texts:?}"))
+            .1
+            .center();
+        frame(&mut state, vec![egui::Event::PointerMoved(same)]);
+        for pressed in [true, false] {
+            frame(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos: same,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(
+            state.arena.session(Some("ws")).choices.clone().map(|c| c.provider),
+            ["claude", "claude", "claude"]
+        );
     }
 }

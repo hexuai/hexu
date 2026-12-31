@@ -11,12 +11,14 @@ import {
   downloads,
   windowsDownload,
   medians,
+  firstFrame,
   race,
   renderLooks,
   renderSlices,
   renderTour,
   selectLatestReleases,
   themeNote,
+  tryInBrowser,
   validateTour,
   type Release,
 } from "./build.ts";
@@ -361,11 +363,18 @@ test("a missing guide or heading fails", () => {
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
 });
 
-test("the race draws both start times to one scale and rejects other units", () => {
-  const table = "| UI ready and connected | 1,000.0 ms | 500.0 ms | 100.0 ms |";
-  const html = race(table);
-  expect([...html.matchAll(/data-ms="(\d+)".*?width="([\d.]+)"/g)].map(([, ms, width]) => [ms, width])).toEqual([["1000", "100.0"], ["100", "10.0"]]);
-  expect(() => race(table.replaceAll(" ms", " s"))).toThrow("needs milliseconds");
+test("the browser button stays off the page until it has an address", () => {
+  expect(readFileSync(join(import.meta.dir, "index.html"), "utf8")).toContain("{{try-in-browser}}");
+  expect(tryInBrowser()).toBe("");
+  expect(tryInBrowser("try/?a=1&b=2")).toBe('<a class="button second" href="try/?a=1&amp;b=2">Try in your browser</a>');
+});
+
+test("the race draws a blink and the measured start to one scale", () => {
+  const start = firstFrame("The first frame is drawn 20.5 ms after launch with the files in memory (51.2 ms before)");
+  const html = race(start);
+  expect([...html.matchAll(/data-ms="([\d.]+)"/g)].map(match => match[1])).toEqual(["400", "20.5"]);
+  expect([...html.matchAll(/<rect width="([\d.]+)"/g)].map(match => match[1])).toEqual(["100.0", "25.0", "5.1"]);
+  expect(() => firstFrame("The first frame is fast")).toThrow("no longer states");
 });
 
 test("the hero strips name their themes and load captures of one size at once", async () => {

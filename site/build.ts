@@ -173,15 +173,30 @@ export function benchmarks(readme: string, startupOnly = false): string {
     .join("\n");
 }
 
-/** The time to connect with Electron and with both native parts, as two bars that grow at the same speed. */
-export function race(readme: string): string {
-  const { values, numbers, unit } = medians(readme, "UI ready and connected");
-  if (unit !== "ms") throw new Error(`The race needs milliseconds, not ${unit}`);
-  const rows = [0, 2].map((i) => {
-    const width = ((100 * numbers[i]) / Math.max(numbers[0], numbers[2])).toFixed(1);
-    return `<tr data-ms="${numbers[i]}"><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
-  });
-  return `<table class="bars race"><tbody>${rows.join("")}</tbody></table>`;
+/** The median from launch to first frame in ms, as performance-tpui.md states it. */
+export function firstFrame(guide: string): number {
+  const ms = Number(guide.match(/The first frame is drawn ([\d.]+) ms after launch with the files in memory/)?.[1]);
+  if (!(ms > 0)) throw new Error("performance-tpui.md no longer states the time to the first frame");
+  return ms;
+}
+
+/** Average duration of an eye blink in ms, from https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706 */
+const BLINK = [100, 400];
+
+/** An eye blink and the start of TPUI as bars that grow at the same speed. */
+export function race(start: number): string {
+  const [shortest, longest] = BLINK;
+  const row = (kind: string, ms: number, label: string, bars: number[], value: string) => `<tr class="${kind}" data-ms="${ms}"><th scope="row">${label}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><g>${
+    bars.map((bar) => `<rect width="${((100 * bar) / Math.max(longest, start)).toFixed(1)}" height="1"/>`).join("")}</g></svg></td><td class="value">${value} ms</td></tr>`;
+  return `<table class="bars race"><tbody>${row("blink", longest, "Eye blink", [longest, shortest], BLINK.join("–"))}${row("tpui", start, "TPUI", [start], String(start))}</tbody></table>`;
+}
+
+/** Where visitors can try TPUI in the browser. The page has no such button while this is empty. The client in
+ *  native/tpui/web needs a daemon or sample data at that address first. */
+const WEB_APP = "";
+
+export function tryInBrowser(url = WEB_APP): string {
+  return url && `<a class="button second" href="${escapeHtml(url)}">Try in your browser</a>`;
 }
 
 export function validateTour(chapters: Chapter[]) {
@@ -381,6 +396,7 @@ const QUOTED: [string, string][] = [
   ["performance-network.md", "| Full session payload | 377,452 B | 7,842 B |"],
   ["performance.md", "| OpenTabs | 960 | 704/843/1,081 → 412/493/582 | 16/17/17 → 16/17/17 |"],
   ["performance-tpui.md", "PGO @ load 9-13: UI CPU med p50 `0.37-0.63`"],
+  ["performance-tpui.md", "after 41.3 ms with the binary and the fonts read from disk"],
   ["performance-tpui.md", "503.7 / 1,132.3 MB"],
   ["performance-tpui.md", "98.2 / 379.7 MB"],
 ];
@@ -459,7 +475,8 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = html.replace("{{tour}}", () => renderTour(readme));
   html = html.replace("{{gallery}}", renderGallery);
   html = html.replace("{{slices}}", renderSlices);
-  html = html.replace("{{race}}", () => race(readme));
+  const start = firstFrame(readFileSync(findDoc("performance-tpui.md") ?? "", "utf8"));
+  html = html.replace("{{race}}", () => race(start)).replaceAll("{{first-frame}}", `${Math.round(start)} ms`);
   html = html.replace("{{looks}}", renderLooks);
   html = await replaceAsync(html, /\{\{(shot|frame|hero) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
     (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot", kind === "hero"));
@@ -467,6 +484,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
+    .replace("{{try-in-browser}}", () => tryInBrowser())
     .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
     .replaceAll("{{ready-electron}}", () => wholeMs(0))

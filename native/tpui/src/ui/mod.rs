@@ -29,6 +29,7 @@ pub(crate) mod link_card;
 pub(crate) mod link_menu;
 pub mod manager_dictation;
 mod mode_rates;
+mod model_picker;
 pub(crate) mod microvm;
 pub mod new_workspace;
 pub mod overview;

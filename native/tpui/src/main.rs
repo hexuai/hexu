@@ -491,6 +491,17 @@ impl PaseoApp {
         }
     }
 
+    fn is_scripted(&self) -> bool {
+        #[cfg(feature = "bench")]
+        {
+            self.script.is_some()
+        }
+        #[cfg(not(feature = "bench"))]
+        {
+            false
+        }
+    }
+
     fn poll_deferred_startup(&mut self) {
         if self.first_ui_finished && !self.bench_startup {
             if let Some(ptrs) = self.pending_wayland_ptrs.take()
@@ -505,7 +516,9 @@ impl PaseoApp {
                 self.state.processes.recover_qos(&self.ctx);
                 self.state.processes.enable_diagnostics(&self.ctx);
                 icon_atlas::clear_preloaded_icons();
-                self.updater = Updater::spawn(self.state.config.updates_automatically(), &self.ctx);
+                if background_updates_enabled(self.bench_startup, self.is_scripted()) {
+                    self.updater = Updater::spawn(self.state.config.updates_automatically(), &self.ctx);
+                }
                 self.state.managed_by_tp = releases::is_managed_by_tp();
                 perf::keep_in_memory();
                 if let Some(kept) = self.kept_fonts.take() {
@@ -669,7 +682,7 @@ impl eframe::App for PaseoApp {
 
     /// The only callback `eframe` runs while minimized or occluded, when notifications matter most.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.bench_startup {
+        if background_updates_enabled(self.bench_startup, self.is_scripted()) {
             self.health.poll(ctx, self.first_ui_finished);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -793,7 +806,9 @@ impl eframe::App for PaseoApp {
             startup_perf::report_once();
             return;
         }
-        self.health.close();
+        if !self.is_scripted() {
+            self.health.close();
+        }
         self.save_session();
         crash::finish();
     }
@@ -1409,6 +1424,17 @@ fn run_headless_bench(bench_theme: ThemeKind) {
     println!("    retained move:  {i_ret_us:.3} µs/frame ({:.0} FPS, {i_ret_hits}/{heavy_ret_iters} retained)", 1e6 / i_ret_us);
 }
 
+/// Whether this process is steered by `TPUI_SCRIPT` (benchmarks and PGO sessions).
+fn is_scripted_env() -> bool {
+    cfg!(feature = "bench") && std::env::var_os("TPUI_SCRIPT").is_some()
+}
+
+/// Self-updates and rollback guards stay off during startup benchmarks and scripted sessions so
+/// they never contact GitHub, overwrite the profiled binary on disk, or exec out of the script.
+const fn background_updates_enabled(bench_startup: bool, scripted: bool) -> bool {
+    !bench_startup && !scripted
+}
+
 /// Starts on what the GPU needs apart from the window, which takes about as long as the window.
 /// Call it before the first thread starts.
 #[cfg(target_os = "linux")]
@@ -1547,7 +1573,7 @@ fn main() -> eframe::Result {
     };
 
     // Before the drivers run, as a crash in them is one of the update.
-    if !args.bench_startup {
+    if background_updates_enabled(args.bench_startup, is_scripted_env()) {
         known_good::begin();
     }
     // Default wgpu setup probes both PRIMARY (Vulkan/Metal/DX12) and GL, dlopening EGL/Mesa
@@ -1734,5 +1760,13 @@ mod vsync_tests {
         let updated = vsync_surface_update(surface, true).expect("expected surface update");
         assert_eq!(updated.present_mode, PresentMode::AutoVsync);
         assert_eq!(vsync_surface_update(None, false), None);
+    }
+
+    #[test]
+    fn background_updates_disabled_during_scripted_or_startup_bench() {
+        assert!(super::background_updates_enabled(false, false));
+        assert!(!super::background_updates_enabled(true, false));
+        assert!(!super::background_updates_enabled(false, true));
+        assert!(!super::background_updates_enabled(true, true));
     }
 }

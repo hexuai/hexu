@@ -800,19 +800,52 @@ pub(crate) fn latest_cli(base: &str, assets: &[&'static str]) -> Result<(String,
     best.ok_or_else(|| "No compatible tp release found.".to_owned())
 }
 
+fn version_numbers(tag: &str) -> Vec<u64> {
+    tag.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect()
+}
+
+fn is_combined_tp_tag(tag: &str) -> bool {
+    tag.starts_with('v') && tag.contains("-tp-")
+}
+
 /// Compares two release tags for TPUI updates. Dedicated `tpui-v*` tags (independent TPUI semver)
 /// sort ahead of legacy `v*-tp-*` tags so `v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1` is
 /// strictly monotonic and never collides with daemon release tags.
 pub fn is_newer(tag: &str, than: &str) -> bool {
     let key = |tag: &str| -> (u8, Vec<u64>) {
-        let track = u8::from(tag.starts_with("tpui-v"));
-        let numbers = tag
-            .split(|c: char| !c.is_ascii_digit())
-            .filter_map(|number| number.parse().ok())
-            .collect();
-        (track, numbers)
+        (u8::from(tag.starts_with("tpui-v")), version_numbers(tag))
     };
     key(tag) > key(than)
+}
+
+/// Whether published release `tag` is strictly newer than a running build identified by
+/// `own_tag` and `own_pkg_version` (`CARGO_PKG_VERSION`). When a combined `v*-tp-*` build checks
+/// a dedicated `tpui-v*` tag, compare version numbers against `own_pkg_version` so a combined
+/// build never replaces itself with the same or an older `tpui-v*` release.
+pub fn is_update_available(tag: &str, own_tag: &str, own_pkg_version: &str) -> bool {
+    if is_combined_tp_tag(own_tag) && tag.starts_with("tpui-v") {
+        let own_numbers = version_numbers(own_pkg_version);
+        if own_numbers.is_empty() {
+            return false;
+        }
+        return version_numbers(tag) > own_numbers;
+    }
+    is_newer(tag, own_tag)
+}
+
+/// Whether a running build identified by `own_tag` and `own_pkg_version` (`CARGO_PKG_VERSION`)
+/// is strictly newer than `other_tag`.
+pub fn is_build_newer(own_tag: &str, own_pkg_version: &str, other_tag: &str) -> bool {
+    if is_combined_tp_tag(own_tag) && other_tag.starts_with("tpui-v") {
+        let own_numbers = version_numbers(own_pkg_version);
+        if own_numbers.is_empty() {
+            return false;
+        }
+        return own_numbers > version_numbers(other_tag);
+    }
+    is_newer(own_tag, other_tag)
 }
 
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
@@ -925,13 +958,14 @@ fn check_with(
     package: &Package,
     base: &str,
     own: &str,
+    own_pkg_version: &str,
     state: &Path,
     versions: Option<&Versions>,
     install: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> Result<CheckOutcome> {
     let tag = latest_tag_for_asset(base, package.asset_name())?;
-    if !is_newer(&tag, own) {
+    if !is_update_available(&tag, own, own_pkg_version) {
         return Ok(CheckOutcome::UpToDate { tag });
     }
     let text = std::fs::read(state.join(INSTALLED)).unwrap_or_default();
@@ -1000,13 +1034,21 @@ pub struct Releases {
     pub status: ReleaseStatus,
 }
 
+fn watch_own_tag(tag: Option<&'static str>, stand_in: Option<&str>, scripted: bool) -> Option<&'static str> {
+    if scripted {
+        return None;
+    }
+    tag.filter(|tag| !tag.is_empty() && stand_in.is_none())
+        .or_else(|| stand_in.is_some().then_some("v0"))
+}
+
 impl Releases {
     /// Returns `None` for a build that does not update itself. `found` is told of each installed
     /// release.
     pub fn watch(is_on: bool, found: Sender<Found>, ctx: &egui::Context) -> Option<Self> {
         let stand_in = std::env::var(STAND_IN).ok();
-        let own = TAG.filter(|tag| !tag.is_empty() && stand_in.is_none());
-        let own = own.or_else(|| stand_in.is_some().then_some("v0"))?;
+        let scripted = cfg!(feature = "bench") && std::env::var_os("TPUI_SCRIPT").is_some();
+        let own = watch_own_tag(TAG, stand_in.as_deref(), scripted)?;
         let base = stand_in.unwrap_or_else(|| "https://github.com".into());
         let (package, state) = (Package::of_this_process()?, state_dir()?);
         let is_on = Arc::new(AtomicBool::new(is_on));
@@ -1054,7 +1096,7 @@ impl Releases {
                 if manual {
                     tell(ReleaseStatus::Checking);
                 }
-                match check_with(&package, &base, own, &state, versions.as_ref(), install, &tell) {
+                match check_with(&package, &base, own, env!("CARGO_PKG_VERSION"), &state, versions.as_ref(), install, &tell) {
                     Ok(CheckOutcome::Installed { tag }) => {
                         let _ = found.send(Found::Ready(Some(tag.clone())));
                         tell(ReleaseStatus::Installed { latest: tag });
@@ -1294,7 +1336,7 @@ pub(crate) mod tests {
         let state = folder.0.join("state");
         let notes = Mutex::new(Vec::new());
         let run_check = |own, install| {
-            check_with(&package, &base, own, &state, None, install, |status| {
+            check_with(&package, &base, own, env!("CARGO_PKG_VERSION"), &state, None, install, |status| {
                 notes.lock().expect("notes").push(status);
             })
         };
@@ -1327,7 +1369,7 @@ pub(crate) mod tests {
             let (base, _) = serve("v9", files);
             let notes = Mutex::new(Vec::new());
             let state = folder.0.join("state");
-            let done = check_with(&package, &base, "v1", &state, None, true, |status| {
+            let done = check_with(&package, &base, "v1", env!("CARGO_PKG_VERSION"), &state, None, true, |status| {
                 notes.lock().expect("notes").push(status);
             });
             assert!(done.as_ref().is_err_and(|error| error.contains(why)), "{name}: {done:?}");
@@ -1346,7 +1388,7 @@ pub(crate) mod tests {
         let (base, seen) = serve("tpui-v1.1.0", files);
         let state = folder.0.join("state");
         let versions = Versions::for_test(state.join("versions"), folder.0.join("app"));
-        let check = || check_with(&package, &base, "tpui-v1.0.0", &state, Some(&versions), true, |_| {});
+        let check = || check_with(&package, &base, "tpui-v1.0.0", env!("CARGO_PKG_VERSION"), &state, Some(&versions), true, |_| {});
         let tag = || "tpui-v1.1.0".to_owned();
         versions.skip_for_test("tpui-v1.1.0");
         assert_eq!(check(), Ok(CheckOutcome::Available { tag: tag() }));
@@ -1368,7 +1410,7 @@ pub(crate) mod tests {
         let (base, _) = serve("tpui-v1.1.0", vec![("tpui".into(), broken.into()), ("tpui.sha256".into(), sum(broken))]);
         let state = folder.0.join("state");
         let versions = Versions::for_test(state.join("versions"), folder.0.join("app"));
-        check_with(&package, &base, "tpui-v1.0.0", &state, Some(&versions), true, |_| {}).expect_err("a bad download");
+        check_with(&package, &base, "tpui-v1.0.0", env!("CARGO_PKG_VERSION"), &state, Some(&versions), true, |_| {}).expect_err("a bad download");
         assert_eq!((folder.program().as_str(), versions.pending_tag()), ("old", None));
     }
 
@@ -1380,7 +1422,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&state).expect("the state");
         let lock = File::create(state.join(LOCK)).expect("the lock");
         lock.lock().expect("locked");
-        assert_eq!(check_with(&package, &base, "v1", &state, None, true, |_| panic!("no note")), Ok(CheckOutcome::Busy));
+        assert_eq!(check_with(&package, &base, "v1", env!("CARGO_PKG_VERSION"), &state, None, true, |_| panic!("no note")), Ok(CheckOutcome::Busy));
         assert_eq!(seen.lock().expect("the list").len(), 1);
     }
 
@@ -1464,7 +1506,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base, "v0.23.0-tp-9", &state, None, true, |_| {}),
+            check_with(&package, &base, "v0.23.0-tp-9", env!("CARGO_PKG_VERSION"), &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "v0.23.0-tp-10".into() })
         );
         assert_eq!(std::fs::read(&renamed).expect("updated exe"), NEW);
@@ -1765,7 +1807,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base_v100, "v0.23.0-tp-12", &state, None, true, |_| {}),
+            check_with(&package, &base_v100, "v0.23.0-tp-12", "0.23.0", &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "tpui-v1.0.0".into() })
         );
         assert_eq!(folder.program().as_bytes(), v100);
@@ -1796,7 +1838,7 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(
-            check_with(&package, &base_v101, "tpui-v1.0.0", &state, None, true, |_| {}),
+            check_with(&package, &base_v101, "tpui-v1.0.0", env!("CARGO_PKG_VERSION"), &state, None, true, |_| {}),
             Ok(CheckOutcome::Installed { tag: "tpui-v1.0.1".into() })
         );
         assert_eq!(folder.program().as_bytes(), v101);
@@ -1806,12 +1848,119 @@ pub(crate) mod tests {
         let (base_fallback, seen) = serve_custom("v0.23.0-tp-12", None, Vec::new());
         assert_eq!(latest_tag_for_asset(&base_fallback, "tpui"), Ok("v0.23.0-tp-12".into()));
         assert_eq!(
-            check_with(&package, &base_fallback, "tpui-v1.0.1", &state, None, true, |_| {}),
+            check_with(&package, &base_fallback, "tpui-v1.0.1", env!("CARGO_PKG_VERSION"), &state, None, true, |_| {}),
             Ok(CheckOutcome::UpToDate { tag: "v0.23.0-tp-12".into() })
         );
         assert!(
             seen.lock().expect("requests").iter().any(|p| p == &format!("/{REPO}/releases/latest")),
             "expected fallback to /releases/latest"
         );
+    }
+
+    #[test]
+    fn scripted_session_disables_release_watch() {
+        assert_eq!(watch_own_tag(Some("v0.23.2-tp-8"), None, false), Some("v0.23.2-tp-8"));
+        assert_eq!(watch_own_tag(Some("v0.23.2-tp-8"), None, true), None);
+        assert_eq!(watch_own_tag(None, Some("http://127.0.0.1:9"), false), Some("v0"));
+        assert_eq!(watch_own_tag(None, Some("http://127.0.0.1:9"), true), None);
+        assert_eq!(watch_own_tag(Some(""), None, false), None);
+        assert_eq!(watch_own_tag(None, None, false), None);
+    }
+
+    #[test]
+    fn combined_release_compares_tpui_tag_against_pkg_version() {
+        // A combined v0.23.2-tp-9 build at package version 1.1.11 must not downgrade or reinstall 1.1.11.
+        assert!(!is_update_available("tpui-v1.1.11", "v0.23.2-tp-9", "1.1.11"));
+        assert!(!is_update_available("tpui-v1.1.10", "v0.23.2-tp-9", "1.1.11"));
+        assert!(is_update_available("tpui-v1.1.12", "v0.23.2-tp-9", "1.1.11"));
+        assert!(is_update_available("tpui-v1.1.11-1", "v0.23.2-tp-9", "1.1.11"));
+        assert!(!is_update_available("tpui-v1.1.11", "v0.23.2-tp-9", ""));
+
+        // Dedicated tpui-v* and legacy v*-tp-* comparisons remain unchanged.
+        assert!(is_update_available("tpui-v1.1.12", "tpui-v1.1.11", "1.1.11"));
+        assert!(!is_update_available("tpui-v1.1.11", "tpui-v1.1.11", "1.1.11"));
+        assert!(!is_update_available("v0.23.2-tp-10", "tpui-v1.1.11", "1.1.11"));
+        assert!(is_update_available("v0.23.2-tp-9", "v0.23.2-tp-8", "1.1.11"));
+        assert!(!is_update_available("v0.23.2-tp-8", "v0.23.2-tp-9", "1.1.11"));
+
+        // Reverse direction helper used for skip-clearing in known_good.
+        assert!(is_build_newer("v0.23.2-tp-9", "1.1.12", "tpui-v1.1.11"));
+        assert!(!is_build_newer("v0.23.2-tp-9", "1.1.11", "tpui-v1.1.11"));
+        assert!(!is_build_newer("v0.23.2-tp-9", "1.1.11", "tpui-v1.1.12"));
+        assert!(!is_build_newer("v0.23.2-tp-9", "", "tpui-v1.1.11"));
+        assert!(is_build_newer("tpui-v1.1.12", "1.1.12", "tpui-v1.1.11"));
+        assert!(is_build_newer("v0.23.2-tp-9", "1.1.12", "v0.23.2-tp-8"));
+    }
+
+    #[test]
+    fn combined_release_check_with_rejects_same_and_older_tpui_releases() {
+        let (folder, package) = Folder::new("no-downgrade");
+        let state = folder.0.join("state");
+        let v112 = b"#!/bin/sh\n# 1.1.12\n[ \"$1\" = --version ]\n";
+
+        let api_111 = serde_json::json!([
+            {
+                "tag_name": "tpui-v1.1.11",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+            }
+        ])
+        .to_string()
+        .into_bytes();
+        let (base_111, _) = serve_custom(
+            "tpui-v1.1.11",
+            Some(api_111),
+            vec![
+                ("tpui-v1.1.11".into(), "tpui".into(), NEW.into()),
+                ("tpui-v1.1.11".into(), "tpui.sha256".into(), sum(NEW)),
+            ],
+        );
+        assert_eq!(
+            check_with(&package, &base_111, "v0.23.2-tp-9", "1.1.11", &state, None, true, |_| {}),
+            Ok(CheckOutcome::UpToDate { tag: "tpui-v1.1.11".into() })
+        );
+        assert_eq!(folder.program(), "old");
+
+        let api_110 = serde_json::json!([
+            {
+                "tag_name": "tpui-v1.1.10",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+            }
+        ])
+        .to_string()
+        .into_bytes();
+        let (base_110, _) = serve_custom("tpui-v1.1.10", Some(api_110), Vec::new());
+        assert_eq!(
+            check_with(&package, &base_110, "v0.23.2-tp-9", "1.1.11", &state, None, true, |_| {}),
+            Ok(CheckOutcome::UpToDate { tag: "tpui-v1.1.10".into() })
+        );
+        assert_eq!(folder.program(), "old");
+
+        let api_112 = serde_json::json!([
+            {
+                "tag_name": "tpui-v1.1.12",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+            }
+        ])
+        .to_string()
+        .into_bytes();
+        let (base_112, _) = serve_custom(
+            "tpui-v1.1.12",
+            Some(api_112),
+            vec![
+                ("tpui-v1.1.12".into(), "tpui".into(), v112.into()),
+                ("tpui-v1.1.12".into(), "tpui.sha256".into(), sum(v112)),
+            ],
+        );
+        assert_eq!(
+            check_with(&package, &base_112, "v0.23.2-tp-9", "1.1.11", &state, None, true, |_| {}),
+            Ok(CheckOutcome::Installed { tag: "tpui-v1.1.12".into() })
+        );
+        assert_eq!(folder.program().as_bytes(), v112);
     }
 }

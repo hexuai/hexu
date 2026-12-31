@@ -2,10 +2,95 @@
 // conversation and a diff. Prints what the frames of each part cost. It has a home, an X server and no
 // sound of its own. Needs Xvfb and a Vulkan driver, which can be Mesa's for the CPU.
 // usage: tpui-session.ts <tpui> [TPUI_SCRIPT]
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+/** Captures process metadata and thread stacks before killing a timed-out tpui process. */
+export function dumpTimeoutDiagnostics(
+  pid: number,
+  elapsedSec: string,
+  lastProgress: string,
+  write: (text: string) => void = (text) => process.stderr.write(text),
+): void {
+  const lines: string[] = [
+    `[tpui-session] timeout after ${elapsedSec}s (pid=${pid}, last progress: ${lastProgress || "none"})`,
+  ];
+  if (process.platform === "linux") {
+    try {
+      lines.push(`[tpui-session] exe: ${readlinkSync(`/proc/${pid}/exe`)}`);
+    } catch (err) {
+      lines.push(`[tpui-session] exe: unavailable (${String(err)})`);
+    }
+    try {
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+      lines.push(`[tpui-session] cmdline: ${cmdline}`);
+    } catch (err) {
+      lines.push(`[tpui-session] cmdline: unavailable (${String(err)})`);
+    }
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, "utf8")
+        .split("\n")
+        .filter((line) => /^(Name|State|Pid|PPid|Threads|VmRSS):/.test(line));
+      if (status.length) lines.push(`[tpui-session] status:\n${status.join("\n")}`);
+    } catch (err) {
+      lines.push(`[tpui-session] status: unavailable (${String(err)})`);
+    }
+
+    let gdbOk = false;
+    const gdb = Bun.which("gdb");
+    if (gdb) {
+      try {
+        const res = Bun.spawnSync(
+          [gdb, "-batch", "-ex", "set pagination off", "-ex", "thread apply all bt", "-p", String(pid)],
+          { stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+        );
+        const out = new TextDecoder().decode(res.stdout).trim();
+        const err = new TextDecoder().decode(res.stderr).trim();
+        if (res.success && out) {
+          gdbOk = true;
+          lines.push(`[tpui-session] gdb thread apply all bt:\n${out}`);
+        } else {
+          lines.push(`[tpui-session] gdb failed (exit=${res.exitCode ?? res.signalCode}): ${err || out || "no output"}`);
+        }
+      } catch (err) {
+        lines.push(`[tpui-session] gdb error: ${String(err)}`);
+      }
+    }
+
+    if (!gdbOk) {
+      try {
+        const tasks = readdirSync(`/proc/${pid}/task`).sort((a, b) => Number(a) - Number(b));
+        const taskLines: string[] = [];
+        for (const tid of tasks) {
+          const base = `/proc/${pid}/task/${tid}`;
+          const safeRead = (file: string) => {
+            try {
+              return readFileSync(`${base}/${file}`, "utf8").trim();
+            } catch {
+              return "";
+            }
+          };
+          const comm = safeRead("comm") || "?";
+          const wchan = safeRead("wchan") || "?";
+          const state =
+            safeRead("status")
+              .split("\n")
+              .find((line) => line.startsWith("State:")) ?? "";
+          const stack = safeRead("stack");
+          taskLines.push(`tid=${tid} comm=${comm} ${state} wchan=${wchan}`.trim());
+          if (stack) taskLines.push(stack);
+        }
+        if (taskLines.length) lines.push(`[tpui-session] /proc/${pid}/task stacks:\n${taskLines.join("\n")}`);
+      } catch (err) {
+        lines.push(`[tpui-session] /proc/${pid}/task unavailable (${String(err)})`);
+      }
+    }
+  }
+  write(`${lines.join("\n")}\n`);
+}
+
+if (import.meta.main) {
 const [bin, script = "warm=16,idle=5,hover=8,scroll=8,sidebar=8,click_composer=1,type=8"] = Bun.argv.slice(2);
 if (!bin) {
   console.error("usage: tpui-session.ts <tpui> [script]");
@@ -88,6 +173,8 @@ try {
     nestedWorkspaces: true,
     showFpsHud: true,
     showCpuUse: true,
+    downloadUpdates: false,
+    restartOnUpdate: false,
     betterPaseo: { enabled: true },
   });
   store("state/tpui/session.json", {
@@ -103,16 +190,29 @@ try {
     selectedWorkspace: "ws-0",
   });
   const seconds = script.split(",").reduce((sum, part) => sum + Number(part.split("=")[1]), 0);
+  const timeoutOverride = Number(process.env.TPUI_SESSION_TIMEOUT_SECS);
+  const timeoutMs =
+    Number.isFinite(timeoutOverride) && timeoutOverride > 0
+      ? timeoutOverride * 1000
+      : (seconds * 6 + 120) * 1000;
   const startedAt = Date.now();
   const app = Bun.spawn([resolve(bin), "--url", url], {
     cwd: "/",
     env,
     stdout: "pipe",
     stderr: "pipe",
-    timeout: (seconds * 6 + 120) * 1000,
   });
   running.push(app);
   let lastProgress = "";
+  let timedOut = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+    dumpTimeoutDiagnostics(app.pid, elapsed, lastProgress);
+    app.kill("SIGTERM");
+    killTimer = setTimeout(() => app.kill("SIGKILL"), 5_000);
+  }, timeoutMs);
   const stderrDone = (async () => {
     const decoder = new TextDecoder();
     let carry = "";
@@ -128,12 +228,15 @@ try {
     carry += decoder.decode();
     if (carry.startsWith("tpui-script:")) lastProgress = carry;
   })();
-  const out = await new Response(app.stdout).text();
+  const [out, exitCode] = await Promise.all([new Response(app.stdout).text(), app.exited]);
+  clearTimeout(watchdog);
+  if (killTimer) clearTimeout(killTimer);
   await stderrDone;
-  if ((await app.exited) !== 0) {
+  if (exitCode !== 0 || timedOut) {
     const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const reason = timedOut ? `timeout (${app.exitCode ?? app.signalCode})` : String(app.exitCode ?? app.signalCode);
     throw new Error(
-      `tpui ended with ${app.exitCode ?? app.signalCode} after ${elapsed}s (last progress: ${lastProgress || "none"})`,
+      `tpui ended with ${reason} after ${elapsed}s (last progress: ${lastProgress || "none"})`,
     );
   }
   const missing = JSON.parse(out).filter((part: { frames: number }) => part.frames === 0);
@@ -143,4 +246,5 @@ try {
   for (const process of running.reverse()) process.kill();
   await Promise.all(running.map((process) => process.exited));
   rmSync(work, { recursive: true, force: true });
+}
 }
