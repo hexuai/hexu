@@ -794,6 +794,12 @@ fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
             Some(TerminalTheme::SolarizedDark)
         }
         "nord" => Some(TerminalTheme::Nord),
+        "catppuccin_mocha" | "catppuccin-mocha" | "catppuccinmocha" | "catppuccin mocha" => {
+            Some(TerminalTheme::CatppuccinMocha)
+        }
+        "catppuccin_latte" | "catppuccin-latte" | "catppuccinlatte" | "catppuccin latte" => {
+            Some(TerminalTheme::CatppuccinLatte)
+        }
         _ => None,
     }
 }
@@ -2646,7 +2652,7 @@ impl AppState {
                 let Some(theme_name) = payload.get("theme").and_then(Value::as_str) else {
                     return false;
                 };
-                if let Some(kind) = ThemeKind::from_name(theme_name) {
+                if let Some(kind) = self.built_in_theme(theme_name) {
                     self.set_theme(ctx, kind);
                     crate::ui::ping::trigger_subtle(ctx, "settings.theme", None);
                     true
@@ -4378,7 +4384,7 @@ impl AppState {
         match norm.as_str() {
             "theme" => {
                 let name = value.as_str()?;
-                if let Some(kind) = ThemeKind::from_name(name) {
+                if let Some(kind) = self.built_in_theme(name) {
                     self.set_theme(ctx, kind);
                     return Some("settings.theme");
                 }

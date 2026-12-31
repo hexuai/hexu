@@ -282,13 +282,17 @@ pub enum TerminalTheme {
     #[serde(alias = "solarized-dark", alias = "solarized")]
     SolarizedDark,
     Nord,
+    #[serde(alias = "catppuccin-mocha")]
+    CatppuccinMocha,
+    #[serde(alias = "catppuccin-latte")]
+    CatppuccinLatte,
     #[default]
     #[serde(other)]
     Dark,
 }
 
 impl TerminalTheme {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Dark,
         Self::ClassicConsole,
         Self::MatchApp,
@@ -297,6 +301,8 @@ impl TerminalTheme {
         Self::GruvboxDark,
         Self::SolarizedDark,
         Self::Nord,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -309,6 +315,8 @@ impl TerminalTheme {
             Self::GruvboxDark => "Gruvbox Dark",
             Self::SolarizedDark => "Solarized Dark",
             Self::Nord => "Nord",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
         }
     }
 
@@ -322,6 +330,8 @@ impl TerminalTheme {
             Self::GruvboxDark => "Warm retro dark canvas with earthy Gruvbox hues.",
             Self::SolarizedDark => "Precision low-glare teal canvas with Solarized accents.",
             Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
+            Self::CatppuccinMocha => "Pastel Catppuccin colors on a dark blue canvas.",
+            Self::CatppuccinLatte => "Catppuccin colors on a pale gray canvas.",
         }
     }
 }
@@ -3155,6 +3165,8 @@ mod tests {
             ("gruvbox-dark", TerminalTheme::GruvboxDark),
             ("solarized-dark", TerminalTheme::SolarizedDark),
             ("nord", TerminalTheme::Nord),
+            ("catppuccin-mocha", TerminalTheme::CatppuccinMocha),
+            ("catppuccin-latte", TerminalTheme::CatppuccinLatte),
             ("black-on-white", TerminalTheme::Light),
         ] {
             let cfg: AppConfig =

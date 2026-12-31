@@ -188,6 +188,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 struct LayoutCacheKey {
     dark: bool,
     tokyo_night: bool,
+    catppuccin: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -200,6 +201,7 @@ impl LayoutCacheKey {
         Self {
             dark: p.dark,
             tokyo_night: p.tokyo_night,
+            catppuccin: p.catppuccin,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -4465,6 +4467,13 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_of_code_is_laid_out_again_for_the_colours_of_catppuccin() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let catppuccin = Palette { catppuccin: true, ..p };
+        assert_ne!(LayoutCacheKey::new(&p, 13.0), LayoutCacheKey::new(&catppuccin, 13.0));
+    }
 
     #[test]
     fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {
