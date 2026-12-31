@@ -6,5 +6,13 @@
     "id": "cua-driver",
     "description": "Computer Use target, driver, private desktop, and takeover status."
   },
+  "managerActions": {
+    "get_status": { "description": "Read the target, driver, private desktop and takeover status.", "effect": "read" },
+    "set_target": { "description": "Choose the computer that agents use, for everyone, a workspace or an agent." },
+    "set_config": { "description": "Change the Computer Use settings." },
+    "control": { "description": "Start or stop the driver or the private desktop, or take and return control." },
+    "capture_preview": { "hidden": true },
+    "send_input": { "hidden": true }
+  },
   "requirements": { "paseo": ">=0.23.0" }
 }

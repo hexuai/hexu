@@ -53,10 +53,11 @@ function __openScreen(opts) {
   }
 }
 
+/** Runs a command. The promise fails with it. */
 function __runCommand(run, args) {
   const agents = __hostInput.agents || {};
   const workspaces = __hostInput.workspaces || {};
-  const done = run({
+  return Promise.resolve(run({
     args,
     paseo: usePaseo(),
     rpc: (def, input) => __call(typeof def === "string" ? def : ((def && def.name) || ""), input),
@@ -64,22 +65,24 @@ function __runCommand(run, args) {
     agent: agents[__hostInput.agentId] || null,
     workspace: workspaces[__hostInput.workspaceId] || null,
     toast: useToast(),
-  });
-  if (done && typeof done.then === "function") {
-    done.then(undefined, (e) => {
-      __hostEffects.push({ kind: "toast", message: (e && e.message) || "" + e });
-    });
-  }
+  }));
 }
 
 // --- Minimal @getpaseo/plugin & @getpaseo/plugin/client shims ---
+/** `sessions.saved-log` as "Sessions saved log". */
+function __readable(name) {
+  const words = name.split(/[._-]+/).join(" ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 export function defineSubscription(def) { return def; }
 export function defineRpc(def) {
   const name = (def && def.name) || "";
   if (name) {
     __offer(name, {
-      title: def.title,
+      title: def.title || __readable(name),
       description: def.description,
+      // The summary contract of the Manager only reads.
+      effect: name === "manager.summary" ? "read" : undefined,
       input: () => jsonSchema(def.input),
       run: (input) => __call(name, input),
     });
@@ -354,11 +357,11 @@ function __createPaseoApi() {
   };
 }
 export const __commands = [];
-function __commandAction(command, callback) {
+function __commandAction(command, run) {
   return {
     title: command.title,
     input: () => ({ type: "object", properties: { args: { type: "string", description: command.hint || undefined } } }),
-    run: (input) => { callback(typeof input.args === "string" ? input.args : ""); },
+    run: (input) => __runCommand(run, typeof input.args === "string" ? input.args : "").then(() => null),
   };
 }
 function __addCommand(def, id, title, run) {
@@ -370,11 +373,15 @@ function __addCommand(def, id, title, run) {
   };
   if (typeof def.action === "string" && typeof run !== "function") command.action = def.action;
   __commands.push(command);
-  const callback = (args) => __runCommand(run, args);
+  const callback = (args) => {
+    __runCommand(run, args).then(undefined, (e) => {
+      __hostEffects.push({ kind: "toast", message: (e && e.message) || "" + e });
+    });
+  };
   let withdraw = null;
   if (typeof run === "function") {
     __commandCallbacks[id] = callback;
-    withdraw = __offer(id, __commandAction(command, callback));
+    withdraw = __offer(id, __commandAction(command, run));
   }
   return () => {
     const at = __commands.indexOf(command);

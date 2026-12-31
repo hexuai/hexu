@@ -135,6 +135,14 @@ pub enum PluginEffect {
         text: String,
         call: u64,
     },
+    /// The answer to [`PluginUiEvent::Describe`] or [`PluginUiEvent::Act`].
+    Answer {
+        call: u64,
+        #[serde(default)]
+        output: serde_json::Value,
+        #[serde(default)]
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -491,6 +499,10 @@ pub enum PluginUiEvent {
     /// Command ID and arguments following the slash command.
     Command { id: String, args: String },
     InputChanged { id: String, value: String },
+    /// Asks for the plugin's actions. The answer is [`PluginEffect::Answer`] with the same number.
+    Describe { call: u64 },
+    /// Runs one of the plugin's actions.
+    Act { id: String, input: serde_json::Value, call: u64 },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -3720,10 +3732,12 @@ fn is_so_older_than_compiler(so_path: &Path) -> bool {
     let Ok(so_t) = std::fs::metadata(so_path).and_then(|m| m.modified()) else {
         return false;
     };
-    let Ok(script_t) = std::fs::metadata(script).and_then(|m| m.modified()) else {
-        return false;
-    };
-    so_t < script_t
+    // The script bundles these files with the plugin.
+    let host = std::fs::read_dir(script.with_file_name("plugin-host"));
+    let host = host.into_iter().flatten().flatten().map(|file| file.path());
+    host.chain([script])
+        .filter_map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+        .any(|changed| so_t < changed)
 }
 
 fn prune_local_libraries(root: &Path, id: &str, keep: &str) {

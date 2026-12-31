@@ -3,6 +3,7 @@ pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
 mod organization;
+mod plugin_actions;
 mod resources;
 mod settings;
 mod surface;
@@ -585,6 +586,7 @@ pub struct ManagerState {
     last_ui_digest: Option<u64>,
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
+    plugin_actions: plugin_actions::PluginActions,
     pending_surface: HashMap<u64, String>,
     pending_chat_split: Option<PendingChatSplit>,
     settings_requests: settings::SettingsRequests,
@@ -622,6 +624,7 @@ impl ManagerState {
         self.pending_actions.clear();
         self.pending_surface.clear();
         self.settings_requests = Default::default();
+        self.plugin_actions = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
         self.microvm_install_preview = None;
@@ -1960,6 +1963,7 @@ impl AppState {
 
         self.finish_manager_microvm(ctx);
         self.finish_manager_settings();
+        self.finish_manager_plugin_actions(ctx);
         self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {

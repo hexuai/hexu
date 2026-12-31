@@ -66,7 +66,9 @@ if (typeof client.addAgentPanel === "function") client.addAgentPanel(panel);
 
 **IDs.** Without a selected workspace or agent, a component gets the made-up IDs `ws_1` and `ag_1`. `useWorkspace` and `useAgent` return `undefined` for them.
 
-**zod** is a stub that checks nothing: `safeParse` always succeeds, `transform` does not run, and `z.coerce` is missing. Validate in the server code. Write `.default()` and `.optional()` last, because `.default(5).min(1)` loses the default.
+**zod** is a stub that checks nothing: `safeParse` always succeeds, `transform` does not run, and `z.coerce` is missing. Validate in the server code.
+
+**Manager.** Every RPC, settings object and command is an action that the Manager can run, described by its zod input. The Manager confirms each one unless `managerActions` in `paseo-plugin.json` says that it only reads. See [Actions](../../../../docs/reference/plugin-interface.md#actions).
 
 **Input.**
 
@@ -77,7 +79,7 @@ if (typeof client.addAgentPanel === "function") client.addAgentPanel(panel);
 **Look.**
 
 - `theme` has only `colors`: `surface0` to `surface2`, `foreground`, `foregroundMuted`, `foregroundExtraMuted`, `accent`, `accentForeground`, `border`, `statusSuccess`, `statusWarning` and `statusDanger`. Give a fallback for everything else, such as `theme.fontSize?.base ?? 14`.
-- Sizes are numbers. Percentages work only in `width` and `left`. `mergeStyleInto` in the script lists the styles that count, and the rest is ignored, among them `minWidth`, `maxHeight`, `transform` and shadows.
+- Sizes are numbers. Percentages work only in `width` and `left`. `mergeStyleInto` in `scripts/plugin-host/elements.js` lists the styles that count, and the rest is ignored, among them `minWidth`, `maxHeight`, `transform` and shadows.
 - Icons are the Lucide names in `resolve_icon` of `native/tpui/src/plugin_aot.rs`. An unknown name shows as blocks.
 - `Image` draws nothing, `Markdown` is plain text, and `Animated` does not move.
 

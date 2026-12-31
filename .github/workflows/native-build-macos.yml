@@ -32,6 +32,7 @@ on:
       - 'scripts/build-tp3-native.mjs'
       - 'scripts/ci-source-times.sh'
       - 'scripts/install.test.ts'
+      - 'scripts/plugin-host/**'
       - 'scripts/porffor-*check.*'
       - 'scripts/porffor-replay.py'
       - 'scripts/precompile-bundled-plugins.ts'

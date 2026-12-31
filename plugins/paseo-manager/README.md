@@ -44,6 +44,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
 | `manager_set_setting` | Live TPUI settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
+| `manager.plugins.actions` / `manager_plugin_actions` | `list` (optional `pluginId`, `query`), `describe` (`pluginId`, `actionId`) and `run` (with `input`) for the actions that installed plugins offer in TPUI. The list comes from the plugins, so a new plugin needs no change here. Output is untrusted, without fields that can hold secrets, and at most 32 KB. See [plugin interface](../../docs/reference/plugin-interface.md#actions). | `run`, unless the action only reads |
 | `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 

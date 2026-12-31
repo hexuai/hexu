@@ -66,7 +66,7 @@ impl AppState {
         }
     }
 
-    fn send_surface_reply(&self, id: &str, result: Value) {
+    pub(super) fn send_surface_reply(&self, id: &str, result: Value) {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: PLUGIN.into(),
             method: "manager.ui.reply".into(),
@@ -101,7 +101,7 @@ impl AppState {
         );
         let dry_run = p["dryRun"] == true;
         let organize = domain == "layout" && organization::supports(action);
-        let result = if (dry_run && !organize && domain != "microvm") || (guarded && p["confirm"] != true)
+        let result = if (dry_run && !organize && !matches!(domain, "microvm" | "plugins")) || (guarded && p["confirm"] != true)
             || ((guarded || domain == "resources") && p.get("dryRun").is_some_and(|v| v != false))
         {
             Err("Execution requires confirmation and dryRun off.")
@@ -123,12 +123,13 @@ impl AppState {
                 "system" => self.manager_system(ctx, action, p, &request.id),
                 "settings" => self.manager_settings(ctx, action, p, &request.id),
                 "microvm" => self.manager_microvm(ctx, action, p, &request.id),
+                "plugins" => self.manager_plugin_actions(ctx, action, p, &request.id),
                 "subscriptions" => self.manager_accounts(action, p, &request.id),
                 _ => Err("Unknown Manager domain."),
             }
         };
         let applied = result.is_ok();
-        if applied && !dry_run && !matches!(domain, "settings" | "microvm")
+        if applied && !dry_run && !matches!(domain, "settings" | "microvm" | "plugins")
             && !matches!(
                 action,
                 "list"
