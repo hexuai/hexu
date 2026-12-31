@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { basename, join, relative } from "node:path";
 import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
 import { tour, type Chapter } from "./tour.ts";
-import { demos, looks, vibe, type Demo } from "./scenes.ts";
+import { demos, looks, slices, vibe, type Demo } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -92,7 +92,7 @@ async function writePicture(name: string): Promise<{ full: string; srcset: strin
   if (!file) throw new Error(`docs/ has no picture ${name}`);
   const data = await Bun.file(file).arrayBuffer();
   const { width, height } = await new Bun.Image(data).metadata();
-  const sizes = [640, 1000, width].filter((size, i, all) => size <= width && all.indexOf(size) === i);
+  const sizes = [640, 1000, 1800, width].filter((size, i, all) => size <= width && all.indexOf(size) === i);
   for (const size of sizes) {
     const output = join(OUT, `images/${name}-${size}.webp`);
     if (size === width && file.endsWith(".webp")) await Bun.write(output, data);
@@ -103,10 +103,10 @@ async function writePicture(name: string): Promise<{ full: string; srcset: strin
   return { full: url(width), srcset: sizes.map((size) => `${url(size)} ${size}w`).join(", "), width, height };
 }
 
-/** Use `shot` for a full-size link or `frame` beneath interactive controls. */
-async function shot(name: string, alt: string, sizes: string, link = true): Promise<string> {
+/** Use `shot` for a full-size link, `frame` beneath interactive controls or `hero` for the first screen. */
+async function shot(name: string, alt: string, sizes: string, link = true, eager = false): Promise<string> {
   const { full, srcset, width, height } = await picture(name);
-  const image = `<img src="${full}" srcset="${srcset}" sizes="${sizes}" width="${width}" height="${height}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`;
+  const image = `<img src="${full}" srcset="${srcset}" sizes="${sizes}" width="${width}" height="${height}" alt="${escapeHtml(alt)}"${eager ? "" : ' loading="lazy"'} decoding="async">`;
   return link ? `<a class="shot" href="${full}">${image}</a>` : image;
 }
 
@@ -171,6 +171,17 @@ export function benchmarks(readme: string, startupOnly = false): string {
       return `<table class="bars"><caption>${title} <span>${gain}</span></caption><tbody>${rows.join("")}</tbody></table>`;
     })
     .join("\n");
+}
+
+/** The time to connect with Electron and with both native parts, as two bars that grow at the same speed. */
+export function race(readme: string): string {
+  const { values, numbers, unit } = medians(readme, "UI ready and connected");
+  if (unit !== "ms") throw new Error(`The race needs milliseconds, not ${unit}`);
+  const rows = [0, 2].map((i) => {
+    const width = ((100 * numbers[i]) / Math.max(numbers[0], numbers[2])).toFixed(1);
+    return `<tr data-ms="${numbers[i]}"><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
+  });
+  return `<table class="bars race"><tbody>${rows.join("")}</tbody></table>`;
 }
 
 export function validateTour(chapters: Chapter[]) {
@@ -319,6 +330,22 @@ export function downloads(daemonRelease: Release, uiRelease: Release = daemonRel
   return gap + columns.join("");
 }
 
+/** The hero: the same window in several themes, each cut to its own strip. The first picture names the window. */
+export function renderSlices(): string {
+  const strips = slices.map(({ id, short }, i) => {
+    const look = looks.find((look) => look.id === id);
+    if (!look) throw new Error(`Unknown theme: ${id}`);
+    const alt = i ? " " : "The same checkout conversation and its diff in four TPUI themes";
+    return `<div class="slice ${id}">{{hero ${look.shot} |${alt}| (min-width: 62rem) 60vw, 150vw}}
+      <div class="bar-of-system"><button type="button" aria-label="${look.name}" aria-pressed="false" disabled><span>${look.name}</span><span>${short}</span></button></div></div>`;
+  });
+  const cuts = slices.slice(1).map(({ id }, i) => {
+    const [left, right] = [slices[i].id, id].map((id) => looks.find((look) => look.id === id)?.name);
+    return `<div class="cut" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Divider between ${left} and ${right}" data-needs-script hidden></div>`;
+  });
+  return [...strips, ...cuts].join("\n    ");
+}
+
 /** Each theme as a desktop of its own system, with the picker as its taskbar. */
 export function renderLooks(): string {
   const desks = looks.map(({ id, name, shot, alt, text }) => `<article class="look ${id}"><div class="wrap">
@@ -431,9 +458,11 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
   html = html.replace("{{gallery}}", renderGallery);
+  html = html.replace("{{slices}}", renderSlices);
+  html = html.replace("{{race}}", () => race(readme));
   html = html.replace("{{looks}}", renderLooks);
-  html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
-    (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
+  html = await replaceAsync(html, /\{\{(shot|frame|hero) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
+    (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot", kind === "hero"));
   html = await replaceAsync(html, /\{\{poster ([^}]+)\}\}/g, async name => (await picture(name)).full);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
@@ -457,7 +486,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   const logo = findDoc("logo.png");
   const card = findPicture("tpui-hero-dark");
   if (!logo || !card) throw new Error("docs/ has no logo.png or tpui-hero-dark");
-  await Bun.write(join(OUT, "images/logo.png"), await new Bun.Image(await Bun.file(logo).arrayBuffer()).resize(96).png().bytes());
+  await Bun.write(join(OUT, "images/logo.png"), await new Bun.Image(await Bun.file(logo).arrayBuffer()).resize(192).png().bytes());
   await Bun.write(join(OUT, "images/card.jpg"), await new Bun.Image(await Bun.file(card).arrayBuffer()).resize(1200).jpeg({ quality: 85 }).bytes());
 }
 
