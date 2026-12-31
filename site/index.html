@@ -61,11 +61,12 @@
 </section>
 
 <section class="speed" aria-label="Speed and themes">
-  <div class="pane amber">
-    <h2>Connected in {{ready-tpui}}</h2>
-    <p>Electron takes {{ready-electron}} in the same Linux VM. The bars grow in real time.</p>
+  <div class="pane amber" data-slow="5">
+    <h2>Starts in {{first-frame}}</h2>
+    <p>The human eye takes <a href="https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706">100 to 400 ms</a> to blink. Here is the race, five times slower.</p>
     {{race}}
     <p class="foot"><button type="button" class="replay" data-needs-script hidden>Race again</button> <a href="#benchmarks">See all measurements</a></p>
+    <p class="fine">Median from launch to first frame, for a build of main on a <a href="doc:performance.md#tpui-cold-start">Linux desktop</a> with files in memory. Read from disk, it takes 41 ms. TPUI connects to the daemon in the background. In a slower Linux VM, it is ready and connected in {{ready-tpui}}, and Paseo with Electron in {{ready-electron}}.</p>
   </div>
   <div class="pane frame">
     <h2>Under 1 ms per frame</h2>

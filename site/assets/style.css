@@ -444,6 +444,10 @@ main {
 .amber .replay:hover { background: #3a2408 }
 .amber :focus-visible { outline-color: var(--navy) }
 .bars.race .bar { height: 1.7rem }
+/* Solid up to the shortest blink, faint up to the longest. */
+.race .blink .bar { fill: #fff }
+.race .blink rect:first-child { opacity: .45 }
+.amber .fine { margin-top: 1.25rem; max-width: 80ch; font-size: .9rem }
 
 .frame p { color: var(--quiet) }
 .frame strong { color: var(--ink) }
