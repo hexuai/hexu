@@ -373,9 +373,15 @@ impl Versions {
 
     /// This build has started. It becomes the version to go back to.
     fn started(&self, own: Option<&str>) -> io::Result<()> {
+        self.started_with_version(own, env!("CARGO_PKG_VERSION"))
+    }
+
+    fn started_with_version(&self, own: Option<&str>, own_pkg_version: &str) -> io::Result<()> {
         remove(&self.dir.join(PENDING))?;
         let Some(own) = own else { return Ok(()) };
-        if self.skipped().is_some_and(|skipped| skipped.tag == own || crate::releases::is_newer(own, &skipped.tag)) {
+        if self.skipped().is_some_and(|skipped| {
+            skipped.tag == own || crate::releases::is_build_newer(own, own_pkg_version, &skipped.tag)
+        }) {
             remove(&self.dir.join(SKIPPED))?;
         }
         self.keep(own, &running_program(&self.program)?)?;
@@ -787,6 +793,18 @@ mod tests {
         }
         let mode = std::fs::metadata(tpui.versions.dir.join(LOCK)).expect("the lock").permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn combined_release_unskips_only_older_tpui_releases() {
+        let tpui = Installed::new("unskip-combined");
+        let skipped = Skipped { tag: "tpui-v1.1.11".into(), reason: "failed to start".into(), ..Default::default() };
+        for (pkg_version, stays) in [("1.1.10", true), ("1.1.11", true), ("1.1.12", false)] {
+            tpui.versions.write(SKIPPED, &skipped).expect("written");
+            tpui.keep("v0.23.2-tp-9", WORKS);
+            tpui.versions.started_with_version(Some("v0.23.2-tp-9"), pkg_version).expect("a start");
+            assert_eq!(tpui.versions.skipped().is_some(), stays, "pkg={pkg_version}");
+        }
     }
 
     #[test]
