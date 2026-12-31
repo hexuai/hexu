@@ -1,10 +1,11 @@
 use super::Pill;
 use crate::icons::Icon;
-use crate::protocol::AgentOptionControl;
+use crate::protocol::{AgentMode, AgentOptionControl};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, MenuRow, SelectStyle, menu_caption, menu_row, menu_width, paint_hover,
-    paint_icon, paint_truncated_text, select, tooltip,
+    CONTROL_HEIGHT, MenuRow, SelectStyle, Tone, menu_caption, menu_row, menu_width, paint_hover,
+    paint_icon, paint_truncated_text, permission_mode_icon, permission_mode_icon_for,
+    permission_mode_menu_tint, permission_mode_pill_tint, permission_mode_tone, select, tooltip,
 };
 use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -27,7 +28,102 @@ fn option_control_tint(p: &Palette, key: &str) -> Color32 {
     }
 }
 
+pub(in crate::ui) fn permission_mode_pill<'a>(
+    p: &Palette,
+    modes: &'a [AgentMode],
+    selected_id: Option<&'a str>,
+) -> Pill<'a> {
+    let selected_mode = selected_id
+        .and_then(|id| modes.iter().find(|m| m.id == id))
+        .or_else(|| modes.first());
+    let text = selected_id
+        .and_then(|id| modes.iter().find(|m| m.id == id))
+        .map(|m| m.label.as_str())
+        .or(selected_id)
+        .or_else(|| selected_mode.map(|m| m.label.as_str()))
+        .unwrap_or("Default");
+    let icon = selected_mode.map_or_else(
+        || permission_mode_icon(selected_id.unwrap_or_default()),
+        permission_mode_icon_for,
+    );
+    let tint = selected_mode.and_then(|mode| permission_mode_pill_tint(p, mode));
+    let desc = selected_mode
+        .and_then(|m| m.description.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tooltip = match desc {
+        Some(desc) => format!("Mode: {text} · {desc}"),
+        None => format!("Mode: {text}"),
+    };
+    Pill {
+        icon,
+        brand: None,
+        text: std::borrow::Cow::Borrowed(text),
+        tooltip,
+        tint,
+        gauge: None,
+    }
+}
+
+pub(in crate::ui) fn permission_mode_menu_width(
+    ui: &Ui,
+    provider: &str,
+    model_id: &str,
+    modes: &[AgentMode],
+    min_width: f32,
+) -> f32 {
+    menu_width(
+        ui,
+        modes.iter().map(|mode| {
+            let (detail, _) = crate::ui::mode_rates::agent_mode(provider, model_id, &mode.id);
+            (mode.label.as_str(), detail)
+        }),
+    )
+    .max(min_width)
+}
+
+pub(in crate::ui) fn permission_mode_menu_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    provider: &str,
+    model_id: &str,
+    modes: &[AgentMode],
+    selected_id: Option<&str>,
+) -> Option<String> {
+    let mut picked = None;
+    for mode in modes {
+        let (detail, rate_note) = crate::ui::mode_rates::agent_mode(provider, model_id, &mode.id);
+        let usage_note = if !rate_note.is_empty() {
+            rate_note
+        } else {
+            mode.description.as_deref().map(str::trim).unwrap_or("")
+        };
+        let tone = permission_mode_tone(mode);
+        let row = MenuRow {
+            icon: Some(permission_mode_icon_for(mode)),
+            icon_tint: permission_mode_menu_tint(p, mode),
+            danger: tone == Tone::Danger,
+            label: &mode.label,
+            detail,
+            usage_note,
+            selected: selected_id == Some(mode.id.as_str()),
+            ..Default::default()
+        };
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(mode.id.clone());
+        }
+    }
+    picked
+}
+
 pub(in crate::ui) fn option_control_icon(control: &AgentOptionControl) -> Icon {
+    // Keep auto_accept visually distinct from the adjacent permission mode selector's shield icon.
+    if control
+        .key()
+        .is_some_and(|key| key.eq_ignore_ascii_case("auto_accept"))
+    {
+        return Icon::CircleCheck;
+    }
     if let Some(raw_icon) = control.icon() {
         let norm: String = raw_icon
             .chars()
@@ -52,7 +148,6 @@ pub(in crate::ui) fn option_control_icon(control: &AgentOptionControl) -> Icon {
     match control.key().unwrap_or_default().to_ascii_lowercase().as_str() {
         k if is_speed_control_key(k) => Icon::Zap,
         "plan_mode" => Icon::ListChecks,
-        "auto_accept" => Icon::ShieldCheck,
         "ultracode" => Icon::Waypoints,
         "agent" => Icon::Bot,
         _ => Icon::SlidersHorizontal,
@@ -266,6 +361,9 @@ pub(in crate::ui) fn option_toggle_pill(
     max_text_width: f32,
     active: bool,
 ) -> egui::Response {
+    const PAD: f32 = 8.0;
+    const ICON_SLOT: f32 = 20.0;
+    const END_PAD: f32 = 10.0;
     let font = ui_font(Weight::Regular, 13.0);
     let label = if max_text_width > 0.0 {
         pill.text.as_ref()
@@ -281,9 +379,9 @@ pub(in crate::ui) fn option_toggle_pill(
         galley.size().x.min(max_text_width)
     };
     let width = if label.is_empty() {
-        ui_row(CONTROL_HEIGHT)
+        (2.0 * PAD + 14.0).ceil()
     } else {
-        8.0 + 16.0 + 6.0 + text_w + 8.0
+        (PAD + ICON_SLOT + text_w + END_PAD).ceil()
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ui_row(CONTROL_HEIGHT)), Sense::click());
     resp.widget_info(|| {
@@ -291,43 +389,71 @@ pub(in crate::ui) fn option_toggle_pill(
     });
     let hot = resp.hovered() || resp.has_focus();
     let accent = pill.tint.unwrap_or(p.accent_bright);
-    if active {
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    if p.macos9 {
+        crate::macos9::button(ui.painter(), rect, &resp, false, active);
+    } else if p.win2k {
+        crate::ui::widgets::paint_tool_button(ui, rect, hot, active, active);
+    } else if p.winxp {
+        crate::winxp::paint_button(
+            ui.painter(),
+            rect,
+            crate::winxp::XpButtonKind::Toolbar,
+            resp.hovered(),
+            active,
+            resp.has_focus(),
+            active,
+        );
+    } else if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), accent.gamma_multiply(0.16));
+            .rect_filled(rect, radius, accent.gamma_multiply(0.14));
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, if hot { p.border_focus } else { accent.gamma_multiply(0.5) }),
+            radius,
+            Stroke::new(
+                1.0,
+                if hot {
+                    p.border_focus
+                } else {
+                    accent.gamma_multiply(0.45)
+                },
+            ),
             StrokeKind::Inside,
         );
     } else {
-        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
-        if resp.has_focus() && !p.win2k {
+        paint_hover(ui, p, resp.id, rect, radius, hot);
+        if resp.has_focus() {
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(6),
+                radius,
                 Stroke::new(1.0, p.border_focus),
                 StrokeKind::Inside,
             );
         }
     }
     let cy = rect.center().y;
-    let tint = match pill.tint {
-        Some(tint) if active => p.status_text(tint, p.surface1.blend(tint.gamma_multiply(0.16))),
-        Some(tint) => p.status_text(tint, p.surface1),
-        None if active || hot => p.foreground,
-        None => p.foreground_muted,
+    let tint = if p.macos9 && resp.is_pointer_button_down_on() && resp.hovered() {
+        crate::macos9::PAPER
+    } else {
+        match pill.tint {
+            Some(tint) if active => {
+                p.status_text(tint, p.surface1.blend(tint.gamma_multiply(0.14)))
+            }
+            Some(tint) => p.status_text(tint, p.surface1),
+            None if active || hot || p.win2k => p.foreground,
+            None => p.foreground_muted,
+        }
     };
     let icon_x = if label.is_empty() {
         rect.center().x
     } else {
-        rect.left() + 16.0
+        rect.left() + PAD + 7.0
     };
     paint_icon(ui, pill.icon, Pos2::new(icon_x, cy), 14.0, tint);
     if !label.is_empty() {
         paint_truncated_text(
             ui.painter(),
-            rect.left() + 28.0,
+            rect.left() + PAD + ICON_SLOT,
             cy,
             text_w + 2.0,
             label,
@@ -698,7 +824,7 @@ mod tests {
         .unwrap();
         let auto_opts = json!({ "auto_accept": true }).as_object().unwrap().clone();
         let auto_pill = option_control_pill(p, "opencode", "openai/gpt-6.2-sol", &opencode_auto, &auto_opts).unwrap();
-        assert_eq!(auto_pill.icon, Icon::ShieldCheck);
+        assert_eq!(auto_pill.icon, Icon::CircleCheck);
         assert_eq!(auto_pill.tint, Some(p.status_text(p.status_success, p.surface1)));
 
         // 4. Copilot ACP: agent select without defaultValue treats ""="Default" as inactive.
@@ -717,5 +843,299 @@ mod tests {
         assert_eq!(def_pill.icon, Icon::Bot);
         assert_eq!(def_pill.text.as_ref(), "Agent: Default");
         assert!(def_pill.tint.is_none());
+    }
+
+    #[test]
+    fn glm_permission_mode_and_auto_accept_share_pill_geometry_with_distinct_icons() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.provider_option_controls = true;
+        info.features.agent_config_apply = true;
+        state.connection = ConnectionState::Connected(info);
+
+        let mut snap: crate::protocol::AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-glm",
+            "provider": "glm",
+            "cwd": "/repo",
+            "status": "idle",
+            "currentModeId": "ask",
+            "availableModes": [
+                { "id": "ask", "label": "Ask for permission", "description": "Prompts before edits and commands", "icon": "Shield", "permissionTier": "safe" },
+                { "id": "full-access", "label": "Full access", "description": "Runs tools without asking", "icon": "ShieldOff", "permissionTier": "dangerous", "colorTier": "dangerous", "isUnattended": true }
+            ],
+            "controls": [
+                {
+                    "type": "toggle",
+                    "key": "auto_accept",
+                    "label": "Auto Accept",
+                    "description": "Automatically approves permission prompts.",
+                    "icon": "shield-check",
+                    "defaultValue": false
+                }
+            ],
+            "options": {
+                "auto_accept": false
+            }
+        }))
+        .unwrap();
+        snap.normalize_option_controls();
+        let mode_pill = permission_mode_pill(
+            &state.palette,
+            snap.available_modes.as_deref().unwrap(),
+            snap.current_mode_id.as_deref(),
+        );
+        let controls = snap.effective_controls();
+        let opts = snap.effective_options();
+        let auto_pill = option_control_pill(&state.palette, "glm", "", &controls[0], &opts).unwrap();
+        assert_eq!(mode_pill.icon, Icon::ShieldCheck);
+        assert_eq!(auto_pill.icon, Icon::CircleCheck);
+        assert_ne!(mode_pill.icon, auto_pill.icon, "Auto Accept must not duplicate mode shield icon");
+        assert!(mode_pill.tooltip.contains("Prompts before edits and commands"));
+        assert!(auto_pill.tooltip.contains("Auto Accept: Off"));
+        drop(auto_pill);
+        drop(controls);
+        drop(opts);
+
+        state.agents.insert(
+            "agent-glm".into(),
+            crate::state::AgentEntry::from_snapshot(snap, None),
+        );
+        state.selected_agent_id = Some("agent-glm".into());
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 500.0));
+        let run_frame = |ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::bottom("test_glm_composer").show(ui, |ui| {
+                    show_composer(ui, state);
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let _ = run_frame(&ctx, &mut state, Vec::new());
+        let out = run_frame(&ctx, &mut state, Vec::new());
+        let find_text = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some((
+                    text.pos + text.galley.size() * 0.5,
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+        };
+        let (mode_pos, mode_rect) = find_text(&out, "Ask for permission").expect("mode pill");
+        let (auto_pos, auto_rect) = find_text(&out, "Auto Accept").expect("Auto Accept pill");
+        // Both pills sit on the exact same vertical midline inside the toolbar.
+        assert!((mode_pos.y - auto_pos.y).abs() < 1.0, "mode_pos={mode_pos:?} auto_pos={auto_pos:?}");
+        assert!(auto_rect.left() > mode_rect.right());
+
+        // Click Auto Accept toggle pill -> emits SetOption("auto_accept", true) and turns active.
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(auto_pos),
+                egui::Event::PointerButton {
+                    pos: auto_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(auto_pos),
+                egui::Event::PointerButton {
+                    pos: auto_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        match cmd_rx.try_recv().expect("auto_accept RPC") {
+            UiCommand::SetOption { key, value, .. } => {
+                assert_eq!(key, "auto_accept");
+                assert_eq!(value, json!(true));
+            }
+            other => panic!("expected SetOption for auto_accept, got {other:?}"),
+        }
+        let active_out = run_frame(&ctx, &mut state, Vec::new());
+        let expected_radius = CornerRadius::same((ui_row(CONTROL_HEIGHT) * 0.5) as u8);
+        let expected_fill = state
+            .palette
+            .status_text(state.palette.status_success, state.palette.surface1)
+            .gamma_multiply(0.14);
+        assert!(
+            active_out.shapes.iter().any(|item| match &item.shape {
+                egui::Shape::Rect(r) => {
+                    r.corner_radius == expected_radius
+                        && (r.rect.height() - ui_row(CONTROL_HEIGHT)).abs() < 0.5
+                        && r.fill == expected_fill
+                }
+                _ => false,
+            }),
+            "active Auto Accept pill should use full-pill radius, CONTROL_HEIGHT, and Palette success tint"
+        );
+    }
+
+    #[test]
+    fn antigravity_composer_renders_full_access_pill_and_all_five_menu_rows() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let snap: crate::protocol::AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-agy",
+            "provider": "antigravity",
+            "cwd": "/repo",
+            "status": "idle",
+            "currentModeId": "full-access",
+            "availableModes": [
+                { "id": "default", "label": "Default", "description": "Ask before edits", "icon": "Shield", "permissionTier": "safe" },
+                { "id": "accept-edits", "label": "Accept edits", "description": "Approve workspace edits", "icon": "ShieldPlus", "permissionTier": "moderate" },
+                { "id": "auto", "label": "Auto", "description": "Can write outside workspace", "icon": "ShieldAlert", "permissionTier": "dangerous", "isUnattended": false },
+                { "id": "plan", "label": "Plan", "description": "Plan before acting", "icon": "ShieldEllipsis", "permissionTier": "safe" },
+                { "id": "full-access", "label": "Full access", "description": "Approve tool requests without asking", "icon": "ShieldOff", "permissionTier": "dangerous", "colorTier": "dangerous", "isUnattended": true }
+            ]
+        }))
+        .unwrap();
+        let pill = permission_mode_pill(
+            &state.palette,
+            snap.available_modes.as_deref().unwrap(),
+            snap.current_mode_id.as_deref(),
+        );
+        assert_eq!(pill.icon, Icon::KeyRound);
+        assert_eq!(
+            pill.tint,
+            Some(state.palette.status_text(state.palette.status_danger, state.palette.surface1))
+        );
+        assert!(pill.tooltip.contains("Approve tool requests without asking"));
+
+        state.agents.insert(
+            "agent-agy".into(),
+            crate::state::AgentEntry::from_snapshot(snap, None),
+        );
+        state.selected_agent_id = Some("agent-agy".into());
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 500.0));
+        let run_frame = |ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::bottom("test_agy_composer").show(ui, |ui| {
+                    show_composer(ui, state);
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = run_frame(&ctx, &mut state, Vec::new());
+        let settled = run_frame(&ctx, &mut state, Vec::new());
+        let pill_pos = settled
+            .shapes
+            .iter()
+            .find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Full access" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Full access mode pill should render");
+
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(pill_pos),
+                egui::Event::PointerButton {
+                    pos: pill_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(pill_pos),
+                egui::Event::PointerButton {
+                    pos: pill_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let menu_out = run_frame(&ctx, &mut state, Vec::new());
+        let texts: Vec<_> = menu_out
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Default", "Accept edits", "Auto", "Plan", "Full access"] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "missing mode row {expected:?} in Antigravity menu: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn option_toggle_pill_reports_checkbox_widget_info_and_exact_height() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let pill = Pill {
+            icon: Icon::CircleCheck,
+            brand: None,
+            text: std::borrow::Cow::Borrowed("Auto Accept"),
+            tooltip: "Auto Accept: On".into(),
+            tint: Some(state.palette.status_text(state.palette.status_success, state.palette.surface1)),
+            gauge: None,
+        };
+        let mut rect = egui::Rect::NOTHING;
+        let mut widget_id = egui::Id::NULL;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 120.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let resp = option_toggle_pill(ui, &state.palette, &pill, 160.0, true);
+                rect = resp.rect;
+                widget_id = resp.id;
+            },
+        );
+        output.textures_delta.clear();
+        assert!((rect.height() - ui_row(CONTROL_HEIGHT)).abs() < 0.5);
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let node = update
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (*id == widget_id.accesskit_id()).then_some(node))
+            .expect("checkbox node");
+        assert_eq!(node.role(), egui::Role::CheckBox);
+        assert_eq!(node.label(), Some("Auto Accept: On"));
+        assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
     }
 }
