@@ -323,9 +323,11 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 ## Agent arena
 
-**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
+**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. With the duel visible, use **Show all** to expand a reply.
 
 Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+
+With the duel hidden, the arena shows the verdict, the judge’s reason, and the question above both answers. Use **Read full judge’s comparison** when available to see the judge’s detailed assessment. The answer cards show each agent’s model, effort, status, and elapsed time, including time spent waiting for input. Token counts and cost appear when the daemon reports them. Narrow windows stack the cards. If the judge’s reply has no recognizable winner or tie, the arena shows the reply under **No clear verdict**.
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/tpui-arena.png)
 

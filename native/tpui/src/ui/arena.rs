@@ -2,6 +2,7 @@ mod anime;
 mod antics;
 mod art;
 mod canvas;
+mod comparison;
 mod stage;
 
 use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling, audio};
@@ -359,25 +360,6 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
 }
 
 /// Round state when the duel stage is hidden: no suspense, no animation, no stage audio.
-fn seen_without_stage(state: &mut AppState) -> Seen {
-    let theme = state.arena.theme();
-    let workspace = state.selected_workspace_id.as_deref();
-    let session = state.arena.session(workspace);
-    let round = session.round.as_ref();
-    let asks = |id: &str| {
-        state.agents.get(id).is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
-    };
-    let choices = [0, 1].map(|side| round.map_or(&session.choices[side], |round| &round.roles[side].choice));
-    let names = fighter_names(&state.providers, choices);
-    let ruling = round.map_or(Ruling::None, |round| round.bout(asks).ruling);
-    let asking = [0, 1, 2].map(|i| round.and_then(|round| round.roles[i].agent_id.as_deref()).is_some_and(asks));
-    let status = [0, 1, 2].map(|i| match round {
-        Some(round) => status(round, i, asking[i], ruling, true, theme),
-        None => (Tone::Neutral, String::new()),
-    });
-    Seen { names, ruling, status }
-}
-
 /// Theme-safe role colors for both fighters and the judge.
 fn role_color(p: &Palette, index: usize) -> Color32 {
     [
@@ -421,15 +403,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         (PAGE_WIDTH, 0.0)
     };
     page(ui, "arena", width, |ui| {
-        let purpose = "Two agents answer the same question. A third judges the duel.";
+        let purpose = if show_viz {
+            "Two agents answer the same question. A third judges the duel."
+        } else {
+            "Compare two answers to the same question."
+        };
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
-        let seen = if state.config.show_arena_visualizations() {
+        let seen = if show_viz {
             let seen = show_stage(ui, state, stage_height);
             ui.add_space(16.);
-            seen
+            Some(seen)
         } else {
             release(ui.ctx());
-            seen_without_stage(state)
+            None
         };
         in_column(ui, inset, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
@@ -437,7 +423,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             match &session.round {
                 None => show_setup(ui, state),
                 Some(round) => {
-                    if let Some(id) = show_round(ui, state, round, &seen) {
+                    let opened = match &seen {
+                        Some(seen) => show_round(ui, state, round, seen),
+                        None => comparison::show(ui, state, round),
+                    };
+                    if let Some(id) = opened {
                         state.select_agent(id);
                     }
                 }
@@ -739,6 +729,9 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
     let AppState { arena, providers, config, .. } = state;
     let session = arena.session_mut(selected);
     let mut picked = false;
+    if !config.show_arena_visualizations() {
+        comparison::heading(ui, &p, "Question");
+    }
     composer_frame(&p, focused, config.density.composer_pad_v()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         composer_text_well(ui, &p, |ui| {
@@ -921,6 +914,10 @@ fn lead(text: &str) -> &str {
 
 /// A reply that shows its start until it is unfolded.
 fn show_reply(ui: &mut Ui, state: &AppState, role: &Participant, text: &str) {
+    show_reply_labeled(ui, state, role, text, None);
+}
+
+fn show_reply_labeled(ui: &mut Ui, state: &AppState, role: &Participant, text: &str, name: Option<&str>) {
     /// The most a folded reply takes.
     const FOLDED: f32 = 130.;
     /// Longer lines are hard to read.
@@ -962,7 +959,11 @@ fn show_reply(ui: &mut Ui, state: &AppState, role: &Participant, text: &str) {
     // Align button icon with reply start.
     let mut line = ui.new_child(UiBuilder::new().id_salt(id.with("fold")).max_rect(row.with_min_x(row.left() - 8.)));
     let (icon, label) = if unfolded { (Icon::ListChevronsDownUp, "Show less") } else { (Icon::ListChevronsUpDown, "Show all") };
-    if TextButton::new(ButtonKind::Ghost, label).icon(icon).show(&mut line, p).clicked() {
+    let named = name.map(|name| {
+        let action = if unfolded { "Collapse" } else { "Read full" };
+        format!("{action} {name}")
+    });
+    if TextButton::new(ButtonKind::Ghost, named.as_deref().unwrap_or(label)).icon(icon).show(&mut line, p).clicked() {
         ui.data_mut(|d| d.insert_temp(id, !unfolded));
     }
 }
@@ -1563,10 +1564,10 @@ mod tests {
         let (ctx, mut state) = arena_with_a_question();
         state.config.arena_visualizations = false;
         let mut clock = 0.0;
-        let mut run = |state: &mut AppState, step: f64| {
-            clock += step;
+        let mut run = |state: &mut AppState, width: f32| {
+            clock += 0.1;
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 900.))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.))),
                 time: Some(clock),
                 ..Default::default()
             };
@@ -1589,22 +1590,53 @@ mod tests {
         };
 
         // Populate default choices via setup frame, then start a round and supply answers + verdict.
-        run(&mut state, 0.1);
+        run(&mut state, 980.);
         arena::start(&mut state);
+        let (_, _, texts) = run(&mut state, 980.);
+        assert!(texts.iter().any(|text| text == "Waiting for both answers"));
+        assert_eq!(texts.iter().filter(|text| text.as_str() == "Starting").count(), 2);
+        assert!(!texts.iter().any(|text| text.contains("tokens")));
+
         answer(&mut state, ["Use one writer.", "Use shards.", "Winner: B\n\nIt scales."]);
-        let (has_stage, _, texts) = run(&mut state, 0.1);
+        let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
+        round.roles[1].usage = Some(crate::protocol::AgentUsage {
+            output_tokens: Some(34),
+            ..Default::default()
+        });
+        let (has_stage, _, texts) = run(&mut state, 980.);
         assert!(!has_stage, "stage must not paint when visualizations are off");
         assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
-        for expected in ["Claude B wins", "It scales.", "Use shards.", "Champion"] {
+        for expected in ["Answer B wins", "It scales.", "Use shards.", "Complete", "Question"] {
             assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
         }
+        assert!(texts.iter().any(|text| text.ends_with("34 output tokens")));
+        assert!(!texts.iter().any(|text| text.contains("input tokens") || text.contains("USD")));
         // After layout settles, no continuous fight repaints are requested.
         for _ in 0..5 {
-            run(&mut state, 0.1);
+            run(&mut state, 980.);
         }
-        let (has_stage, delay, _) = run(&mut state, 0.1);
+        let (has_stage, delay, _) = run(&mut state, 980.);
         assert!(!has_stage, "stage must stay hidden");
         assert_eq!(delay, Duration::MAX, "no continuous fight repaints when visualizations are off");
+
+        for (reply, verdict, explanation) in [
+            ("Winner: tie\n\nBoth work.", "Tie", "Both work."),
+            ("Each option fits a different workload.", "No clear verdict", "Each option fits a different workload."),
+        ] {
+            answer(&mut state, ["Use one writer.", "Use shards.", reply]);
+            let (_, _, texts) = run(&mut state, 400.);
+            for expected in [verdict, explanation, "Answer A", "Answer B"] {
+                assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
+            }
+        }
+
+        let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
+        round.roles[0].stage = Stage::Failed("Agent disconnected.".into());
+        round.roles[2].stage = Stage::Failed("The judge needs both answers.".into());
+        let (_, _, texts) = run(&mut state, 400.);
+        for expected in ["No verdict", "Failed", "Agent disconnected.", "Use shards."] {
+            assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
+        }
     }
 
     #[test]

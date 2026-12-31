@@ -8,7 +8,7 @@ use fight::{Activity, Bout, Corner, Fight, Ruling};
 use crate::client::{TimelinePage, UiCommand, next_req_id};
 use crate::display::single_line_summary;
 use crate::protocol::{
-    AgentSnapshot, AgentStatus, CreateAgentParams, ProviderSnapshotEntry, TimelineItem,
+    AgentSnapshot, AgentStatus, AgentUsage, CreateAgentParams, ProviderSnapshotEntry, TimelineItem,
 };
 use crate::state::{AppState, ConnectionState, tool_label};
 
@@ -134,6 +134,27 @@ pub struct Participant {
     pub stage: Stage,
     pub activity: Activity,
     input: String,
+    started_at: Option<Instant>,
+    finished_at: Option<Instant>,
+    pub usage: Option<AgentUsage>,
+}
+
+impl Participant {
+    /// Wall time observed by the client, including time spent waiting for input.
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        self.started_at.map(|start| self.finished_at.unwrap_or(now).saturating_duration_since(start))
+    }
+
+    pub fn clock_running(&self) -> bool {
+        self.started_at.is_some() && self.finished_at.is_none()
+    }
+
+    fn set_stage(&mut self, stage: Stage) {
+        if matches!(stage, Stage::Reading(..) | Stage::Answer(_) | Stage::Failed(_)) {
+            self.finished_at.get_or_insert_with(Instant::now);
+        }
+        self.stage = stage;
+    }
 }
 
 pub enum Stage {
@@ -225,7 +246,7 @@ impl ArenaSession {
                     agent_id: id.clone(),
                 });
             }
-            role.stage = Stage::Failed("Round stopped.".into());
+            role.set_stage(Stage::Failed("Round stopped.".into()));
         }
         commands
     }
@@ -330,11 +351,11 @@ impl Arena {
                 .find(|role| matches!(&role.stage, Stage::Creating(request, _) if request == id))
         })?;
         role.agent_id = agent_id.map(ToOwned::to_owned);
-        role.stage = match (agent_id, error) {
+        role.set_stage(match (agent_id, error) {
             (_, Some(error)) => Stage::Failed(error),
             (Some(_), None) => Stage::Running,
             (None, None) => Stage::Failed("Daemon returned no agent.".into()),
-        };
+        });
         None
     }
 
@@ -348,10 +369,10 @@ impl Arena {
         }) else {
             return;
         };
-        role.stage = match result.and_then(|page| extract_answer(&page, &role.input)) {
+        role.set_stage(match result.and_then(|page| extract_answer(&page, &role.input)) {
             Ok(answer) => Stage::Answer(answer),
             Err(error) => Stage::Failed(error),
-        }
+        });
     }
 
     /// The agents whose stream a duel follows.
@@ -386,7 +407,7 @@ impl Arena {
                 .flat_map(|round| &mut round.roles)
                 .find(|role| role.agent_id.as_deref() == Some(agent_id) && role.stage.pending())
             {
-                role.stage = Stage::Failed(reason.into());
+                role.set_stage(Stage::Failed(reason.into()));
             }
         }
     }
@@ -397,9 +418,9 @@ impl Arena {
             if let Some(round) = session.round.as_mut() {
                 for role in &mut round.roles {
                     if role.stage.pending() {
-                        role.stage = Stage::Failed(
+                        role.set_stage(Stage::Failed(
                             "Connection lost. Check the agent chat after reconnecting.".into(),
-                        );
+                        ));
                     }
                 }
             }
@@ -435,6 +456,9 @@ pub fn start(state: &mut AppState) {
                 stage: Stage::Waiting,
                 activity: Activity::default(),
                 input: String::new(),
+                started_at: None,
+                finished_at: None,
+                usage: None,
             }),
         };
         let now = Instant::now();
@@ -478,9 +502,9 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
                 if let Stage::Creating(id, _) = &role.stage {
                     cancelled_creates.push(id.clone());
                 }
-                role.stage = Stage::Failed(
+                role.set_stage(Stage::Failed(
                     "Daemon request timed out. Check the agent chat for details.".into(),
-                );
+                ));
             }
             if !matches!(role.stage, Stage::Running) {
                 continue;
@@ -488,11 +512,12 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
             let Some(id) = &role.agent_id else { continue };
             match state.agents.get(id).map(|entry| &entry.snapshot) {
                 Some(snapshot) => {
+                    role.usage.clone_from(&snapshot.last_usage);
                     if let Some(error) = finished_error(snapshot) {
-                        role.stage = Stage::Failed(error);
+                        role.set_stage(Stage::Failed(error));
                     } else if snapshot.is_finished() {
                         let request_id = next_req_id("arenaread");
-                        role.stage = Stage::Reading(request_id.clone(), now + REQUEST_TIMEOUT);
+                        role.set_stage(Stage::Reading(request_id.clone(), now + REQUEST_TIMEOUT));
                         commands.push(UiCommand::ArenaRead {
                             request_id,
                             agent_id: id.clone(),
@@ -500,7 +525,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
                         });
                     }
                 }
-                None => role.stage = Stage::Failed("Agent is missing from the workspace.".into()),
+                None => role.set_stage(Stage::Failed("Agent is missing from the workspace.".into())),
             }
         }
         if matches!(round.roles[2].stage, Stage::Waiting) {
@@ -536,6 +561,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
 fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
     let role = &mut round.roles[index];
     let request_id = next_req_id("arena");
+    role.started_at = Some(now);
     role.stage = Stage::Creating(request_id.clone(), now + REQUEST_TIMEOUT);
     UiCommand::ArenaCreate {
         request_id,
@@ -908,6 +934,9 @@ mod tests {
                 },
                 activity: Activity::default(),
                 input: String::new(),
+                started_at: None,
+                finished_at: None,
+                usage: None,
             }),
             stopped: false,
             cwd: "/repo".into(),
@@ -1000,6 +1029,9 @@ mod tests {
                 },
                 activity: Activity::default(),
                 input: String::new(),
+                started_at: None,
+                finished_at: None,
+                usage: None,
             }),
             stopped: false,
             cwd: "/repo".into(),
