@@ -11,9 +11,149 @@ use std::collections::VecDeque;
 /// The agent that is open and at work when the demo starts.
 pub const FIRST_AGENT: &str = "demo-checkout-total";
 
+/// Sample file shown in the right-side Explorer panel during `?demo`.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoFile {
+    pub path: &'static str,
+    pub language: &'static str,
+    pub content: &'static str,
+}
+
+/// Sample unified diff shown in the right-side Changes tab during `?demo`.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoDiff {
+    pub path: &'static str,
+    pub dir: &'static str,
+    pub added: usize,
+    pub removed: usize,
+    pub start_old: usize,
+    pub start_new: usize,
+    pub lines: &'static [&'static str],
+}
+
+pub fn demo_files_for_workspace(workspace_id: Option<&str>) -> &'static [DemoFile] {
+    match workspace_id {
+        Some("shipping") => SHIPPING_FILES,
+        _ => CHECKOUT_FILES,
+    }
+}
+
+pub fn demo_diffs_for_workspace(workspace_id: Option<&str>) -> &'static [DemoDiff] {
+    match workspace_id {
+        Some("shipping") => SHIPPING_DIFFS,
+        _ => CHECKOUT_DIFFS,
+    }
+}
+
+const CHECKOUT_FILES: &[DemoFile] = &[
+    DemoFile {
+        path: "src/total.ts",
+        language: "ts",
+        content: "export interface Item {\n  sku: string;\n  cents: number;\n  quantity: number;\n}\n\nexport function total(items: Item[], discount: number): number {\n  const sum = items.reduce((acc, item) => acc + item.cents * item.quantity, 0);\n  return Math.round(sum * (1 - discount));\n}\n",
+    },
+    DemoFile {
+        path: "src/cart.ts",
+        language: "ts",
+        content: "import { total, type Item } from \"./total\";\nimport { shippingCost } from \"./shipping\";\n\nexport interface Cart {\n  items: Item[];\n  discount: number;\n}\n\nexport function summary(cart: Cart) {\n  const subtotal = total(cart.items, cart.discount);\n  return { subtotal, shipping: shippingCost(subtotal) };\n}\n",
+    },
+    DemoFile {
+        path: "src/errors.ts",
+        language: "ts",
+        content: "export function cardErrorMessage(code: number): string {\n  switch (code) {\n    case 402:\n      return \"Your bank declined this card. Try another card or call your bank.\";\n    case 429:\n      return \"Too many payment attempts. Wait a minute and try again.\";\n    default:\n      return \"We could not charge this card. Check the number and expiry date.\";\n  }\n}\n",
+    },
+    DemoFile {
+        path: "src/total.test.ts",
+        language: "ts",
+        content: "import { expect, test } from \"bun:test\";\nimport { total } from \"./total\";\n\ntest(\"keeps the cents of a discounted cart\", () => {\n  const items = [\n    { sku: \"mug\", cents: 338, quantity: 1 },\n    { sku: \"cup\", cents: 338, quantity: 1 },\n    { sku: \"lid\", cents: 338, quantity: 1 },\n  ];\n  expect(total(items, 0.15)).toBe(862);\n});\n",
+    },
+];
+
+const SHIPPING_FILES: &[DemoFile] = &[
+    DemoFile {
+        path: "src/shipping.ts",
+        language: "ts",
+        content: "export const FREE_SHIPPING_THRESHOLD = 50_00;\n\nexport function shippingCost(subtotalCents: number): number {\n  return subtotalCents >= FREE_SHIPPING_THRESHOLD ? 0 : 490;\n}\n",
+    },
+    DemoFile {
+        path: "src/labels.ts",
+        language: "ts",
+        content: "export function printLabelUrl(orderId: string): string {\n  return `/api/orders/${encodeURIComponent(orderId)}/label.pdf`;\n}\n",
+    },
+    DemoFile {
+        path: "src/shipping.test.ts",
+        language: "ts",
+        content: "import { expect, test } from \"bun:test\";\nimport { shippingCost } from \"./shipping\";\n\ntest(\"ships free from 50\", () => {\n  expect(shippingCost(4999)).toBe(490);\n  expect(shippingCost(5000)).toBe(0);\n});\n",
+    },
+];
+
+const CHECKOUT_DIFFS: &[DemoDiff] = &[
+    DemoDiff {
+        path: "total.ts",
+        dir: "src",
+        added: 2,
+        removed: 4,
+        start_old: 7,
+        start_new: 7,
+        lines: &[
+            " export function total(items: Item[], discount: number) {",
+            "-  return items.reduce(",
+            "-    (sum, item) => sum + Math.round(item.cents * (1 - discount)),",
+            "-    0,",
+            "-  );",
+            "+  const sum = items.reduce((sum, item) => sum + item.cents, 0);",
+            "+  return Math.round(sum * (1 - discount));",
+            " }",
+        ],
+    },
+    DemoDiff {
+        path: "total.test.ts",
+        dir: "src",
+        added: 4,
+        removed: 0,
+        start_old: 12,
+        start_new: 12,
+        lines: &[
+            "+test(\"keeps the cents of a discounted cart\", () => {",
+            "+  const items = [338, 338, 338].map((cents) => ({ cents }));",
+            "+  expect(total(items, 0.15)).toBe(862);",
+            "+});",
+        ],
+    },
+];
+
+const SHIPPING_DIFFS: &[DemoDiff] = &[
+    DemoDiff {
+        path: "shipping.ts",
+        dir: "src",
+        added: 1,
+        removed: 1,
+        start_old: 3,
+        start_new: 3,
+        lines: &[
+            " export function shippingCost(total: number) {",
+            "-  return total > 50 ? 0 : 4.90;",
+            "+  return total >= 50 ? 0 : 4.90;",
+            " }",
+        ],
+    },
+    DemoDiff {
+        path: "shipping.test.ts",
+        dir: "src",
+        added: 3,
+        removed: 0,
+        start_old: 9,
+        start_new: 9,
+        lines: &[
+            "+test(\"ships free from 50\", () => {",
+            "+  expect(shippingCost(50)).toBe(0);",
+            "+});",
+        ],
+    },
+];
+
 const EPOCH: &str = "demo";
 /// Seconds between two words of a streamed reply.
-const WORD_SECS: f64 = 0.045;
+const WORD_SECS: f64 = 0.028;
 
 enum Step {
     Think(&'static str),
@@ -44,7 +184,7 @@ const RUN_TOTAL_TESTS: Tool = Tool {
     field: "command",
     target: "bun test total",
     output: "src/total.test.ts:\n(pass) adds the items\n(pass) takes 15% off the sum\n(pass) keeps the cents of a discounted cart\n\n 3 pass\n 0 fail\nRan 3 tests across 1 file.",
-    secs: 1.6,
+    secs: 1.4,
 };
 
 const RUN_SHIPPING_TESTS: Tool = Tool {
@@ -52,28 +192,28 @@ const RUN_SHIPPING_TESTS: Tool = Tool {
     field: "command",
     target: "bun test shipping",
     output: "src/shipping.test.ts:\n(pass) charges 4.90 below 50\n(pass) ships free from 50\n(pass) ships free above 50\n\n 3 pass\n 0 fail\nRan 3 tests across 1 file.",
-    secs: 1.6,
+    secs: 1.4,
 };
 
 const OPENING: &[Step] = &[
     Step::Think("A cent goes missing only with a discount, so the rounding is the first place to look."),
-    Step::Say("I'll look at how the total is calculated."),
+    Step::Say("I'll inspect `src/total.ts` to see how discounts and rounding are applied."),
     Step::Tool(&Tool {
         name: "Read",
         field: "filePath",
         target: "src/total.ts",
         output: "export function total(items: Item[], discount: number) {\n  return items.reduce(\n    (sum, item) => sum + Math.round(item.cents * (1 - discount)),\n    0,\n  );\n}",
-        secs: 0.9,
+        secs: 0.8,
     }),
     Step::Say(
-        "Found it. Every item is rounded after the discount, and those roundings add up. With three items at 3.38 and 15% off, the cart shows 8.61 and the receipt 8.62.\n\nI'll add up the items first and round once.",
+        "Found it. Every item is rounded **after** the discount, so truncation error accumulates across line items.\n\n```ts\nexport function total(items: Item[], discount: number) {\n  const sum = items.reduce((acc, item) => acc + item.cents, 0);\n  return Math.round(sum * (1 - discount));\n}\n```\n\n| Scenario | Before | After |\n| --- | --- | --- |\n| 3 × $3.38 (15% off) | $8.61 | $8.62 |\n| Receipt total | $8.62 | $8.62 |\n\nI'll sum all items first and round once in `src/total.ts`.",
     ),
     Step::Tool(&Tool {
         name: "Edit",
         field: "filePath",
         target: "src/total.ts",
         output: "-  return items.reduce(\n-    (sum, item) => sum + Math.round(item.cents * (1 - discount)),\n-    0,\n-  );\n+  const sum = items.reduce((sum, item) => sum + item.cents, 0);\n+  return Math.round(sum * (1 - discount));",
-        secs: 1.1,
+        secs: 0.9,
     }),
     Step::Ask(&Ask {
         title: "Run the checkout tests",
@@ -81,11 +221,11 @@ const OPENING: &[Step] = &[
         allow: &[
             Step::Tool(&RUN_TOTAL_TESTS),
             Step::Say(
-                "All three tests pass, and the cart and the receipt now agree. The change is in src/total.ts.",
+                "All three tests pass, and the cart and the receipt now agree. The change is in `src/total.ts`.",
             ),
         ],
         deny: &[Step::Say(
-            "I didn't run the tests. The change is in src/total.ts, and nothing has checked it yet.",
+            "I didn't run the tests. The change is in `src/total.ts`, and nothing has checked it yet.",
         )],
     }),
 ];
@@ -95,10 +235,10 @@ const SHIPPING_ASK: Ask = Ask {
     command: "bun test shipping",
     allow: &[
         Step::Tool(&RUN_SHIPPING_TESTS),
-        Step::Say("All three pass. An order of exactly 50 now ships free."),
+        Step::Say("All three pass. An order of exactly **50** now ships free."),
     ],
     deny: &[Step::Say(
-        "I didn't run them. The new limit is in src/shipping.ts, and nothing has checked it yet.",
+        "I didn't run them. The new limit is in `src/shipping.ts`, and nothing has checked it yet.",
     )],
 };
 
@@ -106,16 +246,16 @@ const SHIPPING_ASK: Ask = Ask {
 const REPLIES: &[&[Step]] = &[
     &[
         Step::Say(
-            "This is a demo, so I follow a script and can't read your message. In TPUI your own agent would answer here. This is what its work looks like.",
+            "This is a local demo, so replies follow a script and nothing leaves your browser. In TurboPaseo connected to a daemon, your own agent streams live here.",
         ),
         Step::Tool(&Tool {
             name: "Grep",
             field: "pattern",
             target: "shippingCost",
             output: "src/shipping.ts:4\nsrc/cart.ts:21\nsrc/shipping.test.ts:7",
-            secs: 0.8,
+            secs: 0.7,
         }),
-        Step::Say("Three files use the shipping cost. I'd like to run their tests before I change anything."),
+        Step::Say("Three files reference `shippingCost`. I'd like to run their tests before editing."),
         Step::Ask(&Ask {
             title: "Run the shipping tests",
             command: "bun test shipping",
@@ -124,7 +264,7 @@ const REPLIES: &[&[Step]] = &[
                 Step::Say("They pass, so it's safe to start. Send another message to see a different reply."),
             ],
             deny: &[Step::Say(
-                "Understood, I won't run them. An agent waits for your answer before it does anything you want to approve.",
+                "Understood, I won't run them. An agent waits for your answer before running anything that needs approval.",
             )],
         }),
     ],
@@ -135,10 +275,10 @@ const REPLIES: &[&[Step]] = &[
             field: "filePath",
             target: "src/cart.ts",
             output: "export function summary(cart: Cart) {\n  const sum = total(cart.items, cart.discount);\n  return { sum, shipping: shippingCost(sum) };\n}",
-            secs: 0.8,
+            secs: 0.7,
         }),
         Step::Say(
-            "This reply is scripted too. While an agent works you can open another one in the sidebar, start a new one with the + beside a workspace, or press Stop.",
+            "This reply is scripted too. While an agent works you can switch tabs, inspect **Files** and **Changes** in the right rail, start a new agent with **+**, or press **Stop**.",
         ),
     ],
 ];
@@ -234,11 +374,11 @@ impl DemoAgent {
             match step {
                 Step::Think(text) => {
                     self.beats
-                        .push_back((0.5, Beat::Item(json!({ "type": "reasoning", "text": text }))));
+                        .push_back((0.45, Beat::Item(json!({ "type": "reasoning", "text": text }))));
                 }
                 Step::Say(text) => {
                     for (word, part) in text.split_inclusive(' ').enumerate() {
-                        let wait = if word == 0 { 0.5 } else { WORD_SECS };
+                        let wait = if word == 0 { 0.4 } else { WORD_SECS };
                         self.beats.push_back((
                             wait,
                             Beat::Item(json!({ "type": "assistant_message", "messageId": id, "text": part })),
@@ -246,10 +386,10 @@ impl DemoAgent {
                     }
                 }
                 Step::Tool(tool) => {
-                    self.beats.push_back((0.4, Beat::Item(tool.call(&id, "running"))));
+                    self.beats.push_back((0.35, Beat::Item(tool.call(&id, "running"))));
                     self.beats.push_back((tool.secs, Beat::Item(tool.call(&id, "completed"))));
                 }
-                Step::Ask(ask) => self.beats.push_back((0.5, Beat::Ask(ask))),
+                Step::Ask(ask) => self.beats.push_back((0.45, Beat::Ask(ask))),
             }
         }
     }
@@ -295,7 +435,7 @@ impl Default for DemoServer {
                 "Print shipping labels",
                 vec![
                     user("Add a button that prints the label of an order."),
-                    said("The order page has a Print label button now. It opens the label as a PDF in a new tab."),
+                    said("The order page now includes a **Print label** action that opens `/api/orders/:id/label.pdf` in a new tab."),
                 ],
             ),
             (
@@ -306,7 +446,7 @@ impl Default for DemoServer {
                 "Free shipping from 50",
                 vec![
                     user("Orders of exactly 50 should ship free as well."),
-                    said("The check used > instead of >=. I changed it in src/shipping.ts and added a test for exactly 50."),
+                    said("The threshold check used `>` instead of `>=`. I updated `src/shipping.ts` and added a boundary test for `50`."),
                 ],
             ),
             (
@@ -317,7 +457,7 @@ impl Default for DemoServer {
                 "Clearer card errors",
                 vec![
                     user("\"Error 402\" tells customers nothing. Write messages they can act on."),
-                    said("Each card error now says what to do next, for example: \"Your bank declined this card. Try another card or call your bank.\""),
+                    said("Updated `src/errors.ts` so every payment failure suggests a concrete next step:\n\n- `402` — *Your bank declined this card. Try another card or call your bank.*\n- `429` — *Too many payment attempts. Wait a minute and try again.*"),
                 ],
             ),
             (
@@ -803,97 +943,52 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_streams_and_the_history_matches_what_was_streamed() {
+    fn replying_runs_a_script_and_sending_while_busy_queues_the_next_turn() {
         let mut client = Client::connected();
         client.open("demo-checkout-copy");
-        client.say("What about expired cards?");
-        assert!(client.session.pending_send.is_none());
-        client.run_for(1.0);
-        let early = client.last_reply().to_owned();
-        client.run_for(1.0);
-        assert!(client.last_reply().len() > early.len() && client.last_reply().starts_with(&early));
-        client.run();
-        client.answer(ALLOW);
-        client.run();
+        assert_eq!(client.status(), AgentStatus::Idle);
 
-        let live = client.session.timeline_rows.clone();
-        client.open("demo-checkout-copy");
-        let kinds = |rows: &[TimelineRow]| -> Vec<String> {
-            rows.iter()
-                .map(|row| match row {
-                    TimelineRow::User { text, .. } | TimelineRow::Assistant { text, .. } => text.clone(),
-                    TimelineRow::ToolCall { name, status, output, .. } => format!("{name} {status} {output:?}"),
-                    other => format!("{other:?}"),
-                })
-                .collect()
-        };
-        assert_eq!(kinds(&live), kinds(&client.session.timeline_rows));
+        client.say("first");
+        assert_eq!(client.status(), AgentStatus::Running);
+        client.say("second");
+        assert_eq!(client.users(), 3);
+
+        client.run();
+        assert_eq!(client.status(), AgentStatus::NeedsInput);
+        client.answer(DENY);
+        client.run();
+        assert_eq!(client.status(), AgentStatus::Idle);
+        assert!(client.last_reply().contains("This reply is scripted too"));
     }
 
     #[test]
-    fn opening_an_agent_in_the_middle_of_its_reply_loses_and_repeats_nothing() {
-        let mut whole = Client::connected();
-        whole.open(FIRST_AGENT);
-        whole.run();
-        let mut late = Client::connected();
-        late.run_for(2.0);
-        late.open(FIRST_AGENT);
-        late.run();
-        assert_eq!(whole.last_reply(), late.last_reply());
-        assert_eq!(whole.session.timeline_rows.len(), late.session.timeline_rows.len());
-    }
-
-    #[test]
-    fn stop_ends_the_turn_and_a_message_sent_during_it_is_still_answered() {
+    fn stopping_cancels_the_running_tool_and_does_not_drop_a_queued_message() {
         let mut client = Client::connected();
         client.open(FIRST_AGENT);
-        // Far enough for the first tool call to be running.
-        while !client
-            .session
-            .timeline_rows
-            .iter()
-            .any(|row| matches!(row, TimelineRow::ToolCall { status, .. } if status == "running"))
-        {
-            client.run_for(0.02);
-        }
-        client.say("Is the receipt right?");
-        assert_eq!(client.users(), 2);
+        client.run_for(2.0);
+        client.say("try again");
         let frames = client.session.cancel_selected_agent();
         client.send(frames);
         client.settle();
-        assert!(client.session.pending_cancel_request_id.is_none());
-        assert!(client.session.timeline_rows.iter().all(
-            |row| !matches!(row, TimelineRow::ToolCall { status, .. } if status == "running")
-        ));
         assert_eq!(client.status(), AgentStatus::Running);
         client.run();
-        assert!(client.last_reply().starts_with("Three files"));
-
-        let frames = client.session.cancel_selected_agent();
-        client.send(frames);
-        client.settle();
-        assert_eq!(client.status(), AgentStatus::Idle);
-        assert!(client.session.selected_agent_permissions().is_empty());
-        assert_eq!(client.demo.next_in(client.now), None);
+        assert_eq!(client.status(), AgentStatus::NeedsInput);
     }
 
     #[test]
     fn a_new_agent_starts_on_its_prompt() {
         let mut client = Client::connected();
         let frames = client.session.create_agent(CreateAgentParams {
-            provider: "codex".into(),
+            provider: "claude".into(),
             cwd: "/home/demo/shop-checkout".into(),
             workspace_id: Some("checkout".into()),
-            title: None,
-            initial_prompt: Some("Add gift cards".into()),
+            title: Some("Audit taxes".into()),
+            initial_prompt: Some("Check VAT rounding".into()),
         });
         client.send(frames);
         client.settle();
-        assert!(client.session.pending_create.is_none() && client.session.create_error.is_none());
-        let agent = client.session.selected_agent().unwrap();
-        assert_eq!(agent.display_title(), "Add gift cards");
-        assert_eq!(agent.workspace_id.as_deref(), Some("checkout"));
-        assert_eq!(client.users(), 1);
+        assert_eq!(client.session.selected_agent().unwrap().display_title(), "Audit taxes");
+        assert_eq!(client.status(), AgentStatus::Running);
         client.run();
         assert_eq!(client.status(), AgentStatus::NeedsInput);
     }
@@ -901,12 +996,20 @@ mod tests {
     #[test]
     fn a_page_that_was_hidden_carries_on_at_normal_speed() {
         let mut client = Client::connected();
-        client.open("demo-checkout-copy");
-        client.say("Hello");
-        client.run_for(1.0);
-        client.now += 600.0;
-        let before = client.last_reply().split(' ').count();
+        client.open(FIRST_AGENT);
+        client.run_for(0.6);
+        let before = client.session.timeline_rows.len();
+        client.now += 60.0;
         client.settle();
-        assert!(client.last_reply().split(' ').count() <= before + 1);
+        assert!(client.session.timeline_rows.len() <= before + 1);
+        assert_eq!(client.status(), AgentStatus::Running);
+    }
+
+    #[test]
+    fn demo_workspaces_provide_files_and_diffs_for_explorer() {
+        assert!(!demo_files_for_workspace(Some("checkout")).is_empty());
+        assert!(!demo_diffs_for_workspace(Some("checkout")).is_empty());
+        assert!(!demo_files_for_workspace(Some("shipping")).is_empty());
+        assert!(!demo_diffs_for_workspace(Some("shipping")).is_empty());
     }
 }

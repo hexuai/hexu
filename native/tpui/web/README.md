@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Experimental:** TPUI Web is an early WebAssembly browser client for Paseo. It is not part of the default desktop build or release packages.
 
-TPUI Web compiles an `egui`/`eframe` workspace client to `wasm32-unknown-unknown`, renders on an HTML `<canvas>` using WebGPU with automatic fallback to WebGL2, and connects over WebSocket to a Paseo server on the same origin.
+TPUI Web compiles an `egui`/`eframe` workspace client to `wasm32-unknown-unknown`, renders on an HTML `<canvas>` using an opaque high-performance WebGL2 context by default (with `?renderer=webgpu` override and automatic fallback), and connects over WebSocket to a Paseo server on the same origin.
 
 ## Prerequisites
 
@@ -32,14 +32,15 @@ Query parameters:
 
 - `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL.
 - `?renderer=webgpu` requires WebGPU without falling back to WebGL2.
-- `?renderer=webgl2` skips WebGPU and starts directly on WebGL2.
+- `?renderer=webgl2` skips WebGPU fallback and runs on WebGL2 only.
+- `?theme=light|dark` sets the initial theme (defaults to Light).
 - `?demo` starts the [demo](#demo) and ignores `?url`.
 
 ## Demo
 
-`?demo` runs the client without a Paseo server. [src/demo.rs](src/demo.rs) answers the client's frames inside the page with two sample workspaces and four agents, and no WebSocket is opened. The agents follow fixed scripts: they stream replies, call tools, ask for permission, and react to **Stop** and to new messages. They don't read what the visitor types, and the first reply says so. Reloading the page starts the demo again.
+`?demo` runs the client without a Paseo server. [src/demo.rs](src/demo.rs) answers the client's frames inside the page with two sample workspaces, four agents, and sample workspace files and diffs for the right-side Explorer panel, and no WebSocket is opened. The agents follow fixed scripts: they stream Markdown replies, call tools, ask for permission, and react to **Stop** and to new messages. They don't read what the visitor types, and the first reply says so. Reloading the page starts the demo again.
 
-The top bar shows **Demo with sample data** and hides the connection controls.
+Click **Demo** in the top tab bar or **Connect to server** in the sidebar footer to switch to a live Paseo daemon.
 
 ## Same-origin deployment
 
