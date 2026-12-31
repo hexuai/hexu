@@ -7,9 +7,9 @@ mod tools;
 use self::preview::{Feature, Scene};
 use super::settings::{row_rule, section_heading, setting_row, setting_row_with, theme_card};
 use super::widgets::{
-    ButtonKind, TextButton, busy_button, card, muted, neutral_fill, page_column, page_shifted, painted_fill,
-    hairline, paint_focus_ring, paint_icon, paint_provider, paint_truncated_text, radio_row,
-    segmented_control, toggle_switch, wrapped_galley,
+    ButtonKind, TextButton, busy_button, card, key_cap, muted, neutral_fill, page_column,
+    page_shifted, painted_fill, hairline, paint_focus_ring, paint_icon, paint_provider,
+    paint_truncated_text, radio_row, segmented_control, toggle_switch, wrapped_galley,
 };
 use crate::config::{AlertMode, AppConfig, DensityPreset, SendShortcut, SettingsLevel};
 use crate::flow;
@@ -607,21 +607,12 @@ impl Wizard {
             );
             ui.label(desc);
             ui.add_space(8.0);
-            for line in active.highlights(&self.draft.keybindings) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (dot_r, _) = ui.allocate_exact_size(Vec2::new(8.0, ui_row(18.0)), Sense::hover());
-                    ui.painter().circle_filled(dot_r.center(), 2.5, p.accent_bright);
-                    let galley = wrapped_galley(
-                        ui,
-                        &line,
-                        ui_font(Weight::Regular, 12.5),
-                        p.foreground,
-                        (ui.available_width() - 4.0).max(60.0),
-                    );
-                    ui.label(galley);
-                });
-                ui.add_space(2.0);
+            if active == Feature::VoiceVibe {
+                voice_dictation_examples(ui, p, &self.draft.keybindings);
+            } else {
+                for line in active.highlights(&self.draft.keybindings) {
+                    bullet_row(ui, p, &line);
+                }
             }
 
             if active == Feature::Themes {
@@ -639,7 +630,8 @@ impl Wizard {
                     .filter(|l| l.is_available(state))
                     .collect();
                 let has_voice_jump = !self.tour_only && active == Feature::VoiceVibe;
-                if !launches.is_empty() || has_voice_jump {
+                let has_voice_settings = self.tour_only && active == Feature::VoiceVibe;
+                if !launches.is_empty() || has_voice_jump || has_voice_settings {
                     row_rule(ui, p);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
@@ -661,6 +653,15 @@ impl Wizard {
                                     self.launch_after = (!is_queued).then_some(launch);
                                 }
                             }
+                        }
+                        if has_voice_settings
+                            && TextButton::new(ButtonKind::Secondary, "Voice settings")
+                                .icon(Icon::MicVocal)
+                                .show(ui, p)
+                                .clicked()
+                        {
+                            open_voice_settings_from_tour(self, ui, state);
+                            close = true;
                         }
                         if has_voice_jump
                             && TextButton::new(ButtonKind::Secondary, "Set up dictation")
@@ -956,6 +957,173 @@ fn takes_enter(ctx: &egui::Context) -> bool {
         matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
     };
     is_free && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.events.iter().any(pressed))
+}
+
+fn bullet_row(ui: &mut Ui, p: &Palette, line: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (dot_r, _) = ui.allocate_exact_size(Vec2::new(8.0, ui_row(18.0)), Sense::hover());
+        ui.painter().circle_filled(dot_r.center(), 2.5, p.accent_bright);
+        let galley = wrapped_galley(
+            ui,
+            line,
+            ui_font(Weight::Regular, 12.5),
+            p.foreground,
+            (ui.available_width() - 4.0).max(60.0),
+        );
+        ui.label(galley);
+    });
+    ui.add_space(2.0);
+}
+
+fn open_voice_settings_from_tour(wizard: &Wizard, ui: &Ui, state: &mut AppState) {
+    wizard.finish_tour(ui, state, None);
+    super::settings::open_section_for_target("settings.voice", &mut state.config.settings_level);
+    state.open_view(ActiveView::Settings);
+}
+
+/// Structured shortcut reference and spoken usage examples for the Voice dictation tour card.
+fn voice_dictation_examples(ui: &mut Ui, p: &Palette, keys: &crate::keybindings::KeybindingsConfig) {
+    let manager_key = super::manager_dictation::shortcut_label();
+    let toggle_key = preview::voice_toggle_key(keys);
+    let toggle_label = toggle_key.as_deref().unwrap_or("Mic button");
+
+    let shortcuts: [(&str, &str, &str); 3] = [
+        (
+            "Hold Space",
+            "In a normal chat with an empty draft",
+            "Speak and release to send directly without pressing Enter.",
+        ),
+        (
+            manager_key,
+            "From anywhere, including Vibe Mode",
+            "Talk to Manager with current UI context attached; release to send automatically.",
+        ),
+        (
+            toggle_label,
+            "In a normal chat",
+            "Toggle dictation to insert text into the message box for editing before pressing Enter.",
+        ),
+    ];
+
+    for (idx, (shortcut, context, detail)) in shortcuts.into_iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(7.0);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+            key_cap(ui, p, shortcut);
+            let ctx_galley = wrapped_galley(
+                ui,
+                context,
+                ui_font(Weight::Medium, 12.0),
+                p.foreground,
+                ui.available_width().max(80.0),
+            );
+            ui.label(ctx_galley);
+        });
+        ui.add_space(2.0);
+        let desc = wrapped_galley(
+            ui,
+            detail,
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_muted,
+            ui.available_width().max(80.0),
+        );
+        ui.label(desc);
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+        key_cap(ui, p, "Esc");
+        let note = wrapped_galley(
+            ui,
+            "Cancels anytime before sending. Settings → Voice → Review before sending lets you inspect before auto-sending.",
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_muted,
+            ui.available_width().max(80.0),
+        );
+        ui.label(note);
+    });
+
+    row_rule(ui, p);
+    ui.label(
+        RichText::new("Try saying")
+            .font(ui_font(Weight::SemiBold, 12.5))
+            .color(p.foreground),
+    );
+    ui.add_space(6.0);
+
+    let manager_heading = format!("To Manager ({manager_key})");
+    let chat_heading = match toggle_key.as_deref() {
+        Some(key) => format!("In a chat (Hold Space or {key})"),
+        None => "In a chat (Hold Space or Mic button)".to_owned(),
+    };
+
+    let avail = ui.available_width();
+    let col_gap = 12.0;
+    if avail >= 460.0 {
+        let col_w = ((avail - col_gap) * 0.5).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = col_gap;
+            ui.vertical(|ui| {
+                ui.set_width(col_w);
+                example_group(ui, p, &manager_heading, &preview::MANAGER_DICTATION_EXAMPLES);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(col_w);
+                example_group(ui, p, &chat_heading, &preview::CHAT_DICTATION_EXAMPLES);
+            });
+        });
+    } else {
+        example_group(ui, p, &manager_heading, &preview::MANAGER_DICTATION_EXAMPLES);
+        ui.add_space(8.0);
+        example_group(ui, p, &chat_heading, &preview::CHAT_DICTATION_EXAMPLES);
+    }
+
+    ui.add_space(8.0);
+    for note in preview::voice_vibe_notes(keys) {
+        bullet_row(ui, p, &note);
+    }
+}
+
+fn example_group(ui: &mut Ui, p: &Palette, heading: &str, examples: &[&str]) {
+    let head = wrapped_galley(
+        ui,
+        heading,
+        ui_font(Weight::Medium, 12.0),
+        p.accent_text(),
+        ui.available_width().max(80.0),
+    );
+    ui.label(head);
+    ui.add_space(4.0);
+    let radius = if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(6) };
+    for (idx, phrase) in examples.iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(4.0);
+        }
+        let quoted = format!("\"{phrase}\"");
+        egui::Frame::new()
+            .fill(p.surface2)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(radius)
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let galley = wrapped_galley(
+                    ui,
+                    &quoted,
+                    ui_font(Weight::Regular, 12.0),
+                    p.foreground,
+                    ui.available_width().max(60.0),
+                );
+                let resp = ui.label(galley);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), quoted.clone())
+                });
+            });
+    }
 }
 
 fn feature_card(
@@ -1644,5 +1812,90 @@ mod tests {
             .clear();
         assert_eq!(state.config.theme, ThemeKind::VistaAero);
         assert_eq!(state.active_view, ActiveView::AgentGraph);
+    }
+
+    #[test]
+    fn feature_tour_voice_dictation_shows_shortcuts_examples_and_opens_settings() {
+        use crate::keybindings::{KeyChord, ShortcutAction};
+
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.config.settings_level = SettingsLevel::Simple;
+        let mut tour = Wizard::new_tour(&state.config);
+        tour.feature = Feature::VoiceVibe;
+        let default_toggle = ShortcutAction::ToggleDictation.default_binding().display_label();
+
+        let render = |tour: &mut Wizard, state: &mut AppState, width: f32, height: f32, animate: bool| -> Vec<String> {
+            tour.draft.animate_interface = animate;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                assert!(!tour.show(ui, state));
+            });
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    // Text inside the tour panel must stay within the screen width.
+                    assert!(
+                        text.visual_bounding_rect().right() <= width + 1.0,
+                        "text clipped past {width}px: {:?}",
+                        text.galley.text()
+                    );
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            texts
+        };
+
+        // Typical narrow laptop height renders and wraps without panics or horizontal clipping.
+        let _ = render(&mut tour, &mut state, 420.0, 900.0, false);
+
+        for (width, height, animate) in [(420.0, 2000.0, false), (1440.0, 1400.0, true)] {
+            let texts = render(&mut tour, &mut state, width, height, animate);
+            let joined = texts.join("\n");
+            for expected in [
+                "Hold Space",
+                "Ctrl+Space",
+                default_toggle.as_str(),
+                "Esc",
+                "Review before sending",
+                "Voice settings",
+                "Open Vibe mode",
+                "Try saying",
+                "Show me which agents are waiting on input",
+                "Turn on Vibe Mode",
+                "Check CPU and memory usage",
+                "Open Settings",
+                "Explain why this test is flaky and fix it",
+                "Review the diff and check for edge cases",
+            ] {
+                assert!(
+                    joined.contains(expected),
+                    "width={width} animate={animate} missing {expected:?} in:\n{joined}"
+                );
+            }
+        }
+
+        // Custom and cleared ToggleDictation bindings stay accurate without empty parens.
+        tour.draft.keybindings.set_binding(ShortcutAction::ToggleDictation, KeyChord::parse("Alt+9").unwrap());
+        let rebound = render(&mut tour, &mut state, 1440.0, 1400.0, false).join("\n");
+        assert!(rebound.contains("Alt+9"));
+
+        tour.draft.keybindings.set_binding(ShortcutAction::ToggleDictation, KeyChord::parse("").unwrap());
+        let cleared = render(&mut tour, &mut state, 1440.0, 1400.0, false).join("\n");
+        assert!(!cleared.contains("Alt+9"));
+        assert!(!cleared.contains("()"));
+        assert!(cleared.contains("Mic button"));
+
+        // Clicking Voice settings finishes the tour, keeps theme choice, and opens Settings -> Voice.
+        tour.draft.theme = ThemeKind::LiquidGlass;
+        tour.draft.active_plugin_theme = None;
+        ctx.run_ui(Default::default(), |ui| {
+            open_voice_settings_from_tour(&tour, ui, &mut state);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(state.config.theme, ThemeKind::LiquidGlass);
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert!(state.config.settings_level >= SettingsLevel::Standard);
     }
 }
