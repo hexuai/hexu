@@ -2492,7 +2492,16 @@ fn show_group_chip(
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let member_count = if state.tab_filter_query().is_some() {
-                group.members.iter().filter(|id| state.agents.contains_key(*id)).count()
+                let workspace_tabs: HashSet<&str> = state
+                    .workspace_tab_ids()
+                    .into_iter()
+                    .map(String::as_str)
+                    .collect();
+                group
+                    .members
+                    .iter()
+                    .filter(|id| workspace_tabs.contains(id.as_str()))
+                    .count()
             } else {
                 visible_members.len()
             };
@@ -3234,8 +3243,22 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::NewGroup(id.clone()));
     }
     let group_id = state.tab_groups.group_of(&id).map(|group| group.id.as_str());
+    let workspace_tabs: HashSet<&str> = if state.tab_groups.groups.is_empty() {
+        HashSet::new()
+    } else {
+        state
+            .workspace_tab_ids()
+            .into_iter()
+            .map(String::as_str)
+            .collect()
+    };
     for group in &state.tab_groups.groups {
-        if group_id == Some(group.id.as_str()) {
+        if group_id == Some(group.id.as_str())
+            || !group
+                .members
+                .iter()
+                .any(|member| workspace_tabs.contains(member.as_str()))
+        {
             continue;
         }
         let gname = if group.name.trim().is_empty() {
@@ -4078,5 +4101,127 @@ mod tests {
                 "side-tab view must render pinned Manager row in {view:?}: {texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn tab_context_menu_only_lists_current_workspace_groups() {
+        let (ctx, mut state) = state_with_workspaces(4);
+        let group_a = state.tab_groups.create_group(Some("ws-main-1".into()), Some("Alpha".into()));
+        let group_a_shared = state.tab_groups.create_group(Some("ws-main-2".into()), Some("Shared".into()));
+        let group_b_shared = state.tab_groups.create_group(Some("ws-fix-0".into()), Some("Shared".into()));
+        let group_b_beta = state.tab_groups.create_group(Some("ws-fix-1".into()), Some("Beta".into()));
+        let _group_empty = state.tab_groups.create_group(None, Some("Empty".into()));
+        let _group_stale = state.tab_groups.create_group(Some("deleted-tab".into()), Some("Stale".into()));
+        let _group_closed = state.tab_groups.create_group(Some("ws-main-3".into()), Some("Closed".into()));
+        state.closed_tabs.insert("ws-main-3".into());
+
+        let text_center = |shapes: &[egui::Shape], label: &str| {
+            shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let click = |state: &mut AppState, pos, button| {
+            for pressed in [true, false] {
+                left_tabs_after(&ctx, state, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE },
+                ]);
+            }
+        };
+        let away = Pos2::new(800.0, 300.0);
+
+        // Open context menu on ungrouped tab in Workspace A (`ws-main`).
+        let tab_pos = text_center(&left_tabs(&ctx, &mut state, away), "main task 0").unwrap();
+        click(&mut state, tab_pos, egui::PointerButton::Secondary);
+        let menu = left_tabs(&ctx, &mut state, tab_pos);
+        let labels = texts(&menu);
+        assert!(labels.contains(&"Add tab to new group"), "{labels:?}");
+        assert_eq!(labels.iter().filter(|&&t| t == "Add to Alpha").count(), 1, "{labels:?}");
+        assert_eq!(labels.iter().filter(|&&t| t == "Add to Shared").count(), 1, "{labels:?}");
+        for forbidden in ["Add to Beta", "Add to Empty", "Add to Stale", "Add to Closed", "Remove from group"] {
+            assert!(!labels.contains(&forbidden), "unexpected {forbidden:?} in {labels:?}");
+        }
+
+        // Move tab into current-workspace "Shared" group; Workspace B groups remain intact.
+        let shared_pos = text_center(&menu, "Add to Shared").unwrap();
+        click(&mut state, shared_pos, egui::PointerButton::Primary);
+        assert_eq!(state.tab_groups.group_of("ws-main-0").map(|g| g.id.as_str()), Some(group_a_shared.as_str()));
+        assert_eq!(state.tab_groups.get(&group_b_shared).unwrap().members, ["ws-fix-0"]);
+        assert_eq!(state.tab_groups.get(&group_b_beta).unwrap().members, ["ws-fix-1"]);
+
+        // Reopen context menu on the now-grouped tab: own group and Workspace B's duplicate are excluded.
+        let tab_pos = text_center(&left_tabs(&ctx, &mut state, away), "main task 0").unwrap();
+        click(&mut state, tab_pos, egui::PointerButton::Secondary);
+        let menu = left_tabs(&ctx, &mut state, tab_pos);
+        let labels = texts(&menu);
+        assert!(labels.contains(&"Add to Alpha"), "{labels:?}");
+        assert!(!labels.contains(&"Add to Shared"), "{labels:?}");
+        assert!(!labels.contains(&"Add to Beta"), "{labels:?}");
+        assert!(labels.contains(&"Remove from group"), "{labels:?}");
+
+        // Remove tab from group; other members and Workspace B groups stay intact.
+        let remove_pos = text_center(&menu, "Remove from group").unwrap();
+        click(&mut state, remove_pos, egui::PointerButton::Primary);
+        assert!(state.tab_groups.group_of("ws-main-0").is_none());
+        assert_eq!(state.tab_groups.get(&group_a).unwrap().members, ["ws-main-1"]);
+        assert_eq!(state.tab_groups.get(&group_a_shared).unwrap().members, ["ws-main-2"]);
+        assert_eq!(state.tab_groups.get(&group_b_shared).unwrap().members, ["ws-fix-0"]);
+        assert_eq!(state.tab_groups.get(&group_b_beta).unwrap().members, ["ws-fix-1"]);
+
+        // Switch to Workspace B (`ws-fix`): only Workspace B's groups are offered.
+        state.select_agent("ws-fix-2".into());
+        let tab_pos = text_center(&left_tabs(&ctx, &mut state, away), "fix-login task 2").unwrap();
+        click(&mut state, tab_pos, egui::PointerButton::Secondary);
+        let menu = left_tabs(&ctx, &mut state, tab_pos);
+        let labels = texts(&menu);
+        assert_eq!(labels.iter().filter(|&&t| t == "Add to Shared").count(), 1, "{labels:?}");
+        assert_eq!(labels.iter().filter(|&&t| t == "Add to Beta").count(), 1, "{labels:?}");
+        assert!(!labels.contains(&"Add to Alpha"), "{labels:?}");
+    }
+
+    #[test]
+    fn group_menu_counts_only_current_workspace_members_when_filtered() {
+        let (ctx, mut state) = state_with_workspaces(2);
+        let group = state.tab_groups.create_group(Some("ws-main-0".into()), Some("Shipping".into()));
+        state.tab_groups.add_tab("ws-fix-0", &group);
+        state.filter_open_tabs = true;
+        state.sidebar_filter = "main task 0".into();
+
+        let text_center = |shapes: &[egui::Shape], label: &str| {
+            shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let click = |state: &mut AppState, pos, button| {
+            for pressed in [true, false] {
+                left_tabs_after(&ctx, state, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE },
+                ]);
+            }
+        };
+        let away = Pos2::new(800.0, 300.0);
+
+        let chip = text_center(&left_tabs(&ctx, &mut state, away), "Shipping").unwrap();
+        click(&mut state, chip, egui::PointerButton::Secondary);
+        let menu = left_tabs(&ctx, &mut state, chip);
+        let labels = texts(&menu);
+        assert!(labels.contains(&"Collapse group"), "{labels:?}");
+        assert!(!labels.contains(&"Multi-send to group"), "{labels:?}");
+
+        // Close popup, add a second open tab from the current workspace, and verify layout/multi-send appear.
+        left_tabs_after(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Escape));
+        state.tab_groups.add_tab("ws-main-1", &group);
+        let chip = text_center(&left_tabs(&ctx, &mut state, away), "Shipping").unwrap();
+        click(&mut state, chip, egui::PointerButton::Secondary);
+        let menu = left_tabs(&ctx, &mut state, chip);
+        let labels = texts(&menu);
+        assert!(labels.contains(&"Multi-send to group"), "{labels:?}");
     }
 }
