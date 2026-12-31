@@ -1473,6 +1473,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Sweep => "tpui-sweep",
         Page::ImportSessions => "tpui-import-sessions",
         Page::BugReports => "tpui-bug-reports",
+        Page::VisualAsk => super::visual_ask::model::PLUGIN_ID,
     }
 }
 
@@ -1695,7 +1696,7 @@ fn show_nav_menu(
                             action = Some(ToolMenuAction::GraphSetFlat(!ms.graph_flat));
                         }
                     }
-                    Page::Map => {}
+                    Page::Map | Page::VisualAsk => {}
                     Page::Processes => {
                         let refresh_row = MenuRow {
                             icon: Some(Icon::RefreshCw),
@@ -2067,6 +2068,11 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
                 Some("paseo-cleanup"),
             ),
             Page::Processes => (state.config.builtin_plugin_uis.use_resources(), None),
+            Page::VisualAsk => (
+                page.is_available(state)
+                    && !state.config.disabled_plugin_uis.contains(super::visual_ask::model::PLUGIN_ID),
+                None,
+            ),
             _ => (page.is_available(state), None),
         };
         let compiled = if builtin {
