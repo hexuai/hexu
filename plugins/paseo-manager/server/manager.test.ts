@@ -19,6 +19,7 @@ import {
   buildManagerSystemPrompt,
   isManagerAgent,
 } from "./agent-tools";
+import { QUICK_TOOLS } from "../shared/quick-tools";
 import {
   bulkAgentAction,
   detachSubagentsAction,
@@ -974,6 +975,24 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       ]);
     unsubscribe();
     expect((await inspect.execute({}, {} as never)).isError).toBe(true);
+  });
+
+  test("a setting value that arrives as JSON text is unwrapped", async () => {
+    const sent: unknown[] = [];
+    const bridge = { setSetting: async (input: { value?: unknown }) => (sent.push(input.value), { ok: true }) };
+    const tools = buildManagerAgentTools({ host: {} as never, store: {} as never, bridge: bridge as never });
+    const tool = tools.find((tool) => tool.name === "manager_set_setting")!;
+    for (const value of ['"midnight"', "midnight", '"half', 17, false]) await tool.execute({ key: "theme", value }, {} as never);
+    expect(sent).toEqual(["midnight", "midnight", '"half', 17, false]);
+  });
+
+  test("gives the model the window tools at the start and only those", () => {
+    const tools = buildManagerAgentTools({ host: {} as never, store: {} as never, bridge: {} as never });
+    const loaded = tools.filter((tool) => (tool as { alwaysLoad?: boolean }).alwaysLoad).map((tool) => tool.name);
+    expect(new Set(loaded)).toEqual(new Set(QUICK_TOOLS));
+    expect(loaded.length).toBeLessThan(tools.length / 2);
+    const setSetting = tools.find((tool) => tool.name === "manager_set_setting")!;
+    expect(setSetting.description).toContain("alerts.sound (boolean)");
   });
 
   test("keeps the operating prompt compact and puts detail in the guide", () => {
