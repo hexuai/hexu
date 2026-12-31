@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(5);
 /// How long `systemctl` may take to answer.

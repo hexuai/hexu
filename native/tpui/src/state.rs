@@ -106,7 +106,7 @@ use plugins::AotFeed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What happens when the daemon has listed its agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +171,7 @@ pub enum ActiveView {
     Settings,
     AgentGraph,
     Arena,
+    #[serde(rename = "Hive")]
     Spydr,
     Terminal,
     Browser,
@@ -656,6 +657,8 @@ pub struct AppState {
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    /// Snapshot of in-memory dictation bias context captured at stream start.
+    pub(crate) dictation_bias_context: Option<crate::dictation::context_bias::BiasContext>,
     /// Deferred `paseo://` deep link waiting for initial host/workspace/agent snapshots.
     pub pending_deep_link: Option<crate::deep_link::DeepLink>,
     /// The agents as a record that plays their work.
@@ -1001,6 +1004,7 @@ impl AppState {
             dictation: crate::dictation::DictationController::with_mute_output(
                 mute_output_while_dictating,
             ),
+            dictation_bias_context: None,
             pending_deep_link: None,
             space_dictation: None,
             space_hold: None,

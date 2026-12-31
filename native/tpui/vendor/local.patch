@@ -1,5 +1,197 @@
---- a/egui/src/containers/tooltip.rs
-+++ b/egui/src/containers/tooltip.rs
+diff -ruN orig/eframe/src/epi.rs new/eframe/src/epi.rs
+--- orig/eframe/src/epi.rs
++++ new/eframe/src/epi.rs
+@@ -275,6 +275,11 @@
+         true
+     }
+ 
++    /// Defers a requested native redraw by this duration, keeping input queued.
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        std::time::Duration::ZERO
++    }
++
+     /// A hook for manipulating or filtering raw input before it is processed by [`Self::ui`].
+     ///
+     /// This function provides a way to modify or filter input events before they are processed by egui.
+diff -ruN orig/eframe/src/native/epi_integration.rs new/eframe/src/native/epi_integration.rs
+--- orig/eframe/src/native/epi_integration.rs
++++ new/eframe/src/native/epi_integration.rs
+@@ -243,11 +243,10 @@
+             embedded_views: crate::EmbeddedViews::new(window.window_handle().map(|h| h.as_raw())),
+         };
+ 
+-        let icon = native_options
+-            .viewport
+-            .icon
+-            .clone()
+-            .unwrap_or_else(|| std::sync::Arc::new(load_default_egui_icon()));
++        let icon = native_options.viewport.icon.clone().or_else(|| {
++            cfg!(any(target_os = "windows", target_os = "macos"))
++                .then(|| std::sync::Arc::new(load_default_egui_icon()))
++        });
+ 
+         let app_icon_setter = super::app_icon::AppTitleIconSetter::new(
+             native_options
+@@ -255,7 +254,7 @@
+                 .title
+                 .clone()
+                 .unwrap_or_else(|| app_name.to_owned()),
+-            Some(icon),
++            icon,
+         );
+ 
+         if native_options.system_font_fallback {
+diff -ruN orig/eframe/src/native/glow_integration.rs new/eframe/src/native/glow_integration.rs
+--- orig/eframe/src/native/glow_integration.rs
++++ new/eframe/src/native/glow_integration.rs
+@@ -473,6 +473,12 @@
+ }
+ 
+ impl WinitApp for GlowWinitApp<'_> {
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        self.running
++            .as_mut()
++            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
++    }
++
+     fn egui_ctx(&self) -> Option<&egui::Context> {
+         self.running.as_ref().map(|r| &r.integration.egui_ctx)
+     }
+diff -ruN orig/eframe/src/native/run.rs new/eframe/src/native/run.rs
+--- orig/eframe/src/native/run.rs
++++ new/eframe/src/native/run.rs
+@@ -113,6 +113,22 @@
+         }
+     }
+ 
++    fn redraw(
++        &mut self,
++        event_loop: &ActiveEventLoop,
++        window_id: WindowId,
++    ) -> Result<EventResult> {
++        let delay = self.winit_app.redraw_delay();
++        if !delay.is_zero() {
++            let when = Instant::now() + delay;
++            // An already-due request must not override this retry deadline.
++            self.windows_next_repaint_times.insert(window_id, when);
++            return Ok(EventResult::Wait);
++        }
++        self.winit_app
++            .run_ui_and_paint(event_loop, window_id, PassMode::Full)
++    }
++
+     fn handle_event_result(
+         &mut self,
+         event_loop: &ActiveEventLoop,
+@@ -133,9 +149,7 @@
+                 .insert(window_id, Instant::now());
+ 
+             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
+-            event_result = self
+-                .winit_app
+-                .run_ui_and_paint(event_loop, window_id, PassMode::Full);
++            event_result = self.redraw(event_loop, window_id);
+         }
+ 
+         let combined_result = event_result.map(|event_result| match event_result {
+@@ -249,9 +263,7 @@
+         // RedrawRequested events on Windows. This ensures that viewport
+         // commands like Visible(true) are still processed.
+         for window_id in &invisible_window_ids {
+-            let event_result =
+-                self.winit_app
+-                    .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
++            let event_result = self.redraw(event_loop, *window_id);
+             self.handle_event_result(event_loop, event_result);
+         }
+ 
+@@ -438,8 +450,7 @@
+             let event_result = match event {
+                 winit::event::WindowEvent::RedrawRequested => {
+                     self.windows_redraw_deadlines.remove(&window_id);
+-                    self.winit_app
+-                        .run_ui_and_paint(event_loop, window_id, PassMode::Full)
++                    self.redraw(event_loop, window_id)
+                 }
+                 _ => self.winit_app.window_event(event_loop, window_id, event),
+             };
+diff -ruN orig/eframe/src/native/wgpu_integration.rs new/eframe/src/native/wgpu_integration.rs
+--- orig/eframe/src/native/wgpu_integration.rs
++++ new/eframe/src/native/wgpu_integration.rs
+@@ -226,6 +226,23 @@
+         builder: ViewportBuilder,
+     ) -> crate::Result<&mut WgpuWinitRunning<'app>> {
+         profiling::function_scope!();
++        // Before the painter, which may wait for a thread that sets up the GPU.
++        let mut egui_winit = egui_winit::State::new(
++            egui_ctx.clone(),
++            ViewportId::ROOT,
++            event_loop,
++            Some(window.scale_factor() as f32),
++            event_loop.system_theme(),
++            None,
++        );
++        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
++
++        #[cfg(feature = "accesskit")]
++        {
++            let event_loop_proxy = self.repaint_proxy.lock().clone();
++            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
++        }
++
+         // Inject the display handle into the wgpu setup so that wgpu can create
+         // surfaces on platforms that require it (e.g. GLES on Wayland).
+         let mut wgpu_options = self.native_options.wgpu_options.clone();
+@@ -306,20 +323,8 @@
+             });
+         }
+ 
+-        let mut egui_winit = egui_winit::State::new(
+-            egui_ctx.clone(),
+-            ViewportId::ROOT,
+-            event_loop,
+-            Some(window.scale_factor() as f32),
+-            event_loop.system_theme(),
+-            painter.max_texture_side(),
+-        );
+-        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
+-
+-        #[cfg(feature = "accesskit")]
+-        {
+-            let event_loop_proxy = self.repaint_proxy.lock().clone();
+-            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
++        if let Some(side) = painter.max_texture_side() {
++            egui_winit.set_max_texture_side(side);
+         }
+ 
+         let app_creator = core::mem::take(&mut self.app_creator)
+@@ -400,6 +405,12 @@
+ }
+ 
+ impl WinitApp for WgpuWinitApp<'_> {
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        self.running
++            .as_mut()
++            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
++    }
++
+     fn egui_ctx(&self) -> Option<&egui::Context> {
+         self.running.as_ref().map(|r| &r.integration.egui_ctx)
+     }
+diff -ruN orig/eframe/src/native/winit_integration.rs new/eframe/src/native/winit_integration.rs
+--- orig/eframe/src/native/winit_integration.rs
++++ new/eframe/src/native/winit_integration.rs
+@@ -110,6 +110,7 @@
+ }
+ 
+ pub trait WinitApp {
++    fn redraw_delay(&mut self) -> std::time::Duration;
+     fn egui_ctx(&self) -> Option<&egui::Context>;
+ 
+     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
+diff -ruN orig/egui/src/containers/tooltip.rs new/egui/src/containers/tooltip.rs
+--- orig/egui/src/containers/tooltip.rs
++++ new/egui/src/containers/tooltip.rs
 @@ -260,6 +260,8 @@
          if response.ctx.memory(|mem| mem.everything_is_visible()) {
              return true;
@@ -96,8 +288,9 @@
              if 0.0 < time_til_tooltip {
                  // Wait until the mouse has been still for a while
                  response.ctx.request_repaint_after_secs(time_til_tooltip);
---- a/egui/src/context.rs
-+++ b/egui/src/context.rs
+diff -ruN orig/egui/src/context.rs new/egui/src/context.rs
+--- orig/egui/src/context.rs
++++ new/egui/src/context.rs
 @@ -19,7 +19,7 @@
      Align2, CursorIcon, DeferredViewportUiCallback, FontDefinitions, FontProvider, GlyphRasterizer,
      Grid, Id, ImmediateViewport, ImmediateViewportRendererCallback, Key, KeyboardShortcut, Label,
@@ -736,8 +929,9 @@
                  paint_stats.ui(ui);
              });
  
---- a/egui/src/hit_test.rs
-+++ b/egui/src/hit_test.rs
+diff -ruN orig/egui/src/hit_test.rs new/egui/src/hit_test.rs
+--- orig/egui/src/hit_test.rs
++++ new/egui/src/hit_test.rs
 @@ -49,52 +49,53 @@
      profiling::function_scope!();
  
@@ -901,8 +1095,9 @@
          // go back to local layer-coordinates:
  
          let restore_widget_rect = |w: &mut WidgetRect| {
---- a/egui/src/lib.rs
-+++ b/egui/src/lib.rs
+diff -ruN orig/egui/src/lib.rs new/egui/src/lib.rs
+--- orig/egui/src/lib.rs
++++ new/egui/src/lib.rs
 @@ -419,6 +419,7 @@
  pub mod pass_state;
  pub(crate) mod placer;
@@ -919,8 +1114,9 @@
      response::{InnerResponse, Response},
      sense::Sense,
      style::{
---- a/egui/src/memory/mod.rs
-+++ b/egui/src/memory/mod.rs
+diff -ruN orig/egui/src/memory/mod.rs new/egui/src/memory/mod.rs
+--- orig/egui/src/memory/mod.rs
++++ new/egui/src/memory/mod.rs
 @@ -672,7 +672,26 @@
          self.id_previous_frame == Some(id)
      }
@@ -962,8 +1158,9 @@
      }
  
      /// Move keyboard focus in a specific direction.
---- a/egui/src/pointer_reads.rs
-+++ b/egui/src/pointer_reads.rs
+diff -ruN orig/egui/src/pointer_reads.rs new/egui/src/pointer_reads.rs
+--- orig/egui/src/pointer_reads.rs
++++ new/egui/src/pointer_reads.rs
 @@ -0,0 +1,51 @@
 +//! What was asked about the pointer while something was painted.
 +
@@ -1016,8 +1213,9 @@
 +        });
 +    }
 +}
---- a/egui/src/response.rs
-+++ b/egui/src/response.rs
+diff -ruN orig/egui/src/response.rs new/egui/src/response.rs
+--- orig/egui/src/response.rs
++++ new/egui/src/response.rs
 @@ -2,7 +2,7 @@
  use core::any::Any;
  
@@ -1096,8 +1294,9 @@
          Self {
              ctx: other.ctx,
              layer_id: self.layer_id,
---- a/egui/src/text_selection/label_text_selection.rs
-+++ b/egui/src/text_selection/label_text_selection.rs
+diff -ruN orig/egui/src/text_selection/label_text_selection.rs new/egui/src/text_selection/label_text_selection.rs
+--- orig/egui/src/text_selection/label_text_selection.rs
++++ new/egui/src/text_selection/label_text_selection.rs
 @@ -641,11 +641,9 @@
          let galley_from_global = galley_from_layer * layer_from_global;
          let global_from_galley = global_from_layer * layer_from_galley;
@@ -1121,8 +1320,9 @@
          {
              let cursor_at_pointer =
                  galley.cursor_from_pos((galley_from_global * pointer_pos).to_vec2());
---- a/egui/src/text_selection/text_cursor_state.rs
-+++ b/egui/src/text_selection/text_cursor_state.rs
+diff -ruN orig/egui/src/text_selection/text_cursor_state.rs new/egui/src/text_selection/text_cursor_state.rs
+--- orig/egui/src/text_selection/text_cursor_state.rs
++++ new/egui/src/text_selection/text_cursor_state.rs
 @@ -159,7 +159,7 @@
              self.set_char_range(Some(ccursor_range));
              true
@@ -1132,8 +1332,9 @@
                  // The start of a drag (or a click).
                  // Clicks are counted on release, but for double-click-and-drag
                  // we need to select the word (or line) already on the second (or third) press:
---- a/egui/src/ui.rs
-+++ b/egui/src/ui.rs
+diff -ruN orig/egui/src/ui.rs new/egui/src/ui.rs
+--- orig/egui/src/ui.rs
++++ new/egui/src/ui.rs
 @@ -982,11 +982,12 @@
          let frame_nr = ctx.cumulative_frame_nr();
          let (now, dt) = self.input(|i| (i.time, i.stable_dt));
@@ -1176,8 +1377,9 @@
      /// Run `add_contents`, then mark every input widget it added that has no accessible name
      /// as labelled by `label_id`.
      ///
---- a/egui/src/widget_rect.rs
-+++ b/egui/src/widget_rect.rs
+diff -ruN orig/egui/src/widget_rect.rs new/egui/src/widget_rect.rs
+--- orig/egui/src/widget_rect.rs
++++ new/egui/src/widget_rect.rs
 @@ -244,6 +244,54 @@
          }
      }
@@ -1233,8 +1435,9 @@
      pub fn set_info(&mut self, id: Id, info: WidgetInfo) {
          self.infos.insert(id, info);
      }
---- a/egui_glow/src/lib.rs
-+++ b/egui_glow/src/lib.rs
+diff -ruN orig/egui_glow/src/lib.rs new/egui_glow/src/lib.rs
+--- orig/egui_glow/src/lib.rs
++++ new/egui_glow/src/lib.rs
 @@ -12,8 +12,9 @@
  
  pub mod painter;
@@ -1246,8 +1449,9 @@
  mod shader_version;
  mod vao;
  
---- a/egui_glow/src/occlude.rs
-+++ b/egui_glow/src/occlude.rs
+diff -ruN orig/egui_glow/src/occlude.rs new/egui_glow/src/occlude.rs
+--- orig/egui_glow/src/occlude.rs
++++ new/egui_glow/src/occlude.rs
 @@ -0,0 +1,914 @@
 +//! Conservative back-to-front opaque rectangle occlusion culling and large-area solid-opaque run
 +//! detection for `egui_glow`.
@@ -2163,8 +2367,9 @@
 +    }
 +    flush(out, cur_start, total as u32, cur_solid, (min_x, min_y, max_x, max_y));
 +}
---- a/egui_glow/src/painter.rs
-+++ b/egui_glow/src/painter.rs
+diff -ruN orig/egui_glow/src/painter.rs new/egui_glow/src/painter.rs
+--- orig/egui_glow/src/painter.rs
++++ new/egui_glow/src/painter.rs
 @@ -2,6 +2,7 @@
  #![expect(unsafe_code)]
  
@@ -2828,8 +3033,9 @@
          );
      }
  }
---- a/egui_glow/src/shader/fragment.glsl
-+++ b/egui_glow/src/shader/fragment.glsl
+diff -ruN orig/egui_glow/src/shader/fragment.glsl new/egui_glow/src/shader/fragment.glsl
+--- orig/egui_glow/src/shader/fragment.glsl
++++ new/egui_glow/src/shader/fragment.glsl
 @@ -9,6 +9,12 @@
  #endif
  
@@ -2868,8 +3074,9 @@
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
  #if DITHERING
---- a/egui_glow/src/shader/solid_fragment.glsl
-+++ b/egui_glow/src/shader/solid_fragment.glsl
+diff -ruN orig/egui_glow/src/shader/solid_fragment.glsl new/egui_glow/src/shader/solid_fragment.glsl
+--- orig/egui_glow/src/shader/solid_fragment.glsl
++++ new/egui_glow/src/shader/solid_fragment.glsl
 @@ -0,0 +1,19 @@
 +#ifdef GL_ES
 +    #if defined(GL_FRAGMENT_PRECISION_HIGH) && GL_FRAGMENT_PRECISION_HIGH == 1
@@ -2890,8 +3097,9 @@
 +void main() {
 +    gl_FragColor = v_rgba_in_gamma;
 +}
---- a/egui_glow/src/shader/solid_vertex.glsl
-+++ b/egui_glow/src/shader/solid_vertex.glsl
+diff -ruN orig/egui_glow/src/shader/solid_vertex.glsl new/egui_glow/src/shader/solid_vertex.glsl
+--- orig/egui_glow/src/shader/solid_vertex.glsl
++++ new/egui_glow/src/shader/solid_vertex.glsl
 @@ -0,0 +1,31 @@
 +#if NEW_SHADER_INTERFACE
 +    #define I in
@@ -2924,8 +3132,9 @@
 +                      1.0);
 +    v_rgba_in_gamma = a_srgba / 255.0;
 +}
---- a/egui-wgpu/Cargo.toml
-+++ b/egui-wgpu/Cargo.toml
+diff -ruN orig/egui-wgpu/Cargo.toml new/egui-wgpu/Cargo.toml
+--- orig/egui-wgpu/Cargo.toml
++++ new/egui-wgpu/Cargo.toml
 @@ -135,6 +135,13 @@
  optional = true
  default-features = false
@@ -2940,8 +3149,9 @@
  [target.'cfg(target_os = "windows")'.dependencies.windows]
  version = "0.62.2"
  features = [
---- a/egui-wgpu/src/damage.rs
-+++ b/egui-wgpu/src/damage.rs
+diff -ruN orig/egui-wgpu/src/damage.rs new/egui-wgpu/src/damage.rs
+--- orig/egui-wgpu/src/damage.rs
++++ new/egui-wgpu/src/damage.rs
 @@ -0,0 +1,649 @@
 +//! Finds out what differs between two frames, so that only that is drawn again.
 +//!
@@ -3592,12 +3802,13 @@
 +        );
 +    }
 +}
---- a/egui-wgpu/src/early.rs
-+++ b/egui-wgpu/src/early.rs
-@@ -0,0 +1,92 @@
+diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
+--- orig/egui-wgpu/src/early.rs
++++ new/egui-wgpu/src/early.rs
+@@ -0,0 +1,169 @@
 +//! Does the part of the GPU setup that needs no window on a thread, while the window is made.
 +
-+use std::sync::{Arc, OnceLock};
++use std::sync::{Arc, OnceLock, mpsc};
 +use std::thread::JoinHandle;
 +
 +use epaint::mutex::Mutex;
@@ -3636,9 +3847,26 @@
 +
 +pub(crate) type Made = (wgpu::Instance, Gpu);
 +
-+/// A GPU setup that a thread works on. The first painter takes it.
++struct Inner {
++    instance_rx: Option<mpsc::Receiver<wgpu::Instance>>,
++    handle: Option<JoinHandle<Option<Made>>>,
++}
++
++fn run_with_done<R>(done: fn(), f: impl FnOnce() -> R) -> R {
++    struct CallOnDrop(fn());
++    impl Drop for CallOnDrop {
++        fn drop(&mut self) {
++            (self.0)();
++        }
++    }
++    let _done = CallOnDrop(done);
++    f()
++}
++
++/// A GPU setup that a thread works on. The first painter takes the instance first, then the rest
++/// once the surface exists.
 +#[derive(Clone)]
-+pub struct EarlySetup(Arc<Mutex<Option<JoinHandle<Option<Made>>>>>);
++pub struct EarlySetup(Arc<Mutex<Inner>>);
 +
 +impl EarlySetup {
 +    /// Starts on the setup that `config` describes. The thread calls `done` before anyone gets
@@ -3651,28 +3879,49 @@
 +            return None;
 +        }
 +        let create_new = create_new.clone();
++        let (instance_tx, instance_rx) = mpsc::sync_channel(1);
 +        std::thread::Builder::new()
 +            .name("gpu-setup".to_owned())
 +            .spawn(move || {
-+                let made = pollster::block_on(async {
-+                    let device_descriptor = create_new.device_descriptor.clone();
-+                    let power_preference = create_new.power_preference;
-+                    let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
-+                    step("gpu_instance");
-+                    let adapter = crate::request_adapter(&instance, power_preference, None, &[])
-+                        .await
-+                        .ok()?;
-+                    step("gpu_adapter");
-+                    let (device, queue) = adapter.request_device(&device_descriptor(&adapter)).await.ok()?;
-+                    step("gpu_device");
-+                    let renderer = crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
-+                    step("gpu_renderer");
-+                    Some((instance, Gpu { adapter, device, queue, format: LIKELY_FORMAT, options, renderer }))
-+                });
-+                done();
-+                made
++                run_with_done(done, || {
++                    pollster::block_on(async {
++                        let device_descriptor = create_new.device_descriptor.clone();
++                        let power_preference = create_new.power_preference;
++                        let instance = WgpuSetup::CreateNew(create_new).new_instance().await;
++                        step("gpu_instance");
++                        let _ = instance_tx.send(instance.clone());
++                        let adapter = crate::request_adapter(&instance, power_preference, None, &[])
++                            .await
++                            .ok()?;
++                        step("gpu_adapter");
++                        let (device, queue) = adapter
++                            .request_device(&device_descriptor(&adapter))
++                            .await
++                            .ok()?;
++                        step("gpu_device");
++                        let renderer =
++                            crate::new_renderer(&adapter, &device, LIKELY_FORMAT, options);
++                        step("gpu_renderer");
++                        Some((
++                            instance,
++                            Gpu {
++                                adapter,
++                                device,
++                                queue,
++                                format: LIKELY_FORMAT,
++                                options,
++                                renderer,
++                            },
++                        ))
++                    })
++                })
 +            })
-+            .map(|handle| Self(Arc::new(Mutex::new(Some(handle)))))
++            .map(|handle| {
++                Self(Arc::new(Mutex::new(Inner {
++                    instance_rx: Some(instance_rx),
++                    handle: Some(handle),
++                })))
++            })
 +            .ok()
 +    }
 +
@@ -3681,14 +3930,54 @@
 +        drop(self.take());
 +    }
 +
++    /// Waits only for the `wgpu::Instance`, so surface creation can overlap with adapter/device/renderer setup.
++    pub(crate) fn take_instance(&self) -> Option<wgpu::Instance> {
++        let rx = self.0.lock().instance_rx.take()?;
++        rx.recv().ok()
++    }
++
 +    /// Waits for the setup. `None` if there is none, or if it was taken before.
 +    pub(crate) fn take(&self) -> Option<Made> {
-+        let handle = self.0.lock().take()?;
++        let handle = {
++            let mut inner = self.0.lock();
++            inner.instance_rx = None;
++            inner.handle.take()?
++        };
 +        handle.join().ok().flatten()
 +    }
++
++    /// Waits for the adapter/device/renderer after `take_instance`.
++    pub(crate) fn take_gpu(&self) -> Option<Gpu> {
++        self.take().map(|(_, gpu)| gpu)
++    }
 +}
---- a/egui-wgpu/src/egui.wgsl
-+++ b/egui-wgpu/src/egui.wgsl
++
++#[cfg(test)]
++mod tests {
++    use super::run_with_done;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    #[test]
++    fn run_with_done_calls_done_on_return_and_panic() {
++        static CALLS: AtomicUsize = AtomicUsize::new(0);
++        fn mark_done() {
++            CALLS.fetch_add(1, Ordering::Relaxed);
++        }
++
++        CALLS.store(0, Ordering::Relaxed);
++        assert_eq!(run_with_done(mark_done, || 7), 7);
++        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
++
++        let result = std::panic::catch_unwind(|| {
++            run_with_done(mark_done, || panic!("simulated worker panic"));
++        });
++        assert!(result.is_err());
++        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
++    }
++}
+diff -ruN orig/egui-wgpu/src/egui.wgsl new/egui-wgpu/src/egui.wgsl
+--- orig/egui-wgpu/src/egui.wgsl
++++ new/egui-wgpu/src/egui.wgsl
 @@ -15,6 +15,9 @@
      /// 1 to do manual filtering for more predictable kittest snapshot images.
      /// See also https://github.com/emilk/egui/issues/5295
@@ -3816,8 +4105,9 @@
 +fn fs_solid_gamma(in: SolidVertexOutput) -> @location(0) vec4<f32> {
 +    return in.color;
 +}
---- a/egui-wgpu/src/fill.wgsl
-+++ b/egui-wgpu/src/fill.wgsl
+diff -ruN orig/egui-wgpu/src/fill.wgsl new/egui-wgpu/src/fill.wgsl
+--- orig/egui-wgpu/src/fill.wgsl
++++ new/egui-wgpu/src/fill.wgsl
 @@ -0,0 +1,14 @@
 +// Overwrites the pixels in the scissor rect with one color.
 +
@@ -3833,8 +4123,9 @@
 +fn fs_main() -> @location(0) vec4<f32> {
 +    return color;
 +}
---- a/egui-wgpu/src/lib.rs
-+++ b/egui-wgpu/src/lib.rs
+diff -ruN orig/egui-wgpu/src/lib.rs new/egui-wgpu/src/lib.rs
+--- orig/egui-wgpu/src/lib.rs
++++ new/egui-wgpu/src/lib.rs
 @@ -19,6 +19,10 @@
  pub use wgpu;
  
@@ -3891,7 +4182,7 @@
  
          // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
          // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
-@@ -288,6 +312,48 @@
+@@ -288,6 +312,45 @@
      }
  }
  
@@ -3930,17 +4221,14 @@
 +    format: wgpu::TextureFormat,
 +    options: RendererOptions,
 +) -> Renderer {
-+    let mut renderer = Renderer::new(device, format, options);
-+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-+        renderer.set_software_rasterizer(true);
-+    }
-+    renderer
++    let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
++    Renderer::new_with_software(device, format, options, is_cpu)
 +}
 +
  fn describe_adapters(adapters: &[wgpu::Adapter]) -> String {
      if adapters.is_empty() {
          "(none)".to_owned()
-@@ -331,6 +397,10 @@
+@@ -331,6 +394,10 @@
      /// How to create the wgpu adapter & device
      pub wgpu_setup: WgpuSetup,
  
@@ -3951,7 +4239,7 @@
      /// On Windows, present egui above the child windows of its windows.
      ///
      /// A child window, such as a web view, normally covers everything egui paints. With this,
-@@ -389,6 +459,8 @@
+@@ -389,6 +456,8 @@
          let Self {
              surface,
              wgpu_setup,
@@ -3960,7 +4248,7 @@
              #[cfg(feature = "windows-present-above-child-windows")]
              present_above_child_windows,
              on_surface_status: _,
-@@ -418,6 +490,8 @@
+@@ -418,6 +487,8 @@
              // No display handle available at this point — callers should replace this with
              // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.
              wgpu_setup: WgpuSetup::without_display_handle(),
@@ -3969,8 +4257,9 @@
              #[cfg(feature = "windows-present-above-child-windows")]
              present_above_child_windows: false,
              on_surface_status: Arc::new(|status| match status {
---- a/egui-wgpu/src/occlude.rs
-+++ b/egui-wgpu/src/occlude.rs
+diff -ruN orig/egui-wgpu/src/occlude.rs new/egui-wgpu/src/occlude.rs
+--- orig/egui-wgpu/src/occlude.rs
++++ new/egui-wgpu/src/occlude.rs
 @@ -0,0 +1,1276 @@
 +//! Conservative back-to-front opaque rectangle occlusion culling (geometry-level and scissor-level)
 +//! plus large-area solid-opaque run splitting for software rasterizers.
@@ -5248,8 +5537,9 @@
 +        assert_eq!(runs[1].indices, 6..15);
 +    }
 +}
---- a/egui-wgpu/src/renderer.rs
-+++ b/egui-wgpu/src/renderer.rs
+diff -ruN orig/egui-wgpu/src/renderer.rs new/egui-wgpu/src/renderer.rs
+--- orig/egui-wgpu/src/renderer.rs
++++ new/egui-wgpu/src/renderer.rs
 @@ -1,10 +1,12 @@
 -use core::{num::NonZeroU64, ops::Range};
 +use core::{cell::RefCell, num::NonZeroU64, ops::Range};
@@ -5514,7 +5804,7 @@
  pub struct RendererOptions {
      /// Set the level of the multisampling anti-aliasing (MSAA).
      ///
-@@ -234,16 +445,118 @@
+@@ -234,16 +445,124 @@
      }
  }
  
@@ -5587,8 +5877,15 @@
 +
  /// Renderer for a egui based GUI.
  pub struct Renderer {
-     pipeline: wgpu::RenderPipeline,
- 
+-    pipeline: wgpu::RenderPipeline,
++    module: wgpu::ShaderModule,
++    pipeline_layout: wgpu::PipelineLayout,
++    output_color_format: wgpu::TextureFormat,
++
++    /// General/greyscale/predictable pipeline. Created lazily when `fast_pipeline` or
++    /// `sw_pipeline` covers the default path.
++    pipeline: Option<wgpu::RenderPipeline>,
++
 +    /// Fast branchless gamma-space pipeline for hardware GPUs (`!greyscale && !predictable`).
 +    fast_pipeline: Option<wgpu::RenderPipeline>,
 +
@@ -5600,10 +5897,12 @@
 +    /// sharing `pipeline_layout` so bind groups 0 & 1 remain compatible across switches.
 +    sw_solid_pipeline: Option<wgpu::RenderPipeline>,
 +    software_rasterizer: bool,
-+
+ 
      /// Draws [`Primitive::Clear`]: overwrites the pixels inside the scissor rect with transparent
-     /// black, without blending.
-     clear_pipeline: wgpu::RenderPipeline,
+-    /// black, without blending.
+-    clear_pipeline: wgpu::RenderPipeline,
++    /// black, without blending. Created lazily on first `Primitive::Clear`.
++    clear_pipeline: Option<wgpu::RenderPipeline>,
  
 -    index_buffer: SlicedBuffer,
 -    vertex_buffer: SlicedBuffer,
@@ -5635,7 +5934,232 @@
  
      uniform_buffer: wgpu::Buffer,
      previous_uniform_buffer_content: UniformBuffer,
-@@ -297,6 +610,8 @@
+@@ -270,6 +589,207 @@
+     pub callback_resources: CallbackResources,
+ }
+ 
++fn build_textured_pipeline(
++    device: &wgpu::Device,
++    label: &str,
++    layout: &wgpu::PipelineLayout,
++    module: &wgpu::ShaderModule,
++    output_color_format: wgpu::TextureFormat,
++    options: RendererOptions,
++    fragment_entry: &str,
++) -> wgpu::RenderPipeline {
++    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++        label: Some(label),
++        layout: Some(layout),
++        vertex: wgpu::VertexState {
++            entry_point: Some("vs_main"),
++            module,
++            buffers: &[Some(wgpu::VertexBufferLayout {
++                array_stride: 5 * 4,
++                step_mode: wgpu::VertexStepMode::Vertex,
++                // 0: vec2 position
++                // 1: vec2 texture coordinates
++                // 2: uint color
++                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
++            })],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        },
++        primitive: wgpu::PrimitiveState {
++            topology: wgpu::PrimitiveTopology::TriangleList,
++            unclipped_depth: false,
++            conservative: false,
++            cull_mode: None,
++            front_face: wgpu::FrontFace::default(),
++            polygon_mode: wgpu::PolygonMode::default(),
++            strip_index_format: None,
++        },
++        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
++            format,
++            depth_write_enabled: Some(false),
++            depth_compare: Some(wgpu::CompareFunction::Always),
++            stencil: wgpu::StencilState::default(),
++            bias: wgpu::DepthBiasState::default(),
++        }),
++        multisample: wgpu::MultisampleState {
++            alpha_to_coverage_enabled: false,
++            count: options.msaa_samples.max(1),
++            mask: !0,
++        },
++        fragment: Some(wgpu::FragmentState {
++            module,
++            entry_point: Some(fragment_entry),
++            targets: &[Some(wgpu::ColorTargetState {
++                format: output_color_format,
++                blend: Some(wgpu::BlendState {
++                    color: wgpu::BlendComponent {
++                        src_factor: wgpu::BlendFactor::One,
++                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
++                        operation: wgpu::BlendOperation::Add,
++                    },
++                    alpha: wgpu::BlendComponent {
++                        src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
++                        dst_factor: wgpu::BlendFactor::One,
++                        operation: wgpu::BlendOperation::Add,
++                    },
++                }),
++                write_mask: wgpu::ColorWrites::ALL,
++            })],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        }),
++        multiview_mask: None,
++        cache: None,
++    })
++}
++
++fn build_sw_solid_pipeline(
++    device: &wgpu::Device,
++    layout: &wgpu::PipelineLayout,
++    module: &wgpu::ShaderModule,
++    output_color_format: wgpu::TextureFormat,
++    options: RendererOptions,
++) -> wgpu::RenderPipeline {
++    const SOLID_ATTRS: [wgpu::VertexAttribute; 2] = [
++        wgpu::VertexAttribute {
++            format: wgpu::VertexFormat::Float32x2,
++            offset: 0,
++            shader_location: 0,
++        },
++        wgpu::VertexAttribute {
++            format: wgpu::VertexFormat::Uint32,
++            offset: 16,
++            shader_location: 2,
++        },
++    ];
++    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++        label: Some("egui_sw_solid_pipeline"),
++        layout: Some(layout),
++        vertex: wgpu::VertexState {
++            entry_point: Some("vs_solid"),
++            module,
++            buffers: &[Some(wgpu::VertexBufferLayout {
++                array_stride: 5 * 4,
++                step_mode: wgpu::VertexStepMode::Vertex,
++                attributes: &SOLID_ATTRS,
++            })],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        },
++        primitive: wgpu::PrimitiveState {
++            topology: wgpu::PrimitiveTopology::TriangleList,
++            unclipped_depth: false,
++            conservative: false,
++            cull_mode: None,
++            front_face: wgpu::FrontFace::default(),
++            polygon_mode: wgpu::PolygonMode::default(),
++            strip_index_format: None,
++        },
++        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
++            format,
++            depth_write_enabled: Some(false),
++            depth_compare: Some(wgpu::CompareFunction::Always),
++            stencil: wgpu::StencilState::default(),
++            bias: wgpu::DepthBiasState::default(),
++        }),
++        multisample: wgpu::MultisampleState {
++            alpha_to_coverage_enabled: false,
++            count: options.msaa_samples.max(1),
++            mask: !0,
++        },
++        fragment: Some(wgpu::FragmentState {
++            module,
++            entry_point: Some("fs_solid_gamma"),
++            targets: &[Some(wgpu::ColorTargetState {
++                format: output_color_format,
++                blend: None,
++                write_mask: wgpu::ColorWrites::ALL,
++            })],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        }),
++        multiview_mask: None,
++        cache: None,
++    })
++}
++
++fn build_clear_pipeline(
++    device: &wgpu::Device,
++    output_color_format: wgpu::TextureFormat,
++    options: RendererOptions,
++) -> wgpu::RenderPipeline {
++    profiling::scope!("create_clear_pipeline");
++    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++        label: Some("egui_clear"),
++        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("clear.wgsl"))),
++    });
++    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++        label: Some("egui_clear_pipeline_layout"),
++        bind_group_layouts: &[],
++        immediate_size: 0,
++    });
++    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++        label: Some("egui_clear_pipeline"),
++        layout: Some(&layout),
++        vertex: wgpu::VertexState {
++            entry_point: Some("vs_main"),
++            module: &module,
++            buffers: &[],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        },
++        primitive: wgpu::PrimitiveState::default(),
++        depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
++            format,
++            depth_write_enabled: Some(false),
++            depth_compare: Some(wgpu::CompareFunction::Always),
++            stencil: wgpu::StencilState::default(),
++            bias: wgpu::DepthBiasState::default(),
++        }),
++        multisample: wgpu::MultisampleState {
++            alpha_to_coverage_enabled: false,
++            count: options.msaa_samples.max(1),
++            mask: !0,
++        },
++        fragment: Some(wgpu::FragmentState {
++            module: &module,
++            entry_point: Some("fs_main"),
++            targets: &[Some(wgpu::ColorTargetState {
++                format: output_color_format,
++                blend: None, // Overwrite the target instead of blending with it.
++                write_mask: wgpu::ColorWrites::ALL,
++            })],
++            compilation_options: wgpu::PipelineCompilationOptions::default(),
++        }),
++        multiview_mask: None,
++        cache: None,
++    })
++}
++
++fn general_fragment_entry(output_color_format: wgpu::TextureFormat) -> &'static str {
++    if output_color_format.is_srgb() {
++        log::warn!("Detected a linear (sRGBA aware) framebuffer {output_color_format:?}. egui prefers Rgba8Unorm or Bgra8Unorm");
++        "fs_main_linear_framebuffer"
++    } else {
++        "fs_main_gamma_framebuffer" // this is what we prefer
++    }
++}
++
+ impl Renderer {
+     /// Creates a renderer for a egui UI.
+     ///
+@@ -280,6 +800,16 @@
+         output_color_format: wgpu::TextureFormat,
+         options: RendererOptions,
+     ) -> Self {
++        Self::new_with_software(device, output_color_format, options, false)
++    }
++
++    /// Like [`Self::new`], compiling only the pipelines needed for the adapter kind up front.
++    pub fn new_with_software(
++        device: &wgpu::Device,
++        output_color_format: wgpu::TextureFormat,
++        options: RendererOptions,
++        software_rasterizer: bool,
++    ) -> Self {
+         profiling::function_scope!();
+ 
+         let shader = wgpu::ShaderModuleDescriptor {
+@@ -297,6 +827,8 @@
                  screen_size_in_points: [0.0, 0.0],
                  dithering: u32::from(options.dithering),
                  predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
@@ -5644,207 +6168,177 @@
              }]),
              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
          });
-@@ -467,6 +782,197 @@
-         )
-         };
+@@ -391,150 +923,81 @@
+             immediate_size: 0,
+         });
  
-+        let fast_pipeline = (!output_color_format.is_srgb() && !options.predictable_texture_filtering).then(|| {
+-        let depth_stencil = options
+-            .depth_stencil_format
+-            .map(|format| wgpu::DepthStencilState {
+-                format,
+-                depth_write_enabled: Some(false),
+-                depth_compare: Some(wgpu::CompareFunction::Always),
+-                stencil: wgpu::StencilState::default(),
+-                bias: wgpu::DepthBiasState::default(),
+-            });
+-
+-        let pipeline = {
++        let can_specialize = !output_color_format.is_srgb() && !options.predictable_texture_filtering;
++        let need_general = !can_specialize || greyscale() > 0.0;
++        let pipeline = need_general.then(|| {
+             profiling::scope!("create_render_pipeline");
+-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+-                label: Some("egui_pipeline"),
+-                layout: Some(&pipeline_layout),
+-                vertex: wgpu::VertexState {
+-                    entry_point: Some("vs_main"),
+-                    module: &module,
+-                    buffers: &[Some(wgpu::VertexBufferLayout {
+-                        array_stride: 5 * 4,
+-                        step_mode: wgpu::VertexStepMode::Vertex,
+-                        // 0: vec2 position
+-                        // 1: vec2 texture coordinates
+-                        // 2: uint color
+-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
+-                    })],
+-                    compilation_options: wgpu::PipelineCompilationOptions::default()
+-                },
+-                primitive: wgpu::PrimitiveState {
+-                    topology: wgpu::PrimitiveTopology::TriangleList,
+-                    unclipped_depth: false,
+-                    conservative: false,
+-                    cull_mode: None,
+-                    front_face: wgpu::FrontFace::default(),
+-                    polygon_mode: wgpu::PolygonMode::default(),
+-                    strip_index_format: None,
+-                },
+-                depth_stencil,
+-                multisample: wgpu::MultisampleState {
+-                    alpha_to_coverage_enabled: false,
+-                    count: options.msaa_samples.max(1),
+-                    mask: !0,
+-                },
+-
+-                fragment: Some(wgpu::FragmentState {
+-                    module: &module,
+-                    entry_point: Some(if output_color_format.is_srgb() {
+-                        log::warn!("Detected a linear (sRGBA aware) framebuffer {output_color_format:?}. egui prefers Rgba8Unorm or Bgra8Unorm");
+-                        "fs_main_linear_framebuffer"
+-                    } else {
+-                        "fs_main_gamma_framebuffer" // this is what we prefer
+-                    }),
+-                    targets: &[Some(wgpu::ColorTargetState {
+-                        format: output_color_format,
+-                        blend: Some(wgpu::BlendState {
+-                            color: wgpu::BlendComponent {
+-                                src_factor: wgpu::BlendFactor::One,
+-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+-                                operation: wgpu::BlendOperation::Add,
+-                            },
+-                            alpha: wgpu::BlendComponent {
+-                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+-                                dst_factor: wgpu::BlendFactor::One,
+-                                operation: wgpu::BlendOperation::Add,
+-                            },
+-                        }),
+-                        write_mask: wgpu::ColorWrites::ALL,
+-                    })],
+-                    compilation_options: wgpu::PipelineCompilationOptions::default()
+-                }),
+-                multiview_mask: None,
+-                cache: None,
+-            }
+-        )
+-        };
+-
+-        let clear_pipeline = {
+-            profiling::scope!("create_clear_pipeline");
+-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+-                label: Some("egui_clear"),
+-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("clear.wgsl"))),
+-            });
+-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+-                label: Some("egui_clear_pipeline_layout"),
+-                bind_group_layouts: &[],
+-                immediate_size: 0,
+-            });
+-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+-                label: Some("egui_clear_pipeline"),
+-                layout: Some(&layout),
+-                vertex: wgpu::VertexState {
+-                    entry_point: Some("vs_main"),
+-                    module: &module,
+-                    buffers: &[],
+-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+-                },
+-                primitive: wgpu::PrimitiveState::default(),
+-                depth_stencil: options
+-                    .depth_stencil_format
+-                    .map(|format| wgpu::DepthStencilState {
+-                        format,
+-                        depth_write_enabled: Some(false),
+-                        depth_compare: Some(wgpu::CompareFunction::Always),
+-                        stencil: wgpu::StencilState::default(),
+-                        bias: wgpu::DepthBiasState::default(),
+-                    }),
+-                multisample: wgpu::MultisampleState {
+-                    alpha_to_coverage_enabled: false,
+-                    count: options.msaa_samples.max(1),
+-                    mask: !0,
+-                },
+-                fragment: Some(wgpu::FragmentState {
+-                    module: &module,
+-                    entry_point: Some("fs_main"),
+-                    targets: &[Some(wgpu::ColorTargetState {
+-                        format: output_color_format,
+-                        blend: None, // Overwrite the target instead of blending with it.
+-                        write_mask: wgpu::ColorWrites::ALL,
+-                    })],
+-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+-                }),
+-                multiview_mask: None,
+-                cache: None,
+-            })
+-        };
++            build_textured_pipeline(
++                device,
++                "egui_pipeline",
++                &pipeline_layout,
++                &module,
++                output_color_format,
++                options,
++                general_fragment_entry(output_color_format),
++            )
++        });
++        let fast_pipeline = (can_specialize && !software_rasterizer).then(|| {
 +            profiling::scope!("create_fast_render_pipeline");
-+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-+                label: Some("egui_fast_pipeline"),
-+                layout: Some(&pipeline_layout),
-+                vertex: wgpu::VertexState {
-+                    entry_point: Some("vs_main"),
-+                    module: &module,
-+                    buffers: &[Some(wgpu::VertexBufferLayout {
-+                        array_stride: 5 * 4,
-+                        step_mode: wgpu::VertexStepMode::Vertex,
-+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-+                    })],
-+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                },
-+                primitive: wgpu::PrimitiveState {
-+                    topology: wgpu::PrimitiveTopology::TriangleList,
-+                    unclipped_depth: false,
-+                    conservative: false,
-+                    cull_mode: None,
-+                    front_face: wgpu::FrontFace::default(),
-+                    polygon_mode: wgpu::PolygonMode::default(),
-+                    strip_index_format: None,
-+                },
-+                depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
-+                    format,
-+                    depth_write_enabled: Some(false),
-+                    depth_compare: Some(wgpu::CompareFunction::Always),
-+                    stencil: wgpu::StencilState::default(),
-+                    bias: wgpu::DepthBiasState::default(),
-+                }),
-+                multisample: wgpu::MultisampleState {
-+                    alpha_to_coverage_enabled: false,
-+                    count: options.msaa_samples.max(1),
-+                    mask: !0,
-+                },
-+                fragment: Some(wgpu::FragmentState {
-+                    module: &module,
-+                    entry_point: Some("fs_main_gamma_fast"),
-+                    targets: &[Some(wgpu::ColorTargetState {
-+                        format: output_color_format,
-+                        blend: Some(wgpu::BlendState {
-+                            color: wgpu::BlendComponent {
-+                                src_factor: wgpu::BlendFactor::One,
-+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-+                                operation: wgpu::BlendOperation::Add,
-+                            },
-+                            alpha: wgpu::BlendComponent {
-+                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-+                                dst_factor: wgpu::BlendFactor::One,
-+                                operation: wgpu::BlendOperation::Add,
-+                            },
-+                        }),
-+                        write_mask: wgpu::ColorWrites::ALL,
-+                    })],
-+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                }),
-+                multiview_mask: None,
-+                cache: None,
-+            })
++            build_textured_pipeline(
++                device,
++                "egui_fast_pipeline",
++                &pipeline_layout,
++                &module,
++                output_color_format,
++                options,
++                "fs_main_gamma_fast",
++            )
 +        });
-+
-+        let sw_pipeline = (!output_color_format.is_srgb() && !options.predictable_texture_filtering).then(|| {
++        let sw_pipeline = (can_specialize && software_rasterizer).then(|| {
 +            profiling::scope!("create_sw_render_pipeline");
-+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-+                label: Some("egui_sw_pipeline"),
-+                layout: Some(&pipeline_layout),
-+                vertex: wgpu::VertexState {
-+                    entry_point: Some("vs_main"),
-+                    module: &module,
-+                    buffers: &[Some(wgpu::VertexBufferLayout {
-+                        array_stride: 5 * 4,
-+                        step_mode: wgpu::VertexStepMode::Vertex,
-+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-+                    })],
-+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                },
-+                primitive: wgpu::PrimitiveState {
-+                    topology: wgpu::PrimitiveTopology::TriangleList,
-+                    unclipped_depth: false,
-+                    conservative: false,
-+                    cull_mode: None,
-+                    front_face: wgpu::FrontFace::default(),
-+                    polygon_mode: wgpu::PolygonMode::default(),
-+                    strip_index_format: None,
-+                },
-+                depth_stencil: options.depth_stencil_format.map(|format| wgpu::DepthStencilState {
-+                    format,
-+                    depth_write_enabled: Some(false),
-+                    depth_compare: Some(wgpu::CompareFunction::Always),
-+                    stencil: wgpu::StencilState::default(),
-+                    bias: wgpu::DepthBiasState::default(),
-+                }),
-+                multisample: wgpu::MultisampleState {
-+                    alpha_to_coverage_enabled: false,
-+                    count: options.msaa_samples.max(1),
-+                    mask: !0,
-+                },
-+                fragment: Some(wgpu::FragmentState {
-+                    module: &module,
-+                    entry_point: Some("fs_main_gamma_sw"),
-+                    targets: &[Some(wgpu::ColorTargetState {
-+                        format: output_color_format,
-+                        blend: Some(wgpu::BlendState {
-+                            color: wgpu::BlendComponent {
-+                                src_factor: wgpu::BlendFactor::One,
-+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-+                                operation: wgpu::BlendOperation::Add,
-+                            },
-+                            alpha: wgpu::BlendComponent {
-+                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-+                                dst_factor: wgpu::BlendFactor::One,
-+                                operation: wgpu::BlendOperation::Add,
-+                            },
-+                        }),
-+                        write_mask: wgpu::ColorWrites::ALL,
-+                    })],
-+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                }),
-+                multiview_mask: None,
-+                cache: None,
-+            })
++            build_textured_pipeline(
++                device,
++                "egui_sw_pipeline",
++                &pipeline_layout,
++                &module,
++                output_color_format,
++                options,
++                "fs_main_gamma_sw",
++            )
 +        });
-+
-+        let sw_solid_pipeline = (!output_color_format.is_srgb()
-+            && !options.predictable_texture_filtering)
-+            .then(|| {
-+                profiling::scope!("create_sw_solid_render_pipeline");
-+                const SOLID_ATTRS: [wgpu::VertexAttribute; 2] = [
-+                    wgpu::VertexAttribute {
-+                        format: wgpu::VertexFormat::Float32x2,
-+                        offset: 0,
-+                        shader_location: 0,
-+                    },
-+                    wgpu::VertexAttribute {
-+                        format: wgpu::VertexFormat::Uint32,
-+                        offset: 16,
-+                        shader_location: 2,
-+                    },
-+                ];
-+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-+                    label: Some("egui_sw_solid_pipeline"),
-+                    layout: Some(&pipeline_layout),
-+                    vertex: wgpu::VertexState {
-+                        entry_point: Some("vs_solid"),
-+                        module: &module,
-+                        buffers: &[Some(wgpu::VertexBufferLayout {
-+                            array_stride: 5 * 4,
-+                            step_mode: wgpu::VertexStepMode::Vertex,
-+                            attributes: &SOLID_ATTRS,
-+                        })],
-+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                    },
-+                    primitive: wgpu::PrimitiveState {
-+                        topology: wgpu::PrimitiveTopology::TriangleList,
-+                        unclipped_depth: false,
-+                        conservative: false,
-+                        cull_mode: None,
-+                        front_face: wgpu::FrontFace::default(),
-+                        polygon_mode: wgpu::PolygonMode::default(),
-+                        strip_index_format: None,
-+                    },
-+                    depth_stencil: options.depth_stencil_format.map(|format| {
-+                        wgpu::DepthStencilState {
-+                            format,
-+                            depth_write_enabled: Some(false),
-+                            depth_compare: Some(wgpu::CompareFunction::Always),
-+                            stencil: wgpu::StencilState::default(),
-+                            bias: wgpu::DepthBiasState::default(),
-+                        }
-+                    }),
-+                    multisample: wgpu::MultisampleState {
-+                        alpha_to_coverage_enabled: false,
-+                        count: options.msaa_samples.max(1),
-+                        mask: !0,
-+                    },
-+                    fragment: Some(wgpu::FragmentState {
-+                        module: &module,
-+                        entry_point: Some("fs_solid_gamma"),
-+                        targets: &[Some(wgpu::ColorTargetState {
-+                            format: output_color_format,
-+                            blend: None,
-+                            write_mask: wgpu::ColorWrites::ALL,
-+                        })],
-+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-+                    }),
-+                    multiview_mask: None,
-+                    cache: None,
-+                })
-+            });
-+
-         let clear_pipeline = {
-             profiling::scope!("create_clear_pipeline");
-             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-@@ -517,24 +1023,34 @@
-             })
-         };
++        let sw_solid_pipeline = (can_specialize && software_rasterizer).then(|| {
++            profiling::scope!("create_sw_solid_render_pipeline");
++            build_sw_solid_pipeline(device, &pipeline_layout, &module, output_color_format, options)
++        });
++        let clear_pipeline = None;
  
 -        const VERTEX_BUFFER_START_CAPACITY: wgpu::BufferAddress =
 -            (core::mem::size_of::<Vertex>() * 1024) as _;
@@ -5854,11 +6348,14 @@
 +            ((core::mem::size_of::<Vertex>() + core::mem::size_of::<u32>() * 3) * 1024) as _;
  
          Self {
++            module,
++            pipeline_layout,
++            output_color_format,
              pipeline,
 +            fast_pipeline,
 +            sw_pipeline,
 +            sw_solid_pipeline,
-+            software_rasterizer: false,
++            software_rasterizer,
              clear_pipeline,
 -            vertex_buffer: SlicedBuffer {
 -                buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
@@ -5891,7 +6388,7 @@
              uniform_buffer,
              // Buffers on wgpu are zero initialized, so this is indeed its current state!
              previous_uniform_buffer_content: UniformBuffer::zeroed(),
-@@ -549,6 +1065,12 @@
+@@ -549,6 +1012,12 @@
          }
      }
  
@@ -5904,7 +6401,7 @@
      /// Executes the egui renderer onto an existing wgpu renderpass.
      ///
      /// Note that the lifetime of `render_pass` is `'static` which requires a call to [`wgpu::RenderPass::forget_lifetime`].
-@@ -565,139 +1087,392 @@
+@@ -565,139 +1034,405 @@
          paint_jobs: &[epaint::ClippedPrimitive],
          screen_descriptor: &ScreenDescriptor,
      ) {
@@ -6004,14 +6501,23 @@
          let size_in_pixels = screen_descriptor.size_in_pixels;
 +        let greyscale = self.previous_uniform_buffer_content.greyscale > 0.0;
 +        let textured_pipeline = if greyscale {
-+            &self.pipeline
++            self.pipeline
++                .as_ref()
++                .or(self.fast_pipeline.as_ref())
++                .or(self.sw_pipeline.as_ref())
++                .expect("at least one egui pipeline initialized")
 +        } else if self.software_rasterizer {
 +            self.sw_pipeline
 +                .as_ref()
 +                .or(self.fast_pipeline.as_ref())
-+                .unwrap_or(&self.pipeline)
++                .or(self.pipeline.as_ref())
++                .expect("at least one egui pipeline initialized")
 +        } else {
-+            self.fast_pipeline.as_ref().unwrap_or(&self.pipeline)
++            self.fast_pipeline
++                .as_ref()
++                .or(self.pipeline.as_ref())
++                .or(self.sw_pipeline.as_ref())
++                .expect("at least one egui pipeline initialized")
 +        };
  
 -        // Whether or not we need to reset the render pass because a paint callback has just
@@ -6157,7 +6663,7 @@
 +                bound_buffers: 0,
 +                occluders: &[],
 +            };
- 
++
 +            let mut mesh_iter = self.mesh_jobs.iter();
 +            for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in paint_jobs.iter().enumerate() {
 +                if let Some((jobs, lim)) = within
@@ -6168,7 +6674,7 @@
 +                    }
 +                    continue;
 +                }
-+
+ 
 +                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
                  if rect.width == 0 || rect.height == 0 {
 -                    // Skip rendering zero-sized clip areas.
@@ -6393,10 +6899,14 @@
 +                        )
 +                        .within(limit);
 +                        if rect.width > 0 && rect.height > 0 {
++                            let clear_pipeline = self
++                                .clear_pipeline
++                                .as_ref()
++                                .expect("clear pipeline initialized in update_buffers");
 +                            state.set_viewport(render_pass, 0.0, 0.0);
 +                            state.set_scissor(render_pass, [rect.x, rect.y, rect.width, rect.height]);
 +                            if state.pipeline != ActivePipeline::Clear {
-+                                render_pass.set_pipeline(&self.clear_pipeline);
++                                render_pass.set_pipeline(clear_pipeline);
 +                                state.pipeline = ActivePipeline::Clear;
 +                            }
 +                            render_pass.draw(0..3, 0..1);
@@ -6409,7 +6919,7 @@
  
          render_pass.set_scissor_rect(0, 0, size_in_pixels[0], size_in_pixels[1]);
      }
-@@ -820,7 +1595,8 @@
+@@ -820,7 +1555,8 @@
                      },
                      wgpu::BindGroupEntry {
                          binding: 2,
@@ -6419,7 +6929,7 @@
                              .as_entire_binding(),
                      },
                  ],
-@@ -946,7 +1722,7 @@
+@@ -946,7 +1682,7 @@
                  },
                  wgpu::BindGroupEntry {
                      binding: 2,
@@ -6428,7 +6938,7 @@
                          .as_entire_binding(),
                  },
              ],
-@@ -1009,7 +1785,7 @@
+@@ -1009,7 +1745,7 @@
                  },
                  wgpu::BindGroupEntry {
                      binding: 2,
@@ -6437,7 +6947,7 @@
                          .as_entire_binding(),
                  },
              ],
-@@ -1038,6 +1814,8 @@
+@@ -1038,6 +1774,8 @@
              screen_size_in_points,
              dithering: u32::from(self.options.dithering),
              predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
@@ -6446,7 +6956,7 @@
          };
          if uniform_buffer_content != self.previous_uniform_buffer_content {
              profiling::scope!("update uniforms");
-@@ -1049,117 +1827,250 @@
+@@ -1049,117 +1787,297 @@
              self.previous_uniform_buffer_content = uniform_buffer_content;
          }
  
@@ -6463,11 +6973,52 @@
 +            48
 +        };
 +
++        if uniform_buffer_content.greyscale > 0.0 && self.pipeline.is_none() {
++            profiling::scope!("create_render_pipeline");
++            self.pipeline = Some(build_textured_pipeline(
++                device,
++                "egui_pipeline",
++                &self.pipeline_layout,
++                &self.module,
++                self.output_color_format,
++                self.options,
++                general_fragment_entry(self.output_color_format),
++            ));
++        }
++        if self.software_rasterizer
++            && !self.output_color_format.is_srgb()
++            && !self.options.predictable_texture_filtering
++        {
++            if self.sw_pipeline.is_none() {
++                profiling::scope!("create_sw_render_pipeline");
++                self.sw_pipeline = Some(build_textured_pipeline(
++                    device,
++                    "egui_sw_pipeline",
++                    &self.pipeline_layout,
++                    &self.module,
++                    self.output_color_format,
++                    self.options,
++                    "fs_main_gamma_sw",
++                ));
++            }
++            if self.sw_solid_pipeline.is_none() {
++                profiling::scope!("create_sw_solid_render_pipeline");
++                self.sw_solid_pipeline = Some(build_sw_solid_pipeline(
++                    device,
++                    &self.pipeline_layout,
++                    &self.module,
++                    self.output_color_format,
++                    self.options,
++                ));
++            }
++        }
          let mut callbacks = Vec::new();
 -        let (vertex_count, index_count) = {
 -            profiling::scope!("count_vertices_indices");
 -            paint_jobs.iter().fold((0, 0), |acc, clipped_primitive| {
 -                match &clipped_primitive.primitive {
+-                    Primitive::Mesh(mesh) => {
+-                        (acc.0 + mesh.vertices.len(), acc.1 + mesh.indices.len())
 +        let mut mesh_count = 0usize;
 +        for clipped_primitive in paint_jobs {
 +            match &clipped_primitive.primitive {
@@ -6477,12 +7028,56 @@
 +                        callbacks.push(c.0.as_ref());
 +                    } else {
 +                        log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
-+                    }
+                     }
+-                    Primitive::Callback(callback) => {
+-                        if let Some(c) = callback.callback.downcast_ref::<Callback>() {
+-                            callbacks.push(c.0.as_ref());
+-                        } else {
+-                            log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
+-                        }
+-                        acc
 +                }
-+                Primitive::Clear(_) => {}
-+            }
++                Primitive::Clear(_) => {
++                    if self.clear_pipeline.is_none() {
++                        self.clear_pipeline = Some(build_clear_pipeline(
++                            device,
++                            self.output_color_format,
++                            self.options,
++                        ));
+                     }
+-                    Primitive::Clear(_) => acc,
+                 }
+-            })
+-        };
+-
+-        if index_count > 0 {
+-            profiling::scope!("indices", index_count.to_string().as_str());
+-
+-            self.index_buffer.slices.clear();
+-
+-            let required_index_buffer_size = (core::mem::size_of::<u32>() * index_count) as u64;
+-            if self.index_buffer.capacity < required_index_buffer_size {
+-                // Resize index buffer if needed.
+-                self.index_buffer.capacity =
+-                    (self.index_buffer.capacity * 2).at_least(required_index_buffer_size);
+-                self.index_buffer.buffer = create_index_buffer(device, self.index_buffer.capacity);
+             }
 +        }
-+
+ 
+-            let index_buffer_staging = queue.write_buffer_with(
+-                &self.index_buffer.buffer,
+-                0,
+-                #[expect(clippy::unwrap_used)] // Checked above
+-                NonZeroU64::new(required_index_buffer_size).unwrap(),
+-            );
+-
+-            let Some(mut index_buffer_staging) = index_buffer_staging else {
+-                panic!(
+-                    "Failed to create staging buffer for index data. Index count: {index_count}. Required index buffer size: {required_index_buffer_size}. Actual size {} and capacity: {} (bytes)",
+-                    self.index_buffer.buffer.size(),
+-                    self.index_buffer.capacity
+-                );
+-            };
 +        self.mesh_jobs.clear();
 +        self.mesh_occluders.clear();
 +        self.frame_occluders.clear();
@@ -6495,7 +7090,9 @@
 +        self.culled_ranges.resize(mesh_count, None);
 +        self.mesh_occ_ranges_scratch.clear();
 +        self.mesh_occ_ranges_scratch.resize(mesh_count, 0..0);
-+
+ 
+-            let mut index_offset = 0;
+-            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
 +        {
 +            profiling::scope!("cull_geometry");
 +            self.active_occs_scratch.clear();
@@ -6505,9 +7102,15 @@
 +            {
 +                let rect = ScissorRect::new(clip_rect, scale, size_in_pixels);
 +                let clip_px = rect.pixels();
-+                match primitive {
+                 match primitive {
                      Primitive::Mesh(mesh) => {
--                        (acc.0 + mesh.vertices.len(), acc.1 + mesh.indices.len())
+-                        let size = mesh.indices.len() * core::mem::size_of::<u32>();
+-                        let slice = index_offset..(size + index_offset);
+-                        index_buffer_staging
+-                            .slice(slice.clone())
+-                            .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
+-                        self.index_buffer.slices.push(slice);
+-                        index_offset += size;
 +                        mesh_idx -= 1;
 +                        if rect.width == 0 || rect.height == 0 {
 +                            continue;
@@ -6545,10 +7148,8 @@
 +                        for &occ in &self.own_occs_scratch {
 +                            occlude::push_occluder(&mut self.active_occs_scratch, occ);
 +                        }
-                     }
-                     Primitive::Callback(callback) => {
--                        if let Some(c) = callback.callback.downcast_ref::<Callback>() {
--                            callbacks.push(c.0.as_ref());
++                    }
++                    Primitive::Callback(callback) => {
 +                        let Some(cbfn) = callback.callback.downcast_ref::<Callback>() else {
 +                            continue;
 +                        };
@@ -6576,66 +7177,26 @@
 +                                    damage::overlap(occ, clip_px),
 +                                );
 +                            }
-                         } else {
--                            log::warn!("Unknown paint callback: expected `egui_wgpu::Callback`");
++                        } else {
 +                            self.active_occs_scratch.clear();
-                         }
--                        acc
-                     }
--                    Primitive::Clear(_) => acc,
++                        }
++                    }
 +                    Primitive::Clear(_) => {
 +                        self.active_occs_scratch.clear();
-+                    }
+                     }
+-                    Primitive::Callback(_) | Primitive::Clear(_) => {}
                  }
--            })
--        };
--
--        if index_count > 0 {
--            profiling::scope!("indices", index_count.to_string().as_str());
--
--            self.index_buffer.slices.clear();
--
--            let required_index_buffer_size = (core::mem::size_of::<u32>() * index_count) as u64;
--            if self.index_buffer.capacity < required_index_buffer_size {
--                // Resize index buffer if needed.
--                self.index_buffer.capacity =
--                    (self.index_buffer.capacity * 2).at_least(required_index_buffer_size);
--                self.index_buffer.buffer = create_index_buffer(device, self.index_buffer.capacity);
              }
-+        }
+         }
+-        if vertex_count > 0 {
+-            profiling::scope!("vertices", vertex_count.to_string().as_str());
  
--            let index_buffer_staging = queue.write_buffer_with(
--                &self.index_buffer.buffer,
--                0,
--                #[expect(clippy::unwrap_used)] // Checked above
--                NonZeroU64::new(required_index_buffer_size).unwrap(),
--            );
--
--            let Some(mut index_buffer_staging) = index_buffer_staging else {
--                panic!(
--                    "Failed to create staging buffer for index data. Index count: {index_count}. Required index buffer size: {required_index_buffer_size}. Actual size {} and capacity: {} (bytes)",
--                    self.index_buffer.buffer.size(),
--                    self.index_buffer.capacity
--                );
--            };
--
--            let mut index_offset = 0;
+-            self.vertex_buffer.slices.clear();
 +        let mut vertex_count = 0usize;
 +        let mut index_count = 0usize;
 +        {
 +            let mut m = 0usize;
-             for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
--                match primitive {
--                    Primitive::Mesh(mesh) => {
--                        let size = mesh.indices.len() * core::mem::size_of::<u32>();
--                        let slice = index_offset..(size + index_offset);
--                        index_buffer_staging
--                            .slice(slice.clone())
--                            .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
--                        self.index_buffer.slices.push(slice);
--                        index_offset += size;
--                    }
--                    Primitive::Callback(_) | Primitive::Clear(_) => {}
++            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
 +                if let Primitive::Mesh(mesh) = primitive {
 +                    let (v_len, i_len) = match &self.culled_ranges[m] {
 +                        Some((vr, ir)) => (vr.len(), ir.len()),
@@ -6644,13 +7205,9 @@
 +                    vertex_count += v_len;
 +                    index_count += i_len;
 +                    m += 1;
-                 }
-             }
-         }
--        if vertex_count > 0 {
--            profiling::scope!("vertices", vertex_count.to_string().as_str());
--
--            self.vertex_buffer.slices.clear();
++                }
++            }
++        }
  
 -            let required_vertex_buffer_size =
 -                (core::mem::size_of::<Vertex>() * vertex_count) as u64;
@@ -6781,7 +7338,7 @@
          }
  
          let mut user_cmd_bufs = Vec::new();
-@@ -1203,8 +2114,13 @@
+@@ -1203,8 +2121,13 @@
  const WRAP_MODE_REPEAT: u32 = 1;
  const WRAP_MODE_MIRRORED_REPEAT: u32 = 2;
  
@@ -6797,7 +7354,7 @@
  
  fn wrap_mode_flag(wrap_mode: epaint::textures::TextureWrapMode) -> u32 {
      match wrap_mode {
-@@ -1225,13 +2141,15 @@
+@@ -1225,13 +2148,15 @@
  }
  
  /// Index into [`Renderer::texture_flag_buffers`]: the texture flags
@@ -6817,14 +7374,13 @@
  }
  
  fn create_sampler(
-@@ -1263,21 +2181,11 @@
+@@ -1263,21 +2188,11 @@
      })
  }
  
 -fn create_vertex_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-+fn create_dynamic_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-     profiling::function_scope!();
-     device.create_buffer(&wgpu::BufferDescriptor {
+-    profiling::function_scope!();
+-    device.create_buffer(&wgpu::BufferDescriptor {
 -        label: Some("egui_vertex_buffer"),
 -        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
 -        size,
@@ -6833,8 +7389,9 @@
 -}
 -
 -fn create_index_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
--    profiling::function_scope!();
--    device.create_buffer(&wgpu::BufferDescriptor {
++fn create_dynamic_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+     profiling::function_scope!();
+     device.create_buffer(&wgpu::BufferDescriptor {
 -        label: Some("egui_index_buffer"),
 -        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
 +        label: Some("egui_dynamic_buffer"),
@@ -6842,7 +7399,7 @@
          size,
          mapped_at_creation: false,
      })
-@@ -1318,6 +2226,28 @@
+@@ -1318,6 +2233,28 @@
              height: clip_max_y - clip_min_y,
          }
      }
@@ -6871,8 +7428,9 @@
  }
  
  // Compile-time check that `Renderer` is `Send + Sync`.
---- a/egui-wgpu/src/threaded.rs
-+++ b/egui-wgpu/src/threaded.rs
+diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
+--- orig/egui-wgpu/src/threaded.rs
++++ new/egui-wgpu/src/threaded.rs
 @@ -0,0 +1,351 @@
 +//! Lets a thread of its own talk to the driver, so that the thread that runs egui does not.
 +//!
@@ -7225,8 +7783,9 @@
 +        }
 +    }
 +}
---- a/egui-wgpu/src/winit.rs
-+++ b/egui-wgpu/src/winit.rs
+diff -ruN orig/egui-wgpu/src/winit.rs new/egui-wgpu/src/winit.rs
+--- orig/egui-wgpu/src/winit.rs
++++ new/egui-wgpu/src/winit.rs
 @@ -3,7 +3,9 @@
  #![expect(unsafe_code)]
  
@@ -7320,9 +7879,9 @@
      readback_waiter: Option<ReadbackWaiter>,
  
      instance: wgpu::Instance,
-+    /// What was made before the first window, for that window.
++    /// What was started before the first window, for that window.
 +    #[cfg(target_os = "linux")]
-+    early: Option<crate::early::Gpu>,
++    early: Option<crate::early::EarlySetup>,
      render_state: Option<RenderState>,
  
      // Per viewport/window:
@@ -7337,15 +7896,21 @@
  }
  
  // Compile-time check that `Painter` is `Send + Sync`.
-@@ -182,9 +264,19 @@
+@@ -182,9 +264,25 @@
          support_transparent_backbuffer: bool,
          options: RendererOptions,
      ) -> Self {
 +        #[cfg(target_os = "linux")]
 +        crate::early::step("window_made");
 +        #[cfg(target_os = "linux")]
-+        let (instance, early) = match config.early.as_ref().and_then(|early| early.take()) {
-+            Some((instance, gpu)) => (instance, Some(gpu)),
++        let (instance, early) = match config.early.clone() {
++            Some(early) => match early.take_instance() {
++                Some(instance) => (instance, Some(early)),
++                None => {
++                    early.cancel();
++                    (config.wgpu_setup.new_instance().await, None)
++                }
++            },
 +            None => (config.wgpu_setup.new_instance().await, None),
 +        };
 +        #[cfg(not(target_os = "linux"))]
@@ -7357,7 +7922,7 @@
              context,
              config,
              options,
-@@ -199,9 +291,16 @@
+@@ -199,9 +297,16 @@
              depth_texture_view: Default::default(),
              surfaces: Default::default(),
              msaa_texture_view: Default::default(),
@@ -7374,7 +7939,7 @@
      /// Get the [`RenderState`].
      ///
      /// Will return [`None`] if the render state has not been initialized yet.
-@@ -325,11 +424,12 @@
+@@ -325,11 +430,12 @@
      }
  
      fn configure_surface(
@@ -7388,7 +7953,7 @@
  
          let SurfaceConfig {
              present_mode,
-@@ -548,7 +648,7 @@
+@@ -548,7 +654,7 @@
          &mut self,
          viewport_id: ViewportId,
          window: &winit::window::Window,
@@ -7397,24 +7962,39 @@
              &wgpu::Instance,
          ) -> Result<wgpu::Surface<'static>, crate::WgpuError>,
      ) -> Result<(), crate::WgpuError> {
-@@ -567,8 +667,22 @@
+@@ -567,8 +673,38 @@
                  ),
              }
          }
--        let surface = create_normal_surface(&self.instance)?;
--        self.add_surface(surface, None, viewport_id, size).await
-+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
-+        let mut surface = create_normal_surface(&self.instance)?;
 +        #[cfg(target_os = "linux")]
-+        if let Some(gpu) = self.early.take() {
-+            self.render_state = crate::render_state_of(&self.instance, gpu, &surface, self.options);
-+            if self.render_state.is_none() {
-+                // Another adapter may do, and this instance may not know all of them.
-+                drop(surface);
-+                self.instance = self.config.wgpu_setup.new_instance().await;
-+                surface = create_normal_surface(&self.instance)?;
++        let surface = match (create_normal_surface(&self.instance), self.early.take()) {
++            (first_surface, Some(early)) => {
++                let gpu = early.take_gpu();
++                let ready = match (first_surface, gpu) {
++                    (Ok(surface), Some(gpu)) => {
++                        self.render_state =
++                            crate::render_state_of(&self.instance, gpu, &surface, self.options);
++                        self.render_state.is_some().then_some(surface)
++                    }
++                    (first_surface, _) => {
++                        drop(first_surface);
++                        None
++                    }
++                };
++                match ready {
++                    Some(surface) => surface,
++                    None => {
++                        // Another adapter or backend may do, and this instance may not know all of them.
++                        self.instance = self.config.wgpu_setup.new_instance().await;
++                        create_normal_surface(&self.instance)?
++                    }
++                }
 +            }
-+        }
++            (first_surface, None) => first_surface?,
++        };
++        #[cfg(not(target_os = "linux"))]
+         let surface = create_normal_surface(&self.instance)?;
+-        self.add_surface(surface, None, viewport_id, size).await
 +        let added = self.add_surface(surface, None, viewport_id, size).await;
 +        #[cfg(target_os = "linux")]
 +        crate::early::step("surface_ready");
@@ -7422,7 +8002,7 @@
      }
  
      async fn add_surface(
-@@ -635,6 +749,10 @@
+@@ -635,6 +771,10 @@
                  present_with_transaction: false,
                  needs_reconfigure: false,
                  needs_recreate: false,
@@ -7433,7 +8013,7 @@
              },
          );
          let Some(width) = NonZeroU32::new(width) else {
-@@ -826,6 +944,8 @@
+@@ -826,6 +966,8 @@
              }
          }
  
@@ -7442,7 +8022,7 @@
          let capture = !capture_data.is_empty();
          let mut vsync_sec = 0.0;
  
-@@ -868,6 +988,20 @@
+@@ -868,6 +1010,20 @@
              pixels_per_point,
          };
  
@@ -7463,7 +8043,7 @@
          let user_cmd_bufs = {
              let mut renderer = render_state.renderer.write();
              #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
-@@ -917,10 +1051,12 @@
+@@ -917,10 +1073,12 @@
              other => {
                  match (*self.config.on_surface_status)(&other) {
                      SurfaceErrorAction::Reconfigure => {
@@ -7476,7 +8056,7 @@
                          // Because of ownership, I could not find an easy way to do a full recovery here,
                          // as that would involve dropping the old surface and creating a new one.
                          // For now, we defer the recreation to the beginning of the next frame (which
-@@ -938,6 +1074,57 @@
+@@ -938,6 +1096,57 @@
              }
          };
  
@@ -7534,7 +8114,7 @@
          let mut capture_buffer = None;
          {
              let renderer = render_state.renderer.read();
-@@ -992,12 +1179,15 @@
+@@ -992,12 +1201,15 @@
                      view,
                      resolve_target,
                      ops: wgpu::Operations {
@@ -7556,7 +8136,7 @@
                          store: wgpu::StoreOp::Store,
                      },
                      depth_slice: None,
-@@ -1037,11 +1227,18 @@
+@@ -1037,11 +1249,18 @@
              // Forgetting the pass' lifetime means that we are no longer compile-time protected from
              // runtime errors caused by accessing the parent encoder before the render pass is dropped.
              // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
@@ -7580,7 +8160,7 @@
  
              if capture && let Some(capture_state) = &mut self.screen_capture_state {
                  capture_buffer = Some(capture_state.copy_textures(
-@@ -1093,12 +1290,18 @@
+@@ -1093,12 +1312,18 @@
          };
  
          if let Some(output_frame) = output_frame {
@@ -7600,8 +8180,9 @@
              vsync_sec += start.elapsed().as_secs_f32();
          }
  
---- a/epaint/src/mesh.rs
-+++ b/epaint/src/mesh.rs
+diff -ruN orig/epaint/src/mesh.rs new/epaint/src/mesh.rs
+--- orig/epaint/src/mesh.rs
++++ new/epaint/src/mesh.rs
 @@ -126,6 +126,19 @@
          bounds
      }
@@ -7639,8 +8220,9 @@
      }
  
      /// Add a colored vertex.
---- a/epaint/src/tessellator.rs
-+++ b/epaint/src/tessellator.rs
+diff -ruN orig/epaint/src/tessellator.rs new/epaint/src/tessellator.rs
+--- orig/epaint/src/tessellator.rs
++++ new/epaint/src/tessellator.rs
 @@ -1537,6 +1537,25 @@
          };
  
@@ -7676,8 +8258,9 @@
                  {
                      return;
                  }
---- a/epaint/src/text/font_face.rs
-+++ b/epaint/src/text/font_face.rs
+diff -ruN orig/epaint/src/text/font_face.rs new/epaint/src/text/font_face.rs
+--- orig/epaint/src/text/font_face.rs
++++ new/epaint/src/text/font_face.rs
 @@ -11,8 +11,9 @@
  
  use crate::{
@@ -8142,8 +8725,9 @@
  
      #[test]
      fn default_location_with_and_without_coordinates_is_the_same() {
---- a/epaint/src/text/font_tweak.rs
-+++ b/epaint/src/text/font_tweak.rs
+diff -ruN orig/epaint/src/text/font_tweak.rs new/epaint/src/text/font_tweak.rs
+--- orig/epaint/src/text/font_tweak.rs
++++ new/epaint/src/text/font_tweak.rs
 @@ -170,6 +170,29 @@
      }
  }
@@ -8174,8 +8758,9 @@
  /// Tuning for [`HintingTarget::Smooth`], mirroring `skrifa`'s `Target::Smooth`.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
---- a/epaint/src/text/glyph_atlas.rs
-+++ b/epaint/src/text/glyph_atlas.rs
+diff -ruN orig/epaint/src/text/glyph_atlas.rs new/epaint/src/text/glyph_atlas.rs
+--- orig/epaint/src/text/glyph_atlas.rs
++++ new/epaint/src/text/glyph_atlas.rs
 @@ -219,7 +219,9 @@
  impl GlyphAtlas {
      pub fn new(options: TextOptions) -> Self {
@@ -8187,8 +8772,9 @@
          Self {
              atlas: TextureAtlas::new([texture_width, initial_height], options),
              outline_glyphs: Default::default(),
---- a/epaint/src/text/text_layout.rs
-+++ b/epaint/src/text/text_layout.rs
+diff -ruN orig/epaint/src/text/text_layout.rs new/epaint/src/text/text_layout.rs
+--- orig/epaint/src/text/text_layout.rs
++++ new/epaint/src/text/text_layout.rs
 @@ -1150,11 +1150,13 @@
  
      let mut scratch = BackgroundScratch::default();
@@ -8318,270 +8904,9 @@
      fn layout_without_fonts(text: &str, policy: MissingGlyphPolicy) -> Arc<Galley> {
          let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::empty())
              .with_missing_glyph_policy(policy);
---- a/wgpu-core/Cargo.toml
-+++ b/wgpu-core/Cargo.toml
-@@ -212,6 +212,10 @@
- version = "30.0.0"
- optional = true
- 
-+[target.'cfg(target_os = "linux")'.dependencies.ash]
-+version = "0.38"
-+default-features = false
-+
- [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.wgpu-core-deps-windows-linux-android]
- version = "30.0.0"
- optional = true
---- a/wgpu-core/src/device/resource.rs
-+++ b/wgpu-core/src/device/resource.rs
-@@ -5404,6 +5404,7 @@
-                     device: Arc::clone(self),
-                     config: config.clone(),
-                     acquired_texture: None,
-+                    drawn: Vec::new(),
-                 });
-             }
- 
---- a/wgpu-core/src/present.rs
-+++ b/wgpu-core/src/present.rs
-@@ -36,6 +36,26 @@
-     pub(crate) device: Arc<Device>,
-     pub(crate) config: wgt::SurfaceConfiguration<Vec<wgt::TextureFormat>>,
-     pub(crate) acquired_texture: Option<Arc<resource::Texture>>,
-+    /// The images that went to be presented since the surface was configured. They still show what was
-+    /// drawn on them, so that a pass which loads one draws over that.
-+    pub(crate) drawn: Vec<u64>,
-+}
-+
-+/// Tells the images of a swapchain apart. `None` where they do not keep what was drawn on them.
-+fn image_of(texture: &dyn hal::DynSurfaceTexture) -> Option<u64> {
-+    #[cfg(all(vulkan, target_os = "linux"))]
-+    {
-+        use ash::vk::Handle as _;
-+        let texture: &dyn hal::DynTexture = texture.borrow();
-+        let texture = texture.as_any().downcast_ref::<hal::vulkan::Texture>()?;
-+        // SAFETY: Only its number is used.
-+        return Some(unsafe { texture.raw_handle() }.as_raw());
-+    }
-+    #[cfg(not(all(vulkan, target_os = "linux")))]
-+    {
-+        _ = texture;
-+        None
-+    }
- }
- 
- #[derive(Clone, Debug, Error)]
-@@ -226,6 +246,7 @@
- 
-                 let mut presentation = self.presentation.lock();
-                 let present = presentation.as_mut().unwrap();
-+                let is_drawn = image_of(&*ast.texture).is_some_and(|image| present.drawn.contains(&image));
-                 let texture = resource::Texture::new(
-                     &device,
-                     resource::TextureInner::Surface { raw: ast.texture },
-@@ -235,7 +256,7 @@
-                     resource::TextureClearMode::Surface {
-                         clear_view: ManuallyDrop::new(clear_view),
-                     },
--                    true,
-+                    !is_drawn,
-                 );
- 
-                 let texture = Arc::new(texture);
-@@ -244,7 +265,14 @@
-                     .trackers
-                     .lock()
-                     .textures
--                    .insert_single(&texture, wgt::TextureUses::UNINITIALIZED);
-+                    .insert_single(
-+                        &texture,
-+                        if is_drawn {
-+                            wgt::TextureUses::PRESENT
-+                        } else {
-+                            wgt::TextureUses::UNINITIALIZED
-+                        },
-+                    );
- 
-                 if present.acquired_texture.is_some() {
-                     return Err(SurfaceError::AlreadyAcquired);
-@@ -352,8 +380,16 @@
-                 // [`wgpu_hal::Queue::present`] requires the queue to be synchronized with submit calls and
-                 // other present calls. Locking command indices prevents submits which must increment the
-                 // submission index, and by `write`ing prevents other present calls.
--                let _command_indices = device.command_indices.write();
--                unsafe { raw_queue.present(raw_surface, raw) }
-+                let command_indices = device.command_indices.write();
-+                let image = image_of(&*raw);
-+                let result = unsafe { raw_queue.present(raw_surface, raw) };
-+                drop(command_indices);
-+                if let (Some(image), Some(present)) = (image, surface.presentation.lock().as_mut()) {
-+                    if !present.drawn.contains(&image) {
-+                        present.drawn.push(image);
-+                    }
-+                }
-+                result
-             }
-             _ => unreachable!(),
-         };
---- a/eframe/src/epi.rs
-+++ b/eframe/src/epi.rs
-@@ -275,6 +275,11 @@
-         true
-     }
- 
-+    /// Defers a requested native redraw by this duration, keeping input queued.
-+    fn redraw_delay(&mut self) -> std::time::Duration {
-+        std::time::Duration::ZERO
-+    }
-+
-     /// A hook for manipulating or filtering raw input before it is processed by [`Self::ui`].
-     ///
-     /// This function provides a way to modify or filter input events before they are processed by egui.
---- a/eframe/src/native/glow_integration.rs
-+++ b/eframe/src/native/glow_integration.rs
-@@ -473,6 +473,12 @@
- }
- 
- impl WinitApp for GlowWinitApp<'_> {
-+    fn redraw_delay(&mut self) -> std::time::Duration {
-+        self.running
-+            .as_mut()
-+            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
-+    }
-+
-     fn egui_ctx(&self) -> Option<&egui::Context> {
-         self.running.as_ref().map(|r| &r.integration.egui_ctx)
-     }
---- a/eframe/src/native/run.rs
-+++ b/eframe/src/native/run.rs
-@@ -113,6 +113,22 @@
-         }
-     }
- 
-+    fn redraw(
-+        &mut self,
-+        event_loop: &ActiveEventLoop,
-+        window_id: WindowId,
-+    ) -> Result<EventResult> {
-+        let delay = self.winit_app.redraw_delay();
-+        if !delay.is_zero() {
-+            let when = Instant::now() + delay;
-+            // An already-due request must not override this retry deadline.
-+            self.windows_next_repaint_times.insert(window_id, when);
-+            return Ok(EventResult::Wait);
-+        }
-+        self.winit_app
-+            .run_ui_and_paint(event_loop, window_id, PassMode::Full)
-+    }
-+
-     fn handle_event_result(
-         &mut self,
-         event_loop: &ActiveEventLoop,
-@@ -133,9 +149,7 @@
-                 .insert(window_id, Instant::now());
- 
-             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
--            event_result = self
--                .winit_app
--                .run_ui_and_paint(event_loop, window_id, PassMode::Full);
-+            event_result = self.redraw(event_loop, window_id);
-         }
- 
-         let combined_result = event_result.map(|event_result| match event_result {
-@@ -249,9 +263,7 @@
-         // RedrawRequested events on Windows. This ensures that viewport
-         // commands like Visible(true) are still processed.
-         for window_id in &invisible_window_ids {
--            let event_result =
--                self.winit_app
--                    .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
-+            let event_result = self.redraw(event_loop, *window_id);
-             self.handle_event_result(event_loop, event_result);
-         }
- 
-@@ -438,8 +450,7 @@
-             let event_result = match event {
-                 winit::event::WindowEvent::RedrawRequested => {
-                     self.windows_redraw_deadlines.remove(&window_id);
--                    self.winit_app
--                        .run_ui_and_paint(event_loop, window_id, PassMode::Full)
-+                    self.redraw(event_loop, window_id)
-                 }
-                 _ => self.winit_app.window_event(event_loop, window_id, event),
-             };
---- a/eframe/src/native/wgpu_integration.rs
-+++ b/eframe/src/native/wgpu_integration.rs
-@@ -226,6 +226,23 @@
-         builder: ViewportBuilder,
-     ) -> crate::Result<&mut WgpuWinitRunning<'app>> {
-         profiling::function_scope!();
-+        // Before the painter, which may wait for a thread that sets up the GPU.
-+        let mut egui_winit = egui_winit::State::new(
-+            egui_ctx.clone(),
-+            ViewportId::ROOT,
-+            event_loop,
-+            Some(window.scale_factor() as f32),
-+            event_loop.system_theme(),
-+            None,
-+        );
-+        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
-+
-+        #[cfg(feature = "accesskit")]
-+        {
-+            let event_loop_proxy = self.repaint_proxy.lock().clone();
-+            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
-+        }
-+
-         // Inject the display handle into the wgpu setup so that wgpu can create
-         // surfaces on platforms that require it (e.g. GLES on Wayland).
-         let mut wgpu_options = self.native_options.wgpu_options.clone();
-@@ -306,20 +323,8 @@
-             });
-         }
- 
--        let mut egui_winit = egui_winit::State::new(
--            egui_ctx.clone(),
--            ViewportId::ROOT,
--            event_loop,
--            Some(window.scale_factor() as f32),
--            event_loop.system_theme(),
--            painter.max_texture_side(),
--        );
--        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
--
--        #[cfg(feature = "accesskit")]
--        {
--            let event_loop_proxy = self.repaint_proxy.lock().clone();
--            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
-+        if let Some(side) = painter.max_texture_side() {
-+            egui_winit.set_max_texture_side(side);
-         }
- 
-         let app_creator = core::mem::take(&mut self.app_creator)
-@@ -400,6 +405,12 @@
- }
- 
- impl WinitApp for WgpuWinitApp<'_> {
-+    fn redraw_delay(&mut self) -> std::time::Duration {
-+        self.running
-+            .as_mut()
-+            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
-+    }
-+
-     fn egui_ctx(&self) -> Option<&egui::Context> {
-         self.running.as_ref().map(|r| &r.integration.egui_ctx)
-     }
---- a/eframe/src/native/winit_integration.rs
-+++ b/eframe/src/native/winit_integration.rs
-@@ -110,6 +110,7 @@
- }
- 
- pub trait WinitApp {
-+    fn redraw_delay(&mut self) -> std::time::Duration;
-     fn egui_ctx(&self) -> Option<&egui::Context>;
- 
-     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
---- a/sctk-adwaita/src/lib.rs
-+++ b/sctk-adwaita/src/lib.rs
+diff -ruN orig/sctk-adwaita/src/lib.rs new/sctk-adwaita/src/lib.rs
+--- orig/sctk-adwaita/src/lib.rs
++++ new/sctk-adwaita/src/lib.rs
 @@ -86,6 +86,10 @@
      wm_capabilities: WindowManagerCapabilities,
      mouse: MouseState,
@@ -8701,3 +9026,110 @@
      }
  }
  
+diff -ruN orig/wgpu-core/Cargo.toml new/wgpu-core/Cargo.toml
+--- orig/wgpu-core/Cargo.toml
++++ new/wgpu-core/Cargo.toml
+@@ -212,6 +212,10 @@
+ version = "30.0.0"
+ optional = true
+ 
++[target.'cfg(target_os = "linux")'.dependencies.ash]
++version = "0.38"
++default-features = false
++
+ [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.wgpu-core-deps-windows-linux-android]
+ version = "30.0.0"
+ optional = true
+diff -ruN orig/wgpu-core/src/device/resource.rs new/wgpu-core/src/device/resource.rs
+--- orig/wgpu-core/src/device/resource.rs
++++ new/wgpu-core/src/device/resource.rs
+@@ -5404,6 +5404,7 @@
+                     device: Arc::clone(self),
+                     config: config.clone(),
+                     acquired_texture: None,
++                    drawn: Vec::new(),
+                 });
+             }
+ 
+diff -ruN orig/wgpu-core/src/present.rs new/wgpu-core/src/present.rs
+--- orig/wgpu-core/src/present.rs
++++ new/wgpu-core/src/present.rs
+@@ -36,6 +36,26 @@
+     pub(crate) device: Arc<Device>,
+     pub(crate) config: wgt::SurfaceConfiguration<Vec<wgt::TextureFormat>>,
+     pub(crate) acquired_texture: Option<Arc<resource::Texture>>,
++    /// The images that went to be presented since the surface was configured. They still show what was
++    /// drawn on them, so that a pass which loads one draws over that.
++    pub(crate) drawn: Vec<u64>,
++}
++
++/// Tells the images of a swapchain apart. `None` where they do not keep what was drawn on them.
++fn image_of(texture: &dyn hal::DynSurfaceTexture) -> Option<u64> {
++    #[cfg(all(vulkan, target_os = "linux"))]
++    {
++        use ash::vk::Handle as _;
++        let texture: &dyn hal::DynTexture = texture.borrow();
++        let texture = texture.as_any().downcast_ref::<hal::vulkan::Texture>()?;
++        // SAFETY: Only its number is used.
++        return Some(unsafe { texture.raw_handle() }.as_raw());
++    }
++    #[cfg(not(all(vulkan, target_os = "linux")))]
++    {
++        _ = texture;
++        None
++    }
+ }
+ 
+ #[derive(Clone, Debug, Error)]
+@@ -226,6 +246,7 @@
+ 
+                 let mut presentation = self.presentation.lock();
+                 let present = presentation.as_mut().unwrap();
++                let is_drawn = image_of(&*ast.texture).is_some_and(|image| present.drawn.contains(&image));
+                 let texture = resource::Texture::new(
+                     &device,
+                     resource::TextureInner::Surface { raw: ast.texture },
+@@ -235,7 +256,7 @@
+                     resource::TextureClearMode::Surface {
+                         clear_view: ManuallyDrop::new(clear_view),
+                     },
+-                    true,
++                    !is_drawn,
+                 );
+ 
+                 let texture = Arc::new(texture);
+@@ -244,7 +265,14 @@
+                     .trackers
+                     .lock()
+                     .textures
+-                    .insert_single(&texture, wgt::TextureUses::UNINITIALIZED);
++                    .insert_single(
++                        &texture,
++                        if is_drawn {
++                            wgt::TextureUses::PRESENT
++                        } else {
++                            wgt::TextureUses::UNINITIALIZED
++                        },
++                    );
+ 
+                 if present.acquired_texture.is_some() {
+                     return Err(SurfaceError::AlreadyAcquired);
+@@ -352,8 +380,16 @@
+                 // [`wgpu_hal::Queue::present`] requires the queue to be synchronized with submit calls and
+                 // other present calls. Locking command indices prevents submits which must increment the
+                 // submission index, and by `write`ing prevents other present calls.
+-                let _command_indices = device.command_indices.write();
+-                unsafe { raw_queue.present(raw_surface, raw) }
++                let command_indices = device.command_indices.write();
++                let image = image_of(&*raw);
++                let result = unsafe { raw_queue.present(raw_surface, raw) };
++                drop(command_indices);
++                if let (Some(image), Some(present)) = (image, surface.presentation.lock().as_mut()) {
++                    if !present.drawn.contains(&image) {
++                        present.drawn.push(image);
++                    }
++                }
++                result
+             }
+             _ => unreachable!(),
+         };

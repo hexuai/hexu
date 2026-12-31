@@ -4,7 +4,7 @@ use crate::tp::{ConfigSetting, TpCli};
 use serde::Serialize;
 
 const SECTIONS: &[(&str, &str)] = &[
-    ("General", "settingsLevel"),
+    ("General", "settingsLevel onboardingPreset"),
     (
         "Appearance",
         "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
@@ -27,7 +27,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Agent Graph", "agentGraphMode"),
     (
         "Voice",
-        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests",
+        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests dictationContextBiasing dictationCustomTerms",
     ),
     (
         "Notifications",
@@ -125,6 +125,7 @@ fn choices(key: &str, plugin_themes: &[String]) -> Value {
         "titlebarStyle" => encode(TitlebarStyle::ALL),
         "terminalTheme" => encode(TerminalTheme::ALL),
         "settingsLevel" => encode(SettingsLevel::ALL),
+        "onboardingPreset" => encode(config::OnboardingPreset::ALL),
         "density" => encode(DensityPreset::ALL),
         "sidebarSort" => encode(SidebarSort::ALL),
         "sidebarTrailing" => encode(SidebarTrailing::ALL),
@@ -218,6 +219,8 @@ fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> 
             let alias = match key.as_str() {
                 "spaceHoldDictationDelayMs" => "hold to dictate delay",
                 "reviewManagerDictationBeforeSend" => "review before sending dictation Manager Ctrl+Space chat hold Space release to send",
+                "dictationContextBiasing" => "context biasing voice dictation vocabulary workspace terms",
+                "dictationCustomTerms" => "custom vocabulary bias terms phrases dictation",
                 "animateInterface" => "motion",
                 "monoFont" => "terminal font code font",
                 _ => "",
@@ -513,7 +516,7 @@ impl AppState {
         id: &str,
     ) -> Result<Value, &'static str> {
         if action == "context" {
-            return self.request_manager_context(ctx, id, input["includeSpydr"] != false);
+            return self.request_manager_context(ctx, id, input["includeHive"] != false);
         }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
@@ -921,7 +924,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn"
+                "hosts" | "daemonUrl" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn"
             ) {
                 continue;
             }
@@ -932,10 +935,13 @@ mod tests {
         }
         assert_eq!(
             local_rows(&doc, &[], "agent graph")[0]["validValues"],
-            json!(["classic", "guild", "platinum", "sortie", "spydr"])
+            json!(["classic", "guild", "platinum", "sortie", "hive"])
         );
         let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();
         assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
+        let hive_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("hive"), &[]).unwrap();
+        assert_eq!(hive_cfg.agent_graph_mode, config::GraphMode::Spydr);
+        assert!(change_config(&AppConfig::default(), "agentGraphMode", &json!("spydr"), &[]).is_err());
         assert!(change_config(&config, "agentGraphMode", &json!("invalid"), &[]).is_err());
         let items: Vec<ConfigSetting> =
             serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();
@@ -1024,8 +1030,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "manager-ugit-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));

@@ -1,13 +1,20 @@
 use super::*;
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{ExitStatus, Stdio};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncRead, AsyncReadExt};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::process::Command;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const JOB: Duration = Duration::from_secs(30 * 60);
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SETUP: Duration = Duration::from_secs(120);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn command(bin: &Path) -> Command {
     let mut cmd = std::process::Command::new(bin);
     crate::host::without_console(&mut cmd);
@@ -40,6 +47,7 @@ pub(super) fn command(bin: &Path) -> Command {
 pub(super) const OUTPUT_LIMIT: usize = 32 * 1024;
 
 // Drain both pipes through EOF even when the guest writes more than we display.
+#[cfg(not(target_arch = "wasm32"))]
 async fn tail(mut pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
@@ -62,15 +70,18 @@ async fn tail(mut pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result
     Ok(text)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn output(cmd: Command, deadline: Duration) -> Result<String, String> {
     output_limit(cmd, deadline, OUTPUT_LIMIT).await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn output_limit(cmd: Command, deadline: Duration, limit: usize) -> Result<String, String> {
     let (status, output) = output_status(cmd, deadline, limit).await?;
     if status.success() { Ok(output) } else { Err(output) }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn output_status(
     mut cmd: Command,
     deadline: Duration,
@@ -137,6 +148,7 @@ pub(super) fn volume(cfg: &Settings, path: &str) -> Result<String, String> {
     Ok(format!("{path}:/workspace{}", if cfg.writable { "" } else { ":ro" }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn direct(rt: &Runtime, cfg: &Settings, path: &str, argv: &[String]) -> Result<Command, String> {
     rt.policy(cfg)?;
     let volume = volume(cfg, path)?;
@@ -174,6 +186,7 @@ pub(super) fn workspace_path(canonical: &Path) -> Result<&str, String> {
     Ok(folder)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: String) -> Result<String, String> {
     rt.policy(&cfg)?;
     let argv = harness(&cfg, prompt)?;
@@ -181,12 +194,14 @@ pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: S
     output(direct(&rt, &cfg, workspace_path(&canonical)?, &argv)?, JOB).await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn test_command(rt: &Runtime, mut cfg: Settings, path: &str) -> Result<Command, String> {
     cfg.writable = false;
     cfg.offline = true;
     direct(rt, &cfg, path, &["opencode".into(), "--version".into()])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn test_run(rt: Runtime, cfg: Settings) -> Result<String, String> {
     let folder = std::env::temp_dir().join(format!("tpui-microvm-{}", crate::browser::new_uuid_v4()));
     let mut builder = std::fs::DirBuilder::new();

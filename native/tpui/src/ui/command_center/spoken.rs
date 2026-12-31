@@ -320,7 +320,7 @@ const PLACES: &[(&str, Step)] = &[
     ("agent|agents graph", Step::Run(Command::Open(Page::AgentGraph))),
     ("graph", Step::Run(Command::Open(Page::AgentGraph))),
     ("[agent] arena", Step::Run(Command::Open(Page::Arena))),
-    ("spydr|spider", Step::Run(Command::Open(Page::Spydr))),
+    ("hive", Step::Run(Command::Open(Page::Spydr))),
     ("resources|processes", Step::Run(Command::Open(Page::Processes))),
     ("resource|system monitor", Step::Run(Command::Open(Page::Processes))),
     ("skills", Step::Run(Command::Open(Page::Skills))),

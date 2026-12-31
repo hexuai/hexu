@@ -15,7 +15,7 @@ use crate::ui::widgets::{
 };
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 enum Pending {
     Copy(Receiver<Option<Handoff>>),
@@ -30,7 +30,7 @@ enum Pending {
 #[derive(Default)]
 pub(super) struct Tools {
     tools: Vec<Tool>,
-    scan: Option<Receiver<Vec<Tool>>>,
+    scan: Option<Receiver<(Vec<Tool>, bool)>>,
     started: bool,
     installer: super::install::Installer,
     pending: Option<Pending>,
@@ -66,7 +66,9 @@ impl Tools {
         let _ = std::thread::Builder::new()
             .name("tpui-coding-tools".into())
             .spawn(move || {
-                let _ = tx.send(discovery::scan());
+                let home = crate::plugins::real_user_home();
+                let has_npm = home.is_absolute() && discovery::npm(&home).is_some();
+                let _ = tx.send((discovery::scan(), has_npm));
                 ctx.request_repaint();
             });
     }
@@ -168,11 +170,12 @@ impl Tools {
         }
         if let Some(rx) = &self.scan {
             match rx.try_recv() {
-                Ok(mut found) => {
+                Ok((mut found, has_npm)) => {
                     for tool in &mut found {
                         tool.added = self.tools.iter().any(|old| old.family() == tool.family() && old.added);
                     }
                     self.tools = found;
+                    self.installer.set_npm_available(has_npm);
                     self.scan = None;
                     self.error = None;
                 }

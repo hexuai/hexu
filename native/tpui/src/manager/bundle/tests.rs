@@ -90,7 +90,8 @@ fn plugin(path: &Path, enabled: bool) -> PluginListItem {
 
 #[test]
 fn manager_payload_includes_server_and_shared_runtime_only() {
-    let names: Vec<_> = FILES.iter().map(|(name, _)| *name).collect();
+    let files = bundled_files();
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     for file in [
         "paseo-plugin.json",
         "index.server.ts",
@@ -105,7 +106,7 @@ fn manager_payload_includes_server_and_shared_runtime_only() {
             .iter()
             .all(|name| !name.contains(".test.") && !name.contains(".spec.") && *name != "README.md")
     );
-    for (file, bytes) in FILES {
+    for (file, bytes) in &files {
         assert_eq!(
             *bytes,
             fs::read(Path::new("../../plugins/paseo-manager").join(file)).unwrap()
@@ -134,8 +135,8 @@ fn missing_manager_stages_once_and_installs_enabled_then_refreshes_the_pinned_ro
         wire["message"],
         json!({"type":"plugin.directory.install.request","requestId":"2","path":home.target()})
     );
-    for (file, bytes) in FILES {
-        assert_eq!(fs::read(home.target().join(file)).unwrap(), *bytes);
+    for (file, bytes) in bundled_files() {
+        assert_eq!(fs::read(home.target().join(file)).unwrap(), bytes);
     }
     assert!(!home.target().join("server/manager.test.ts").exists());
     state.take_answer(install, Ok(json!({"plugin":{"id":PLUGIN,"enabled":true}})));

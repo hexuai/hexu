@@ -73,11 +73,19 @@ impl Composer {
         let job = if cfg!(test) {
             Arc::new(OnceLock::from(Err(format!("{action:?}"))))
         } else {
-            worker(ctx, move |executor| {
-                let root = state_dir().ok_or("No private state directory.")?.join("microvm");
-                let session = executor.block_on(operate(&root, &rt, &cfg, &folder, Some(&name), action))?;
-                Ok(Some((rt, session)))
-            })
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                worker(ctx, move |executor| {
+                    let root = state_dir().ok_or("No private state directory.")?.join("microvm");
+                    let session = executor.block_on(operate(&root, &rt, &cfg, &folder, Some(&name), action))?;
+                    Ok(Some((rt, session)))
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (ctx, rt, cfg, folder, name, action);
+                unavailable()
+            }
         };
         self.operation = Some((target, job));
     }

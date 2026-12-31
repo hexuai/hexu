@@ -5,6 +5,7 @@
 use crate::agent_data::session_id;
 use crate::display::single_line_summary;
 use crate::folder_sizes::Measured;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::paseo_tables;
 use crate::perf;
 use crate::places::{self, Places};
@@ -13,6 +14,7 @@ use crate::session::{state_dir, write_private};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const TMP: &str = "/tmp";
 const VAR_TMP: &str = "/var/tmp";
@@ -631,6 +633,7 @@ impl Worker {
                 entry.bytes = store.index.sizes.get(&entry.path).map(|size| size.bytes);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         match History::open(server) {
             Ok(history) => {
                 if let Err(error) = self.link(&history, &expanded_places, &mut store.index, &mut listing) {
@@ -647,12 +650,15 @@ impl Worker {
                 self.send(&listing);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (server, &mut began);
         self.measure(store, &mut listing);
         listing.progress = Progress::Idle;
         self.send(&listing);
     }
 
     /// Reads what is new in the history, then what is older, as far back as the oldest entry.
+    #[cfg(not(target_arch = "wasm32"))]
     fn link(
         &self,
         history: &History,
@@ -713,6 +719,7 @@ impl Worker {
     }
 
     /// Reads contiguous `pages` until reaching a page older than `since`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn read<'a>(
         &self,
         history: &History,
@@ -1310,21 +1317,25 @@ struct Agent {
 }
 
 /// Finds links in the history on one thread.
-struct Reader<'a> {
-    history: History,
+#[cfg(not(target_arch = "wasm32"))]
+mod native_history {
+use super::*;
+
+pub(super) struct Reader<'a> {
+    pub(super) history: History,
     /// The agent of each scope of the timeline.
     agents: HashMap<i64, Option<Agent>>,
     linker: Linker<'a>,
 }
 
 impl<'a> Reader<'a> {
-    fn open(file: &Path, names: &'a Names) -> rusqlite::Result<Self> {
+    pub(super) fn open(file: &Path, names: &'a Names) -> rusqlite::Result<Self> {
         let history = History::over(History::connect(file)?, file)?;
         Ok(Self { history, agents: HashMap::new(), linker: Linker::new(names) })
     }
 
     /// The links in the tool calls of the rows after `from`, up to `to`.
-    fn read(&mut self, from: i64, to: i64) -> rusqlite::Result<HashMap<usize, Link>> {
+    pub(super) fn read(&mut self, from: i64, to: i64) -> rusqlite::Result<HashMap<usize, Link>> {
         let tx = self.history.db.unchecked_transaction()?;
         // Most of the time went to searching the rows in SQL, so that is done here.
         let mut query = tx.prepare_cached(
@@ -1358,7 +1369,7 @@ impl<'a> Reader<'a> {
 /// Local daemon SQLite database opened read-only.
 pub(crate) struct History {
     pub(crate) db: Connection,
-    file: PathBuf,
+    pub(super) file: PathBuf,
     pub(crate) has_subagent_cols: bool,
 }
 
@@ -1421,7 +1432,7 @@ impl History {
     }
 
     /// The time of the first row from `row` on, in Unix seconds.
-    fn time_of(&self, row: i64) -> rusqlite::Result<Option<i64>> {
+    pub(super) fn time_of(&self, row: i64) -> rusqlite::Result<Option<i64>> {
         let query = "SELECT json_extract(row, '$.timestamp') FROM timeline_rows
                      WHERE rowid >= ?1 ORDER BY rowid LIMIT 1";
         let time = self.db.query_row(query, [row], |row| row.get::<_, Option<String>>(0));
@@ -1430,7 +1441,7 @@ impl History {
     }
 
     /// Agent (and optional subagent) for a timeline scope.
-    fn agent_of(&self, scope: i64) -> rusqlite::Result<Option<Agent>> {
+    pub(super) fn agent_of(&self, scope: i64) -> rusqlite::Result<Option<Agent>> {
         if self.has_subagent_cols {
             let mut query = self.db.prepare_cached(
                 "SELECT s.agent_id,
@@ -1470,7 +1481,7 @@ impl History {
 
     /// Adds archived/historical workspace worktree paths so `.scratch` entries inside them
     /// resolve to their workspace instead of falling back to a plain folder.
-    fn merge_historical_worktrees(
+    pub(super) fn merge_historical_worktrees(
         &self,
         worktrees: &mut HashMap<String, String>,
         listing: &mut Listing,
@@ -1521,7 +1532,7 @@ impl History {
     /// - Agent IDs, workspace IDs, and subagent IDs embedded in filenames/paths
     /// - Claude `/tmp/claude-<uid>/<encoded-cwd>/*` directory mapping
     /// - Direct `/tmp` directory matches against workspace/agent/subagent cwds
-    fn link_direct(&self, entries: &mut [Entry], places: &Places) -> rusqlite::Result<()> {
+    pub(super) fn link_direct(&self, entries: &mut [Entry], places: &Places) -> rusqlite::Result<()> {
         // Load lightweight O(1) maps from small catalog tables.
         let mut by_token: HashMap<String, (String, Option<String>, String)> = HashMap::new();
         let mut by_cwd: HashMap<String, (String, Option<String>, String)> = HashMap::new();
@@ -1682,7 +1693,7 @@ impl History {
     }
 
     /// Looks up the agents in the links, and their workspaces.
-    fn read_names(&self, listing: &mut Listing) -> rusqlite::Result<()> {
+    pub(super) fn read_names(&self, listing: &mut Listing) -> rusqlite::Result<()> {
         let mut agent_query = self.db.prepare_cached(
             "SELECT json_extract(record, '$.title'), json_extract(record, '$.cwd'), workspace_id
              FROM paseo_agents WHERE id = ?1",
@@ -1721,6 +1732,12 @@ impl History {
         Ok(())
     }
 }
+} // mod native_history
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_history::History;
+#[cfg(not(target_arch = "wasm32"))]
+use native_history::Reader;
 
 #[cfg(test)]
 pub fn unlinked(path: &str, bytes: u64, folder: Option<&str>) -> Entry {

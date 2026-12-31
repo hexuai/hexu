@@ -34,7 +34,7 @@ pub(super) struct SidebarPrefetch {
 
 pub(super) struct SortiePrefetch {
     pub(super) workspace: Option<String>,
-    pub(super) at: std::time::Instant,
+    pub(super) at: crate::time::Instant,
     pub(super) awaiting: bool,
     pub(super) waiting_call: Option<u64>,
     pub(super) reply: Option<serde_json::Value>,
@@ -208,7 +208,7 @@ impl AppState {
         }
         self.sidebar_prefetch.sortie = Some(SortiePrefetch {
             workspace: workspace.map(str::to_owned),
-            at: std::time::Instant::now(),
+            at: crate::time::Instant::now(),
             awaiting: true,
             waiting_call: None,
             reply: None,

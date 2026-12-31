@@ -60,6 +60,12 @@ pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
                 },
             );
         });
+        row_rule(ui, p);
+        let title = "Arena visualizations";
+        let row = setting_row_with(ui, p, (title, "Show the duel and play its sounds in Agent arena.", p.foreground_muted), |ui| {
+            changed |= toggle_switch(ui, p, &mut config.arena_visualizations, title);
+        });
+        search::highlight(ui, p, title, row);
         let previews_on = config.animates_interface();
         ui.add_enabled_ui(config.animate_interface, |ui| {
             for (effect, title, description) in ROWS {

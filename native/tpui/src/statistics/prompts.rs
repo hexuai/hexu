@@ -1,15 +1,24 @@
 //! What the user has sent to agents, from the history that Paseo keeps on this computer. The
 //! transcripts of agents do not say whether a message is from the user, another agent or a schedule.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::agent_data::session_id;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scratch::History;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::statistics::readers::{Shared, hash};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::statistics::{Amount, Context, Event};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::OptionalExtension as _;
 use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::hash_map::Entry;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 /// How many rows are read at once. Paseo cannot shorten its log while a query runs.
@@ -28,6 +37,7 @@ pub struct Prompt {
     pub text: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Prompt {
     fn new(text: &str) -> Option<Self> {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -43,6 +53,10 @@ impl Prompt {
         Some(Self { key: hash(&["prompt", same]), text: shown })
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_prompts {
+use super::*;
 
 /// The text that Paseo is set to send after a restart.
 fn resume_prompt(home: &Path) -> Option<String> {
@@ -210,3 +224,7 @@ fn read_rows(
     }
     Ok(Some((messages.events, newest)))
 }
+} // mod native_prompts
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_prompts::read;

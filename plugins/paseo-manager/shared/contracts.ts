@@ -224,7 +224,7 @@ export const uiStateSnapshotSchema = z.object({
   installedPlugins: z.array(z.object({
     id: z.string(), name: z.string().nullable(), enabled: z.boolean(), status: z.string(),
   })).optional(),
-  spydr: spydrStateSnapshotSchema.nullable().optional().default(null),
+  hive: spydrStateSnapshotSchema.nullable().optional().default(null),
   updatedAt: z.string().optional(),
 });
 export type UiStateSnapshot = z.infer<typeof uiStateSnapshotSchema>;
@@ -272,7 +272,7 @@ export const publicUiActionKindSchema = z.enum([
   "cua_action",
   "schedule_action",
   "inbox_action",
-  "spydr_action",
+  "hive_action",
   "open_feature_tour",
   "open_setup_wizard",
   "set_plugin_enabled",
@@ -488,7 +488,7 @@ export const contextSnapshot = defineRpc({
       includeSchedules: z.boolean().default(true),
       includeTerminals: z.boolean().default(true),
       includeProcesses: z.boolean().default(true),
-      includeSpydr: z.boolean().default(true),
+      includeHive: z.boolean().default(true),
       memoryLimit: z.number().int().min(0).max(30).default(12),
     })
     .prefault({}),
@@ -1005,7 +1005,7 @@ export const spydrSummarySchema = z.object({
 export type SpydrSummary = z.infer<typeof spydrSummarySchema>;
 
 export const spydrList = defineRpc({
-  name: "manager.spydr.list",
+  name: "manager.hive.list",
   input: z
     .object({
       status: spydrStatusFilterSchema.default("all"),
@@ -1036,7 +1036,7 @@ export const spydrList = defineRpc({
 });
 
 export const spydrActionKindSchema = z.enum([
-  "open_spydr",
+  "open_hive",
   "new_run",
   "open_settings",
   "start_run",
@@ -1083,7 +1083,7 @@ export const spydrSettingsPatchSchema = z.object({
 export type SpydrSettingsPatch = z.infer<typeof spydrSettingsPatchSchema>;
 
 export const spydrAction = defineRpc({
-  name: "manager.spydr.action",
+  name: "manager.hive.action",
   input: z.object({
     action: spydrActionKindSchema,
     workspace: z.string().max(300).optional(),
@@ -1116,7 +1116,7 @@ export const spydrAction = defineRpc({
     agentId: z.string().optional(),
     role: spydrRoleSchema.optional(),
     openBeside: z.boolean().default(false),
-    mode: z.enum(["web", "tree"]).optional(),
+    mode: z.enum(["hive", "tree"]).optional(),
     followAgents: z.boolean().optional(),
     fitView: z.boolean().optional(),
     showActivity: z.boolean().optional(),

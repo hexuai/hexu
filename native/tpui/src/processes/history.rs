@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Instant;
+use crate::time::Instant;
 
 pub const WINDOW_SEC: i64 = 900;
 const CAPACITY: usize = 450;

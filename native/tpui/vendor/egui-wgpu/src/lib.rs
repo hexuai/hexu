@@ -347,11 +347,8 @@ fn new_renderer(
     format: wgpu::TextureFormat,
     options: RendererOptions,
 ) -> Renderer {
-    let mut renderer = Renderer::new(device, format, options);
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-        renderer.set_software_rasterizer(true);
-    }
-    renderer
+    let is_cpu = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    Renderer::new_with_software(device, format, options, is_cpu)
 }
 
 fn describe_adapters(adapters: &[wgpu::Adapter]) -> String {

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const MIB: u64 = 1 << 20;
 const COOLDOWN: Duration = Duration::from_secs(10);

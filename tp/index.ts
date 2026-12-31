@@ -200,10 +200,17 @@ async function resolveLatestTags(opts: {
   uiAsset?: string;
 }): Promise<{ tag: string; tpTag?: string; uiTag: string }> {
   const timeout = opts.checking ? CHECK_REQUEST_MS : STALL_MS;
-  const [releases, latest] = await Promise.all([
-    opts.needTp || opts.uiAsset ? tryFetchReleasesList(timeout) : undefined,
-    opts.needDaemon ? latestTag(timeout) : undefined,
+  const [releases, latestResult] = await Promise.all([
+    opts.needTp || opts.needDaemon || opts.uiAsset ? tryFetchReleasesList(timeout) : undefined,
+    opts.needDaemon
+      ? latestTag(timeout).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : undefined,
   ]);
+  const latest = latestResult?.ok ? latestResult.value : undefined;
+  const latestError = latestResult && !latestResult.ok ? latestResult.error : undefined;
   const tpOnly = opts.needTp && !opts.needDaemon;
   if (opts.needTp && releases === undefined) {
     if (tpOnly) fail("unavailable", "could not check tp releases");
@@ -211,13 +218,23 @@ async function resolveLatestTags(opts: {
   }
   const resolved = resolveReleaseTags({
     releases,
-    fallbackLatest: latest ?? (!tpOnly && releases === undefined ? await latestTag(timeout) : undefined),
+    fallbackLatest: latest ?? (!tpOnly && !opts.needDaemon && releases === undefined ? await latestTag(timeout) : undefined),
     tpAsset: opts.needTp ? TP_FILE : undefined,
     uiAsset: opts.uiAsset,
     daemonAssets: [PASEO_FILE],
   });
   const tag = tpOnly ? resolved.tpTag : opts.needDaemon ? resolved.daemonTag : resolved.uiTag;
-  if (tag === undefined) fail("not_found", `no release found for ${tpOnly ? TP_FILE : HOST}`);
+  if (tag === undefined) {
+    if (opts.needDaemon && latestError !== undefined) throw latestError;
+    if (opts.needDaemon && releases === undefined && latest !== undefined && !isDaemonTag(latest)) {
+      fail(
+        "unavailable",
+        `could not check daemon releases (/releases/latest points to ${latest})`,
+        "check the network or GitHub API limit and try again",
+      );
+    }
+    fail("not_found", `no release found for ${tpOnly ? TP_FILE : HOST}`);
+  }
   return { tag, tpTag: resolved.tpTag, uiTag: resolved.uiTag ?? tag };
 }
 

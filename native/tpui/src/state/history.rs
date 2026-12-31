@@ -5,7 +5,7 @@ use super::{AgentTimeline, Agents, AppState, Reading, reading_key};
 use crate::client::{TimelinePage, UiCommand};
 use crate::session::recall;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// History page size.
 const TIMELINE_PAGE: u32 = 100;
