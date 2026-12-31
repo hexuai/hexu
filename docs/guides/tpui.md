@@ -7,7 +7,7 @@ Native Rust desktop (fastframe, egui, wgpu) for Paseo daemons: run agents and re
 - **Start:** [Install/build](#install-or-build) · [Wizard](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Compatibility](#daemon-compatibility) · [Runtimes](#local-daemon-control)
 - **Navigate:** [Workspaces](#workspaces-and-agents) · [Find](#finding-a-workspace) · [Sweep](#sweep) · [Import](#importing-sessions) · [Changes](#agents-and-changes)
 - **Launch:** [Profiles](#agent-profiles) · [Subscriptions](#subscriptions) · [Schedules](#schedules)
-- **Coordinate:** [Manager](#manager) · [Board](#workspace-board) · [Panes/terminals/browser](#terminals-and-browser-tabs) · [Computer Use](#computer-use) · [Arena](#agent-arena) · [Spydr](#spydr)
+- **Coordinate:** [Manager](#manager) · [Board](#workspace-board) · [Panes/terminals/browser](#terminals-and-browser-tabs) · [Computer Use](#computer-use) · [Arena](#agent-arena) · [Hive](#hive)
 - **Monitor:** [Resources/cleanup](#resources-and-cleanup) · [Statistics](#statistics) · [Bug reports](#bug-reports)
 - **Configure:** [Settings](#find-a-setting) · [Skills](#skills) · [Plugins/YOLO](#plugins-and-yolo-mode) · [Budgets/voice](#budgets-and-voice) · [Daemon](#daemon-settings)
 - **Customize:** [Appearance/motion](#appearance-and-motion) · [Stroll](#stroll) · [Vibe](#vibe-mode) · [Graph](#agent-graph)
@@ -216,7 +216,7 @@ TPUI keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in
 
 See [Review before sending and recording limits](#budgets-and-voice).
 
-Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
+Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Hive, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
 Manager can inspect current settings, open **Execution timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
@@ -280,7 +280,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Choosing a workspace
 
-Spydr and new schedules list pinned workspaces first, then project groups in sidebar order (Agent arena uses same outside a workspace; schedules also include project folders without workspaces). Filter by name, project, branch, or path; `Up`/`Down`, `Enter` selects, `Esc` keeps current.
+Hive and new schedules list pinned workspaces first, then project groups in sidebar order (Agent arena uses same outside a workspace; schedules also include project folders without workspaces). Filter by name, project, branch, or path; `Up`/`Down`, `Enter` selects, `Esc` keeps current.
 
 ### Schedules
 
@@ -330,29 +330,29 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/tpui-arena.png)
 
-## Spydr
+## Hive
 
-**Tools → Spydr** splits work in one workspace (shared permissions, possible charges). Keep TPUI open to launch agents; runs resume on reopen.
+**Tools → Hive** splits work in one workspace (shared permissions, possible charges). Keep TPUI open to launch agents; runs resume on reopen.
 
-Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the open Spydr tab for each workspace.
+Hive opens alongside Chat and Arena in either tab layout. TPUI remembers the open Hive tab for each workspace.
 
 1. Describe task, pick [workspace](#choosing-a-workspace), check provider/model.
 2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
 3. [**Run options**](../images/screenshots/tpui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
 4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
 5. Switch from **Activity** to **Execution timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
-6. Select a task or use the arrows for results, reviews and chats. In **Web** view, press `Enter` with no selection to open the root task.
+6. Select a task or use the arrows for results, reviews and chats. In **Hive** view, press `Enter` with no selection to open the root task.
 7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
-Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+Hive settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Hive in **Settings → Plugins**.
 
-Spydr and the model picker share benchmark scores. TPUI refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. TPUI saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Spydr compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
+Hive and the model picker share benchmark scores. TPUI refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. TPUI saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Hive compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
 
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
-![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
+![A top-level Queen task split into honeycomb subtask cells, with busy bees at work](../images/screenshots/tpui-spydr.png)
 
 ## Resources and cleanup
 
@@ -495,7 +495,7 @@ Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync
 
 ### Agent graph
 
-Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** for context and activity, or **Spydr** for parent connections.
+Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** for context and activity, or **Hive** for parent connections.
 
 **Classic** 3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/tpui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
 
