@@ -96,7 +96,7 @@ pub(super) fn show(
     if ui.is_rect_visible(rect) {
         paint(ui, rect, slide.index);
         let hot = response.hovered() || response.has_focus();
-        let border = if hot { p.border_focus } else { p.border };
+        let border = if hot { p.hover_border() } else { p.border };
         ui.painter().rect_stroke(
             rect,
             6,

@@ -194,7 +194,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let image = id.and_then(|id| state.project_icon_for_project_id(id));
                 let mut ui = ui.new_child(UiBuilder::new());
                 if !any {
-                    ui.multiply_opacity(0.4);
+                    ui.multiply_opacity(if p.high_contrast { crate::high_contrast::DISABLED_ALPHA } else { 0.4 });
                 }
                 let at = Pos2::new(place.left() + ICON * 0.5, y);
                 paint_project_icon(&ui, at, ICON, image, (own, identity_initial(&block.label)));

@@ -25,7 +25,7 @@ use crate::ui::{
     timeline, titlebar, vibe, visual_ask, widgets, win2k_window, winxp_window,
 };
 use crate::win2k;
-use crate::{flow, media, mermaid, winxp};
+use crate::{flow, high_contrast, media, mermaid, winxp};
 use egui::{Align2, Color32, Rect, Ui, Vec2};
 use crate::time::{Duration, Instant};
 
@@ -54,6 +54,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     win2k::set_active(win2k);
     winxp::set_active(winxp);
+    let high_contrast = state.palette.high_contrast;
+    high_contrast::set_active(&state.palette);
     glass::set_active(state.palette.glass.is_some());
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
@@ -202,6 +204,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
+        high_contrast::dress(&ctx);
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
         let first_pass = ctx.current_pass_index() == 0;
         if !ctx.will_discard() {
@@ -250,6 +253,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
+        high_contrast::dress(&ctx);
         if !ctx.will_discard() {
             sync_window_title(&ctx, state);
         }
@@ -676,7 +680,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if win2k || winxp || macos9 {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9 {
+    high_contrast::dress(&ctx);
+    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9
+        || state.palette.high_contrast != high_contrast
+    {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {

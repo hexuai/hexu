@@ -167,7 +167,7 @@ pub(super) fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>)
         ui.painter().rect_stroke(
             track,
             CornerRadius::same(8),
-            Stroke::new(1.0, p.border_focus),
+            Stroke::new(1.0, p.hover_border()),
             StrokeKind::Inside,
         );
     }
@@ -229,7 +229,7 @@ pub(in crate::ui) fn daybreak_pill(
     });
     let hot = interactive && (resp.hovered() || resp.has_focus());
     let bg = if hot { colors.hover_bg } else { colors.bg };
-    let border = if hot { p.border_focus } else { colors.border };
+    let border = if hot { p.hover_border() } else { colors.border };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     ui.painter().rect_stroke(
         rect,

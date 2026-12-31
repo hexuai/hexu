@@ -535,6 +535,9 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | [Catppuccin](https://catppuccin.com) Mocha (dark) / Latte (light) | `tpui --theme catppuccin-mocha` / `tpui --theme catppuccin-latte` |
 | [Gruvbox](https://github.com/morhetz/gruvbox) Dark / Light (warm paper) | `tpui --theme gruvbox` / `tpui --theme gruvbox-light` |
 | [Rosé Pine](https://rosepinetheme.com/palette) (dark) / Rosé Pine Dawn (light) | `tpui --theme rose-pine` / `tpui --theme rose-pine-dawn` |
+| High Contrast Dark / High Contrast Light (low vision) | `tpui --theme high-contrast-dark` / `tpui --theme high-contrast-light` |
+
+The High Contrast themes keep interface text at a contrast of at least 7:1, disabled text included. Hovered and selected items have an outline, the keyboard focus has a 3-point ring, disabled buttons are dashed, and an agent's status also has a shape. Terminal text reaches 7:1 on the terminal's own background. A color that a program paints behind its text can leave less.
 
 | Windows 2000 | Windows XP |
 | --- | --- |

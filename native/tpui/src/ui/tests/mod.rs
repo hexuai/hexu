@@ -1,6 +1,7 @@
 mod composer_input;
 mod conversation;
 mod instant_commands;
+mod high_contrast;
 mod keyboard;
 mod layout;
 mod motion_and_replay;

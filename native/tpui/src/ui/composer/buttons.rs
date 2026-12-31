@@ -1,4 +1,5 @@
 use super::DISC;
+use crate::high_contrast;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
 use crate::state::AppState;
@@ -268,7 +269,7 @@ pub(super) fn send_action_disc(
         if let Some(g) = p.glass {
             crate::ui::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow.max(ready * 0.4));
         } else {
-            ui.painter().circle_filled(center, DISC * 0.5, fill);
+            ui.painter().circle(center, DISC * 0.5, fill, high_contrast::disc_edge(p));
         }
         paint_icon(ui, icon, center, 16.0, tint);
     });
@@ -304,7 +305,7 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
         if let Some(g) = p.glass {
             crate::ui::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow);
         } else {
-            ui.painter().circle_filled(center, DISC * 0.5, fill);
+            ui.painter().circle(center, DISC * 0.5, fill, high_contrast::disc_edge(p));
         }
         let square = Rect::from_center_size(center, Vec2::splat(10.0));
         ui.painter().rect_filled(square, CornerRadius::same(2), tint);

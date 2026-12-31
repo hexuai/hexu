@@ -1587,7 +1587,7 @@ fn theme_choice(
     let stroke = if selected {
         Stroke::new(2.0, p.accent_bright)
     } else if resp.hovered() || resp.has_focus() {
-        Stroke::new(1.0, p.border_focus)
+        Stroke::new(1.0, p.hover_border())
     } else {
         Stroke::new(1.0, p.border)
     };
@@ -1647,7 +1647,7 @@ fn terminal_theme_card(
     let stroke = if selected {
         Stroke::new(2.0, p.accent_bright)
     } else if hot {
-        Stroke::new(1.5, p.border_focus)
+        Stroke::new(1.5, p.hover_border())
     } else {
         Stroke::new(1.0, p.border)
     };
