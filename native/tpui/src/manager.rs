@@ -6606,6 +6606,61 @@ mod tests {
     }
 
     #[test]
+    fn only_the_row_of_the_manager_is_selected_while_its_chat_is_open() {
+        let (mut state, _) = connected_state_with_manager();
+        for (id, workspace) in [("manager", "home"), ("project-chat", "project")] {
+            let agent = AgentSnapshot {
+                id: id.into(),
+                workspace_id: Some(workspace.into()),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.workspaces.insert("project".into(), crate::protocol::WorkspaceDescriptor {
+            id: "project".into(),
+            name: "acme-web".into(),
+            ..Default::default()
+        });
+        state.set_manager_agent_id(Some("manager".into()));
+        state.rebuild_sorted_workspaces();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.enable_accesskit();
+        let mut tree = crate::sidebar_tree::SidebarTree::default();
+        let mut selected_rows = |state: &mut AppState| {
+            let mut update = None;
+            for _ in 0..2 {
+                state.changes.everything();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| crate::ui::sidebar::show_sidebar(ui, state, &mut tree, true));
+                out.textures_delta.clear();
+                update = out.platform_output.accesskit_update.take();
+            }
+            let is_on = Some(egui::accesskit::Toggled::True);
+            let mut names: Vec<String> = update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.toggled() == is_on || node.is_selected() == Some(true))
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .filter(|name| name.contains("pinned assistant") || name.contains("acme-web"))
+                .collect();
+            names.dedup();
+            names
+        };
+        state.select_agent("project-chat".into());
+        let rows = selected_rows(&mut state);
+        assert!(rows.len() == 1 && rows[0].contains("acme-web"), "{rows:?}");
+        state.open_manager_chat();
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("project"));
+        let rows = selected_rows(&mut state);
+        assert!(rows.len() == 1 && rows[0].contains("pinned assistant"), "{rows:?}");
+    }
+
+    #[test]
     fn pinned_manager_stays_out_of_project_tabs_and_agent_counts() {
         let (mut state, _) = connected_state_with_manager();
         for (id, workspace) in [("manager", "legacy"), ("legacy-chat", "legacy"), ("project-chat", "project")] {

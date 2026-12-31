@@ -734,19 +734,15 @@ pub(super) fn show_pinned_manager_row(
     });
 
     let shortcut = super::manager_dictation::shortcut_label();
-    let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
-        format!("{display_name} assistant (pinned)\n{err}\nPress {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
-    } else if state.manager.memory_count > 0 {
-        format!(
-            "{display_name} assistant (pinned)\n{} saved {}\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
-            state.manager.memory_count,
-            if state.manager.memory_count == 1 { "memory" } else { "memories" }
-        )
-    } else {
-        format!("{display_name} assistant (pinned)\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+    let about = match (state.manager.error.as_deref(), state.manager.memory_count) {
+        (Some(error), _) => format!("{error}\n"),
+        (None, 0) => String::new(),
+        (None, 1) => "1 saved memory\n".to_owned(),
+        (None, count) => format!("{count} saved memories\n"),
     };
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
+    let tooltip_text = format!("{about}{shortcut} asks it from anywhere\nShift+click opens it beside this chat");
         action = Some(if shift {
             PinnedManagerAction::OpenBeside
         } else {
@@ -2691,7 +2687,9 @@ fn draw_workspace_row(
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
     let starts_agent = state.starts_agent_in() == Some(workspace_id.as_str());
     let is_open = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str());
-    let shows_agent = is_open && state.active_view == ActiveView::Conversation;
+    // The chat of the pinned Manager has a row of its own above the list.
+    let shows_manager = state.manager_row_visible() && state.is_manager_chat_selected();
+    let shows_agent = is_open && state.active_view == ActiveView::Conversation && !shows_manager;
     // Terminals and browser tabs belong to the workspace, not to one of its agents.
     let shows_tab =
         is_open && matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
