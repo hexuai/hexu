@@ -1256,6 +1256,7 @@ pub enum FileTreeRow {
         depth: u16,
         expanded: bool,
         loading: bool,
+        ignored: bool,
     },
     File {
         /// Normalized relative path from workspace root (e.g. `"src/ui/explorer.rs"`).
@@ -1266,6 +1267,7 @@ pub enum FileTreeRow {
         parent: String,
         depth: u16,
         size: Option<u64>,
+        ignored: bool,
     },
     Loading {
         dir_path: String,
@@ -1302,6 +1304,7 @@ struct FileTreeCacheKey {
     cwd_hash: u64,
     cwd_len: usize,
     store_version: u64,
+    ignored_version: u64,
     fallback_ptr: usize,
     fallback_len: usize,
     fallback_hash: u64,
@@ -1323,6 +1326,7 @@ impl FileTreeCache {
         &mut self,
         cwd: &str,
         store: &crate::state::FileTreeStore,
+        ignored: &crate::state::GitIgnoreCache,
         fallback_root: &[FileEntry],
         query: &str,
     ) {
@@ -1348,6 +1352,7 @@ impl FileTreeCache {
             cwd_hash: fnv_bytes(FNV_OFFSET, cwd.as_bytes()),
             cwd_len: cwd.len(),
             store_version: store.version,
+            ignored_version: ignored.version,
             fallback_ptr,
             fallback_len,
             fallback_hash,
@@ -1390,7 +1395,9 @@ impl FileTreeCache {
                 root_entries,
                 "",
                 0,
+                false,
                 store,
+                ignored,
                 &mut self.has_any_dirs,
                 &mut self.rows,
             );
@@ -1400,7 +1407,9 @@ impl FileTreeCache {
                 root_entries,
                 "",
                 0,
+                false,
                 store,
+                ignored,
                 &needle,
                 &mut self.has_any_dirs,
                 &mut self.rows,
@@ -1408,15 +1417,19 @@ impl FileTreeCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_unfiltered(
         entries: &[FileEntry],
         parent: &str,
         depth: u16,
+        parent_ignored: bool,
         store: &crate::state::FileTreeStore,
+        ignored_cache: &crate::state::GitIgnoreCache,
         has_any_dirs: &mut bool,
         rows: &mut Vec<FileTreeRow>,
     ) {
         for entry in entries {
+            let ignored = parent_ignored || ignored_cache.is_direct_ignored(parent, &entry.path);
             if entry.kind == "directory" {
                 *has_any_dirs = true;
                 let expanded = store.expanded.contains(&entry.path);
@@ -1428,6 +1441,7 @@ impl FileTreeCache {
                     depth,
                     expanded,
                     loading,
+                    ignored,
                 });
                 if expanded && depth + 1 < MAX_FILE_TREE_DEPTH {
                     if let Some(child_dir) = store.dirs.get(&entry.path) {
@@ -1444,7 +1458,9 @@ impl FileTreeCache {
                                 &child_dir.entries,
                                 &entry.path,
                                 depth + 1,
+                                ignored,
                                 store,
+                                ignored_cache,
                                 has_any_dirs,
                                 rows,
                             );
@@ -1463,22 +1479,27 @@ impl FileTreeCache {
                     parent: parent.to_owned(),
                     depth,
                     size: entry.size,
+                    ignored,
                 });
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_filtered(
         entries: &[FileEntry],
         parent: &str,
         depth: u16,
+        parent_ignored: bool,
         store: &crate::state::FileTreeStore,
+        ignored_cache: &crate::state::GitIgnoreCache,
         needle: &[u8],
         has_any_dirs: &mut bool,
         rows: &mut Vec<FileTreeRow>,
     ) -> bool {
         let mut any_match = false;
         for entry in entries {
+            let ignored = parent_ignored || ignored_cache.is_direct_ignored(parent, &entry.path);
             if entry.kind == "directory" {
                 *has_any_dirs = true;
                 let self_matches = fuzzy_score(&entry.path, needle).is_some();
@@ -1491,6 +1512,7 @@ impl FileTreeCache {
                     depth,
                     expanded: false,
                     loading,
+                    ignored,
                 });
                 let child_matched = if depth + 1 < MAX_FILE_TREE_DEPTH
                     && let Some(child_dir) = store.dirs.get(&entry.path)
@@ -1499,7 +1521,9 @@ impl FileTreeCache {
                         &child_dir.entries,
                         &entry.path,
                         depth + 1,
+                        ignored,
                         store,
+                        ignored_cache,
                         needle,
                         has_any_dirs,
                         rows,
@@ -1548,6 +1572,7 @@ impl FileTreeCache {
                     parent: parent.to_owned(),
                     depth,
                     size: entry.size,
+                    ignored,
                 });
                 any_match = true;
             }
