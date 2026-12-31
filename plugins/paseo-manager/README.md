@@ -82,7 +82,7 @@ Every mutation accepts `dryRun: true`, which previews the operation without exec
 
 ### Organize the interface
 
-Use `manager_layout_action` with `list` to find IDs in `pinnedWorkspaces`, `tabs`, `groupOrder`, and `layout`. Workspace-scoped organization uses the active workspace by default. Pass `workspaceId` or `workspace` to organize tabs and groups in another workspace.
+Use `manager_layout_action` with `list` to find IDs in `pinnedWorkspaces`, `tabs`, `groupOrder`, and `layout`. Workspace-scoped organization uses the active workspace by default. Pass `workspaceId` or `workspace` to organize tabs and groups in another workspace. `list`, `group`, `ungroup`, `rename_group` and the organization actions below leave the window on its current workspace and tab. For another workspace, `list` returns `null` for `active` and `layout`, which describe the open one.
 
 Use `order_pinned_workspaces` for the connected daemon's sidebar, `order_tabs` for tabs, or `order_groups` for group chips. Choose one ordering input.
 
