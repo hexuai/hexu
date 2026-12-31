@@ -27,6 +27,7 @@ on:
       - 'native/tpui/standard-paseo.ts'
       - 'porffor-revision'
       - 'patches/**'
+      - 'examples/plugins/**'
       - 'plugins/**'
       - 'scripts/build-porffor-plugin-so.mjs'
       - 'scripts/build-tp3-native.mjs'

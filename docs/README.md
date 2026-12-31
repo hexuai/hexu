@@ -50,7 +50,7 @@ Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [
 - [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)
-- [Plugin interface](reference/plugin-interface.md): what TPUI runs, adapters, Manager actions
+- [Plugin interface](reference/plugin-interface.md): what TPUI runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
 - [Node-less server plugins](guides/porffor-port.md#external-plugins-without-nodejs): compiler, cache
 
 ## Performance and benchmarks

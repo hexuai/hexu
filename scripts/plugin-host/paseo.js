@@ -1,5 +1,4 @@
 // The adapter for Paseo plugins: the Paseo SDK in terms of runtime.js.
-import manifest from "plugin-manifest";
 import { jsonSchema } from "./zod.js";
 import {
   __ask,
@@ -78,7 +77,7 @@ export function defineSubscription(def) { return def; }
 export function defineRpc(def) {
   const name = (def && def.name) || "";
   if (name) {
-    __offer(name, {
+    __offerAction(name, {
       title: def.title || __readable(name),
       description: def.description,
       // The summary contract of the Manager only reads.
@@ -89,28 +88,18 @@ export function defineRpc(def) {
   }
   return def;
 }
-/** What the manifest says about the actions, by ID: `description`, `effect` and `hidden`. */
-const __declared = (manifest && manifest.managerActions) || {};
-function __offer(id, action) {
-  const declared = __declared[id] || {};
-  if (declared.hidden) return () => {};
-  return __offerAction(id, Object.assign({}, action, {
-    description: declared.description || action.description,
-    effect: declared.effect || action.effect,
-  }));
-}
 export function defineAttachmentSource(def) { return def; }
 export function defineSettings(def) {
   const id = def && def.id;
   // The app has settings of the device's own only while the plugin runs.
   if (!id || def.scope === "device") return def;
   const read = () => __call("settings." + id + ".read");
-  __offer("settings." + id + ".read", {
+  __offerAction("settings." + id + ".read", {
     title: "Read the " + id + " settings",
     effect: "read",
     run: read,
   });
-  __offer("settings." + id + ".change", {
+  __offerAction("settings." + id + ".change", {
     title: "Change the " + id + " settings",
     description: "Fields that are left out keep their value.",
     input: () => {
@@ -381,7 +370,7 @@ function __addCommand(def, id, title, run) {
   let withdraw = null;
   if (typeof run === "function") {
     __commandCallbacks[id] = callback;
-    withdraw = __offer(id, __commandAction(command, run));
+    withdraw = __offerAction(id, __commandAction(command, run));
   }
   return () => {
     const at = __commands.indexOf(command);

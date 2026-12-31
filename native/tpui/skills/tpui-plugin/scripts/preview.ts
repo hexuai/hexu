@@ -1,7 +1,7 @@
 // Draws the client code of a Paseo plugin as tpui sees it, as text and without a window.
 // It bundles the plugin with tpui's compiler script but does not run Porffor.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -96,7 +96,17 @@ Prints what the plugin draws, then again after each step:
 TPUI_PLUGIN_COMPILER is build-porffor-plugin-so.mjs, if it is not found from the tpui command or
 the current folder. The plugin's code runs in this process: preview only code that you trust.`;
 
-const ENTRIES = ["tsx", "ts", "jsx", "js"].map((end) => `index.client.${end}`);
+const ENTRIES = ["index.tpui.tsx", "index.tpui.ts", ...["tsx", "ts", "jsx", "js"].map((end) => `index.client.${end}`)];
+
+/** The browser half of a DSH plugin, which its package.json names. */
+function dshEntry(pluginDir: string): string | undefined {
+  const file = path.join(pluginDir, "package.json");
+  if (!existsSync(file)) return undefined;
+  const { dsh, exports } = JSON.parse(readFileSync(file, "utf8"));
+  const client = exports?.["./client"];
+  const name = typeof client === "string" ? client : client?.default;
+  return dsh?.client && typeof name === "string" ? path.resolve(pluginDir, name) : undefined;
+}
 /** As often as tpui draws again when an answer changed the state. */
 const ROUNDS = 3;
 
@@ -114,8 +124,8 @@ function compilerScript(): string {
 }
 
 async function load(pluginDir: string): Promise<Bundle> {
-  const entry = ENTRIES.map((name) => path.resolve(pluginDir, name)).find(existsSync);
-  if (!entry) throw new Error(`${pluginDir} has no index.client.tsx or index.client.ts`);
+  const entry = ENTRIES.map((name) => path.resolve(pluginDir, name)).find(existsSync) ?? dshEntry(pluginDir);
+  if (!entry) throw new Error(`${pluginDir} has no index.tpui.tsx, no index.client.tsx and no DSH client`);
   const dir = mkdtempSync(path.join(tmpdir(), "tpui-plugin-preview-"));
   try {
     const bundle = path.join(dir, "bundle.mjs");
