@@ -69,9 +69,11 @@
     <p class="fine">Median from launch to first frame, for a build of main on a <a href="doc:performance.md#tpui-cold-start">Linux desktop</a> with files in memory. Read from disk, it takes 41 ms. TPUI connects to the daemon in the background. In a slower Linux VM, it is ready and connected in {{ready-tpui}}, and Paseo with Electron in {{ready-electron}}.</p>
   </div>
   <div class="pane frame">
-    <h2>Under 1 ms per frame</h2>
-    <p>Median UI CPU time in <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame tests</a>. At 120 Hz a frame lasts 8.3 ms.</p>
-    <svg class="budget" viewBox="0 0 100 12" role="img" aria-label="1 ms takes up 12% of an 8.3 ms frame"><rect width="100" height="12" rx="1.5"/><rect width="12" height="12" rx="1.5"/></svg>
+    <h2>Buttery smooth</h2>
+    <p>A 120 Hz display shows a new picture every 8.3 ms. TPUI typically needs less than 1 ms of CPU time to prepare it, which leaves plenty of room for fluid scrolling and animation.</p>
+    <svg class="budget" viewBox="0 0 100 12" aria-hidden="true"><rect width="100" height="12" rx="1.5"/><rect width="12" height="12" rx="1.5"/></svg>
+    <p class="scale"><span><strong>TPUI</strong> under 1 ms</span> <span>Time for one picture 8.3 ms</span></p>
+    <p class="fine">Median in <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame tests</a>.</p>
     <p class="foot"><strong>16 themes</strong> run on the same renderer, from Mac OS 9 Platinum to Liquid Glass, plus Auto. <a href="#themes">Try the themes</a></p>
   </div>
 </section>
