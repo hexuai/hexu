@@ -6,9 +6,9 @@
 use crate::protocol::{DiffCompare, DiffHunk, DiffLine, ParsedDiffFile};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -811,6 +811,239 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
     let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
     Some((old_start, new_start))
+}
+
+const MAX_GITIGNORE_ENTRIES_PER_DIR: usize = 4_096;
+const MAX_GITIGNORE_QUEUE_LEN: usize = 64;
+const MAX_GITIGNORE_STDOUT_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug)]
+pub struct GitIgnoreResult {
+    pub epoch: u64,
+    pub cwd: String,
+    pub dir: String,
+    pub entries_key: u64,
+    pub ignored: HashSet<String>,
+}
+
+struct GitIgnoreRequest {
+    epoch: u64,
+    cwd: String,
+    dir: String,
+    entries_key: u64,
+    paths: Vec<String>,
+}
+
+#[derive(Default)]
+struct GitIgnoreMailbox {
+    queue: VecDeque<GitIgnoreRequest>,
+    ctx: Option<egui::Context>,
+    closed: bool,
+}
+
+/// Single-thread background worker that resolves `.gitignore` status for local Explorer listings.
+pub struct GitIgnoreWorker {
+    mailbox: Arc<(Mutex<GitIgnoreMailbox>, Condvar)>,
+    rx: Receiver<GitIgnoreResult>,
+    has_ctx: AtomicBool,
+}
+
+impl Default for GitIgnoreWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GitIgnoreWorker {
+    pub fn new() -> Self {
+        let mailbox = Arc::new((Mutex::new(GitIgnoreMailbox::default()), Condvar::new()));
+        let (tx, rx) = unbounded();
+        let worker_box = Arc::clone(&mailbox);
+        let _ = std::thread::Builder::new()
+            .name("tpui-git-ignore".into())
+            .spawn(move || git_ignore_worker_loop(worker_box, tx));
+        Self {
+            mailbox,
+            rx,
+            has_ctx: AtomicBool::new(false),
+        }
+    }
+
+    pub fn bind_ctx(&self, ctx: &egui::Context) {
+        if self.has_ctx.load(Ordering::Relaxed) {
+            return;
+        }
+        let (lock, _) = &*self.mailbox;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ctx = Some(ctx.clone());
+        self.has_ctx.store(true, Ordering::Relaxed);
+    }
+
+    pub fn request_dir(
+        &self,
+        epoch: u64,
+        cwd: String,
+        dir: String,
+        entries_key: u64,
+        paths: Vec<String>,
+        ctx: Option<&egui::Context>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let (lock, cvar) = &*self.mailbox;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let req = GitIgnoreRequest {
+            epoch,
+            cwd,
+            dir,
+            entries_key,
+            paths,
+        };
+        if let Some(existing) = guard
+            .queue
+            .iter_mut()
+            .find(|r| r.cwd == req.cwd && r.dir == req.dir)
+        {
+            *existing = req;
+        } else {
+            if guard.queue.len() >= MAX_GITIGNORE_QUEUE_LEN {
+                guard.queue.pop_front();
+            }
+            guard.queue.push_back(req);
+        }
+        if let Some(ctx) = ctx {
+            guard.ctx = Some(ctx.clone());
+            self.has_ctx.store(true, Ordering::Relaxed);
+        }
+        cvar.notify_one();
+    }
+
+    pub fn try_recv(&self) -> Option<GitIgnoreResult> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for GitIgnoreWorker {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.mailbox;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.closed = true;
+        cvar.notify_one();
+    }
+}
+
+fn git_ignore_worker_loop(
+    mailbox: Arc<(Mutex<GitIgnoreMailbox>, Condvar)>,
+    tx: Sender<GitIgnoreResult>,
+) {
+    crate::perf::lower_worker_thread_priority();
+    loop {
+        let (req, ctx) = {
+            let (lock, cvar) = &*mailbox;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !guard.closed && guard.queue.is_empty() {
+                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            if guard.closed {
+                return;
+            }
+            (guard.queue.pop_front().unwrap(), guard.ctx.clone())
+        };
+
+        let ignored = check_git_ignored(&req.cwd, &req.paths);
+        let res = GitIgnoreResult {
+            epoch: req.epoch,
+            cwd: req.cwd,
+            dir: req.dir,
+            entries_key: req.entries_key,
+            ignored,
+        };
+        let _ = tx.send(res);
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Resolves which workspace-relative `paths` are ignored by git rules in `cwd`.
+///
+/// Uses `git check-ignore --stdin -z` without trailing slashes on directories so patterns like
+/// `sub/*` paired with `!sub/keep.txt` keep `sub` unignored, matching `git status --ignored`.
+/// Returns an empty set for non-git directories or when `git` is unavailable.
+pub(crate) fn check_git_ignored(cwd: &str, paths: &[String]) -> HashSet<String> {
+    let mut ignored = HashSet::new();
+    if paths.is_empty() || cwd.is_empty() || !Path::new(cwd).is_dir() {
+        return ignored;
+    }
+
+    let mut payload = Vec::new();
+    for path in paths.iter().take(MAX_GITIGNORE_ENTRIES_PER_DIR) {
+        let normalized = crate::state::normalize_explorer_dir_path(path);
+        if normalized.is_empty() || normalized.contains('\0') {
+            continue;
+        }
+        payload.extend_from_slice(normalized.as_bytes());
+        payload.push(0);
+    }
+    if payload.is_empty() {
+        return ignored;
+    }
+
+    let Ok(mut child) = git_command(cwd)
+        .args(["check-ignore", "--stdin", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return ignored;
+    };
+
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return ignored;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return ignored;
+    };
+
+    // Write stdin on a scoped thread while draining stdout to avoid OS pipe buffer deadlocks.
+    let mut out = Vec::new();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let _ = stdin.write_all(&payload);
+            drop(stdin);
+        });
+        let mut limited = (&mut stdout).take(MAX_GITIGNORE_STDOUT_BYTES as u64);
+        let _ = limited.read_to_end(&mut out);
+        drop(stdout);
+        let _ = writer.join();
+    });
+
+    let Ok(status) = child.wait() else {
+        return ignored;
+    };
+    // Exit code 0 means at least one match; 1 means no matches; 128 means not a git repo/error.
+    if status.code() != Some(0) {
+        return ignored;
+    }
+
+    for chunk in out.split(|&b| b == 0) {
+        if chunk.is_empty() {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(chunk) {
+            let normalized = crate::state::normalize_explorer_dir_path(text);
+            if !normalized.is_empty() {
+                ignored.insert(normalized);
+            }
+        }
+    }
+    ignored
 }
 
 #[cfg(test)]
