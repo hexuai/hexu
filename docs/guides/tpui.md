@@ -63,11 +63,12 @@ Use `turbopaseo://` for links that should open TPUI from another app. The Linux 
 Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
 
 1. Pick [settings level](#find-a-setting) (permissions unchanged).
-2. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
-3. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
-4. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
-5. Preview layout, send shortcut, alerts. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
-6. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
+2. Answer **How do you use AI?** (**Just getting started**, **Daily builder**, **Orchestrating a fleet**, or **Daredevil**) to set starting sidebar tools, CPU activity, FPS HUD, and (for **Daredevil**) experimental features without arming YOLO mode. Toggle any tool later in **Settings → Plugins**; rerunning setup keeps manual tool edits unless you pick an option.
+3. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
+4. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
+5. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
+6. Preview layout, send shortcut, alerts. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
+7. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
 
 Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
 
@@ -486,7 +487,7 @@ Right-click disc, orb, or minimize button (or `Shift+F10` focused) for voice, ag
 
 Hold `Space` to dictate and release to send; tap `Space` to record until `Enter`. Music halves during dictation (check [system audio muting](#budgets-and-voice)). Entry/exit leaves YOLO unchanged; lightning button enables it.
 
-Top bar / `S` crossfades (2 s) 9 styles ([notes](../../native/tpui/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums).
+Top bar / `S` crossfades (2 s) 9 styles ([notes](../../native/tpui/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums). **Random** rotates to a different style every 8–12 minutes at a chord boundary while Vibe Mode is open and unmuted, showing the playing style in the menu; picking any named style turns it off.
 
 Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync to Resources**). `V`: mood/key/tempo. `P`/**Potato**: [low-power panel](../images/screenshots/tpui-vibe-potato.png) (black dark/cream light; name/paddle selects lamp, hex freezes/resumes); panel/sound/sync persist. Shows 10 agents (`[`/`]`, `PgUp`/`PgDn`; audio/rim cover all), <=4 voices/step (2 Focus); questions/failures prioritize.
 

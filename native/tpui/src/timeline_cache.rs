@@ -21,7 +21,9 @@ use crate::session::state_dir;
 use crate::state::AgentTimeline;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior, params,
 };
@@ -30,7 +32,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Max supported `schema_versions.min_reader_version` for `timeline`.
 const KNOWN_TIMELINE_LAYOUT: i64 = 8;
@@ -248,17 +250,22 @@ impl TimelineCacheWorker {
             Condvar::new(),
         ));
         let (tx, rx) = unbounded();
-        let worker_box = Arc::clone(&mailbox);
         let local_db_ready = Arc::new(AtomicBool::new(false));
-        let worker_local_ready = Arc::clone(&local_db_ready);
         let queries = Arc::new(Mutex::new(QueryStats::new()));
-        let worker_queries = Arc::clone(&queries);
-        let _handle = std::thread::Builder::new()
-            .name("tpui-timeline-cache".into())
-            .spawn(move || {
-                worker_loop(worker_box, tx, paths, worker_queries, worker_local_ready)
-            })
-            .ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        let _handle = {
+            let worker_box = Arc::clone(&mailbox);
+            let worker_local_ready = Arc::clone(&local_db_ready);
+            let worker_queries = Arc::clone(&queries);
+            std::thread::Builder::new()
+                .name("tpui-timeline-cache".into())
+                .spawn(move || {
+                    native_sqlite::worker_loop(worker_box, tx, paths, worker_queries, worker_local_ready)
+                })
+                .ok()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let _ = (tx, paths);
         Self {
             mailbox,
             rx,
@@ -947,6 +954,10 @@ fn trim_page_for_cache(page: &TimelinePage) -> TimelinePage {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_sqlite {
+use super::*;
+
 fn is_sqlite_corrupt(err: &rusqlite::Error) -> bool {
     matches!(
         err.sqlite_error_code(),
@@ -965,7 +976,7 @@ fn remove_cache_db_files(path: &Path) {
 }
 
 #[derive(Clone, Debug)]
-struct CatalogEntry {
+pub(super) struct CatalogEntry {
     updated_ms: i64,
     payload_hash: [u8; 16],
     blob_file: String,
@@ -1016,10 +1027,10 @@ fn load_catalog(
     Ok((catalog, dir_exists))
 }
 
-struct WorkerState {
+pub(super) struct WorkerState {
     queries: Arc<Mutex<QueryStats>>,
     local_db_ready: Arc<AtomicBool>,
-    stats: CacheStats,
+    pub(super) stats: CacheStats,
     paths: CachePaths,
     /// Persistent `tpui` cache DB connection.
     cache_db: Option<Connection>,
@@ -1027,7 +1038,7 @@ struct WorkerState {
     blobs_dir_ready: bool,
     dirty_wal: bool,
     /// Full in-memory metadata catalog (at most `MAX_CACHED_TIMELINES` rows).
-    catalog: HashMap<(String, String), CatalogEntry>,
+    pub(super) catalog: HashMap<(String, String), CatalogEntry>,
     /// Pre-encode page fingerprints known to be present on disk.
     persisted_page_fingerprints: HashMap<(String, String), BlobFingerprint>,
     /// Encoded blob fingerprints known to be present on disk.
@@ -1035,13 +1046,13 @@ struct WorkerState {
     /// Reusable deflate/inflate states and scratch buffers.
     codec: CodecBuffers,
     /// Read-only connection to the local daemon's `paseo.db` and whether `timeline_scopes` has `active_count`.
-    daemon_db: Option<(PathBuf, Connection, bool)>,
-    daemon_scratch: DaemonReadScratch,
+    pub(super) daemon_db: Option<(PathBuf, Connection, bool)>,
+    pub(super) daemon_scratch: DaemonReadScratch,
     daemon_db_incompatible: bool,
 }
 
 impl WorkerState {
-    fn new(
+    pub(super) fn new(
         paths: CachePaths,
         queries: Arc<Mutex<QueryStats>>,
         local_db_ready: Arc<AtomicBool>,
@@ -1076,7 +1087,7 @@ impl WorkerState {
         self.paths.cache_db.as_deref().map(cache_blobs_dir)
     }
 
-    fn ensure_cache_db(&mut self) -> Option<&mut Connection> {
+    pub(super) fn ensure_cache_db(&mut self) -> Option<&mut Connection> {
         if self.cache_db.is_none() && !self.cache_db_failed {
             if let Some(path) = self.paths.cache_db.clone() {
                 let opened = match open_cache_db(&path) {
@@ -1155,7 +1166,7 @@ impl WorkerState {
         }
     }
 
-    fn shutdown(&mut self) {
+    pub(super) fn shutdown(&mut self) {
         if let Some(conn) = self.cache_db.as_ref() {
             let _ = conn.execute_batch("PRAGMA optimize;");
             if self.dirty_wal {
@@ -1233,7 +1244,7 @@ impl WorkerState {
         }
     }
 
-    fn load_page(
+    pub(super) fn load_page(
         &mut self,
         req: &LoadRequest,
         server_id: Option<&str>,
@@ -1319,7 +1330,7 @@ impl WorkerState {
         }
     }
 
-    fn persist_batch(
+    pub(super) fn persist_batch(
         &mut self,
         batch: Vec<PersistRequest>,
         active_server_key: &str,
@@ -1556,7 +1567,7 @@ impl WorkerState {
         }
     }
 
-    fn evict(&mut self, server_key: &str, agent_id: &str) {
+    pub(super) fn evict(&mut self, server_key: &str, agent_id: &str) {
         let key = (server_key.to_owned(), agent_id.to_owned());
         self.persisted_page_fingerprints.remove(&key);
         self.persisted_blob_fingerprints.remove(&key);
@@ -1594,7 +1605,7 @@ impl WorkerState {
     }
 }
 
-fn worker_loop(
+pub(super) fn worker_loop(
     mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
     tx: Sender<CachedTimelineHit>,
     paths: CachePaths,
@@ -1750,7 +1761,7 @@ fn worker_loop(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-enum DaemonDbError {
+pub(super) enum DaemonDbError {
     IncompatibleSchema,
     Sqlite(rusqlite::Error),
 }
@@ -1779,7 +1790,7 @@ pub(crate) fn configure_read_only_db(conn: &Connection, cache_kib: i64, query_on
     let _ = conn.pragma_update(None, "mmap_size", READ_ONLY_MMAP_SIZE);
 }
 
-fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
+pub(super) fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
@@ -1796,9 +1807,9 @@ fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
 }
 
 #[derive(Default)]
-struct DaemonReadScratch {
+pub(super) struct DaemonReadScratch {
     raw_rows: Vec<(i64, bool, usize, usize)>,
-    row_buf: Vec<u8>,
+    pub(super) row_buf: Vec<u8>,
     text_seqs: Vec<i64>,
 }
 
@@ -1813,7 +1824,7 @@ impl DaemonReadScratch {
     }
 }
 
-fn scope_has_active_count(conn: &Connection) -> bool {
+pub(super) fn scope_has_active_count(conn: &Connection) -> bool {
     let Ok(mut stmt) = conn.prepare("PRAGMA table_info(timeline_scopes)") else {
         return false;
     };
@@ -1825,7 +1836,7 @@ fn scope_has_active_count(conn: &Connection) -> bool {
 
 /// Fetches the newest active timeline rows in ascending `rowid` order after resolving `rowid`s
 /// from the covering `timeline_rows_active` partial index.
-const DAEMON_TIMELINE_ROWS_SQL: &str =
+pub(super) const DAEMON_TIMELINE_ROWS_SQL: &str =
     "SELECT seq_start, item_type, row FROM timeline_rows
      WHERE rowid IN (
          SELECT rowid FROM timeline_rows
@@ -1835,7 +1846,7 @@ const DAEMON_TIMELINE_ROWS_SQL: &str =
      )
      ORDER BY rowid ASC";
 
-const DAEMON_TIMELINE_TEXT_SQL: &str =
+pub(super) const DAEMON_TIMELINE_TEXT_SQL: &str =
     "SELECT seq_start, text_json FROM timeline_text
      WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
      ORDER BY seq_start, seq";
@@ -2090,7 +2101,7 @@ fn finish_text_chunks(out: &mut String, pending_raw: &mut String) {
 /// Decodes a sequence of `timeline_text.text_json` chunks into one UTF-8 string.
 /// Handles JSON string chunks that split a UTF-16 surrogate pair across chunk boundaries.
 #[cfg(test)]
-fn decode_text_chunks(chunks: &[String]) -> String {
+pub(super) fn decode_text_chunks(chunks: &[String]) -> String {
     let mut out = String::new();
     let mut pending_raw = String::new();
     for chunk in chunks {
@@ -2156,7 +2167,7 @@ fn configure_cache_conn(conn: &Connection, recreate_table: bool) -> rusqlite::Re
     ))
 }
 
-fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
+pub(super) fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -2176,6 +2187,12 @@ fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
     configure_cache_conn(&conn, false)?;
     Ok(conn)
 }
+} // mod native_sqlite
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_sqlite::{configure_read_only_db, read_daemon_timeline};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use native_sqlite::*;
 
 fn now_millis_i64() -> i64 {
     SystemTime::now()

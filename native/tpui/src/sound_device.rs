@@ -42,7 +42,7 @@ fn gone() -> io::Error {
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
-    use std::time::Instant;
+    use crate::time::Instant;
 
     /// Plays silence, so a machine with loudspeakers stays quiet.
     #[test]

@@ -1,17 +1,12 @@
-//! WebAssembly (`wasm32-unknown-unknown`) browser target for TurboPaseo (TPUI).
+//! WebAssembly (`wasm32-unknown-unknown`) browser runtime for full desktop TPUI.
 //!
-//! Renders an `egui` workspace UI onto an HTML `<canvas>` using `eframe`, preferring a
-//! low-overhead opaque WebGL2 context by default with `?renderer=webgpu|webgl2` overrides,
-//! and connecting over same-origin WebSocket (or in-page `?demo`) to a Paseo daemon.
+//! Renders the real desktop `AppState` and `ui::render_app` onto an HTML `<canvas>` using
+//! `eframe::WebRunner`, preferring a fast opaque WebGL2 context by default with
+//! `?renderer=webgpu|webgl2` overrides, `?demo` simulated backend, and `?theme=...` selection.
 
+#[cfg(target_arch = "wasm32")]
 pub mod app;
 pub mod demo;
-pub mod fonts;
-pub mod icons;
-pub mod markdown;
-pub mod protocol;
-pub mod session;
-pub mod theme;
 pub mod transport;
 pub mod url_util;
 
@@ -38,20 +33,21 @@ impl GraphicsBackend {
     pub fn detail_text(&self) -> String {
         match self {
             Self::WebGpu { adapter } => match adapter.as_deref().filter(|s| !s.is_empty()) {
-                Some(name) => format!("Active backend: WebGPU ({name})"),
-                None => "Active backend: WebGPU".to_owned(),
+                Some(name) => format!("{name}, WebGPU"),
+                None => "WebGPU".to_owned(),
             },
             Self::WebGl2 {
                 renderer,
                 fallback_reason,
             } => {
                 let mut text = match renderer.as_deref().filter(|s| !s.is_empty()) {
-                    Some(name) => format!("Active backend: WebGL2 ({name})"),
-                    None => "Active backend: WebGL2".to_owned(),
+                    Some(name) => format!("{name}, WebGL2"),
+                    None => "WebGL2".to_owned(),
                 };
                 if let Some(reason) = fallback_reason.as_deref().filter(|s| !s.is_empty()) {
-                    text.push_str("\nFallback: ");
+                    text.push_str(" (fallback: ");
                     text.push_str(reason);
+                    text.push(')');
                 }
                 text
             }
@@ -60,14 +56,14 @@ impl GraphicsBackend {
 }
 
 #[cfg(target_arch = "wasm32")]
-mod web_boot {
-    use crate::GraphicsBackend;
-    use crate::app::TpuiWebApp;
-    use crate::theme::ThemeMode;
-    use crate::url_util::{
-        RendererPreference, derive_same_origin_ws_url, resolve_initial_theme,
-        resolve_initial_ws_url, resolve_renderer_preference, wants_demo,
+mod boot {
+    use super::GraphicsBackend;
+    use super::app::TpuiWebApp;
+    use super::url_util::{
+        RendererPreference, resolve_initial_theme, resolve_initial_ws_url,
+        resolve_renderer_preference, wants_demo,
     };
+    use crate::theme::ThemeKind;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
     use web_sys::{Document, HtmlCanvasElement, WebGl2RenderingContext, WebglDebugRendererInfo};
@@ -87,8 +83,6 @@ mod web_boot {
             .map_err(|_| JsValue::from_str(&format!("Element #{canvas_id} is not a <canvas>")))
     }
 
-    /// Replaces the `<canvas>` node with a clean clone before switching backends so a previously
-    /// attempted rendering context does not block a different context type.
     fn recreate_canvas(document: &Document, canvas_id: &str) -> Result<HtmlCanvasElement, JsValue> {
         let old = get_canvas(document, canvas_id)?;
         let fresh: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
@@ -102,10 +96,6 @@ mod web_boot {
         Ok(fresh)
     }
 
-    /// Pre-creates an opaque, non-MSAA, high-performance WebGL2 context on `canvas` before `eframe`
-    /// calls `getContext("webgl2")`. Per the HTML canvas spec, subsequent `getContext("webgl2")`
-    /// calls return this same context with our fast attributes intact (skipping compositor alpha
-    /// blending, 4x MSAA resolve, depth, and stencil buffers on a 2D UI canvas).
     fn configure_fast_webgl2(canvas: &HtmlCanvasElement) -> Option<String> {
         let attrs = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&attrs, &JsValue::from_str("alpha"), &JsValue::FALSE);
@@ -170,9 +160,8 @@ mod web_boot {
     async fn start_webgpu(
         canvas: HtmlCanvasElement,
         initial_url: String,
-        same_origin_url: Option<String>,
         demo: bool,
-        theme: ThemeMode,
+        theme: ThemeKind,
     ) -> Result<String, JsValue> {
         let runner = eframe::WebRunner::new();
         let result = runner
@@ -186,16 +175,7 @@ mod web_boot {
                         .map(|rs| rs.adapter.get_info().name)
                         .filter(|name| !name.trim().is_empty());
                     let backend = GraphicsBackend::WebGpu { adapter };
-                    Ok(Box::new(
-                        TpuiWebApp::new(
-                            cc.egui_ctx.clone(),
-                            backend,
-                            initial_url,
-                            same_origin_url,
-                        )
-                        .with_demo(demo)
-                        .with_theme(theme),
-                    ))
+                    Ok(Box::new(TpuiWebApp::new(cc, backend, initial_url, demo, theme)))
                 }),
             )
             .await;
@@ -214,9 +194,8 @@ mod web_boot {
     async fn start_webgl2(
         canvas: HtmlCanvasElement,
         initial_url: String,
-        same_origin_url: Option<String>,
         demo: bool,
-        theme: ThemeMode,
+        theme: ThemeKind,
         fallback_reason: Option<String>,
     ) -> Result<String, JsValue> {
         let gl_renderer = configure_fast_webgl2(&canvas);
@@ -232,16 +211,7 @@ mod web_boot {
                 canvas,
                 make_webgl2_options(),
                 Box::new(move |cc| {
-                    Ok(Box::new(
-                        TpuiWebApp::new(
-                            cc.egui_ctx.clone(),
-                            backend,
-                            initial_url,
-                            same_origin_url,
-                        )
-                        .with_demo(demo)
-                        .with_theme(theme),
-                    ))
+                    Ok(Box::new(TpuiWebApp::new(cc, backend, initial_url, demo, theme)))
                 }),
             )
             .await;
@@ -255,11 +225,10 @@ mod web_boot {
         }
     }
 
-    /// Starts TPUI Web on the given `<canvas>` element ID.
+    /// Starts full desktop TPUI in the browser on the given `<canvas>` element ID.
     ///
-    /// Defaults to fast opaque WebGL2 (`glow`) to avoid WebGPU swapchain/fallback stalls across
-    /// browsers, falling back to WebGPU if WebGL2 is unavailable. Respects `?renderer=webgpu` and
-    /// `?renderer=webgl2`. Returns the active backend name (`"WebGL2"` or `"WebGPU"`).
+    /// Defaults to fast opaque WebGL2 (`glow`), falling back to WebGPU if WebGL2 is unavailable.
+    /// Respects `?renderer=webgpu|webgl2`, `?demo`, `?url=ws(s)://...`, and `?theme=<name>`.
     #[wasm_bindgen]
     pub async fn start_tpui_web(canvas_id: &str) -> Result<String, JsValue> {
         eframe::WebLogger::init(log::LevelFilter::Warn).ok();
@@ -274,7 +243,6 @@ mod web_boot {
         let host = location.host().unwrap_or_default();
         let search = location.search().unwrap_or_default();
 
-        let same_origin_url = derive_same_origin_ws_url(&protocol, &host);
         let initial_url = resolve_initial_ws_url(&protocol, &host, &search);
         let preference = resolve_renderer_preference(&search);
         let demo = wants_demo(&search);
@@ -288,7 +256,7 @@ mod web_boot {
                 ));
             }
             let canvas = get_canvas(&document, canvas_id)?;
-            return start_webgpu(canvas, initial_url, same_origin_url, demo, initial_theme)
+            return start_webgpu(canvas, initial_url, demo, initial_theme)
                 .await
                 .map_err(|err| {
                     JsValue::from_str(&format!(
@@ -298,18 +266,8 @@ mod web_boot {
                 });
         }
 
-        // Default (`Auto`) and `WebGl2Only`: start directly on fast opaque WebGL2.
         let canvas = get_canvas(&document, canvas_id)?;
-        match start_webgl2(
-            canvas,
-            initial_url.clone(),
-            same_origin_url.clone(),
-            demo,
-            initial_theme,
-            None,
-        )
-        .await
-        {
+        match start_webgl2(canvas, initial_url.clone(), demo, initial_theme, None).await {
             Ok(label) => Ok(label),
             Err(gl_err) => {
                 if preference == RendererPreference::WebGl2Only || !has_webgpu {
@@ -320,8 +278,11 @@ mod web_boot {
                     js_value_to_string(&gl_err)
                 );
                 let fresh = recreate_canvas(&document, canvas_id)?;
-                start_webgpu(fresh, initial_url, same_origin_url, demo, initial_theme).await
+                start_webgpu(fresh, initial_url, demo, initial_theme).await
             }
         }
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub use boot::start_tpui_web;

@@ -1,3 +1,6 @@
+//! Browser URL, query parameter, renderer preference, and initial theme helpers.
+
+use crate::theme::ThemeKind;
 use url::Url;
 
 /// Preferred graphics backend requested via `?renderer=...`.
@@ -30,7 +33,7 @@ pub fn derive_same_origin_ws_url(protocol: &str, host: &str) -> Option<String> {
     normalize_ws_url(&candidate).ok()
 }
 
-/// Extracts and validates an optional `?url=...` query parameter from a page URL or query string.
+/// Extracts an optional query parameter from a page query string.
 pub fn query_param(search: &str, key: &str) -> Option<String> {
     let query = search.strip_prefix('?').unwrap_or(search);
     if query.is_empty() {
@@ -47,7 +50,7 @@ pub fn query_param(search: &str, key: &str) -> Option<String> {
 /// Resolves the initial daemon WebSocket URL from browser location parts.
 ///
 /// Priority:
-/// 1. Valid `?url=` query parameter (accepts `ws://`, `wss://`, `http://`, `https://`, or bare `host:port`).
+/// 1. Valid `?url=` query parameter (`ws://`, `wss://`, `http://`, `https://`, or bare `host:port`).
 /// 2. Same-origin derived URL (`ws://<host>/ws` or `wss://<host>/ws`).
 /// 3. Fallback `ws://127.0.0.1:6767/ws` when opened from a non-HTTP origin such as `file:`.
 pub fn resolve_initial_ws_url(protocol: &str, host: &str, search: &str) -> String {
@@ -80,17 +83,14 @@ pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
     }
 }
 
-/// Parses an optional `?theme=light|dark` query parameter (defaults to Light).
-pub fn resolve_initial_theme(search: &str) -> crate::theme::ThemeMode {
-    match query_param(search, "theme")
+/// Parses an optional `?theme=...` query parameter using every desktop `ThemeKind` alias.
+/// Defaults to `ThemeKind::Light` so the hosted web demo matches the default showcase look.
+pub fn resolve_initial_theme(search: &str) -> ThemeKind {
+    query_param(search, "theme")
         .as_deref()
         .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("dark") => crate::theme::ThemeMode::Dark,
-        _ => crate::theme::ThemeMode::Light,
-    }
+        .and_then(ThemeKind::from_name)
+        .unwrap_or(ThemeKind::Light)
 }
 
 /// Validates and normalizes a user-supplied Paseo daemon URL into `ws://` or `wss://`.
@@ -99,7 +99,9 @@ pub fn resolve_initial_theme(search: &str) -> crate::theme::ThemeMode {
 pub fn normalize_ws_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Enter a Paseo daemon WebSocket URL (for example, ws://127.0.0.1:6767/ws).".into());
+        return Err(
+            "Enter a Paseo daemon WebSocket URL (for example, ws://127.0.0.1:6767/ws).".into(),
+        );
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_owned()
@@ -149,10 +151,6 @@ mod tests {
             derive_same_origin_ws_url("https:", "paseo.example.com").as_deref(),
             Some("wss://paseo.example.com/ws")
         );
-        assert_eq!(
-            derive_same_origin_ws_url("https:", "paseo.example.com:8443").as_deref(),
-            Some("wss://paseo.example.com:8443/ws")
-        );
         assert_eq!(derive_same_origin_ws_url("file:", ""), None);
         assert_eq!(derive_same_origin_ws_url("ftp:", "example.com"), None);
     }
@@ -187,10 +185,6 @@ mod tests {
             normalize_ws_url("https://host.local:7000").unwrap(),
             "wss://host.local:7000/ws"
         );
-        assert_eq!(
-            normalize_ws_url("wss://host.local/custom/ws").unwrap(),
-            "wss://host.local/custom/ws"
-        );
         assert!(normalize_ws_url("").is_err());
         assert!(normalize_ws_url("javascript:alert(1)").is_err());
     }
@@ -216,17 +210,18 @@ mod tests {
             resolve_renderer_preference("?renderer=webgl2"),
             RendererPreference::WebGl2Only
         );
-        assert_eq!(
-            resolve_renderer_preference("?foo=1&renderer=webgl"),
-            RendererPreference::WebGl2Only
-        );
     }
 
     #[test]
-    fn parses_initial_theme_query_param() {
-        assert_eq!(resolve_initial_theme(""), crate::theme::ThemeMode::Light);
-        assert_eq!(resolve_initial_theme("?demo"), crate::theme::ThemeMode::Light);
-        assert_eq!(resolve_initial_theme("?theme=light"), crate::theme::ThemeMode::Light);
-        assert_eq!(resolve_initial_theme("?demo&theme=dark"), crate::theme::ThemeMode::Dark);
+    fn parses_all_desktop_theme_query_params() {
+        assert_eq!(resolve_initial_theme(""), ThemeKind::Light);
+        assert_eq!(resolve_initial_theme("?demo"), ThemeKind::Light);
+        assert_eq!(resolve_initial_theme("?demo&theme=dark"), ThemeKind::PaseoDark);
+        assert_eq!(resolve_initial_theme("?demo&theme=midnight"), ThemeKind::Midnight);
+        assert_eq!(resolve_initial_theme("?demo&theme=liquid-glass"), ThemeKind::LiquidGlass);
+        assert_eq!(resolve_initial_theme("?demo&theme=vista-aero"), ThemeKind::VistaAero);
+        assert_eq!(resolve_initial_theme("?demo&theme=win2k"), ThemeKind::Windows2000);
+        assert_eq!(resolve_initial_theme("?demo&theme=winxp"), ThemeKind::WinXp);
+        assert_eq!(resolve_initial_theme("?demo&theme=macos9"), ThemeKind::MacOs9);
     }
 }

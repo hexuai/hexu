@@ -4,13 +4,15 @@
 //! included. Until then it is the provider's default.
 
 use crate::protocol::{AgentSnapshot, TimelineItem};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::scratch::History;
 use crate::session::{recall, remember};
 use crossbeam_channel::{Receiver, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Growth over less time than this says little about the pace.
 const LEAST_PACE: Duration = Duration::from_secs(60);
@@ -174,6 +176,7 @@ fn mark_key(server: &str) -> String {
 }
 
 /// The last automatic compaction of every agent that still has the provider it had then.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(test), allow(dead_code))]
 fn read_past(db: &Connection) -> rusqlite::Result<Vec<Past>> {
     read_past_since(db, 0).map(|(list, _)| list)
@@ -181,6 +184,7 @@ fn read_past(db: &Connection) -> rusqlite::Result<Vec<Past>> {
 
 /// Reads automatic compactions inserted after `after_rowid` (or performs a full scan when
 /// `after_rowid <= 0` or the table was rebuilt).
+#[cfg(not(target_arch = "wasm32"))]
 fn read_past_since(db: &Connection, after_rowid: i64) -> rusqlite::Result<(Vec<Past>, i64)> {
     let tx = db.unchecked_transaction()?;
     let newest: i64 = tx.query_row("SELECT coalesce(max(rowid), 0) FROM timeline_rows", [], |r| {
@@ -272,6 +276,11 @@ fn time_left(from: u64, used: u64, limit: u64, passed: Duration) -> Option<Durat
 
 impl Compacting {
     /// Starts to read the compactions in the history of the daemon `server`, if it is on this computer.
+    #[cfg(target_arch = "wasm32")]
+    pub fn read(&mut self, _server: &str, _ctx: &egui::Context) {}
+
+    /// Starts to read the compactions in the history of the daemon `server`, if it is on this computer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&mut self, server: &str, ctx: &egui::Context) {
         let (tx, past) = crossbeam_channel::bounded(1);
         let mkey = mark_key(server);

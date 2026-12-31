@@ -4,9 +4,9 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'native/tpui/web/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['site/**', 'native/tpui/web/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   workflow_run:
     workflows: ['Porffor release', 'TPUI release', 'TP release']
     types: [completed]
@@ -63,18 +63,18 @@ jobs:
       - uses: ./.github/actions/cargo-cache
         with:
           crate: tpui-web
-          lock-hash: ${{ hashFiles('native/tpui/web/Cargo.lock') }}
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'
         with:
           path: builds/tpui-target/web
-          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/web/Cargo.lock', 'native/tpui/web/Cargo.toml') }}
+          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}
           restore-keys: tpui-web-target-1.101.0-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'pull_request'
         with:
           path: builds/tpui-target/web
-          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/web/Cargo.lock', 'native/tpui/web/Cargo.toml') }}
+          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}
           restore-keys: tpui-web-target-1.101.0-
       - name: Test TPUI Web
         run: make tpui-web-check

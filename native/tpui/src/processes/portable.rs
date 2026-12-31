@@ -5,7 +5,7 @@ use super::{
 use crate::gpu::GpuSampler;
 use std::collections::HashMap;
 use std::io;
-use std::time::Instant;
+use crate::time::Instant;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub(super) struct Sampler {

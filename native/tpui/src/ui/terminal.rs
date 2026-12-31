@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 #[cfg(tpui_ghostty)]
 use std::sync::Arc;
 #[cfg(tpui_ghostty)]
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Seconds without a key after which the next one takes the terminal back from another device.
 #[cfg(tpui_ghostty)]

@@ -243,6 +243,13 @@ pub struct AgentChoice {
 }
 
 /// What the statistics say about use, the most used first.
+#[cfg(target_arch = "wasm32")]
+pub fn most_used(_state: &Path) -> Vec<AgentChoice> {
+    Vec::new()
+}
+
+/// What the statistics say about use, the most used first.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn most_used(state: &Path) -> Vec<AgentChoice> {
     let read = || -> rusqlite::Result<Vec<AgentChoice>> {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;

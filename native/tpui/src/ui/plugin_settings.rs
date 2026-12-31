@@ -266,6 +266,14 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         page: Some(ActiveView::BugReports),
         standalone: true,
     },
+    BuiltinUi {
+        id: crate::ui::visual_ask::model::PLUGIN_ID,
+        name: "Visual Ask",
+        summary: "Interactive visual prompts and widget playground.",
+        adds: &[(Place::Page, "Playground and prompt queue")],
+        page: Some(ActiveView::VisualAsk),
+        standalone: true,
+    },
 ];
 
 fn builtin_ui(plugin_id: &str) -> Option<&'static BuiltinUi> {
@@ -1947,7 +1955,7 @@ mod tests {
             assert_eq!(take_animated(), on);
             assert!(section.right <= 330.5, "{}", section.right);
         }
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         while section.aot.poll_compiles(true).is_empty() {
             assert!(start.elapsed().as_secs() < 5, "missing client check did not finish");
             std::thread::yield_now();

@@ -6,7 +6,7 @@ use crate::protocol::{ScheduleRun, ScheduleSummary, ScheduleTarget};
 use crate::toast::Toast;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 // These subscription IDs are separate from the compiled plugin's IDs.
 pub(super) const COMPRESSION_SUB_START: u64 = 1 << 63;

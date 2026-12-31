@@ -4,7 +4,7 @@ use crate::tp::{ConfigSetting, TpCli};
 use serde::Serialize;
 
 const SECTIONS: &[(&str, &str)] = &[
-    ("General", "settingsLevel"),
+    ("General", "settingsLevel onboardingPreset"),
     (
         "Appearance",
         "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
@@ -125,6 +125,7 @@ fn choices(key: &str, plugin_themes: &[String]) -> Value {
         "titlebarStyle" => encode(TitlebarStyle::ALL),
         "terminalTheme" => encode(TerminalTheme::ALL),
         "settingsLevel" => encode(SettingsLevel::ALL),
+        "onboardingPreset" => encode(config::OnboardingPreset::ALL),
         "density" => encode(DensityPreset::ALL),
         "sidebarSort" => encode(SidebarSort::ALL),
         "sidebarTrailing" => encode(SidebarTrailing::ALL),
@@ -1027,8 +1028,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "manager-ugit-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));

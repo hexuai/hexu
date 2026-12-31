@@ -388,6 +388,9 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=src/glibc.c");
     let is_target = |key: &str, value: &str| env::var(key).as_deref() == Ok(value);
+    if is_target("CARGO_CFG_TARGET_ARCH", "wasm32") {
+        return;
+    }
     if is_target("CARGO_CFG_TARGET_OS", "linux") && is_target("CARGO_CFG_TARGET_ENV", "gnu") {
         // Before libghostty-vt, and without what would drop the symbol versions or call itself.
         cc::Build::new()

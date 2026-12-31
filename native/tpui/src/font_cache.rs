@@ -220,12 +220,18 @@ impl Kept {
 }
 
 /// Maps a file for the life of the process, as `fastframe-fonts` does.
+#[cfg(not(target_arch = "wasm32"))]
 fn map(path: &Path) -> Option<&'static [u8]> {
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: the mapping is read-only and never removed. Package managers replace font files, and do
     // not write into them.
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     Some(Box::leak(Box::new(map)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn map(_path: &Path) -> Option<&'static [u8]> {
+    None
 }
 
 /// The files that this process has mapped from their start, by address.

@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use crate::toast::Toast;
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
 pub const QUIET_WORKING_THRESHOLD_SECS: i64 = 180;

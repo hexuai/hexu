@@ -19,6 +19,12 @@ pub(crate) fn registry_reference(image: &str) -> bool {
             .any(|suffix| image.ends_with(suffix))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prepare(_ctx: egui::Context, _source: Option<String>) -> Job<String> {
+    unavailable()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prepare(ctx: egui::Context, source: Option<String>) -> Job<String> {
     if cfg!(test) {
         return Arc::new(OnceLock::from(Err(
@@ -50,6 +56,7 @@ pub(crate) fn prepare(ctx: egui::Context, source: Option<String>) -> Job<String>
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn export(
     dir: &Path,
     archive: &Path,

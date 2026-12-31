@@ -297,7 +297,7 @@ export const viewsAction = defineRpc({
     side: z.enum(["old", "new"]).optional(),
     dimension: z.enum(["2d", "3d"]).optional(),
     replay: z.boolean().optional(),
-    musicStyle: z.enum(["Orbit", "Focus", "Drive", "Reggae", "Jazz", "Chiptune", "Marimba", "Erhu", "Classic"]).optional(),
+    musicStyle: z.enum(["Orbit", "Focus", "Drive", "Reggae", "Jazz", "Chiptune", "Marimba", "Erhu", "Classic", "Random"]).optional(),
     syncResources: z.boolean().optional(),
     potato: z.boolean().optional(),
     scene: z.enum(["gladiators", "pirates", "samurai", "space", "western"]).optional(),

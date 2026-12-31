@@ -251,6 +251,7 @@ impl Prices {
 
     /// Reads the current list from models.dev, adds what only `old` has and saves it. Nothing
     /// about this computer is sent.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn download(date: String, old: &Self) -> Result<Self, &'static str> {
         const FAILED: &str = "The price list could not be downloaded.";
         let config = ureq::Agent::config_builder()
@@ -270,6 +271,11 @@ impl Prices {
             log::warn!("cannot save the price list: {error}");
         }
         Ok(prices)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn download(_date: String, _old: &Self) -> Result<Self, &'static str> {
+        Err("Price list downloads are unavailable in the browser.")
     }
 
     fn model(&self, vendor: &str, model: &str) -> Option<&Model> {
@@ -320,7 +326,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use crate::time::Instant;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9

@@ -4,6 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::process::Command;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +60,7 @@ impl std::fmt::Display for Limits {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn configure(cmd: &mut Command, cfg: &Settings, volume: &str) {
     cmd.args(["--image", &cfg.image, "--workdir", "/workspace", "--volume", volume]);
     cmd.arg("--cpus")
@@ -178,6 +180,19 @@ pub enum Action {
     Destroy,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn submit(
+    _ctx: egui::Context,
+    _rt: Runtime,
+    _cfg: Settings,
+    _folder: String,
+    _expected: Option<String>,
+    _action: Action,
+) -> Job<Session> {
+    unavailable()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn submit(
     ctx: egui::Context,
     rt: Runtime,
@@ -211,12 +226,14 @@ pub(super) fn persistent_workload(cfg: &Settings) -> &[&'static str] {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn named(rt: &Runtime, action: &str, name: &str) -> Command {
     let mut cmd = run::command(&rt.program);
     cmd.args(["machine", action, "--name", name]);
     cmd
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn listing(rt: &Runtime) -> Result<String, String> {
     let mut cmd = run::command(&rt.program);
     cmd.args(["machine", "ls", "--json"]);
@@ -312,6 +329,7 @@ impl Store<'_> {
         std::fs::remove_file(self.dir.join("machine.json")).map_err(|e| e.to_string())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn entry(&self, record: &Record) -> Result<Option<Value>, String> {
         owned_entry(record, &listing(self.rt).await?)
     }
@@ -335,6 +353,7 @@ impl Store<'_> {
         Ok(Some(record))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn load(&self) -> Result<Option<Machine>, String> {
         let Some(record) = self.read_record()? else { return Ok(None) };
         let Some(entry) = self.entry(&record).await? else {
@@ -349,6 +368,7 @@ impl Store<'_> {
         Ok(Some(machine))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn cleanup_failed_create(&self, record: &Record) -> Result<(), String> {
         if self.entry(record).await?.is_some() {
             let mut remove = named(self.rt, "rm", &record.name);
@@ -361,6 +381,7 @@ impl Store<'_> {
         self.clear()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn create(&self, cfg: &Settings, _lock: &std::fs::File, disposable: bool) -> Result<Machine, String> {
         let volume = run::volume(cfg, self.folder)?;
         let record = Record {
@@ -414,6 +435,12 @@ fn workspace_key(folder: &str) -> Result<(PathBuf, String), String> {
     Ok((canonical, key))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn discover(_ctx: egui::Context, _folder: String) -> Job<Option<(Runtime, Session)>> {
+    Arc::new(OnceLock::from(Ok(None)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn discover(ctx: egui::Context, folder: String) -> Job<Option<(Runtime, Session)>> {
     if cfg!(test) {
         return Arc::new(OnceLock::from(Ok(None)));
@@ -430,6 +457,7 @@ pub fn discover(ctx: egui::Context, folder: String) -> Job<Option<(Runtime, Sess
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn operate(
     root: &Path,
     rt: &Runtime,
@@ -517,6 +545,7 @@ async fn operate(
     Ok(Session { machine, output })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn manager_session(
     root: &Path,
     rt: &Runtime,
@@ -546,6 +575,12 @@ async fn manager_session(
     Ok(session.machine.as_ref().map_or(Value::Null, Machine::summary))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn manager_job(_ctx: egui::Context, _cfg: Settings, _folder: Option<String>, _action: Action) -> Job<Value> {
+    unavailable()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, action: Action) -> Job<Value> {
     worker(ctx, move |executor| {
         #[cfg(test)]
@@ -590,5 +625,16 @@ mod tests;
 mod composer;
 pub use composer::Composer;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod management;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use management::{manager_inventory, manager_task};
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn manager_inventory(
+    _ctx: egui::Context,
+    _workspaces: Vec<(String, String)>,
+    _active_task: Option<String>,
+) -> Job<Value> {
+    unavailable()
+}

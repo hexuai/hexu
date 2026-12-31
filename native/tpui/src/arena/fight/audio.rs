@@ -7,9 +7,17 @@ use crate::sound::effects::Sample;
 
 type Clip = &'static [u8];
 
+#[cfg(not(target_arch = "wasm32"))]
 macro_rules! clip {
     ($name:expr) => {
         crate::sound::pcm::arena($name) as Clip
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+macro_rules! clip {
+    ($name:expr) => {
+        &[] as Clip
     };
 }
 

@@ -991,14 +991,14 @@ fn the_state_survives_a_restart() {
     assert_eq!(written.recv(), Ok(Ok(())));
     let read = |lock: bool| {
         let desk = Desk { state: dir.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default(), gh_program: None };
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = crate::time::Instant::now() + Duration::from_secs(20);
         loop {
             let Outcome::Opened(opened) = desk.open(false) else { panic!("it was not opened") };
             if opened.lock.is_some() == lock {
                 break opened.saved.cases;
             }
             // A program that another test starts holds a copy of the lock until it runs.
-            assert!(lock && std::time::Instant::now() < end, "the lock is held: {}", !lock);
+            assert!(lock && crate::time::Instant::now() < end, "the lock is held: {}", !lock);
             std::thread::sleep(Duration::from_millis(10));
         }
     };
@@ -1017,9 +1017,9 @@ fn a_window_takes_over_once_the_one_before_is_gone() {
     let mut app = App::new(Level::Pull);
     app.state.bug_reports.dir = Some(dir.clone());
     let wait_until = |app: &mut App, is_done: fn(&BugReports) -> bool| {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = crate::time::Instant::now() + Duration::from_secs(20);
         while !is_done(&app.state.bug_reports) {
-            assert!(std::time::Instant::now() < end, "it takes too long");
+            assert!(crate::time::Instant::now() < end, "it takes too long");
             tick(&mut app.state, &app.ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1203,9 +1203,9 @@ exit 1
     app.reports.save();
 
     let drain = |app: &mut App| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = crate::time::Instant::now() + Duration::from_secs(10);
         while app.reports.working > 0 {
-            assert!(std::time::Instant::now() < deadline, "background job timed out");
+            assert!(crate::time::Instant::now() < deadline, "background job timed out");
             if let Some(answer) = app.reports.answers.as_ref().and_then(|(_, rx)| rx.recv_timeout(Duration::from_millis(50)).ok()) {
                 app.reports.working -= 1;
                 if app.reports.jobs.get(&answer.id).is_some_and(|job| Arc::ptr_eq(job, &answer.cancelled)) {

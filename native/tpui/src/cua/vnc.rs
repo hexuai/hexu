@@ -1895,7 +1895,7 @@ mod tests {
     fn live_tigervnc_end_to_end() {
         use std::io::{Read as _, Write as _};
         use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let container = std::env::var("TPUI_LIVE_VNC_CONTAINER")
             .expect("set TPUI_LIVE_VNC_CONTAINER to a running trycua/xfce-cua container name");
