@@ -4,8 +4,8 @@ use crate::state::{ActiveView, AppState};
 use crate::theme;
 use crate::toast::Toast;
 use crate::ui::dialogs::{
-    show_detach_confirm_modal, show_lan_pairing_incoming, show_loss_question,
-    show_remove_host_confirm_modal, show_yolo_confirm_modal,
+    show_detach_confirm_modal, show_goal_clear_confirm_modal, show_lan_pairing_incoming,
+    show_loss_question, show_remove_host_confirm_modal, show_yolo_confirm_modal,
 };
 use crate::ui::input::{
     handle_clipboard_events, handle_file_drag_drop, handle_space_hold, hold_preview_wheel,
@@ -175,6 +175,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         show_yolo_confirm_modal(&ctx, state);
         show_detach_confirm_modal(&ctx, state);
+        show_goal_clear_confirm_modal(&ctx, state);
         state.confirm_manager_resource_action(&ctx);
         if let Some(wheel) = held_preview_wheel {
             restore_preview_wheel(&ctx, wheel);
@@ -581,6 +582,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
+    show_goal_clear_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
     let sortie_modal = state.confirm_sortie(&ctx);
     show_loss_question(&ctx, state);
@@ -591,6 +593,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         || state.account_dialog.is_some()
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
+        || state.goal_clear_confirm.is_some()
         || state.command_center.open
         || state.daemon_control.has_modal()
         || browser::is_dialog_open(state);

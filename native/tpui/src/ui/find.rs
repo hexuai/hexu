@@ -289,7 +289,24 @@ fn hits_in(
                     count(user_text, needle)
                 }
             }
-            TimelineRowKind::Assistant { md, .. } => md.count_matches_with(needle, &mut scratch),
+            TimelineRowKind::Assistant { md, .. } => {
+                if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
+                    let mut total = count(card.badge, needle);
+                    if let Some(body) = card.body {
+                        total += count(body, needle);
+                    }
+                    if let Some(detail) = card.detail {
+                        total += count(detail, needle);
+                    }
+                    if let Some(rem) = card.remainder {
+                        total += crate::markdown::CachedMarkdown::from_text(rem.to_owned())
+                            .count_matches_with(needle, &mut scratch);
+                    }
+                    total
+                } else {
+                    md.count_matches_with(needle, &mut scratch)
+                }
+            }
             _ => 0,
         };
         end += found;

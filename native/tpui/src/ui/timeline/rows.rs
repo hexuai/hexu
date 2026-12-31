@@ -1,6 +1,7 @@
 use super::activity::{show_marker, show_todo, show_working, tool_counts};
 use super::messages::{
-    metric_summary, show_message_footer, show_metrics_button, show_user_message, time_text, user_bubble_width,
+    metric_summary, show_assistant_goal_card, show_message_footer, show_metrics_button,
+    show_user_message, time_text, user_bubble_width,
 };
 use super::quotes::AssistantQuote;
 use super::tools::{show_reasoning, show_tool_call, show_tool_group};
@@ -506,8 +507,23 @@ impl Estimates {
                 body + ctx_h + img_h + 26.0 + FOOTER_HEIGHT
             }
             TimelineRowKind::Assistant { md, .. } => {
-                let img_h = md.image_block_count().min(4) as f32 * 360.0;
-                (self.text(&md.source, self.chars) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
+                if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
+                    let mut h = 44.0;
+                    if let Some(body) = card.body {
+                        h += 6.0 + self.text(body, (self.chars - 6.0).max(16.0));
+                    }
+                    if let Some(detail) = card.detail {
+                        h += 4.0 + self.text(detail, (self.chars - 6.0).max(16.0));
+                    }
+                    if let Some(rem) = card.remainder {
+                        h += 10.0 + self.text(rem, self.chars);
+                    }
+                    let img_h = md.image_block_count().min(4) as f32 * 360.0;
+                    (h + img_h + FOOTER_HEIGHT + 8.0).max(52.0)
+                } else {
+                    let img_h = md.image_block_count().min(4) as f32 * 360.0;
+                    (self.text(&md.source, self.chars) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
+                }
             }
             TimelineRowKind::Reasoning { md, expanded } => {
                 if *expanded || self.expand_reasoning {
@@ -768,9 +784,13 @@ fn show_row(
             let top = ui.cursor().left_top();
             let width = ui.available_width();
             find::enter_row(Some(row.id));
-            md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
+            let selection = if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
+                show_assistant_goal_card(ui, row.id, &card, ctx)
+            } else {
+                md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
+                md.active_selection_text(ui, ctx.agent_id)
+            };
             find::enter_row(None);
-            let selection = md.active_selection_text(ui, ctx.agent_id);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
                 let row_quote = AssistantQuote::row_id(ui, ctx.agent_id, row.id);

@@ -164,6 +164,19 @@ pub(super) struct PendingControlRequest {
     sent_at: Instant,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct OptimisticGoal {
+    client_message_id: String,
+    target: Option<crate::state::AgentGoal>,
+    base_goal_rev: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingGoalRequest {
+    agent_id: String,
+    command: crate::state::GoalCommand,
+}
+
 /// Animates status change on agent indicators.
 pub(super) fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     let workspace = agent.workspace_id.as_deref();
@@ -1028,6 +1041,105 @@ impl AppState {
         });
         if !sent {
             self.show_toast(Toast::warning("Progress not cleared").detail(crate::client::NOT_CONNECTED));
+        }
+    }
+
+    /// Current goal state for `agent_id`, reading incrementally cached timeline state in O(1)
+    /// and honoring any in-flight optimistic override until a new goal event lands or fails.
+    pub fn agent_goal(&self, agent_id: &str) -> Option<crate::state::AgentGoal> {
+        let tl = self.timelines.get(agent_id);
+        let base_rev = tl.map_or(0, crate::state::AgentTimeline::goal_revision);
+        if let Some(opt) = self.optimistic_goals.get(agent_id)
+            && opt.base_goal_rev == base_rev
+        {
+            return opt.target.clone();
+        }
+        if let Some(goal) = tl.and_then(crate::state::AgentTimeline::goal) {
+            return Some(goal.clone());
+        }
+        self.agents
+            .get(agent_id)
+            .and_then(|entry| crate::state::goal_from_snapshot_metadata(&entry.snapshot))
+            .flatten()
+    }
+
+    /// Initiates clearing `agent_id`'s goal. Unmet goals require explicit confirmation via
+    /// [`crate::ui::dialogs::show_goal_clear_confirm_modal`]; met goals clear immediately.
+    pub fn request_clear_goal(&mut self, agent_id: &str) {
+        let Some(goal) = self.agent_goal(agent_id) else {
+            return;
+        };
+        if goal.needs_clear_confirmation() {
+            self.goal_clear_confirm = Some(agent_id.to_owned());
+        } else {
+            self.send_goal_command(agent_id, crate::state::GoalCommand::Clear);
+        }
+    }
+
+    /// Sends a goal lifecycle slash command (`/goal pause|resume|clear`) for `agent_id`
+    /// with optimistic UI update and automatic rollback on request failure.
+    pub fn send_goal_command(&mut self, agent_id: &str, command: crate::state::GoalCommand) -> bool {
+        let Some(current) = self.agent_goal(agent_id) else {
+            return false;
+        };
+        let provider = self
+            .agents
+            .get(agent_id)
+            .map_or("", |entry| entry.snapshot.provider.as_str());
+        let slash = command.slash_command(provider);
+        let client_message_id = format!("ui-goal-{}", self.client_msg_seq);
+        self.client_msg_seq += 1;
+
+        let cmd = UiCommand::SendMessage {
+            agent_id: agent_id.to_owned(),
+            text: slash.to_owned(),
+            client_message_id: client_message_id.clone(),
+            active_turn_behavior: "steer".to_owned(),
+            images: Vec::new(),
+        };
+        if !self.try_send_cmd(cmd) {
+            self.show_toast(Toast::failed(command.failure_title()).detail(crate::client::NOT_CONNECTED));
+            return false;
+        }
+
+        let base_goal_rev = self
+            .timelines
+            .get(agent_id)
+            .map_or(0, crate::state::AgentTimeline::goal_revision);
+        self.optimistic_goals.insert(
+            agent_id.to_owned(),
+            OptimisticGoal {
+                client_message_id: client_message_id.clone(),
+                target: command.apply_optimistic(&current),
+                base_goal_rev,
+            },
+        );
+        self.pending_goal_requests.insert(
+            client_message_id,
+            PendingGoalRequest {
+                agent_id: agent_id.to_owned(),
+                command,
+            },
+        );
+        self.changes.pane(crate::pane::Pane::Conversation);
+        true
+    }
+
+    /// Reverts optimistic goal state and reports an error toast if a goal command request failed.
+    pub(super) fn finish_goal_request(&mut self, client_message_id: &str, error: Option<&str>) {
+        let Some(req) = self.pending_goal_requests.remove(client_message_id) else {
+            return;
+        };
+        if let Some(error) = error {
+            if self
+                .optimistic_goals
+                .get(&req.agent_id)
+                .is_some_and(|opt| opt.client_message_id == client_message_id)
+            {
+                self.optimistic_goals.remove(&req.agent_id);
+            }
+            self.show_toast(Toast::failed(req.command.failure_title()).detail(error));
+            self.changes.pane(crate::pane::Pane::Conversation);
         }
     }
 

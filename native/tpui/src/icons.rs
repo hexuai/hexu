@@ -157,6 +157,7 @@ fastframe_icons::icons! {
         Summary => "lucide/summary",
         Sunrise => "lucide/sunrise",
         Swords => "lucide/swords",
+        Target => "lucide/target",
         TextWrap => "lucide/text-wrap",
         TimerReset => "lucide/timer-reset",
         Trash => "lucide/trash",

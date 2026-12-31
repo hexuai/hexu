@@ -929,6 +929,7 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "TriangleAlert" | "AlertTriangle" | "ShieldAlert" => Some(Icon::TriangleAlert),
         "CircleCheck" | "CheckCircle" | "CheckCircle2" => Some(Icon::CircleCheck),
         "CircleDot" => Some(Icon::CircleDot),
+        "Target" => Some(Icon::Target),
         "CircleArrowUp" => Some(Icon::CircleArrowUp),
         "CirclePlay" => Some(Icon::CirclePlay),
         "Play" => Some(Icon::Play),
