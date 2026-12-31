@@ -1,5 +1,6 @@
 import type { UiActionKind } from "../shared/contracts";
 import type { UiBridge } from "./actions";
+import type { MemoryBackend } from "./memory";
 import type { ManagerStore } from "./store";
 import { buildManagerStatus } from "./actions";
 
@@ -9,17 +10,18 @@ export async function forgetMemory(
   store: ManagerStore,
   bridge: UiBridge,
   input: Guard & { key: string },
+  memory: MemoryBackend = store.memory,
 ) {
   if (input.dryRun || input.confirm !== true)
     return {
       key: input.key,
       removed: false,
-      totalCount: await store.memoryCount(),
+      totalCount: await memory.count(),
       dryRun: !!input.dryRun,
       requiresConfirmation: input.confirm !== true,
     };
-  const result = await store.forget(input.key);
-  if (result.removed) await bridge.notifyStatus(await buildManagerStatus(store, bridge));
+  const result = await memory.forget(input.key);
+  if (result.removed) await bridge.notifyStatus(await buildManagerStatus(store, bridge, memory));
   return result;
 }
 

@@ -843,10 +843,32 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
     let mut change = None;
     let mut action = None;
     let mut reload = false;
+    let mut compress = false;
+    let available = state.alias_compression_available();
+    let compressing = state.aliases.is_compressing();
+    let can_compress = available && state.aliases.can_compress();
+    let compress_tip = if !available {
+        "Needs a connected host that runs the Manager plugin".to_owned()
+    } else if state.aliases.aliases.is_empty() {
+        "Add an alias first".to_owned()
+    } else {
+        format!(
+            "Ask {} to shorten the aliases without losing meaning",
+            state.manager_display_name()
+        )
+    };
 
     page(ui, "paseo_aliases_screen", PAGE_WIDTH, |ui| {
         let subtitle = "Turn slash commands into prompts. Use {args} to insert the text after the command.";
-        page_header(ui, &p, "Aliases", subtitle, |_| {});
+        page_header(ui, &p, "Aliases", subtitle, |ui| {
+            let button = if compressing {
+                TextButton::new(ButtonKind::Secondary, "Compressing").busy()
+            } else {
+                TextButton::new(ButtonKind::Secondary, "Compress").icon(Icon::Sparkles)
+            };
+            let response = button.enabled(can_compress).show(ui, &p);
+            compress = tooltip(response, &p, &compress_tip, None).clicked();
+        });
         crate::ui::widgets::card(ui, &p, |ui| change = alias_form(ui, &p, state));
         ui.add_space(20.0);
 
@@ -917,6 +939,9 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some(change) = change {
         state.save_alias(change);
     }
+    if compress {
+        state.compress_aliases();
+    }
     if reload {
         state.read_aliases();
     }
@@ -941,7 +966,7 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> Option<AliasCha
     let typed = aliases.new_name.trim().trim_start_matches('/');
     let replaced = aliases.aliases.get(typed).filter(|text| *text != aliases.new_expansion.trim());
     let replaced = replaced.map(|_| typed.to_owned());
-    let is_saving = aliases.saving.is_some();
+    let is_saving = aliases.is_saving();
     let ready = !is_saving && !aliases.new_name.trim().is_empty() && !aliases.new_expansion.trim().is_empty();
     let focus_text = std::mem::take(&mut aliases.focus_text);
     let save_button = |ui: &mut Ui| {
@@ -2168,6 +2193,42 @@ mod tests {
                 self.draw().iter().any(|(text, _)| text.contains(part))
             }
 
+            fn enable_manager(&mut self) {
+                let manager = json!({ "id": crate::manager::PLUGIN, "name": "Manager", "path": "/m", "enabled": true, "status": "running" });
+                self.state.plugins.push(serde_json::from_value(manager).unwrap());
+                let mut info = crate::protocol::ServerInfo::default();
+                info.features.plugin_subscriptions = true;
+                self.state.connection = ConnectionState::Connected(info);
+            }
+
+            fn click_text(&mut self, label: &str) {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0)));
+                let texts = self.draw();
+                let pos = texts
+                    .iter()
+                    .find(|(text, _)| text == label)
+                    .map(|(_, pos)| *pos)
+                    .unwrap_or_else(|| panic!("button {label:?} not found in {texts:?}"));
+                let state = &mut self.state;
+                for pressed in [true, false] {
+                    let input = egui::RawInput {
+                        screen_rect,
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    };
+                    let output = self.ctx.run_ui(input, |ui| show_aliases_screen(ui, state));
+                    output.drop_without_applying_deltas();
+                }
+            }
+
             fn save(&mut self, name: &str, text: &str) {
                 self.state.aliases.new_name = format!("/{name}");
                 self.state.aliases.new_expansion = text.into();
@@ -2265,6 +2326,127 @@ mod tests {
             page.answer("write", json!({ "status": "saved", "revision": "2", "values": { "aliases": {} } }));
             assert_eq!(run(&mut page, "/alias"), "");
             assert_eq!(page.state.active_view, ActiveView::Aliases);
+        }
+
+        #[test]
+        fn compress_button_shortens_aliases_and_preserves_placeholders() {
+            let mut page = Page::new();
+            page.enable_manager();
+            page.answer(
+                "read",
+                json!({
+                    "status": "ready",
+                    "revision": "1",
+                    "values": {
+                        "aliases": {
+                            "fix": "Please investigate and find the root cause of {args} and fix it.",
+                            "rev": "Please carefully review all of the current changes.",
+                            "keep": "Keep {args} intact please."
+                        }
+                    }
+                }),
+            );
+            page.sent();
+
+            page.click_text("Compress");
+            let mut sub = None;
+            while let Ok(cmd) = page.sent.try_recv() {
+                if let UiCommand::PluginRpcSubscribe { plugin_id, method, input, sub: id } = cmd {
+                    assert_eq!(plugin_id, crate::manager::PLUGIN);
+                    assert_eq!(method, "manager.aliases.compress");
+                    assert_eq!(input["aliases"]["rev"], "Please carefully review all of the current changes.");
+                    sub = Some(id);
+                }
+            }
+            let sub = sub.expect("Compress should subscribe to manager.aliases.compress");
+            assert!(page.shows("Compressing"));
+            // Second click while in-flight is ignored.
+            page.click_text("Compressing");
+            assert!(page.sent.try_recv().is_err());
+
+            page.events
+                .send(DaemonEvent::PluginSubscription {
+                    plugin_id: crate::manager::PLUGIN.into(),
+                    sub,
+                    news: crate::client::PluginNews::Event(json!({
+                        "aliases": {
+                            "fix": "Find root cause of {args} and fix it.",
+                            "rev": "Review current changes.",
+                            "keep": "Keep intact.",
+                            "extra": "Should be ignored"
+                        }
+                    })),
+                })
+                .unwrap();
+            page.state.drain_daemon_events(&page.ctx);
+
+            let (writes, _) = page.sent();
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0]["fix"], "Find root cause of {args} and fix it.");
+            assert_eq!(writes[0]["rev"], "Review current changes.");
+            // Dropped {args} must be rejected, keeping the original.
+            assert_eq!(writes[0]["keep"], "Keep {args} intact please.");
+            // Unknown keys must not be added.
+            assert!(writes[0].get("extra").is_none());
+
+            page.answer(
+                "write",
+                json!({
+                    "status": "saved",
+                    "revision": "2",
+                    "values": { "aliases": writes[0] }
+                }),
+            );
+            assert!(!page.state.aliases.is_compressing());
+            assert_eq!(page.state.aliases.aliases["rev"], "Review current changes.");
+            let toast = page.state.toast_text().unwrap();
+            assert!(toast.contains("Aliases compressed") && toast.contains("2 aliases"), "{toast}");
+        }
+
+        #[test]
+        fn compress_ignores_stale_reply_and_reports_disconnect() {
+            let mut page = Page::new();
+            page.enable_manager();
+            page.sent();
+
+            page.click_text("Compress");
+            let sub = match page.sent.try_recv() {
+                Ok(UiCommand::PluginRpcSubscribe { sub, .. }) => sub,
+                other => panic!("expected subscribe, got {other:?}"),
+            };
+            // Revision changed while compressing.
+            page.answer(
+                "read",
+                json!({ "status": "ready", "revision": "2", "values": { "aliases": { "fix": "Fix {args}" } } }),
+            );
+            page.events
+                .send(DaemonEvent::PluginSubscription {
+                    plugin_id: crate::manager::PLUGIN.into(),
+                    sub,
+                    news: crate::client::PluginNews::Event(json!({ "aliases": { "fix": "F {args}" } })),
+                })
+                .unwrap();
+            page.state.drain_daemon_events(&page.ctx);
+            assert!(page.sent().0.is_empty(), "stale compression must not overwrite newer revision");
+            assert!(
+                page.state
+                    .toast_text()
+                    .is_some_and(|t| t.contains("Aliases changed while compressing"))
+            );
+
+            // Disconnect clears in-flight compression.
+            page.click_text("Compress");
+            assert!(page.state.aliases.is_compressing());
+            page.events
+                .send(DaemonEvent::Disconnected { reason: "lost".into() })
+                .unwrap();
+            page.state.drain_daemon_events(&page.ctx);
+            assert!(!page.state.aliases.is_compressing());
+            assert!(
+                page.state
+                    .toast_text()
+                    .is_some_and(|t| t.contains("Could not compress aliases"))
+            );
         }
     }
 }

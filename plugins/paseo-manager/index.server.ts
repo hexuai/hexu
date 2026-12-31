@@ -1,4 +1,5 @@
 import { dispatchUi, forgetMemory } from "./server/guards";
+import { compressAliasEntries } from "./server/aliases";
 import { compressPrompt, scheduleActionHandler } from "./server/schedules";
 import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
@@ -22,6 +23,7 @@ import {
   agentsBulkAction,
   agentsDetach,
   agentsSearch,
+  compressAliases,
   compressSchedulePrompt,
   contextSnapshot,
   ensureAgent,
@@ -79,10 +81,34 @@ import {
   listSortieSessions,
   runSortieAction,
 } from "./server/sortie-bridge";
-import { ManagerStore } from "./server/store";
+import {
+  ManagerStore,
+  resolveMemoryBackend,
+  type MemoryBackend,
+  type MemoryBackendRegistry,
+} from "./server/store";
+import type { PluginRpcCaller } from "./server/plugin-summaries";
 
-export default function contribute(server: PluginServerContext) {
-  const store = new ManagerStore(server.dataDir);
+export interface ManagerContributeOptions {
+  memory?: MemoryBackend;
+  memoryBackend?: string;
+  memoryRegistry?: MemoryBackendRegistry;
+  rpcCaller?: PluginRpcCaller;
+}
+
+export default function contribute(
+  server: PluginServerContext,
+  options: ManagerContributeOptions = {},
+) {
+  const memory = resolveMemoryBackend({
+    dataDir: server.dataDir,
+    paseo: server.paseo,
+    memory: options.memory,
+    backend: options.memoryBackend,
+    registry: options.memoryRegistry,
+    rpcCaller: options.rpcCaller,
+  });
+  const store = new ManagerStore(server.dataDir, { memory });
   const bridge = new UiBridge();
   const stopping = new AbortController();
 
@@ -171,6 +197,22 @@ export default function contribute(server: PluginServerContext) {
         if (signal.aborted) return;
         const result = await compressPrompt(paseo.agents.ref(agentId), prompt);
         if (!signal.aborted) await push({ prompt: result });
+      } catch (error) {
+        if (!signal.aborted) {
+          await push({ error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    };
+    void compress().catch(() => {});
+  });
+
+  server.handle(compressAliases, ({ aliases }, { paseo, push, signal }) => {
+    const compress = async () => {
+      try {
+        const { agentId } = await ensureManagerAgent(paseo, store, bridge, {});
+        if (signal.aborted) return;
+        const result = await compressAliasEntries(paseo.agents.ref(agentId), aliases);
+        if (!signal.aborted) await push({ aliases: result });
       } catch (error) {
         if (!signal.aborted) {
           await push({ error: error instanceof Error ? error.message : String(error) });
@@ -340,5 +382,6 @@ export default function contribute(server: PluginServerContext) {
     stopping.abort();
     removeOpenHook();
     bridge.clear();
+    void store.dispose();
   };
 }

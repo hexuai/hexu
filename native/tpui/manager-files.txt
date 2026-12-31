@@ -4,10 +4,12 @@ paseo-plugin.json
 server/actions.ts
 server/agent-ops.ts
 server/agent-tools.ts
+server/aliases.ts
 server/benchmarks.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts
+server/memory.ts
 server/plugin-actions.ts
 server/plugin-summaries.ts
 server/resources.ts

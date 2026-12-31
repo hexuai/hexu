@@ -440,6 +440,7 @@ impl AppState {
                     }
                     self.cua.disconnect();
                     self.schedule_compression_disconnected();
+                    self.alias_compression_disconnected();
                     self.manager.disconnect();
                     self.abort_dictation_on_connection_change(Some(ctx), Some("The connection dropped"));
                     self.stop_resource_qos(ctx, "Daemon disconnected");
@@ -567,6 +568,10 @@ impl AppState {
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
                     if plugin_id == crate::manager::PLUGIN && sub >= super::schedules::COMPRESSION_SUB_START {
                         self.schedule_compression_news(sub, news);
+                    } else if plugin_id == crate::manager::PLUGIN
+                        && sub >= super::plugins::ALIAS_COMPRESSION_SUB_START
+                    {
+                        self.alias_compression_news(sub, news);
                     } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID
                         && self.visual_ask.is_watch_sub(sub)
                     {
@@ -2481,7 +2486,7 @@ impl AppState {
                         // Older plugins lack it. The lists only leave out that a folder is missing.
                         log::info!("could not look for missing folders: {reason}");
                     } else if method == "settings.aliases.write" {
-                        if self.aliases.saving.is_some() {
+                        if self.aliases.is_saving() {
                             self.alias_not_saved(&reason);
                         } else {
                             self.show_toast(Toast::failed("Aliases not saved").detail(reason));

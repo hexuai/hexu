@@ -6,16 +6,17 @@ use crate::ask::Ask;
 use crate::client::{PluginNews, UiCommand};
 use crate::display::plural;
 use crate::plugin_facts;
-use crate::plugins::{AliasChange, StuckAgent, SubscriptionsStateView};
+use crate::plugins::{AliasChange, AliasCompressSummary, AliasCompression, StuckAgent, SubscriptionsStateView};
 use crate::protocol::AgentStatus;
 use crate::toast::Toast;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) const SUBSCRIPTIONS_INTERVAL: Duration = Duration::from_secs(15);
+pub(super) const ALIAS_COMPRESSION_SUB_START: u64 = 1 << 62;
 
 /// What the compiled plugins last got to see of the app.
 pub(super) struct AotFeed {
@@ -905,7 +906,7 @@ impl AppState {
 
     /// Asks the plugin to store `change`. The list and the typed text stay until it did.
     pub fn save_alias(&mut self, change: crate::plugins::AliasChange) {
-        if self.aliases.saving.is_some() {
+        if self.aliases.is_saving() {
             return;
         }
         let is_connected = matches!(self.connection, ConnectionState::Connected(_));
@@ -926,6 +927,128 @@ impl AppState {
             method: "settings.aliases.write".into(),
             input: json!({ "revision": self.aliases.revision, "values": { "aliases": aliases } }),
         });
+    }
+
+    pub(crate) fn alias_compression_available(&self) -> bool {
+        self.manager_available() && self.features().plugin_subscriptions
+    }
+
+    pub(crate) fn compress_aliases(&mut self) {
+        if !self.alias_compression_available() || !self.aliases.can_compress() {
+            return;
+        }
+        let sub = ALIAS_COMPRESSION_SUB_START + self.aliases.next_compression_sub;
+        self.aliases.next_compression_sub += 1;
+        let command = UiCommand::PluginRpcSubscribe {
+            plugin_id: crate::manager::PLUGIN.into(),
+            method: "manager.aliases.compress".into(),
+            input: json!({ "aliases": self.aliases.aliases }),
+            sub,
+        };
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            self.show_toast(Toast::failed("Could not compress aliases").detail(crate::client::NOT_CONNECTED));
+            return;
+        }
+        self.aliases.error = None;
+        self.aliases.compression = Some(AliasCompression {
+            sub,
+            revision: self.aliases.revision.clone(),
+        });
+        self.changes.pane(crate::pane::Pane::Page);
+    }
+
+    pub(crate) fn alias_compression_news(&mut self, sub: u64, news: PluginNews) {
+        let output = match news {
+            PluginNews::Live => return,
+            PluginNews::Event(event) => {
+                self.send_cmd(UiCommand::PluginRpcRelease {
+                    plugin_id: crate::manager::PLUGIN.into(),
+                    sub,
+                });
+                event
+                    .get("aliases")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<BTreeMap<String, String>>(v).ok())
+                    .ok_or_else(|| {
+                        event
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("The Manager returned an invalid reply")
+                            .to_owned()
+                    })
+            }
+            PluginNews::Refused(reason) => Err(reason),
+            PluginNews::Ended | PluginNews::Lost => Err("The connection to the Manager ended".into()),
+        };
+
+        let Some(request) = self.aliases.compression.take_if(|r| r.sub == sub) else { return };
+        self.changes.pane(crate::pane::Pane::Page);
+
+        let compressed = match output {
+            Ok(map) => map,
+            Err(reason) => {
+                self.show_toast(Toast::failed("Could not compress aliases").detail(reason));
+                return;
+            }
+        };
+
+        if self.aliases.revision != request.revision || self.aliases.is_saving() {
+            self.show_toast(
+                Toast::warning("Aliases changed while compressing").detail("Try compressing again"),
+            );
+            return;
+        }
+
+        let mut next = self.aliases.aliases.clone();
+        let mut changed = 0usize;
+        let mut before_words = 0usize;
+        let mut after_words = 0usize;
+        for (name, original) in &self.aliases.aliases {
+            let Some(candidate) = compressed.get(name).map(|s| s.trim()) else { continue };
+            if candidate.is_empty() {
+                continue;
+            }
+            if original.contains("{args}") && !candidate.contains("{args}") {
+                continue;
+            }
+            if candidate.chars().count() < original.trim().chars().count() {
+                before_words += original.split_whitespace().count();
+                after_words += candidate.split_whitespace().count();
+                next.insert(name.clone(), candidate.to_owned());
+                changed += 1;
+            }
+        }
+
+        if changed == 0 {
+            self.show_toast(
+                Toast::done("Aliases unchanged").detail("The Manager found no shorter wording"),
+            );
+            return;
+        }
+
+        self.aliases.error = None;
+        self.aliases.compress_saving = Some(AliasCompressSummary {
+            changed,
+            before_words,
+            after_words,
+        });
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-alias".into(),
+            method: "settings.aliases.write".into(),
+            input: json!({ "revision": self.aliases.revision, "values": { "aliases": next } }),
+        });
+    }
+
+    pub(super) fn alias_compression_disconnected(&mut self) {
+        if let Some(request) = self.aliases.compression.as_ref() {
+            self.alias_compression_news(request.sub, PluginNews::Lost);
+        }
+        if self.aliases.compress_saving.take().is_some() {
+            self.show_toast(
+                Toast::failed("Compressed aliases not saved")
+                    .detail("The connection dropped before the daemon answered"),
+            );
+        }
     }
 
     pub fn read_aliases(&mut self) {
@@ -957,6 +1080,10 @@ impl AppState {
             if self.active_view != ActiveView::Aliases {
                 self.show_toast(Toast::failed(error.clone()));
             }
+            self.aliases.error = Some(error);
+        } else if self.aliases.compress_saving.take().is_some() {
+            let error = format!("Compressed aliases were not saved: {reason}");
+            self.show_toast(Toast::failed("Compressed aliases not saved").detail(reason));
             self.aliases.error = Some(error);
         }
     }
@@ -1214,6 +1341,18 @@ impl AppState {
                         {
                             self.aliases.new_name.clear();
                             self.aliases.new_expansion.clear();
+                        }
+                        if let Some(summary) = self.aliases.compress_saving.take() {
+                            let count = if summary.changed == 1 {
+                                "1 alias".to_owned()
+                            } else {
+                                format!("{} aliases", summary.changed)
+                            };
+                            self.show_toast(Toast::done("Aliases compressed").detail(format!(
+                                "{count} · Words {} → {}",
+                                summary.before_words,
+                                summary.after_words,
+                            )));
                         }
                     }
                     (false, "invalid") => {
