@@ -3569,7 +3569,7 @@ mod tests {
         };
         frame(Vec::new());
         let closed = frame(Vec::new());
-        let pos = find(&closed, "Choose a provider").expect("the select").center();
+        let pos = find(&closed, "Choose provider").expect("the select").center();
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
