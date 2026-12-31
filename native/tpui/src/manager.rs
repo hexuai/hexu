@@ -949,9 +949,17 @@ fn parse_spydr_model_choice(val: &Value) -> Option<ModelChoice> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let thinking_option_id = obj
+        .get("thinkingOptionId")
+        .or_else(|| obj.get("thinking_option_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     Some(ModelChoice {
         provider: provider.to_owned(),
         model,
+        thinking_option_id,
     })
 }
 
@@ -4484,15 +4492,23 @@ fn apply_spydr_settings_patch(
         if settings.model.provider != provider {
             settings.model.provider = provider.to_owned();
             settings.model.model = None;
+            settings.model.thinking_option_id = None;
         }
         changed = true;
     }
     if let Some(model_val) = obj.get("model") {
         if model_val.is_null() {
-            settings.model.model = None;
+            if settings.model.model.is_some() {
+                settings.model.model = None;
+                settings.model.thinking_option_id = None;
+            }
             changed = true;
         } else if let Some(model) = model_val.as_str().map(str::trim) {
-            settings.model.model = (!model.is_empty()).then(|| model.to_owned());
+            let next = (!model.is_empty()).then(|| model.to_owned());
+            if settings.model.model != next {
+                settings.model.model = next;
+                settings.model.thinking_option_id = None;
+            }
             changed = true;
         }
     }

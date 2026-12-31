@@ -1205,7 +1205,7 @@ impl Spydr {
                     workspace_id: Some(place.workspace),
                     model: choice.model.clone(),
                     mode_id: None,
-                    thinking_option_id: None,
+                    thinking_option_id: choice.thinking_option_id.clone(),
                     provider_options: serde_json::Map::new(),
                     subscription_account_id: None,
                     daybreak: None,
