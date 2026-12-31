@@ -278,7 +278,7 @@ fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
         || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Insert)
 }
 
-fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<egui::Id> {
+pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<egui::Id> {
     let field = match state.active_view {
         ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
         ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),

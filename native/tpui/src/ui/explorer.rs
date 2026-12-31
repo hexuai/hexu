@@ -67,6 +67,19 @@ pub fn view_id() -> Id {
     Id::unique("paseo_right_explorer_view")
 }
 
+/// Whether the shown tab has something open that Escape closes.
+pub(in crate::ui) fn has_open_part(state: &AppState) -> bool {
+    if !state.show_right_explorer || state.focus_mode || state.active_view != ActiveView::Conversation {
+        return false;
+    }
+    match state.explorer.active_tab {
+        ExplorerTab::Board => state.board.avatar_picker_open || state.board.detail.is_some(),
+        ExplorerTab::Tasks => with_explorer_state(view_id(), |view| view.tasks_inspected.is_some()),
+        ExplorerTab::Processes => with_explorer_state(view_id(), |view| view.process_confirming.is_some()),
+        _ => false,
+    }
+}
+
 /// The resizable dock with the selected workspace's files, changes and terminals.
 pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
@@ -2184,13 +2197,14 @@ fn show_changes_filter_strip(
         if resp.changed() {
             changed = true;
         }
-        if resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        // Escape has taken the focus from the field.
+        if resp.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             if !view.changes_filter.is_empty() {
                 view.changes_filter.clear();
                 changed = true;
+                resp.request_focus();
             } else {
                 view.changes_filter_open = false;
-                resp.surrender_focus();
             }
         }
     });

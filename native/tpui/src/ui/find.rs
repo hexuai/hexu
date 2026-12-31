@@ -806,7 +806,7 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect, has_card
             right -= 8.0;
         }
 
-        let field = id.with("field");
+        let field = field_id();
         let focused = ui.memory(|m| m.has_focus(field));
         if focused {
             ui.input_mut(|i| {
@@ -843,6 +843,10 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect, has_card
 }
 
 /// Closes the bar, back to the message box. Returns whether it was open.
+pub fn field_id() -> Id {
+    Id::unique("find_in_conversation").with("field")
+}
+
 pub fn close_bar(state: &mut AppState) -> bool {
     let was_open = state.find.open;
     if was_open {

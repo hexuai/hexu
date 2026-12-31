@@ -184,7 +184,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 let width = ui.available_width();
                 let hint = "Filter workspaces";
                 let filter = &mut state.sidebar_filter;
-                if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
+                let field = search_field(ui, &p, "sidebar_filter", filter, hint, width);
+                ui.data_mut(|d| d.insert_temp(filter_field_key(), field.id));
+                if field.changed() {
                     tree.mark_dirty();
                 }
                 if !state.sidebar_filter.trim().is_empty() {
@@ -740,9 +742,9 @@ pub(super) fn show_pinned_manager_row(
         (None, 1) => "1 saved memory\n".to_owned(),
         (None, count) => format!("{count} saved memories\n"),
     };
+    let tooltip_text = format!("{about}{shortcut} asks it from anywhere\nShift+click opens it beside this chat");
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
-    let tooltip_text = format!("{about}{shortcut} asks it from anywhere\nShift+click opens it beside this chat");
         action = Some(if shift {
             PinnedManagerAction::OpenBeside
         } else {
@@ -1933,6 +1935,15 @@ fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             }
         }
     });
+}
+
+fn filter_field_key() -> egui::Id {
+    egui::Id::unique("sidebar_filter_field")
+}
+
+/// The field that filters the list, once it was drawn.
+pub(super) fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp(filter_field_key()))
 }
 
 /// Whether a row stands for the open conversation or its workspace.
