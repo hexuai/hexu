@@ -4,9 +4,9 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['site/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   workflow_run:
     workflows: ['Porffor release', 'TPUI release', 'TP release']
     types: [completed]
@@ -25,7 +25,7 @@ jobs:
   build:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v') || startsWith(github.event.workflow_run.head_branch, 'tp-v'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - name: Install Bun
@@ -38,12 +38,61 @@ jobs:
           echo "$BUN_SHA256  bun.zip" | sha256sum -c -
           unzip -q bun.zip
           echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Install Rust and wasm32 target
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen and wasm-opt
+        env:
+          WASM_BINDGEN_VERSION: 0.2.130
+          WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          BINARYEN_VERSION: version_134.a
+          BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o wasm-bindgen.tar.gz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$WASM_BINDGEN_SHA256  wasm-bindgen.tar.gz" | sha256sum -c -
+          tar -xzf wasm-bindgen.tar.gz
+          echo "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+
+          curl -fsSL --retry 3 -o binaryen.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_VERSION/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  binaryen.tar.gz" | sha256sum -c -
+          tar -xzf binaryen.tar.gz
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN_VERSION/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: tpui-web
+          lock-hash: ${{ hashFiles('native/tpui/web/Cargo.lock') }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'pull_request'
+        with:
+          path: builds/tpui-target/web
+          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/web/Cargo.lock', 'native/tpui/web/Cargo.toml') }}
+          restore-keys: tpui-web-target-1.101.0-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request'
+        with:
+          path: builds/tpui-target/web
+          key: tpui-web-target-1.101.0-${{ hashFiles('native/tpui/web/Cargo.lock', 'native/tpui/web/Cargo.toml') }}
+          restore-keys: tpui-web-target-1.101.0-
+      - name: Test TPUI Web
+        run: make tpui-web-check
+      - name: Build TPUI Web
+        run: make tpui-web
       - name: Test the build script
         run: bun test ./site
       - name: Build the site
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REQUIRE_WEB_APP: "1"
         run: bun site/build.ts
+      - name: Verify bundled browser app
+        run: |
+          test -s builds/site/app/index.html
+          test -s builds/site/app/tpui_web.js
+          test -s builds/site/app/tpui_web_bg.wasm
+          grep -q 'href="app/?demo"' builds/site/index.html
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

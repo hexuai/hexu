@@ -6,9 +6,11 @@ import {
   anchors,
   benchmarks,
   copyBadges,
+  copyWebApp,
   demo,
   docUrl,
   downloads,
+  findWebAppDir,
   windowsDownload,
   medians,
   firstFrame,
@@ -20,6 +22,8 @@ import {
   themeNote,
   tryInBrowser,
   validateTour,
+  WEB_APP,
+  WEB_APP_FILES,
   type Release,
 } from "./build.ts";
 import { detectSystem, macChip } from "./assets/install.js";
@@ -363,10 +367,38 @@ test("a missing guide or heading fails", () => {
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
 });
 
-test("the browser button stays off the page until it has an address", () => {
+test("the browser button links to the bundled WASM app in demo mode", () => {
   expect(readFileSync(join(import.meta.dir, "index.html"), "utf8")).toContain("{{try-in-browser}}");
-  expect(tryInBrowser()).toBe("");
+  expect(WEB_APP).toBe("app/?demo");
+  expect(tryInBrowser()).toBe('<a class="button second" href="app/?demo">Try in your browser</a>');
+  expect(tryInBrowser("")).toBe("");
   expect(tryInBrowser("try/?a=1&b=2")).toBe('<a class="button second" href="try/?a=1&amp;b=2">Try in your browser</a>');
+});
+
+test("copyWebApp copies the bundled WASM app and validates required assets", () => {
+  const srcDir = mkdtempSync(join(tmpdir(), "turbopaseo-web-src-"));
+  const outDir = mkdtempSync(join(tmpdir(), "turbopaseo-web-out-"));
+  const emptyDir = mkdtempSync(join(tmpdir(), "turbopaseo-web-empty-"));
+  try {
+    expect(findWebAppDir(emptyDir, {})).toBeUndefined();
+    expect(copyWebApp(outDir, undefined, { required: false })).toBe(false);
+    expect(() => copyWebApp(outDir, undefined, { required: true })).toThrow("Missing TPUI Web bundle");
+
+    writeFileSync(join(srcDir, "index.html"), "<!doctype html>");
+    writeFileSync(join(srcDir, "tpui_web.js"), "export default function init() {}");
+    expect(() => copyWebApp(outDir, srcDir)).toThrow("Missing TPUI Web asset");
+
+    writeFileSync(join(srcDir, "tpui_web_bg.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+    expect(findWebAppDir(emptyDir, { TPUI_WEB_DIR: srcDir })).toBe(srcDir);
+    expect(copyWebApp(outDir, srcDir, { required: true })).toBe(true);
+    for (const name of WEB_APP_FILES) {
+      expect(existsSync(join(outDir, "app", name)), name).toBe(true);
+    }
+  } finally {
+    rmSync(srcDir, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
 });
 
 test("the race draws a blink and the measured start to one scale", () => {
