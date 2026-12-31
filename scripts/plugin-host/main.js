@@ -1,35 +1,33 @@
+// The two functions that TPUI calls, for a plugin written for any SDK. The adapter of that SDK is
+// `plugin-adapter`, and the plugin is `plugin-entry`.
+import { createPluginContext, listCommands, surfaceProps } from "plugin-adapter";
+import { Platform, __renderElement } from "./elements.js";
 import {
-  createPluginContext,
-  Platform,
-  useTheme,
-  __renderElement,
+  __attachmentSources,
+  __badges,
   __beginFrame,
-  __currentRun,
   __beginSurface,
+  __chatFooters,
+  __composerItems,
+  __currentRun,
   __endSurface,
-  __withPopover,
-  __openPopover,
+  __footerIcons,
+  __hasUnsentEffects,
   __letSleep,
+  __openPopover,
+  __panels,
+  __reportUncaught,
   __runEffects,
+  __screens,
+  __sendEffects,
+  __settingsScreens,
+  __sidebarItems,
+  __subscriptions,
   __takeComboboxDirty,
   __takeStateChanged,
-  __sendEffects,
-  __hasUnsentEffects,
-  __screens,
-  __panels,
-  __settingsScreens,
   __themes,
-  __listCommands,
-  __badges,
-  __chatFooters,
-  __sidebarItems,
-  __footerIcons,
-  __composerItems,
-  __attachmentSources,
-  __subscriptions,
-  __hostEffects,
-  __reportUncaught,
-} from "plugin-sdk";
+  __withPopover,
+} from "./runtime.js";
 import contribute from "plugin-entry";
 
 let __contributed = false;
@@ -91,27 +89,7 @@ export function __paseo_render_frame() {
   try {
     const parsedInput = __lastParsedInput || {};
 
-    const commonProps = {
-      workspaceId: parsedInput.workspaceId || "ws_1",
-      agentId: parsedInput.agentId || "ag_1",
-      params: parsedInput.params || {},
-      theme: useTheme(),
-      host: parsedInput.host || { id: "local", label: "Local Daemon", status: "online" },
-      layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: Platform.OS },
-      currentScreen: parsedInput.currentScreen || null,
-      openScreen(opts) {
-        if (opts && opts.screenId) {
-          __hostEffects.push({ kind: "openScreen", screenId: "" + opts.screenId });
-        }
-      },
-      openSettings() {
-        const settings = __settingsScreens[0];
-        if (settings) __hostEffects.push({ kind: "openScreen", screenId: "" + settings.id });
-      },
-      // Not part of the Paseo SDK, whose navigation prop also promises actions that the app lacks.
-      openBrowser(url) { __hostEffects.push({ kind: "openBrowser", url: "" + (url || "") }); },
-      close() {},
-    };
+    const commonProps = surfaceProps(parsedInput);
 
     const renderedScreens = [];
     if (__contributeError) {
@@ -214,7 +192,7 @@ export function __paseo_render_frame() {
       footerIcons: renderedFooterIcons,
       composerItems: renderedComposer,
       themes: __themes,
-      commands: __listCommands(),
+      commands: listCommands(),
       attachmentSources: __attachmentSources,
       subscriptions: __subscriptions(),
       effects: __sendEffects(),

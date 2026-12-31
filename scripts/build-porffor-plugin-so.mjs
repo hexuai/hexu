@@ -60,7 +60,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-porf-so-"));
 
 try {
   const hostDir = path.join(repoRoot, "scripts", "plugin-host");
-  const sdkPath = path.join(hostDir, "shim.js");
+  const sdkPath = path.join(hostDir, "paseo.js");
 
   // If the plugin entry is a self-wrapped `new Function("require", "module", "exports", "<cjs>")`
   // bundle (like better-paseo's prebuilt index.client.ts), unwrap it at build time so Porffor
@@ -105,6 +105,10 @@ try {
     absInput = unwrappedPath;
   }
 
+  const manifest = path.join(path.dirname(path.resolve(inputPath)), "paseo-plugin.json");
+  const manifestPath = fs.existsSync(manifest) ? manifest : path.join(tmpDir, "manifest.json");
+  if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
+
   // 1. Bundle TSX -> plain JS with esbuild.
   const esbuild = findEsbuild();
   const bundleJs = path.join(tmpDir, "bundle.js");
@@ -116,7 +120,8 @@ try {
       "--format=esm",
       "--jsx=automatic",
       `--inject:${path.join(hostDir, "globals.js")}`,
-      `--alias:plugin-sdk=${sdkPath}`,
+      `--alias:plugin-adapter=${sdkPath}`,
+      `--alias:plugin-manifest=${manifestPath}`,
       `--alias:plugin-entry=${absInput}`,
       `--alias:react/jsx-runtime=${sdkPath}`,
       `--alias:react/jsx-dev-runtime=${sdkPath}`,

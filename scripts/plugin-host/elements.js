@@ -1,719 +1,47 @@
-// --- Runtime input state (updated on every paseo_plugin_eval call) ---
-export let __hostInput = {};
-// What the plugin listens to, by a number that the app sends each event with.
-const __subs = {};
-export const __hostEffects = [];
-// How many of them the host has. A promise can add one once the output is written.
-let __sentEffects = 0;
-let __hookStore = {};
-let __visitedPaths = {};
-let __pathStack = [];
-let __childCounters = [0];
-let __activePath = "root";
-let __hookCursor = 0;
-let __pendingEffects = [];
-let __pressCallbacks = {};
-let __inputCallbacks = {};
-let __cbSeq = 0;
-let __surfaceActions = 0;
-// The callbacks of the last runs. A click names the run that it was made in, as a later run may
-// have given its id to another button.
-const __KEPT_RUNS = 8;
-const __DRAWN_ENOUGH = 20;
-let __run = 0;
-let __runs = [];
-let __localSettings = {};
-let __localRevisions = {};
-// Requests to the daemon that wait for their answer. The IDs start at the time, so that the answer
-// to an earlier library never settles a request of this one.
-let __callSeq = Date.now();
-const __calls = {};
-const __lastAnswers = {};
-const __settledSurfaces = {};
-const __settingsSaves = {};
-const __commandCallbacks = {};
-let __stateChanged = false;
-let __layoutWidths = {};
-let __availWidthStack = [1000];
-let __onLayoutSeq = 0;
-let __inputCounts = {};
+import {
+  Children,
+  Component,
+  PureComponent,
+  __activePath,
+  __availWidthStack,
+  __drawAgain,
+  __comboboxQueried,
+  __enterComponent,
+  __hostEffects,
+  __hostInput,
+  __inputCallbacks,
+  __layoutWidths,
+  __leaveComponent,
+  __nextInputId,
+  __nextLayoutId,
+  __onPress,
+  __pendingEffects,
+  cloneElement,
+  createContext,
+  forwardRef,
+  isValidElement,
+  memo,
+  startTransition,
+  useCallback,
+  useContext,
+  useDebugValue,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTheme,
+  useTransition,
+} from "./runtime.js";
+
 let __comboboxCache = {};
-let __comboboxQueried = {};
-let __comboboxDirty = false;
-
-if (typeof globalThis.Intl === "undefined" || !globalThis.Intl || typeof globalThis.Intl.DateTimeFormat !== "function") {
-  const __MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  function DateTimeFormat(_locale, opts) {
-    const o = opts || {};
-    return {
-      resolvedOptions() { return { locale: "en-US", timeZone: o.timeZone || "UTC" }; },
-      format(d) {
-        const dt = d instanceof Date ? d : new Date(d || 0);
-        if (o.month === "long") return __MONTHS[dt.getUTCMonth()] || "January";
-        return dt.toISOString ? dt.toISOString().slice(0, 16).replace("T", " ") : "";
-      },
-      formatToParts(d) {
-        const dt = d instanceof Date ? d : new Date(d || 0);
-        return [
-          { type: "year", value: "" + dt.getUTCFullYear() },
-          { type: "month", value: "" + (dt.getUTCMonth() + 1) },
-          { type: "day", value: "" + dt.getUTCDate() },
-          { type: "hour", value: "" + dt.getUTCHours() },
-          { type: "minute", value: "" + dt.getUTCMinutes() },
-        ];
-      },
-    };
-  }
-  function NumberFormat() {
-    return { format(n) { return "" + n; } };
-  }
-  globalThis.Intl = { DateTimeFormat, NumberFormat };
-}
-
-export function __flushTimers() {
-  if (typeof globalThis.__paseoFlushTimers === "function") {
-    globalThis.__paseoFlushTimers();
-  }
-}
-
-/**
- * A part of the input that is as it was keeps its identity, so that what depends on it is not done
- * again in each run.
- */
-function __keepUnchanged(input, before) {
-  const versions = input.versions || {};
-  const known = before.versions || {};
-  const keys = Object.keys(versions);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (known[k] === versions[k] && before[k] !== undefined) input[k] = before[k];
-  }
-  return input;
-}
-
-export function __beginFrame(input) {
-  __hostInput = __keepUnchanged(input || {}, __hostInput);
-  __hostEffects.splice(0, __sentEffects);
-  __sentEffects = 0;
-  __comboboxQueried = {};
-  __comboboxDirty = false;
-  const answers = __hostInput.answers || [];
-  for (let i = 0; i < answers.length; i++) {
-    if (answers[i].sub !== undefined) {
-      __hear(answers[i]);
-      continue;
-    }
-    const call = __calls[answers[i].call];
-    if (!call) continue;
-    delete __calls[answers[i].call];
-    if (typeof answers[i].error === "string") {
-      call.reject(new Error(answers[i].error));
-      continue;
-    }
-    __lastAnswers[call.name] = answers[i].output;
-    call.resolve(answers[i].output);
-  }
-  __flushTimers();
-  if (__hostInput.event) {
-    __lastUncaught = "";
-    const ev = __hostInput.event;
-    let press = __pressCallbacks;
-    let input = __inputCallbacks;
-    if (typeof ev.gen === "number" && ev.gen !== __run) {
-      const run = __runs.find((r) => r.id === ev.gen);
-      press = run ? run.press : {};
-      input = run ? run.input : {};
-    }
-    try {
-      if (ev.kind === "press" && ev.id && typeof press[ev.id] === "function") {
-        press[ev.id]();
-      } else if (ev.kind === "command" && ev.id && typeof __commandCallbacks[ev.id] === "function") {
-        __runCommand(__commandCallbacks[ev.id], typeof ev.value === "string" ? ev.value : "");
-      } else if (ev.kind === "input" && ev.id && typeof input[ev.id] === "function") {
-        input[ev.id](typeof ev.value === "string" ? ev.value : "");
-      }
-    } catch (e) {
-      __hostEffects.push({ kind: "toast", message: "Plugin action error: " + e });
-    }
-  }
-  __pressCallbacks = {};
-  __inputCallbacks = {};
-  __cbSeq = 0;
-  __run += 1;
-  __runs.push({ id: __run, press: __pressCallbacks, input: __inputCallbacks });
-  if (__runs.length > __KEPT_RUNS) __runs.shift();
-}
-
-/** Asks the daemon. The answer comes with the input of a later run. */
-function __ask(name, effect) {
-  return new Promise((resolve, reject) => {
-    const call = ++__callSeq;
-    __calls[call] = { name, resolve, reject };
-    effect.call = call;
-    __hostEffects.push(effect);
-  });
-}
-
-function __call(name, input) {
-  if (!name) return Promise.reject(new Error("The request has no name"));
-  return __ask(name, { kind: "rpc", method: name, input: input || {} });
-}
-
-/** Listens to the plugin's server code until the returned function is called. */
-function __subscribe(def, input, onEvent, options) {
-  const id = ++__callSeq;
-  let isLive = null;
-  const ready = new Promise((resolve) => { isLive = resolve; });
-  __subs[id] = {
-    id,
-    name: (def && def.name) || "",
-    input: input || {},
-    onEvent,
-    onClosed: options && options.onClosed,
-    isLive,
-  };
-  const release = () => {
-    delete __subs[id];
-  };
-  release.ready = ready;
-  release.release = () => {
-    release();
-    return Promise.resolve();
-  };
-  return release;
-}
-
-export function __subscriptions() {
-  const ids = Object.keys(__subs);
-  const list = [];
-  for (let i = 0; i < ids.length; i++) {
-    const sub = __subs[ids[i]];
-    list.push({ id: sub.id, name: sub.name, input: sub.input });
-  }
-  return list;
-}
-
-function __hear(news) {
-  const sub = __subs[news.sub];
-  if (!sub) return;
-  try {
-    if (news.kind === "live") {
-      sub.isLive();
-    } else if (news.kind === "event") {
-      sub.onEvent(news.event);
-      __stateChanged = true;
-    } else {
-      delete __subs[news.sub];
-      if (typeof sub.onClosed === "function") {
-        sub.onClosed(typeof news.error === "string" ? { error: new Error(news.error) } : {});
-      }
-    }
-  } catch (e) {
-    __hostEffects.push({ kind: "toast", message: "Plugin event error: " + e });
-  }
-}
-
-function __unsupported(name) {
-  return Promise.reject(new Error(name + " is not available in tpui"));
-}
-
-function __openScreen(opts) {
-  if (opts && opts.screenId) {
-    __hostEffects.push({ kind: "openScreen", screenId: "" + opts.screenId });
-  }
-}
-
-function __runCommand(run, args) {
-  const agents = __hostInput.agents || {};
-  const workspaces = __hostInput.workspaces || {};
-  const done = run({
-    args,
-    paseo: usePaseo(),
-    rpc: (def, input) => __call(typeof def === "string" ? def : ((def && def.name) || ""), input),
-    openScreen: __openScreen,
-    agent: agents[__hostInput.agentId] || null,
-    workspace: workspaces[__hostInput.workspaceId] || null,
-    toast: useToast(),
-  });
-  if (done && typeof done.then === "function") {
-    done.then(undefined, (e) => {
-      __hostEffects.push({ kind: "toast", message: (e && e.message) || "" + e });
-    });
-  }
-}
-
-let __lastUncaught = "";
-/** Shows an error that nothing in the plugin handled. The same one shows again only after an action. */
-export function __reportUncaught(error) {
-  const message = "Plugin error: " + ((error && error.message) || "" + error);
-  if (message === __lastUncaught) return;
-  __lastUncaught = message;
-  __hostEffects.push({ kind: "toast", variant: "error", message });
-}
-
-export function __takeStateChanged() {
-  const changed = __stateChanged;
-  __stateChanged = false;
-  return changed;
-}
-
-export function __sendEffects() {
-  __sentEffects = __hostEffects.length;
-  return __hostEffects;
-}
-
-export function __hasUnsentEffects() {
-  return __hostEffects.length > __sentEffects;
-}
-
-export function __currentRun() {
-  return __run;
-}
-
-export function __beginSurface(surfaceKey, again, layout) {
-  // An action has the same number however many passes its surface needs.
-  if (again) __cbSeq = __surfaceActions;
-  else __surfaceActions = __cbSeq;
-  __visitedPaths = {};
-  __pathStack = [surfaceKey];
-  __childCounters = [0];
-  __activePath = surfaceKey;
-  __hookCursor = 0;
-  __pendingEffects = [];
-  const surfaceLayout = layout || __hostInput.layout;
-  const baseW = (surfaceLayout && typeof surfaceLayout.width === "number" && surfaceLayout.width > 0)
-    ? surfaceLayout.width
-    : 1000;
-  __availWidthStack = [baseW];
-  __onLayoutSeq = 0;
-  __inputCounts = {};
-}
-
-/** The name of the next text field of a component. It stays the same, and with it the focus, when the plugin draws again. */
-function __nextInputId() {
-  const count = (__inputCounts[__activePath] || 0) + 1;
-  __inputCounts[__activePath] = count;
-  return "i_" + __activePath + ":" + count;
-}
-
-export function __runEffects() {
-  if (__pendingEffects.length === 0) return false;
-  const list = __pendingEffects;
-  __pendingEffects = [];
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i];
-    try {
-      if (typeof item.slot.cleanup === "function") {
-        item.slot.cleanup();
-      }
-      const res = item.fn();
-      item.slot.cleanup = typeof res === "function" ? res : null;
-    } catch {}
-  }
-  return true;
-}
-
-export function __endSurface(surfaceKey) {
-  const prefix = surfaceKey + "/";
-  const keys = Object.keys(__hookStore);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if ((k === surfaceKey || k.indexOf(prefix) === 0) && !__visitedPaths[k]) {
-      const hooks = __hookStore[k] || [];
-      delete __hookStore[k];
-      for (let j = 0; j < hooks.length; j++) {
-        const cleanup = hooks[j] && hooks[j].cleanup;
-        if (typeof cleanup === "function") {
-          try { cleanup(); } catch {}
-        }
-      }
-    }
-  }
-  // A component that comes back has a new state, and is told its width again.
-  const widths = Object.keys(__layoutWidths);
-  for (let i = 0; i < widths.length; i++) {
-    const path = widths[i].slice(0, widths[i].lastIndexOf(":L"));
-    if ((path === surfaceKey || path.indexOf(prefix) === 0) && !__visitedPaths[path]) delete __layoutWidths[widths[i]];
-  }
-}
-
-// What the items above the message box opened with openPopover, by surface.
-const __popovers = {};
-let __popoverSeq = 0;
-
-export function __withPopover(surfaceKey, props) {
-  return Object.assign({}, props, {
-    openPopover(Content) {
-      __closePopover(surfaceKey);
-      __popovers[surfaceKey] = { Content, key: surfaceKey + ":popover" + (++__popoverSeq) };
-      __stateChanged = true;
-    },
-  });
-}
-
-function __closePopover(surfaceKey) {
-  const open = __popovers[surfaceKey];
-  if (!open) return;
-  delete __popovers[surfaceKey];
-  __visitedPaths = {};
-  __endSurface(open.key);
-  __stateChanged = true;
-}
-
-/** The open popover of a surface, with what closes it and the action for that. */
-export function __openPopover(surfaceKey) {
-  const open = __popovers[surfaceKey];
-  if (!open) return null;
-  const close = () => { if (__popovers[surfaceKey] === open) __closePopover(surfaceKey); };
-  const closeId = "p_" + (__cbSeq++);
-  __pressCallbacks[closeId] = close;
-  return { key: open.key, Content: open.Content, close, closeId };
-}
-
-/**
- * Whether a screen that is not open keeps its last content instead of being drawn. It is drawn
- * until its first requests are answered, so that it opens with content.
- */
-export function __letSleep(surfaceKey, id) {
-  const settled = __settledSurfaces[surfaceKey] || 0;
-  if (id === __hostInput.openScreen) return false;
-  if (settled < __DRAWN_ENOUGH) {
-    __settledSurfaces[surfaceKey] = settled + (Object.keys(__calls).length === 0 ? __DRAWN_ENOUGH / 2 : 1);
-    return false;
-  }
-  __visitedPaths = {};
-  __endSurface(surfaceKey);
-  return true;
-}
-
-export function __takeComboboxDirty() {
-  if (!__comboboxDirty) return 0;
-  __comboboxDirty = false;
-  return 1;
-}
-
-let __cidSeq = 1;
-function __enterComponent(keyHint, comp) {
-  const idx = __childCounters[__childCounters.length - 1]++;
-  let cid = "";
-  if (comp && (typeof comp === "function" || typeof comp === "object")) {
-    if (!comp.__paseoCid) comp.__paseoCid = __cidSeq++;
-    cid = "c" + comp.__paseoCid + ":";
-  }
-  const seg = cid + (keyHint !== undefined && keyHint !== null ? "k:" + keyHint : "i:" + idx);
-  const nextPath = __activePath + "/" + seg;
-  __pathStack.push(nextPath);
-  __childCounters.push(0);
-  const prevPath = __activePath;
-  const prevCursor = __hookCursor;
-  __activePath = nextPath;
-  __hookCursor = 0;
-  __visitedPaths[nextPath] = true;
-  return { prevPath, prevCursor };
-}
-
-function __leaveComponent(saved) {
-  __pathStack.pop();
-  __childCounters.pop();
-  __activePath = saved.prevPath;
-  __hookCursor = saved.prevCursor;
-}
-
-function __currentHooks() {
-  let arr = __hookStore[__activePath];
-  if (!arr) {
-    arr = [];
-    __hookStore[__activePath] = arr;
-  }
-  __visitedPaths[__activePath] = true;
-  return arr;
-}
-
-// --- Minimal React hooks (Porffor-safe, persistent across frames) ---
-export function useState(initial) {
-  const hooks = __currentHooks();
-  const idx = __hookCursor++;
-  if (hooks.length <= idx) {
-    const slot = { value: typeof initial === "function" ? initial() : initial, set: null };
-    slot.set = (next) => {
-      const value = typeof next === "function" ? next(slot.value) : next;
-      if (Object.is(value, slot.value)) return;
-      slot.value = value;
-      __stateChanged = true;
-    };
-    hooks.push(slot);
-  }
-  return [hooks[idx].value, hooks[idx].set];
-}
-export function useReducer(reducer, initialArg, init) {
-  const [val, setVal] = useState(() => (typeof init === "function" ? init(initialArg) : initialArg));
-  const latest = useRef(reducer);
-  latest.current = reducer;
-  const dispatch = useCallback((action) => setVal((prev) => latest.current(prev, action)), []);
-  return [val, dispatch];
-}
-export function useMemo(fn, deps) {
-  const hooks = __currentHooks();
-  const idx = __hookCursor++;
-  if (hooks.length > idx && !__depsChanged(hooks[idx].deps, deps)) return hooks[idx].value;
-  const slot = { deps: deps ? deps.slice() : null, value: undefined };
-  if (hooks.length <= idx) hooks.push(slot);
-  else hooks[idx] = slot;
-  try {
-    slot.value = fn();
-  } catch (e) {
-    slot.deps = null;
-    throw e;
-  }
-  return slot.value;
-}
-export function useCallback(fn, deps) { return useMemo(() => fn, deps); }
-function __depsChanged(prev, next) {
-  if (!prev || !next) return true;
-  if (prev.length !== next.length) return true;
-  for (let i = 0; i < prev.length; i++) {
-    if (!Object.is(prev[i], next[i])) return true;
-  }
-  return false;
-}
-export function useEffect(fn, deps) {
-  const hooks = __currentHooks();
-  const idx = __hookCursor++;
-  if (hooks.length <= idx) {
-    const slot = { deps: deps ? deps.slice() : null, cleanup: null };
-    hooks.push(slot);
-    if (typeof fn === "function") __pendingEffects.push({ fn, slot });
-    return;
-  }
-  const slot = hooks[idx];
-  if (__depsChanged(slot.deps, deps)) {
-    slot.deps = deps ? deps.slice() : null;
-    if (typeof fn === "function") __pendingEffects.push({ fn, slot });
-  }
-}
-export const useLayoutEffect = useEffect;
-export function useRef(initial) {
-  const hooks = __currentHooks();
-  const idx = __hookCursor++;
-  if (hooks.length <= idx) {
-    hooks.push({ current: initial });
-  }
-  return hooks[idx];
-}
-export function useSyncExternalStore(_subscribe, getSnapshot, _getServerSnapshot) {
-  return typeof getSnapshot === "function" ? getSnapshot() : undefined;
-}
-export function useId() {
-  const hooks = __currentHooks();
-  const idx = __hookCursor++;
-  if (hooks.length <= idx) {
-    hooks.push("r_" + __activePath + "_" + idx);
-  }
-  return hooks[idx];
-}
-export function useDeferredValue(v) { return v; }
-export function useTransition() { return [false, (fn) => { if (typeof fn === "function") fn(); }]; }
-export function startTransition(fn) { if (typeof fn === "function") fn(); }
-export const useInsertionEffect = useEffect;
-export function useImperativeHandle(ref, create) {
-  if (ref && typeof create === "function") {
-    const val = create();
-    if (typeof ref === "function") ref(val);
-    else ref.current = val;
-  }
-}
-export function useDebugValue() {}
-export function createContext(defaultValue) {
-  const ctx = {
-    _default: defaultValue,
-    _stack: [],
-    Provider: null,
-  };
-  function Provider(props) {
-    return { kind: "vstack", children: (props && props.children) || [] };
-  }
-  Provider.__ctx = ctx;
-  ctx.Provider = Provider;
-  return ctx;
-}
-export function useContext(ctx) {
-  if (!ctx) return undefined;
-  return ctx._stack && ctx._stack.length > 0 ? ctx._stack[ctx._stack.length - 1] : ctx._default;
-}
-export function Component(props) {
-  this.props = props || {};
-  this.state = null;
-}
-Component.prototype.setState = function(next) {
-  this.state = typeof next === "function" ? next(this.state, this.props) : Object.assign({}, this.state || {}, next || {});
-};
-Component.prototype.render = function() { return null; };
-export const PureComponent = Component;
-export const Children = {
-  toArray(c) {
-    if (c === null || c === undefined) return [];
-    return Array.isArray(c) ? c : [c];
-  },
-  count(c) { return Children.toArray(c).length; },
-  map(c, fn) { return Children.toArray(c).map(fn); },
-  forEach(c, fn) { Children.toArray(c).forEach(fn); },
-};
-export function isValidElement(x) { return !!(x && typeof x === "object" && typeof x.kind === "string"); }
-export function cloneElement(el, props) { return Object.assign({}, el || {}, props || {}); }
-export function memo(c) { return c; }
-export function forwardRef(fn) { return (props) => fn(props, null); }
 export const createElement = h;
-
-// --- Minimal @tanstack/react-query shim ---
-const __queries = {};
-/** How long a query follows the app's own lists after a change that the daemon has yet to confirm. */
-const __QUERY_FOLLOW_MS = 15000;
-function __listVersions() {
-  const v = __hostInput.versions || {};
-  return v.agents + "/" + v.workspaces + "/" + v.projects;
-}
-function __query(queryKey) {
-  const id = JSON.stringify(queryKey === undefined ? [] : queryKey);
-  if (!__queries[id]) {
-    __queries[id] = {
-      key: queryKey, fn: null, data: undefined, error: null, at: 0,
-      running: null, observers: 0, lists: "", followUntil: 0,
-    };
-  }
-  return __queries[id];
-}
-function __fetchQuery(query) {
-  if (query.running) return query.running;
-  query.lists = __listVersions();
-  const settle = (data, error) => {
-    query.running = null;
-    query.at = Date.now();
-    query.error = error;
-    if (!error) query.data = data;
-    __stateChanged = true;
-    return { data: query.data, error, isError: !!error, isSuccess: !error, status: error ? "error" : "success" };
-  };
-  __stateChanged = true;
-  query.running = Promise.resolve()
-    .then(() => query.fn({ queryKey: query.key }))
-    .then((data) => settle(data, null), (error) => settle(undefined, error || new Error("The query failed")));
-  return query.running;
-}
-export function useQuery(opts) {
-  const query = __query(opts && opts.queryKey);
-  if (opts && typeof opts.queryFn === "function") query.fn = opts.queryFn;
-  const enabled = !!query.fn && !(opts && opts.enabled === false);
-  const staleTime = opts && typeof opts.staleTime === "number" ? opts.staleTime : 0;
-  const every = enabled && typeof opts.refetchInterval === "number" ? opts.refetchInterval : 0;
-  const lists = __listVersions();
-  useEffect(() => {
-    query.observers += 1;
-    return () => { query.observers -= 1; };
-  }, [query]);
-  useEffect(() => {
-    if (enabled && (!query.at || Date.now() - query.at >= staleTime)) __fetchQuery(query);
-  }, [query, enabled]);
-  useEffect(() => {
-    if (every <= 0) return undefined;
-    const timer = setInterval(() => __fetchQuery(query), every);
-    return () => clearInterval(timer);
-  }, [query, every]);
-  useEffect(() => {
-    // Also once a fetch that began with older lists is back.
-    if (enabled && query.at && lists !== query.lists && Date.now() < query.followUntil) __fetchQuery(query);
-  }, [query, enabled, lists, query.at]);
-  const isError = !!query.error;
-  const isPending = query.data === undefined && !isError;
-  return {
-    data: query.data,
-    error: query.error,
-    status: isError ? "error" : isPending ? "pending" : "success",
-    isPending,
-    isError,
-    isSuccess: !isError && !isPending,
-    isFetching: !!query.running,
-    isLoading: isPending && !!query.running,
-    dataUpdatedAt: query.at,
-    refetch: (options) => __fetchQuery(query).then((result) => {
-      if (options && options.throwOnError && result.error) throw result.error;
-      return result;
-    }),
-  };
-}
-export function useMutation(opts) {
-  const [state, setState] = useState({ status: "idle", data: undefined, error: null, variables: undefined });
-  const latest = useRef(null);
-  latest.current = opts || {};
-  const last = useRef(0);
-  const mutateAsync = useCallback((variables, extra) => {
-    const id = last.current + 1;
-    last.current = id;
-    const show = (status, data, error) => {
-      if (last.current === id) setState({ status, data, error, variables });
-    };
-    const tell = (name, first, second, third) => {
-      if (typeof latest.current[name] === "function") latest.current[name](first, second, third);
-      if (extra && typeof extra[name] === "function") extra[name](first, second, third);
-    };
-    show("pending", undefined, null);
-    return Promise.resolve().then(() => latest.current.mutationFn(variables)).then(
-      (data) => {
-        show("success", data, null);
-        tell("onSuccess", data, variables);
-        tell("onSettled", data, null, variables);
-        return data;
-      },
-      (error) => {
-        show("error", undefined, error || new Error("The change failed"));
-        tell("onError", error, variables);
-        tell("onSettled", undefined, error, variables);
-        throw error;
-      },
-    );
-  }, []);
-  return {
-    mutate: (variables, extra) => { mutateAsync(variables, extra).catch(() => {}); },
-    mutateAsync,
-    status: state.status,
-    isIdle: state.status === "idle",
-    isPending: state.status === "pending",
-    isError: state.status === "error",
-    isSuccess: state.status === "success",
-    data: state.data,
-    error: state.error,
-    variables: state.variables,
-    reset() {
-      last.current += 1;
-      setState({ status: "idle", data: undefined, error: null, variables: undefined });
-    },
-  };
-}
-const __queryClient = {
-  invalidateQueries(filter) {
-    const prefix = filter && filter.queryKey ? JSON.stringify(filter.queryKey).slice(0, -1) : "[";
-    const ids = Object.keys(__queries);
-    const waits = [];
-    for (let i = 0; i < ids.length; i++) {
-      const query = __queries[ids[i]];
-      const next = ids[i][prefix.length];
-      if (ids[i].slice(0, prefix.length) !== prefix || (prefix !== "[" && next !== "," && next !== "]")) continue;
-      query.followUntil = Date.now() + __QUERY_FOLLOW_MS;
-      if (query.observers > 0 && query.fn) waits.push(__fetchQuery(query));
-      else query.at = 0;
-    }
-    return Promise.all(waits).then(() => undefined);
-  },
-  setQueryData(queryKey, next) {
-    const query = __query(queryKey);
-    query.data = typeof next === "function" ? next(query.data) : next;
-    query.at = Date.now();
-    query.error = null;
-    __stateChanged = true;
-    return query.data;
-  },
-  getQueryData(queryKey) { return __query(queryKey).data; },
-};
-export function useQueryClient() { return __queryClient; }
 
 // --- React Native style flattener ---
 function mergeStyleInto(out, s) {
@@ -1044,7 +372,7 @@ export function View(props) {
   const style = flattenStyle(props && props.style);
   if (props && typeof props.onLayout === "function") {
     const w = __availWidthStack[__availWidthStack.length - 1] || 1000;
-    const layoutKey = __activePath + ":L" + (__onLayoutSeq++);
+    const layoutKey = __activePath + ":L" + __nextLayoutId();
     if (__layoutWidths[layoutKey] !== w) {
       __layoutWidths[layoutKey] = w;
       const cb = props.onLayout;
@@ -1166,8 +494,7 @@ export function Pressable(props) {
   const style = flattenStyle(props && props.style);
   let actionId = (props && props.actionId) || "";
   if (typeof (props && props.onPress) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = props.onPress;
+    actionId = __onPress(props.onPress);
   }
   const disabled = !!(props && props.disabled);
   const tooltip = (props && props.accessibilityLabel) || "";
@@ -1215,8 +542,7 @@ export function Switch(props) {
   const on = !!(props && props.value);
   if (typeof (props && props.onValueChange) === "function") {
     const next = !on;
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = () => props.onValueChange(next);
+    actionId = __onPress(() => props.onValueChange(next));
   }
   return {
     kind: "switch",
@@ -1262,8 +588,7 @@ export function SidebarFooterIcon(props) {
   const badge = props && props.badge && props.badge.text ? props.badge : null;
   let actionId = "";
   if (typeof (props && props.onPress) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = props.onPress;
+    actionId = __onPress(props.onPress);
   }
   const node = { kind: "pill", icon, label, tooltip: label, actionId, active: !!(props && props.active) };
   if (badge) {
@@ -1290,8 +615,7 @@ export function Action(props) {
   const label = (props && (props.title || props.label)) || extractText((props && props.children) || []) || "Action";
   let actionId = (props && (props.actionId || props.id)) || "";
   if (typeof (props && props.onPress) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = props.onPress;
+    actionId = __onPress(props.onPress);
   }
   return { kind: "button", label: "" + label, actionId };
 }
@@ -1302,8 +626,7 @@ export function Toggle(props) {
   const on = !!(props && props.value);
   let actionId = "";
   if (typeof (props && props.onValueChange) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = () => props.onValueChange({ value: !on });
+    actionId = __onPress(() => props.onValueChange({ value: !on }));
   }
   const kids = [];
   const fg = on ? c.accent : c.foregroundMuted;
@@ -1340,8 +663,7 @@ export function ComposerPill(props) {
   const icon = __iconName(props && props.icon);
   let actionId = (props && (props.actionId || props.id)) || "";
   if (typeof (props && props.onPress) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = props.onPress;
+    actionId = __onPress(props.onPress);
   }
   if (!label && !icon) return null;
   const node = { kind: "pill", label, tooltip, actionId, disabled: !!(props && props.disabled) };
@@ -1368,11 +690,10 @@ export function Modal(props) {
   if (props && (props.visible === false || props.open === false)) return null;
   const node = { kind: "dialog", title: displayString(props && props.title), children: (props && props.children) || [] };
   if (props && (typeof props.onOpenChange === "function" || typeof props.onRequestClose === "function")) {
-    node.closeId = "p_" + (__cbSeq++);
-    __pressCallbacks[node.closeId] = () => {
+    node.closeId = __onPress(() => {
       if (typeof props.onOpenChange === "function") props.onOpenChange(false);
       else props.onRequestClose();
-    };
+    });
   }
   return node;
 }
@@ -1409,16 +730,13 @@ export function Select(props) {
     const optLabel = displayString(opt) || optVal;
     let actionId = "";
     if (typeof (props && props.onValueChange) === "function") {
-      actionId = "p_" + (__cbSeq++);
       const chosenVal = opt.value !== undefined ? opt.value : (opt.id !== undefined ? opt.id : optVal);
-      __pressCallbacks[actionId] = () => props.onValueChange({ value: chosenVal });
+      actionId = __onPress(() => props.onValueChange({ value: chosenVal }));
     } else if (typeof (props && props.onSelect) === "function") {
-      actionId = "p_" + (__cbSeq++);
-      __pressCallbacks[actionId] = () => props.onSelect({ item: opt });
+      actionId = __onPress(() => props.onSelect({ item: opt }));
     } else if (typeof (props && props.onChange) === "function") {
-      actionId = "p_" + (__cbSeq++);
       const chosenVal = opt.value !== undefined ? opt.value : optVal;
-      __pressCallbacks[actionId] = () => props.onChange(chosenVal);
+      actionId = __onPress(() => props.onChange(chosenVal));
     }
     options.push({
       value: optVal,
@@ -1438,8 +756,7 @@ export function Select(props) {
         const itemLabel = displayString(item) || itemId;
         let actionId = "";
         if (typeof props.onSelect === "function") {
-          actionId = "p_" + (__cbSeq++);
-          __pressCallbacks[actionId] = () => props.onSelect({ item });
+          actionId = __onPress(() => props.onSelect({ item }));
         }
         options.push({
           value: itemId,
@@ -1469,7 +786,7 @@ export function Select(props) {
             }
           }
           if (changed) {
-            __comboboxDirty = true;
+            __drawAgain();
           }
         };
         if (Array.isArray(res)) {
@@ -1482,8 +799,7 @@ export function Select(props) {
               const itemLabel = displayString(item) || itemId;
               let actionId = "";
               if (typeof props.onSelect === "function") {
-                actionId = "p_" + (__cbSeq++);
-                __pressCallbacks[actionId] = () => props.onSelect({ item });
+                actionId = __onPress(() => props.onSelect({ item }));
               }
               options.push({
                 value: itemId,
@@ -1515,7 +831,7 @@ export function Select(props) {
 
 export const Combobox = Select;
 
-function syncPromise(value, rejected) {
+export function syncPromise(value, rejected) {
   return {
     then(onFulfilled, onRejected) {
       if (rejected) {
@@ -1752,8 +1068,7 @@ export function SettingsSwitch(props) {
   const on = !!(props && props.value);
   let actionId = "";
   if (typeof (props && props.onValueChange) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = () => props.onValueChange(!on);
+    actionId = __onPress(() => props.onValueChange(!on));
   }
   const left = [{ kind: "text", text: "" + label, style: { fontSize: 13, color: c.foreground } }];
   if (props && props.hint) {
@@ -1782,8 +1097,7 @@ export function SettingsSelect(props) {
     const optLabel = opt.label !== undefined ? "" + opt.label : optVal;
     let actionId = "";
     if (typeof (props && props.onValueChange) === "function") {
-      actionId = "p_" + (__cbSeq++);
-      __pressCallbacks[actionId] = () => props.onValueChange(opt.value);
+      actionId = __onPress(() => props.onValueChange(opt.value));
     }
     options.push({ value: optVal, label: optLabel, actionId });
   }
@@ -1807,8 +1121,7 @@ export function SettingsAction(props) {
   const btnLabel = (props && (props.actionLabel || props.buttonLabel || props.label || props.title)) || "Action";
   let actionId = (props && props.actionId) || "";
   if (typeof (props && props.onPress) === "function") {
-    actionId = "p_" + (__cbSeq++);
-    __pressCallbacks[actionId] = props.onPress;
+    actionId = __onPress(props.onPress);
   }
   const btn = { kind: "button", label: "" + btnLabel, actionId, disabled: !!(props && props.disabled) };
   if (!label || label === btnLabel) return btn;
@@ -1857,502 +1170,3 @@ export const React = {
   forwardRef,
 };
 export default React;
-
-// --- Minimal @getpaseo/plugin & @getpaseo/plugin/client shims ---
-export function defineSubscription(def) { return def; }
-export function defineRpc(def) { return def; }
-export function defineAttachmentSource(def) { return def; }
-export function defineSettings(def) { return def; }
-export function defineTranslations(def) { return def; }
-export function settingsRpc(def) {
-  const id = typeof def === "string" ? def : ((def && def.id) || "default");
-  return {
-    read: { name: "settings." + id + ".read" },
-    write: { name: "settings." + id + ".write" },
-  };
-}
-
-export function useWorkspace(workspaceId, selector) {
-  const ws = (__hostInput.workspaces && __hostInput.workspaces[workspaceId]) || __hostInput.workspace || null;
-  if (!ws) return undefined;
-  return typeof selector === "function" ? selector(ws) : ws;
-}
-
-export function useAgent(agentId, selector) {
-  const agent = (__hostInput.agents && __hostInput.agents[agentId]) || __hostInput.agent || null;
-  if (!agent) return undefined;
-  return typeof selector === "function" ? selector(agent) : agent;
-}
-
-const __CONNECTING = { status: "connecting" };
-const __LIVE = { status: "live" };
-const __CLOSED = { status: "closed" };
-export function useSubscription(def, input, onEvent) {
-  const latest = useRef(onEvent);
-  latest.current = onEvent;
-  const [state, setState] = useState(__CONNECTING);
-  const name = (def && def.name) || "";
-  useEffect(() => {
-    let active = true;
-    setState(__CONNECTING);
-    const release = __subscribe(def, input, (event) => latest.current(event), {
-      onClosed: (closed) => {
-        if (active) setState(closed.error ? { status: "error", error: closed.error } : __CLOSED);
-      },
-    });
-    release.ready.then(() => {
-      if (active) setState((now) => (now === __CONNECTING ? __LIVE : now));
-    });
-    return () => {
-      active = false;
-      release();
-    };
-  }, [name, JSON.stringify(input || {})]);
-  return state;
-}
-
-const __rpcs = {};
-export function useRpc(def) {
-  const name = (def && def.name) || "";
-  const data = __lastAnswers[name];
-  const invoke = __rpcs[name] || (__rpcs[name] = (input) => __call(name, input));
-  invoke.invoke = invoke;
-  invoke.status = data !== undefined ? "success" : "idle";
-  invoke.data = data;
-  invoke.error = null;
-  return invoke;
-}
-
-let __requestedSettingsIds = {};
-function __extractSchemaDefaults(schema) {
-  const out = {};
-  if (!schema || !schema.shape || typeof schema.shape !== "object") return out;
-  const keys = Object.keys(schema.shape);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    const field = schema.shape[k];
-    if (field && field._hasDefault) {
-      out[k] = typeof field._default === "function" ? field._default() : field._default;
-    }
-  }
-  return out;
-}
-export function useSettings(def) {
-  const id = (def && def.id) || "default";
-  const hasLocal = Object.prototype.hasOwnProperty.call(__localSettings, id);
-  const hasHost = !!(__hostInput.settings && Object.prototype.hasOwnProperty.call(__hostInput.settings, id));
-  const rawValues = hasLocal ? __localSettings[id] : (hasHost ? __hostInput.settings[id] : {});
-  let values = rawValues && typeof rawValues === "object" ? Object.assign({}, rawValues) : rawValues;
-  if (def && def.schema && typeof def.schema.parse === "function") {
-    try {
-      const parsed = def.schema.parse(values);
-      if (parsed && typeof parsed === "object") {
-        values = Object.assign({}, parsed, rawValues && typeof rawValues === "object" ? rawValues : {});
-      }
-    } catch {}
-  }
-  const rev = Object.prototype.hasOwnProperty.call(__localRevisions, id)
-    ? __localRevisions[id]
-    : ((__hostInput.settingsRevisions && __hostInput.settingsRevisions[id]) || "1");
-  const isDevice = !!(def && def.scope === "device");
-  if (!isDevice && !hasLocal && !hasHost && !__requestedSettingsIds[id]) {
-    __requestedSettingsIds[id] = true;
-    __hostEffects.push({ kind: "rpc", method: "settings." + id + ".read", input: {} });
-  }
-  const ready = isDevice || hasLocal || hasHost;
-  const saves = __settingsSaves[id];
-  return {
-    status: ready ? "ready" : "loading",
-    values,
-    revision: rev,
-    loading: !ready,
-    saving: !!(saves && saves.running > 0),
-    saveError: (saves && saves.error) || null,
-    reload: () => (isDevice ? Promise.resolve() : __call("settings." + id + ".read").then(() => undefined)),
-    save: (nextValues, nextRevision) => __saveSettings(id, isDevice, nextRevision || rev, nextValues),
-    setValues: (nextValues) => __saveSettings(id, isDevice, rev, nextValues).then(() => undefined),
-  };
-}
-
-/** Shows the values at once, and the daemon's again once it has answered. */
-function __saveSettings(id, isDevice, revision, values) {
-  __localSettings[id] = values;
-  __localRevisions[id] = "" + ((parseInt(revision, 10) || 1) + 1);
-  if (isDevice) return Promise.resolve(true);
-  const saves = __settingsSaves[id] || (__settingsSaves[id] = { running: 0, error: null });
-  saves.running += 1;
-  saves.error = null;
-  const done = (error) => {
-    saves.running -= 1;
-    saves.error = error;
-    __stateChanged = true;
-    if (saves.running === 0) {
-      delete __localSettings[id];
-      delete __localRevisions[id];
-    }
-    return error === null;
-  };
-  return __call("settings." + id + ".write", { revision, values }).then(
-    () => done(null),
-    (e) => done((e && e.message) || "" + e),
-  );
-}
-export const useSetting = useSettings;
-export function useTheme() {
-  const hostColors = __hostInput.theme && __hostInput.theme.colors;
-  return {
-    colors: Object.assign({
-      surface0: "#111111",
-      surface1: "#1a1a1a",
-      surface2: "#242424",
-      foreground: "#eeeeee",
-      foregroundMuted: "#999999",
-      foregroundExtraMuted: "#666666",
-      accent: "#60a5fa",
-      accentForeground: "#ffffff",
-      border: "#333333",
-      statusSuccess: "#22c55e",
-      statusWarning: "#f59e0b",
-      statusDanger: "#ef4444",
-    }, hostColors || {}),
-  };
-}
-export function useAction() {}
-export function useActionHandler() {}
-export function useActionScope() {}
-export function useShortcut() {}
-export function useFileText() { return { status: "idle", text: null, error: null }; }
-export function useFileUrl() { return { status: "error", url: null, error: { message: "No file open" } }; }
-export function useHostRpc(def) { return useRpc(def); }
-export function useIsLocalDaemon() { return true; }
-export function useWorkspaceLayout() {
-  const w = (__hostInput.layout && typeof __hostInput.layout.width === "number" && __hostInput.layout.width > 0)
-    ? __hostInput.layout.width
-    : 1280;
-  return { compact: !!(w < 640 || (__hostInput.layout && __hostInput.layout.compact)), width: w, height: 820 };
-}
-const __modalApi = { open: () => {}, close: () => {} };
-export function useModal() { return __modalApi; }
-function __setPrompt(text) {
-  __hostEffects.push({ kind: "setComposerText", text: "" + (text || "") });
-}
-export function useComposer() {
-  const aid = __hostInput.agentId || "";
-  const agent = (aid && __hostInput.agents && __hostInput.agents[aid]) || __hostInput.agent || { id: aid, provider: "", metadata: {} };
-  return {
-    context: aid ? "agent" : "new-workspace",
-    prompt: __hostInput.composerText || "",
-    setPrompt: __setPrompt,
-    attachments: [],
-    metadata: (agent && agent.metadata) || {},
-    setMetadata: () => __unsupported("setMetadata"),
-    agent,
-  };
-}
-const __noHosts = [];
-export function useHosts() {
-  return __hostInput.hosts || __noHosts;
-}
-export function usePaseo() {
-  if (!__paseoApi) __paseoApi = __createPaseoApi();
-  __paseoApi.hosts = useHosts();
-  return __paseoApi;
-}
-let __paseoApi = null;
-function __createPaseoApi() {
-  return {
-    hosts: __noHosts,
-    agents: {
-      list: () => {
-        const map = __hostInput.agents || {};
-        const keys = Object.keys(map);
-        const entries = [];
-        for (let i = 0; i < keys.length; i++) entries.push({ agent: map[keys[i]] });
-        return syncPromise({
-          entries,
-          pageInfo: { hasMore: false, nextCursor: null },
-          subscription: { subscribe: () => () => {} },
-        });
-      },
-      ref: (id) => ({
-        reload: () => __ask("agents.reload", { kind: "reloadAgent", agentId: "" + id }),
-        archive: () => {
-          __hostEffects.push({ kind: "archiveAgent", agentId: "" + id });
-          return syncPromise(undefined);
-        },
-        send: (message) => {
-          const text = typeof message === "string" ? message : message && message.text;
-          if (typeof text !== "string") return __unsupported("Sending this message");
-          return __ask("agents.send", { kind: "sendMessage", agentId: "" + id, text });
-        },
-        setMetadata: () => __unsupported("setMetadata"),
-      }),
-    },
-    workspaces: {
-      list: () => {
-        const map = __hostInput.workspaces || {};
-        const keys = Object.keys(map);
-        const entries = [];
-        for (let i = 0; i < keys.length; i++) entries.push(map[keys[i]]);
-        return syncPromise({ entries, pageInfo: { hasMore: false, nextCursor: null } });
-      },
-      archive: (id) => {
-        __hostEffects.push({ kind: "archiveWorkspace", workspaceId: "" + id });
-        return syncPromise(undefined);
-      },
-    },
-    projects: {
-      list: () => syncPromise({ projects: __hostInput.projects || [] }),
-    },
-    providers: {
-      snapshot: () => syncPromise({ providers: __hostInput.providers || [] }),
-    },
-    observeEvents: () => ({
-      subscribe: () => () => {},
-    }),
-  };
-}
-
-// --- Minimal chainable zod stub (only used for shared contract definitions) ---
-const zStub = {
-  string: () => zStub,
-  number: () => zStub,
-  boolean: () => zStub,
-  literal: () => zStub,
-  enum: (vals) => Object.assign({}, zStub, { options: Array.isArray(vals) ? vals : [] }),
-  object: (shape) => Object.assign({}, zStub, { shape: shape || {} }),
-  strictObject: (shape) => Object.assign({}, zStub, { shape: shape || {} }),
-  looseObject: (shape) => Object.assign({}, zStub, { shape: shape || {} }),
-  array: () => zStub,
-  optional() { return Object.assign({}, this, { _optional: true }); },
-  nullable() { return Object.assign({}, this, { _nullable: true }); },
-  nullish() { return Object.assign({}, this, { _optional: true, _nullable: true }); },
-  default(v) { return Object.assign({}, this, { _hasDefault: true, _default: v }); },
-  record: () => zStub,
-  partialRecord: () => zStub,
-  union: () => zStub,
-  discriminatedUnion: () => zStub,
-  tuple: () => zStub,
-  unknown: () => zStub,
-  any: () => zStub,
-  void: () => zStub,
-  null: () => zStub,
-  undefined: () => zStub,
-  never: () => zStub,
-  date: () => zStub,
-  bigint: () => zStub,
-  nativeEnum: () => zStub,
-  custom: () => zStub,
-  lazy: () => zStub,
-  instanceof: () => zStub,
-  min: () => zStub,
-  max: () => zStub,
-  int: () => zStub,
-  positive: () => zStub,
-  nonnegative: () => zStub,
-  finite: () => zStub,
-  gte: () => zStub,
-  lte: () => zStub,
-  gt: () => zStub,
-  lt: () => zStub,
-  trim: () => zStub,
-  url: () => zStub,
-  email: () => zStub,
-  uuid: () => zStub,
-  datetime: () => zStub,
-  regex: () => zStub,
-  startsWith: () => zStub,
-  endsWith: () => zStub,
-  nonempty: () => zStub,
-  describe() { return this; },
-  refine() { return this; },
-  superRefine() { return this; },
-  check() { return this; },
-  overwrite() { return this; },
-  meta() { return this; },
-  prefault: () => zStub,
-  nonoptional: () => zStub,
-  unwrap: () => zStub,
-  keyof: () => zStub,
-  catchall: () => zStub,
-  json: () => zStub,
-  set: () => zStub,
-  map: () => zStub,
-  intersection: () => zStub,
-  promise: () => zStub,
-  function: () => zStub,
-  symbol: () => zStub,
-  nan: () => zStub,
-  multipleOf: () => zStub,
-  negative: () => zStub,
-  nonpositive: () => zStub,
-  length: () => zStub,
-  includes: () => zStub,
-  toLowerCase: () => zStub,
-  toUpperCase: () => zStub,
-  lowercase: () => zStub,
-  uppercase: () => zStub,
-  normalize: () => zStub,
-  transform: () => zStub,
-  catch(v) { return Object.assign({}, this, { _hasDefault: true, _default: v }); },
-  brand: () => zStub,
-  readonly: () => zStub,
-  pipe: () => zStub,
-  passthrough: () => zStub,
-  strict: () => zStub,
-  partial: () => zStub,
-  pick: () => zStub,
-  omit: () => zStub,
-  extend: () => zStub,
-  merge: () => zStub,
-  preprocess: (_fn, s) => s || zStub,
-  iso: {
-    date: () => zStub,
-    datetime: () => zStub,
-    time: () => zStub,
-    duration: () => zStub,
-  },
-  shape: null,
-  parse(v) {
-    if (v === undefined && this._hasDefault) {
-      return typeof this._default === "function" ? this._default() : this._default;
-    }
-    if (v === undefined && this._optional) return undefined;
-    if (v === null && this._nullable) return null;
-    if (this.shape && typeof this.shape === "object") {
-      const src = v && typeof v === "object" ? v : {};
-      const out = Object.assign({}, src);
-      const keys = Object.keys(this.shape);
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
-        const field = this.shape[k];
-        if (field && typeof field.parse === "function") {
-          const parsed = field.parse(out[k]);
-          if (parsed !== undefined) out[k] = parsed;
-        }
-      }
-      return out;
-    }
-    return v;
-  },
-  safeParse(v) { return { success: true, data: this.parse(v) }; },
-};
-export const z = zStub;
-export const modelCatalogSchema = zStub;
-
-// --- PluginClientContext collector ---
-export const __panels = [];
-export const __screens = [];
-export const __settingsScreens = [];
-export const __themes = [];
-export const __commands = [];
-function __addCommand(def, id, title, run) {
-  const command = {
-    id,
-    title: typeof title === "string" ? title : "",
-    context: def.context || "global",
-    hint: typeof def.argumentHint === "string" ? def.argumentHint : "",
-  };
-  if (typeof def.action === "string" && typeof run !== "function") command.action = def.action;
-  __commands.push(command);
-  if (typeof run === "function") __commandCallbacks[id] = run;
-  return () => {
-    const at = __commands.indexOf(command);
-    if (at < 0) return;
-    __commands.splice(at, 1);
-    if (__commandCallbacks[id] === run) delete __commandCallbacks[id];
-  };
-}
-const __actions = {};
-/**
- * The commands as the app lists them. An item for an action has the title of the action and runs it.
- * An action without an item is listed itself, as the app has no keys for it. One without a run function needs
- * a handler of an open page, which the app does not have.
- */
-export function __listCommands() {
-  const list = [];
-  const itemOf = {};
-  for (let i = 0; i < __commands.length; i++) {
-    const command = __commands[i];
-    if (!command.action) {
-      list.push(command);
-      continue;
-    }
-    itemOf[command.action] = true;
-    const action = __actions[command.action];
-    if (!action || typeof action.run !== "function") continue;
-    __commandCallbacks[command.id] = action.run;
-    list.push(Object.assign({}, command, { title: command.title || __commandTitle(action.title), context: action.context || "global" }));
-  }
-  const ids = Object.keys(__actions);
-  for (let i = 0; i < ids.length; i++) {
-    const action = __actions[ids[i]];
-    if (itemOf[ids[i]] || typeof action.run !== "function") continue;
-    __commandCallbacks[action.id] = action.run;
-    list.push({ id: action.id, title: __commandTitle(action.title), context: action.context || "global", hint: "" });
-  }
-  return list;
-}
-function __commandTitle(title) {
-  return typeof title === "string" ? title : "";
-}
-export const __badges = [];
-export const __chatFooters = [];
-export const __sidebarItems = [];
-export const __footerIcons = [];
-export const __composerItems = [];
-export const __attachmentSources = [];
-
-export function createPluginContext() {
-  const noop = () => () => {};
-  return {
-    paseo: usePaseo(),
-    openScreen: __openScreen,
-    rpc: (def, input) => __call(typeof def === "string" ? def : ((def && def.name) || ""), input),
-    addScreen(def) { __screens.push(def); return () => {}; },
-    registerScreen(def) { __screens.push(def); return () => {}; },
-    addWorkspacePanel(def) { __panels.push(def); return () => {}; },
-    addFilePanel() { return () => {}; },
-    addSettingsScreen(def) { __settingsScreens.push(def); return () => {}; },
-    addTheme(def) { __themes.push(def); return () => {}; },
-    addCommandCenterItem: (def) => __addCommand(def, def.id, def.title, def.onSelect),
-    addAction(def) {
-      __actions[def.id] = def;
-      return () => { if (__actions[def.id] === def) delete __actions[def.id]; };
-    },
-    addKeybinding: noop,
-    addSlashCommand: (def) => __addCommand(def, "/" + (def.name || def.id), def.description, def.onSubmit),
-    addWorkspaceRowBadgeItem(def) { __badges.push(def); return () => {}; },
-    addChatFooterItem(def) { __chatFooters.push(def); return () => {}; },
-    addSidebarItem(def) {
-      if (def) {
-        __sidebarItems.push({
-          id: def.id || "item",
-          title: def.title || "",
-          icon: def.icon || "",
-          Component: () => SidebarRow({ icon: def.icon, title: def.title }),
-        });
-      }
-      return () => {};
-    },
-    addSidebarHeaderItem(def) { __sidebarItems.push(def); return () => {}; },
-    addSidebarFooterIcon(def) {
-      __footerIcons.push(def);
-      return () => {
-        const at = __footerIcons.indexOf(def);
-        if (at >= 0) __footerIcons.splice(at, 1);
-      };
-    },
-    addSidebarFooterItem(def) { __sidebarItems.push(def); return () => {}; },
-    addComposerItem(def) { __composerItems.push(def); return () => {}; },
-    addComposerPillItem(def) { __composerItems.push(def); return () => {}; },
-    addAttachmentSource(def) { __attachmentSources.push({ id: (def && def.id) || "source", name: (def && (def.title || def.name || def.label || def.id)) || "Source" }); return () => {}; },
-    addTimelineTransformer: noop,
-    addTimelineRenderer: noop,
-    addComposerPill(def) { __composerItems.push(def); return () => {}; },
-    addHeaderButton() { return { remove() {}, update() {} }; },
-    addWorkspaceHeaderButton() { return { remove() {}, update() {} }; },
-    subscribe: __subscribe,
-    onSettingsChange: noop,
-  };
-}
