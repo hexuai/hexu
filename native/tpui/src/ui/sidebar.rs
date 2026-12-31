@@ -3802,6 +3802,23 @@ fn draw_workspace_row(
     }
 }
 
+/// The text about a spent quota on a row, readable also on its own tint. The other themes keep the
+/// color of the dot, which is fainter on a selected row.
+fn quota_ink(p: &Palette, selected: bool, lit: bool) -> egui::Color32 {
+    let ink = p.dot_rate_limit;
+    if !(p.high_contrast || p.eink || p.nextstep) {
+        return ink;
+    }
+    let row = if selected {
+        p.surface_sidebar.blend(super::widgets::selected_fill(p))
+    } else if lit {
+        p.surface_sidebar.blend(hover_fill(p))
+    } else {
+        p.surface_sidebar
+    };
+    p.status_text(ink, row.blend(ink.gamma_multiply(0.14)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_agent_row(
     ui: &Ui,
@@ -3867,6 +3884,7 @@ fn draw_agent_row(
 
     let status = state.agent_status(agent_id);
     let waiting_for_quota = status == AgentStatus::RateLimited;
+    let quota = quota_ink(p, selected, lit);
     let two_line = density.is_two_line_sidebar() && (waiting_for_quota || !meta.is_empty());
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
@@ -3969,13 +3987,13 @@ fn draw_agent_row(
         let text = ui.painter().layout_no_wrap(
             "Quota limit".into(),
             ui_font(Weight::Medium, 10.0),
-            p.dot_rate_limit,
+            quota,
         );
         let size = text.size() + Vec2::new(12.0, 4.0);
         if right - left >= size.x + 76.0 {
             let rect = Rect::from_center_size(Pos2::new(right - size.x * 0.5, title_y), size);
             ui.painter().rect_filled(rect, 5, p.dot_rate_limit.gamma_multiply(0.14));
-            ui.painter().galley(rect.center() - text.size() * 0.5, text, p.dot_rate_limit);
+            ui.painter().galley(rect.center() - text.size() * 0.5, text, quota);
             right = rect.left() - 8.0;
         }
     }
@@ -4010,7 +4028,7 @@ fn draw_agent_row(
             slot.right() - TRAILING_X - left,
             if waiting_for_quota { "Waiting for quota" } else { meta },
             ui_font(Weight::Regular, 11.0),
-            if waiting_for_quota { p.dot_rate_limit } else { p.foreground_extra_muted },
+            if waiting_for_quota { quota } else { p.foreground_extra_muted },
         );
     }
     resp.widget_info(|| {
@@ -4742,6 +4760,22 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spent_quota_is_readable_on_every_row_of_the_themes_that_adjust_it() {
+        use crate::theme::ThemeKind;
+        for kind in [ThemeKind::HighContrastDark, ThemeKind::HighContrastLight, ThemeKind::EInk, ThemeKind::NextStep] {
+            let p = Palette::for_theme(kind);
+            for (selected, lit) in [(false, false), (false, true), (true, false)] {
+                let p = p.in_row(selected);
+                let fill = if selected { crate::ui::widgets::selected_fill(&p) } else { hover_fill(&p) };
+                let row = if selected || lit { p.surface_sidebar.blend(fill) } else { p.surface_sidebar };
+                let badge = row.blend(p.dot_rate_limit.gamma_multiply(0.14));
+                let ratio = crate::theme::contrast(quota_ink(&p, selected, lit), badge);
+                assert!(ratio >= p.least_contrast(), "{kind:?}, selected {selected}, lit {lit}: {ratio}");
+            }
+        }
+    }
 
     #[test]
     fn classic_selection_is_painted_over_the_list_background() {
