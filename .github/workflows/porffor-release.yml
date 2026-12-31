@@ -68,6 +68,10 @@ on:
         description: Build only the AppImage, Flatpak and disk image of tpui
         type: boolean
         default: false
+      release_tag:
+        description: Release tag to bake into TPUI_RELEASE for tag-parity rehearsals
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -83,6 +87,7 @@ jobs:
       quick: ${{ inputs.quick || github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag' }}
       tpui_only: ${{ inputs.tpui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
+      release_tag: ${{ inputs.release_tag || '' }}
 
   # Optional, as GitHub often has no Mac for hours: a release does not wait for the macOS jobs.
   # native-build-macos.yml has those of pull requests.
@@ -93,6 +98,7 @@ jobs:
       macos: true
       tpui_only: ${{ inputs.tpui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
+      release_tag: ${{ inputs.release_tag || '' }}
 
   publish:
     name: Publish GitHub release
