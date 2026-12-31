@@ -3802,6 +3802,7 @@ diff -ruN orig/egui-wgpu/src/damage.rs new/egui-wgpu/src/damage.rs
 +        );
 +    }
 +}
+diff -ruN orig/egui-wgpu/src/early.rs new/egui-wgpu/src/early.rs
 --- orig/egui-wgpu/src/early.rs
 +++ new/egui-wgpu/src/early.rs
 @@ -0,0 +1,169 @@
@@ -7782,6 +7783,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
 +        }
 +    }
 +}
+diff -ruN orig/egui-wgpu/src/winit.rs new/egui-wgpu/src/winit.rs
 --- orig/egui-wgpu/src/winit.rs
 +++ new/egui-wgpu/src/winit.rs
 @@ -3,7 +3,9 @@
@@ -7960,26 +7962,39 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
              &wgpu::Instance,
          ) -> Result<wgpu::Surface<'static>, crate::WgpuError>,
      ) -> Result<(), crate::WgpuError> {
-@@ -567,8 +673,24 @@
+@@ -567,8 +673,38 @@
                  ),
              }
          }
--        let surface = create_normal_surface(&self.instance)?;
--        self.add_surface(surface, None, viewport_id, size).await
-+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
-+        let mut surface = create_normal_surface(&self.instance)?;
 +        #[cfg(target_os = "linux")]
-+        if let Some(early) = self.early.take() {
-+            self.render_state = early
-+                .take_gpu()
-+                .and_then(|gpu| crate::render_state_of(&self.instance, gpu, &surface, self.options));
-+            if self.render_state.is_none() {
-+                // Another adapter may do, and this instance may not know all of them.
-+                drop(surface);
-+                self.instance = self.config.wgpu_setup.new_instance().await;
-+                surface = create_normal_surface(&self.instance)?;
++        let surface = match (create_normal_surface(&self.instance), self.early.take()) {
++            (first_surface, Some(early)) => {
++                let gpu = early.take_gpu();
++                let ready = match (first_surface, gpu) {
++                    (Ok(surface), Some(gpu)) => {
++                        self.render_state =
++                            crate::render_state_of(&self.instance, gpu, &surface, self.options);
++                        self.render_state.is_some().then_some(surface)
++                    }
++                    (first_surface, _) => {
++                        drop(first_surface);
++                        None
++                    }
++                };
++                match ready {
++                    Some(surface) => surface,
++                    None => {
++                        // Another adapter or backend may do, and this instance may not know all of them.
++                        self.instance = self.config.wgpu_setup.new_instance().await;
++                        create_normal_surface(&self.instance)?
++                    }
++                }
 +            }
-+        }
++            (first_surface, None) => first_surface?,
++        };
++        #[cfg(not(target_os = "linux"))]
+         let surface = create_normal_surface(&self.instance)?;
+-        self.add_surface(surface, None, viewport_id, size).await
 +        let added = self.add_surface(surface, None, viewport_id, size).await;
 +        #[cfg(target_os = "linux")]
 +        crate::early::step("surface_ready");
@@ -7987,7 +8002,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
      }
  
      async fn add_surface(
-@@ -635,6 +757,10 @@
+@@ -635,6 +771,10 @@
                  present_with_transaction: false,
                  needs_reconfigure: false,
                  needs_recreate: false,
@@ -7998,7 +8013,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
              },
          );
          let Some(width) = NonZeroU32::new(width) else {
-@@ -826,6 +952,8 @@
+@@ -826,6 +966,8 @@
              }
          }
  
@@ -8007,7 +8022,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
          let capture = !capture_data.is_empty();
          let mut vsync_sec = 0.0;
  
-@@ -868,6 +996,20 @@
+@@ -868,6 +1010,20 @@
              pixels_per_point,
          };
  
@@ -8028,7 +8043,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
          let user_cmd_bufs = {
              let mut renderer = render_state.renderer.write();
              #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
-@@ -917,10 +1059,12 @@
+@@ -917,10 +1073,12 @@
              other => {
                  match (*self.config.on_surface_status)(&other) {
                      SurfaceErrorAction::Reconfigure => {
@@ -8041,7 +8056,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
                          // Because of ownership, I could not find an easy way to do a full recovery here,
                          // as that would involve dropping the old surface and creating a new one.
                          // For now, we defer the recreation to the beginning of the next frame (which
-@@ -938,6 +1082,57 @@
+@@ -938,6 +1096,57 @@
              }
          };
  
@@ -8099,7 +8114,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
          let mut capture_buffer = None;
          {
              let renderer = render_state.renderer.read();
-@@ -992,12 +1187,15 @@
+@@ -992,12 +1201,15 @@
                      view,
                      resolve_target,
                      ops: wgpu::Operations {
@@ -8121,7 +8136,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
                          store: wgpu::StoreOp::Store,
                      },
                      depth_slice: None,
-@@ -1037,11 +1235,18 @@
+@@ -1037,11 +1249,18 @@
              // Forgetting the pass' lifetime means that we are no longer compile-time protected from
              // runtime errors caused by accessing the parent encoder before the render pass is dropped.
              // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
@@ -8145,7 +8160,7 @@ diff -ruN orig/egui-wgpu/src/threaded.rs new/egui-wgpu/src/threaded.rs
  
              if capture && let Some(capture_state) = &mut self.screen_capture_state {
                  capture_buffer = Some(capture_state.copy_textures(
-@@ -1093,12 +1298,18 @@
+@@ -1093,12 +1312,18 @@
          };
  
          if let Some(output_frame) = output_frame {

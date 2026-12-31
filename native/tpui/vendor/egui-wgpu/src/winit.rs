@@ -673,20 +673,34 @@ impl Painter {
                 ),
             }
         }
-        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
-        let mut surface = create_normal_surface(&self.instance)?;
         #[cfg(target_os = "linux")]
-        if let Some(early) = self.early.take() {
-            self.render_state = early
-                .take_gpu()
-                .and_then(|gpu| crate::render_state_of(&self.instance, gpu, &surface, self.options));
-            if self.render_state.is_none() {
-                // Another adapter may do, and this instance may not know all of them.
-                drop(surface);
-                self.instance = self.config.wgpu_setup.new_instance().await;
-                surface = create_normal_surface(&self.instance)?;
+        let surface = match (create_normal_surface(&self.instance), self.early.take()) {
+            (first_surface, Some(early)) => {
+                let gpu = early.take_gpu();
+                let ready = match (first_surface, gpu) {
+                    (Ok(surface), Some(gpu)) => {
+                        self.render_state =
+                            crate::render_state_of(&self.instance, gpu, &surface, self.options);
+                        self.render_state.is_some().then_some(surface)
+                    }
+                    (first_surface, _) => {
+                        drop(first_surface);
+                        None
+                    }
+                };
+                match ready {
+                    Some(surface) => surface,
+                    None => {
+                        // Another adapter or backend may do, and this instance may not know all of them.
+                        self.instance = self.config.wgpu_setup.new_instance().await;
+                        create_normal_surface(&self.instance)?
+                    }
+                }
             }
-        }
+            (first_surface, None) => first_surface?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let surface = create_normal_surface(&self.instance)?;
         let added = self.add_surface(surface, None, viewport_id, size).await;
         #[cfg(target_os = "linux")]
         crate::early::step("surface_ready");
