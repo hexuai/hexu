@@ -8,6 +8,12 @@ pub fn capitalize(text: &str) -> String {
     })
 }
 
+/// `text` from the middle of a sentence as one of its own. A first word such as "iOS" stays.
+pub fn as_sentence(text: &str) -> String {
+    let is_name = text.split_whitespace().next().is_some_and(|word| word.chars().any(char::is_uppercase));
+    if is_name { text.to_owned() } else { capitalize(text) }
+}
+
 /// A count with its noun, such as "1 file" or "2 files".
 pub fn plural(count: usize, noun: &str) -> String {
     if count == 1 {
@@ -342,6 +348,14 @@ pub fn clock_time(iso: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_reason_starts_with_a_capital_unless_a_name_does_not() {
+        assert_eq!(as_sentence("waiting for the key"), "Waiting for the key");
+        assert_eq!(as_sentence("iOS build fails"), "iOS build fails");
+        assert_eq!(as_sentence("`npm test` fails"), "`npm test` fails");
+        assert_eq!(as_sentence(""), "");
+    }
 
     #[test]
     fn a_date_names_its_year_unless_it_is_this_one() {

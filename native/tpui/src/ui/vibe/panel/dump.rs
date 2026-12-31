@@ -59,6 +59,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, rect: Rect, channels: &[Gr
             *hold = if hold.is_some() { None } else { Some((source.clone(), now)) };
         }
         let tip = if hold.is_some() { "Click to resume" } else { "Click to hold" };
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, hold.is_some(), "Hold the notes")
+        });
         let tip = format!("{tip} · Time (ms), frequency (Hz), velocity, pan, activity");
         tooltip(response, &state.palette, &tip, None);
     }

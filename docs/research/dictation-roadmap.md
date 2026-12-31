@@ -14,7 +14,7 @@ Run the experiments in this order.
 - [D2 End of speech](#d2-end-of-speech) (<=97% hands-free wait)
 - [D3 Pause transcription](#d3-transcribe-at-pauses) (cuts CPU tail, avoids mid-word splits)
 - [D4 Keep loaded](#d4-keep-the-model-loaded) (saves 2.3 s cold/5-min load)
-- [D5 Live text](#d5-text-while-speaking) (none <15 s)
+- [D5 Live text](#d5-text-while-speaking) (growing-clip reruns are built in)
 - [D6 Hints & number rules](#d6-hints-and-number-rules)
 - [D7 ZH/mixed models](#d7-models-for-mandarin-and-mixed-speech) (uncompared top 2)
 - [D8 Word prediction](#d8-word-prediction) (46→54% @ 2 letters)
@@ -38,7 +38,7 @@ Preload on mic open or composer focus; test >5 min idle timeouts; measure RAM + 
 
 ## D5: text while speaking
 
-First prove `transcribe.cpp` streaming works; compare with pause-time whole-phrase replacement: (1) Parakeet v2 GPU rerun / ~320 ms, (2) Parakeet Unified EN @ 160/320/480 ms (may emit final too), (3) Nemotron 3.5 @ 0/240/480/1,040 ms, (4) X-ASR zh-en (Apache-2.0, ~610 MB) @ 160 ms for ZH/mixed. **Adopt** most accurate with p95 first-right-word <=700 ms and low rewrite churn. Agents get final text only; keep TPUI within [frame budget](../../AGENTS.md#frame-hot-path-and-cache-rules-nativetpui).
+Dictation reruns the installed model on the growing clip ([measurements](../performance/performance.md#spoken-manager-commands)). Next, prove `transcribe.cpp` streaming works and compare it with this and pause-time whole-phrase replacement: (1) Parakeet v2 GPU rerun / ~320 ms, (2) Parakeet Unified EN @ 160/320/480 ms (may emit final too), (3) Nemotron 3.5 @ 0/240/480/1,040 ms, (4) X-ASR zh-en (Apache-2.0, ~610 MB) @ 160 ms for ZH/mixed. **Adopt** most accurate with p95 first-right-word <=700 ms and low rewrite churn. Agents get final text only; keep TPUI within [frame budget](../../AGENTS.md#frame-hot-path-and-cache-rules-nativetpui).
 
 ## D6: hints and number rules
 

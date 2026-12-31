@@ -606,6 +606,21 @@ fn toast_layout_job(
     job
 }
 
+/// `text` with its inline markdown styled and its blocks joined, in at most `rows` lines.
+#[expect(clippy::too_many_arguments, reason = "every font, color and size of the text")]
+pub(crate) fn note_galley(
+    ui: &Ui,
+    p: &Palette,
+    text: &str,
+    weight: Weight,
+    size: f32,
+    color: Color32,
+    width: f32,
+    rows: usize,
+) -> Option<Arc<Galley>> {
+    toast_markdown_galley(ui, p, text, weight, Weight::SemiBold, size, color, color, width, rows)
+}
+
 #[expect(clippy::too_many_arguments, reason = "keys every font, color, and layout input to the cached galley")]
 fn toast_markdown_galley(
     ui: &Ui,

@@ -176,3 +176,44 @@ fn a_conversation_stays_at_its_end_when_a_row_shrinks() {
     }
     assert_eq!(end.0, Some(waiting), "the last line moved");
 }
+
+#[test]
+fn a_goal_card_styles_its_markdown_and_is_as_wide_as_the_conversation() {
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    let mut tl = crate::state::AgentTimeline::new("agent-0");
+    tl.loaded = true;
+    let messages = [
+        "Goal set: Make the **incident test** pass on `staging`",
+        "Goal blocked: waiting for the `staging` credentials",
+    ];
+    for (at, text) in (1..).zip(messages) {
+        let message = crate::protocol::TimelineItem::AssistantMessage {
+            text: text.into(),
+            message_id: Some(format!("goal-{at}")),
+        };
+        tl.push_item(message, "2026-12-31T01:00:00Z", Some(at));
+    }
+    state.timelines.insert("agent-0".into(), tl);
+    let screen = Vec2::new(820.0, 600.0);
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        show_timeline_for(ui, &mut state, timeline_opts(), "agent-0".into(), None, true);
+    });
+    out.textures_delta.clear();
+    let (mut texts, mut cards) = (Vec::new(), Vec::new());
+    for shape in &out.shapes {
+        match &shape.shape {
+            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Rect(rect) if rect.corner_radius == 10.into() => cards.push(rect.rect.width()),
+            _ => {}
+        }
+    }
+    for wanted in ["Make the incident test pass on staging", "Waiting for the staging credentials"] {
+        assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
+    }
+    let (_, column) = crate::ui::composer::conversation_column(ContentWidthPreset::default(), screen.x, false);
+    assert_eq!(cards, [column; 2]);
+}

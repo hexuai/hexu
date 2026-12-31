@@ -834,14 +834,7 @@ impl AppState {
             self.active_agent_by_workspace
                 .insert(ws_id, agent_id.clone());
         }
-        if let Some(entry) = self.agents.get_mut(&agent_id)
-            && entry.snapshot.requires_attention.unwrap_or(false)
-        {
-            entry.snapshot.requires_attention = Some(false);
-            self.send_cmd(UiCommand::ClearAttention {
-                agent_id: agent_id.clone(),
-            });
-        }
+        self.clear_agent_attention(&agent_id);
         self.sync_explorer_after_agent_selection();
     }
 }

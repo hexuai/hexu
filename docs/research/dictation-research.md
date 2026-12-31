@@ -16,7 +16,7 @@ Pinned Paseo uses `sherpa-onnx` CPU only; GPU needs `transcribe.cpp`.
 
 ## Where the time goes today
 
-Code: capture 160 ms (desktop) / 4,096 samples = 85 ms @ 48 kHz (browser); local models run at end or every 15 s (mid-word cuts, no partials <15 s); hands-free end-of-speech 1.45 s silence; voice mode Silero (0.5 thresh, 800 ms speech confirm, 1 s silence); loads on 1st dictation & after 5 min idle worker exit; greedy, 2t; local models ignore hints.
+Code: capture 80 ms (desktop) / 4,096 samples = 85 ms @ 48 kHz (browser); local models rerun on the growing clip (≥240 ms of new audio, at most a third of the time) and at pauses, and cut every 15 s (mid-word); hands-free end-of-speech 1.45 s silence; voice mode Silero (0.5 thresh, 800 ms speech confirm, 1 s silence); loads on 1st dictation & after 5 min idle worker exit; greedy, 2t; local models ignore hints.
 
 Hands-free, silence dominates: after 11 s EN, 1,450 ms silence precedes 45 ms GPU (<=3% savings) or 966 ms 2t CPU (<=40%) before network. Parakeet v2 load: 2.3 s (`sherpa-onnx`) vs 288 ms (`transcribe.cpp` GPU), overlapped with speech (delays short dictations only).
 

@@ -3,11 +3,13 @@ use crate::icons::Icon;
 use crate::protocol::{AgentMode, AgentOptionControl};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, MenuRow, SelectStyle, Tone, menu_caption, menu_row, menu_width, paint_hover,
-    paint_icon, paint_truncated_text, permission_mode_icon, permission_mode_icon_for,
-    permission_mode_menu_tint, permission_mode_pill_tint, permission_mode_tone, select, tooltip,
+    CONTROL_HEIGHT, MenuRow, SelectStyle, Tone, cached_no_wrap_galley, menu_caption, menu_row,
+    menu_row_height, menu_separator, menu_width, paint_hover, paint_icon, paint_truncated_text,
+    permission_mode_icon, permission_mode_icon_for, permission_mode_menu_tint,
+    permission_mode_pill_tint, permission_mode_tone, row_galley_top, select, tooltip,
+    wrapped_galley,
 };
-use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde_json::json;
 
@@ -235,6 +237,570 @@ pub(in crate::ui) fn option_control_pill<'a>(
         }
         AgentOptionControl::Unknown => None,
     }
+}
+
+/// Filters `controls` to those that can be rendered in the composer options menu.
+fn usable_option_controls(controls: &[AgentOptionControl]) -> Vec<&AgentOptionControl> {
+    controls
+        .iter()
+        .filter(|control| match control {
+            AgentOptionControl::Toggle { key, .. } => !key.is_empty(),
+            AgentOptionControl::Select { key, choices, .. } => !key.is_empty() && !choices.is_empty(),
+            AgentOptionControl::Unknown => false,
+        })
+        .collect()
+}
+
+/// Returns `(value_label, rate_detail)` for summarizing `control` in tooltips and headers.
+fn option_control_summary<'a>(
+    provider: &str,
+    model_id: &str,
+    control: &'a AgentOptionControl,
+    options: &'a serde_json::Map<String, serde_json::Value>,
+) -> (&'a str, &'static str) {
+    match control {
+        AgentOptionControl::Toggle { key, label, .. } => {
+            let enabled = control.read_toggle(options);
+            let value_label = if enabled { "On" } else { "Off" };
+            let rate_detail = if enabled {
+                crate::ui::mode_rates::option_choice_hint(provider, model_id, key, key, label).0
+            } else {
+                ""
+            };
+            (value_label, rate_detail)
+        }
+        AgentOptionControl::Select { key, choices, .. } => {
+            let selected_choice = control
+                .read_select(options)
+                .and_then(|v| choices.iter().find(|choice| choice.value == v));
+            let value_label = selected_choice.map_or("Default", |choice| choice.label.as_str());
+            let (rate_detail, _) = selected_choice
+                .map(|choice| {
+                    crate::ui::mode_rates::option_choice_hint(
+                        provider,
+                        model_id,
+                        key,
+                        &choice.value,
+                        &choice.label,
+                    )
+                })
+                .unwrap_or(("", ""));
+            (value_label, rate_detail)
+        }
+        AgentOptionControl::Unknown => ("", ""),
+    }
+}
+
+/// Normalized fold-out pill combining all provider-specific additional options into one control.
+/// Returns `None` when the active provider/model exposes no usable option controls.
+pub(in crate::ui) fn options_menu_pill(
+    p: &Palette,
+    provider: &str,
+    model_id: &str,
+    controls: &[AgentOptionControl],
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Pill<'static>> {
+    let usable = usable_option_controls(controls);
+    if usable.is_empty() {
+        return None;
+    }
+    let mut active_count = 0usize;
+    let mut first_tint: Option<Color32> = None;
+    let mut mixed_tint = false;
+    let mut lines = Vec::with_capacity(usable.len() + 1);
+    for control in &usable {
+        if control.is_active(options) {
+            active_count += 1;
+            if let Some(key) = control.key() {
+                let raw = option_control_tint(p, key);
+                match first_tint {
+                    None => first_tint = Some(raw),
+                    Some(prev) if prev != raw => mixed_tint = true,
+                    _ => {}
+                }
+            }
+        }
+        let (value_label, rate_detail) = option_control_summary(provider, model_id, control, options);
+        if rate_detail.is_empty() {
+            lines.push(format!("{}: {value_label}", control.label()));
+        } else {
+            lines.push(format!("{}: {value_label} · {rate_detail}", control.label()));
+        }
+    }
+    let text = if active_count > 0 {
+        std::borrow::Cow::Owned(format!("Options · {active_count}"))
+    } else {
+        std::borrow::Cow::Borrowed("Options")
+    };
+    let header = if active_count > 0 {
+        format!("Options · {active_count} active")
+    } else {
+        "Options".to_owned()
+    };
+    let mut tooltip = String::with_capacity(header.len() + lines.iter().map(|l| l.len() + 1).sum::<usize>());
+    tooltip.push_str(&header);
+    for line in lines {
+        tooltip.push('\n');
+        tooltip.push_str(&line);
+    }
+    let tint = (active_count > 0).then(|| {
+        if mixed_tint {
+            p.accent_text()
+        } else {
+            let raw = first_tint.unwrap_or(p.accent_bright);
+            p.status_text(raw, p.surface1)
+        }
+    });
+    Some(Pill {
+        icon: Icon::SlidersHorizontal,
+        brand: None,
+        text,
+        tooltip,
+        tint,
+        gauge: None,
+    })
+}
+
+fn options_menu_width(
+    ui: &Ui,
+    provider: &str,
+    model_id: &str,
+    controls: &[&AgentOptionControl],
+) -> f32 {
+    const MIN_OPTIONS_WIDTH: f32 = 264.0;
+    const MAX_OPTIONS_WIDTH: f32 = 360.0;
+    let measure = |text: &str, size: f32, weight: Weight| {
+        cached_no_wrap_galley(ui.painter(), text, ui_font(weight, size), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let mut widest = MIN_OPTIONS_WIDTH;
+    for control in controls {
+        match control {
+            AgentOptionControl::Toggle { key, label, .. } => {
+                let (rate_detail, _) =
+                    crate::ui::mode_rates::option_choice_hint(provider, model_id, key, key, label);
+                let label_w = measure(control.label(), 13.0, Weight::Medium);
+                let detail_w = if rate_detail.is_empty() {
+                    0.0
+                } else {
+                    measure(rate_detail, 12.0, Weight::Regular) + 10.0
+                };
+                // Left pad + icon + label + gap + "Off" + gap + switch + right pad + popup frame.
+                let toggle_w = 8.0 + 22.0 + label_w + detail_w + 12.0 + 22.0 + 6.0 + 28.0 + 8.0 + 10.0;
+                let desc_w = control
+                    .description()
+                    .map_or(0.0, |d| measure(d, 12.0, Weight::Regular).min(240.0) + 8.0 + 22.0 + 64.0 + 18.0);
+                widest = widest.max(toggle_w).max(desc_w);
+            }
+            AgentOptionControl::Select { key, choices, .. } => {
+                let choice_w = menu_width(
+                    ui,
+                    choices.iter().map(|choice| {
+                        let (detail, _) = crate::ui::mode_rates::option_choice_hint(
+                            provider,
+                            model_id,
+                            key,
+                            &choice.value,
+                            &choice.label,
+                        );
+                        (choice.label.as_str(), detail)
+                    }),
+                );
+                let header_w = 8.0 + 22.0 + measure(control.label(), 13.0, Weight::Medium) + 80.0 + 18.0;
+                widest = widest.max(choice_w).max(header_w);
+            }
+            AgentOptionControl::Unknown => {}
+        }
+    }
+    widest.ceil().clamp(MIN_OPTIONS_WIDTH, MAX_OPTIONS_WIDTH)
+}
+
+/// Renders the shared fold-out Options pill and popup menu for both `Conversation` and
+/// `NewWorkspace` composers.
+///
+/// Boolean toggle rows stay open on click so users can flip multiple toggles in one pass; select
+/// choice rows reuse [`menu_row`] and close the menu on pick to match standard dropdown behavior.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn show_options_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: &str,
+    provider: &str,
+    model_id: &str,
+    controls: &[AgentOptionControl],
+    options: &serde_json::Map<String, serde_json::Value>,
+    pill: &Pill<'_>,
+    max_text_width: f32,
+    may_open_menu: bool,
+) -> Option<(String, String, serde_json::Value)> {
+    let usable = usable_option_controls(controls);
+    if usable.is_empty() {
+        return None;
+    }
+    let popup_id = ui.make_persistent_id(id_salt);
+    let need_width = egui::Popup::is_id_open(ui.ctx(), popup_id) || may_open_menu;
+    let menu_w = if need_width {
+        options_menu_width(ui, provider, model_id, &usable)
+    } else {
+        264.0
+    };
+    let style = SelectStyle {
+        icon: Some(pill.icon),
+        brand: pill.brand,
+        gauge: pill.gauge,
+        tooltip: &pill.tooltip,
+        max_text_width,
+        menu_width: menu_w,
+        tint: pill.tint,
+        ..Default::default()
+    };
+    let text = if max_text_width > 0.0 {
+        pill.text.as_ref()
+    } else {
+        ""
+    };
+    let mut picked = None;
+    select(ui, p, id_salt, text, style, |ui| {
+        menu_caption(ui, p, "Options");
+        let mut prev_was_select = false;
+        for (idx, control) in usable.iter().enumerate() {
+            match control {
+                AgentOptionControl::Toggle { key, .. } => {
+                    if prev_was_select {
+                        menu_separator(ui, p);
+                    }
+                    let enabled = control.read_toggle(options);
+                    if option_menu_toggle_row(ui, p, provider, model_id, control, enabled).clicked()
+                    {
+                        picked = Some((key.clone(), control.label().to_owned(), json!(!enabled)));
+                    }
+                    prev_was_select = false;
+                }
+                AgentOptionControl::Select { key, choices, .. } => {
+                    if idx > 0 {
+                        menu_separator(ui, p);
+                    }
+                    let selected_value = control.read_select(options);
+                    let active = control.is_active(options);
+                    let (current_label, _) =
+                        option_control_summary(provider, model_id, control, options);
+                    option_menu_select_header(
+                        ui,
+                        p,
+                        control,
+                        current_label,
+                        active,
+                        active.then(|| option_control_tint(p, key)),
+                    );
+                    for choice in choices {
+                        let (rate_detail, rate_note) = crate::ui::mode_rates::option_choice_hint(
+                            provider,
+                            model_id,
+                            key,
+                            &choice.value,
+                            &choice.label,
+                        );
+                        let usage_note = if !rate_note.is_empty() {
+                            rate_note
+                        } else {
+                            choice.description.as_deref().unwrap_or("")
+                        };
+                        let row = MenuRow {
+                            label: &choice.label,
+                            detail: rate_detail,
+                            usage_note,
+                            selected: selected_value == Some(choice.value.as_str()),
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked()
+                            && selected_value != Some(choice.value.as_str())
+                        {
+                            picked = Some((
+                                key.clone(),
+                                control.label().to_owned(),
+                                json!(choice.value),
+                            ));
+                        }
+                    }
+                    prev_was_select = true;
+                }
+                AgentOptionControl::Unknown => {}
+            }
+        }
+    });
+    picked
+}
+
+fn option_menu_select_header(
+    ui: &mut Ui,
+    p: &Palette,
+    control: &AgentOptionControl,
+    current_label: &str,
+    active: bool,
+    active_tint: Option<Color32>,
+) {
+    let p = &p.on_own_surface();
+    let desc = control.description();
+    let width = if ui.is_sizing_pass() {
+        220.0
+    } else {
+        ui.available_width().ceil()
+    };
+    let text_left = 8.0 + 22.0;
+    let desc_galley = desc.map(|d| {
+        wrapped_galley(
+            ui,
+            d,
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_muted,
+            (width - text_left - 8.0).max(40.0),
+        )
+    });
+    let top_h = ui_row(20.0);
+    let height = match &desc_galley {
+        Some(g) => (6.0 + top_h + 2.0 + g.size().y + 4.0).ceil(),
+        None => (4.0 + top_h + 2.0).ceil(),
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let icon_cy = rect.top() + if desc_galley.is_some() { 6.0 } else { 4.0 } + top_h * 0.5;
+    let left = rect.left() + 8.0;
+    let right = rect.right() - 8.0;
+    let value_color = match active_tint {
+        Some(tint) if active => p.status_text(tint, ui.stack().bg_color()),
+        _ => p.foreground_muted,
+    };
+    paint_icon(
+        ui,
+        option_control_icon(control),
+        Pos2::new(left + 7.0, icon_cy),
+        14.0,
+        value_color,
+    );
+    let value_font = ui_font(Weight::Regular, 12.0);
+    let value_galley = cached_no_wrap_galley(ui.painter(), current_label, value_font, value_color);
+    let value_x = right - value_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(value_x, row_galley_top(ui.painter(), icon_cy, &value_galley)),
+        value_galley,
+        value_color,
+    );
+    let label_room = (value_x - 8.0 - (rect.left() + text_left)).max(0.0);
+    paint_truncated_text(
+        ui.painter(),
+        rect.left() + text_left,
+        icon_cy,
+        label_room,
+        control.label(),
+        ui_font(Weight::Medium, 12.0),
+        p.foreground_muted,
+    );
+    if let Some(g) = desc_galley {
+        ui.painter().galley(
+            Pos2::new(rect.left() + text_left, rect.top() + 6.0 + top_h + 2.0),
+            g,
+            p.foreground_muted,
+        );
+    }
+    let spoken = match desc {
+        Some(d) => format!("{}: {current_label}. {d}", control.label()),
+        None => format!("{}: {current_label}", control.label()),
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &spoken));
+}
+
+fn option_menu_toggle_row(
+    ui: &mut Ui,
+    p: &Palette,
+    provider: &str,
+    model_id: &str,
+    control: &AgentOptionControl,
+    enabled: bool,
+) -> egui::Response {
+    let p = &p.on_own_surface();
+    let key = control.key().unwrap_or_default();
+    let (rate_detail, _) =
+        crate::ui::mode_rates::option_choice_hint(provider, model_id, key, key, control.label());
+    let desc = control.description();
+    let state_word = if enabled { "On" } else { "Off" };
+    let switch_w = if p.has_classic_font() { 16.0 } else { 28.0 };
+    let width = if ui.is_sizing_pass() {
+        264.0
+    } else {
+        ui.available_width().ceil()
+    };
+    let text_left = 8.0 + 22.0;
+    let state_font = ui_font(Weight::Regular, 12.0);
+    let state_w = cached_no_wrap_galley(ui.painter(), "Off", state_font.clone(), Color32::PLACEHOLDER)
+        .size()
+        .x
+        .ceil();
+    let controls_w = state_w + 6.0 + switch_w;
+    let text_room = (width - text_left - controls_w - 18.0).max(40.0);
+    let sub_text = match (rate_detail.is_empty(), desc) {
+        (true, None) => None,
+        (false, None) => Some(rate_detail.to_owned()),
+        (true, Some(d)) => Some(d.to_owned()),
+        (false, Some(d)) => Some(format!("{rate_detail} · {d}")),
+    };
+    let sub_galley = sub_text.as_deref().map(|s| {
+        wrapped_galley(
+            ui,
+            s,
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_muted,
+            text_room,
+        )
+    });
+    let line_h = ui_row(20.0);
+    let height = match &sub_galley {
+        Some(g) => (6.0 + line_h + 2.0 + g.size().y + 6.0).ceil().max(menu_row_height()),
+        None => menu_row_height(),
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let row_bg = ui.stack().bg_color().blend(crate::ui::widgets::hover_fill(p));
+    let radius = if p.win2k {
+        CornerRadius::ZERO
+    } else if p.winxp {
+        CornerRadius::same(2)
+    } else {
+        CornerRadius::same(5)
+    };
+    if p.classic_controls() && hot {
+        ui.painter().rect_filled(rect, radius, p.surface_selected);
+    } else {
+        paint_hover(ui, p, resp.id, rect, radius, hot);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let row_p = if p.classic_controls() && hot {
+        p.on_selection()
+    } else {
+        p.in_row_on(hot, row_bg)
+    };
+    let active_raw = option_control_tint(&row_p, key);
+    let active_color = row_p.status_text(active_raw, row_bg);
+    let icon_color = if enabled {
+        active_color
+    } else {
+        row_p.foreground_muted
+    };
+    let label_color = row_p.foreground;
+    let state_color = if enabled {
+        active_color
+    } else {
+        row_p.foreground_muted
+    };
+    let top_cy = if sub_galley.is_some() {
+        rect.top() + 6.0 + line_h * 0.5
+    } else {
+        rect.center().y
+    };
+    let left = rect.left() + 8.0;
+    let right = rect.right() - 8.0;
+    paint_icon(
+        ui,
+        option_control_icon(control),
+        Pos2::new(left + 7.0, top_cy),
+        14.0,
+        icon_color,
+    );
+    paint_truncated_text(
+        ui.painter(),
+        rect.left() + text_left,
+        top_cy,
+        text_room,
+        control.label(),
+        ui_font(Weight::Medium, 13.0),
+        label_color,
+    );
+    if let Some(g) = sub_galley {
+        let sub_color = if !rate_detail.is_empty() && desc.is_none() {
+            row_p.status_text(row_p.status_warning, row_bg)
+        } else {
+            row_p.foreground_muted
+        };
+        ui.painter().galley(
+            Pos2::new(rect.left() + text_left, rect.top() + 6.0 + line_h + 2.0),
+            g,
+            sub_color,
+        );
+    }
+    let switch_cy = rect.center().y;
+    let switch_rect = Rect::from_center_size(
+        Pos2::new(right - switch_w * 0.5, switch_cy),
+        Vec2::new(switch_w, 16.0),
+    );
+    let state_galley = cached_no_wrap_galley(ui.painter(), state_word, state_font, state_color);
+    let state_x = switch_rect.left() - 6.0 - state_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(state_x, row_galley_top(ui.painter(), switch_cy, &state_galley)),
+        state_galley,
+        state_color,
+    );
+    if p.win2k || p.macos9 || p.winxp {
+        let center = switch_rect.center();
+        if p.macos9 {
+            crate::macos9::choice(
+                ui.painter(),
+                center,
+                enabled,
+                false,
+                hot,
+                resp.is_pointer_button_down_on(),
+            );
+        } else if p.winxp {
+            crate::winxp::paint_checkbox(
+                ui.painter(),
+                center,
+                enabled,
+                hot,
+                resp.is_pointer_button_down_on(),
+            );
+        } else {
+            crate::ui::widgets::paint_checkbox(ui, &row_p, center, enabled);
+        }
+    } else {
+        let track_fill = if enabled {
+            active_raw
+        } else if row_p.dark {
+            row_p.surface3
+        } else {
+            row_p.surface4
+        };
+        ui.painter()
+            .rect_filled(switch_rect, CornerRadius::same(8), track_fill);
+        if hot {
+            ui.painter().rect_stroke(
+                switch_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+        let knob_x = if enabled {
+            switch_rect.right() - 8.0
+        } else {
+            switch_rect.left() + 8.0
+        };
+        ui.painter()
+            .circle_filled(Pos2::new(knob_x, switch_cy), 5.5, row_p.on_accent(track_fill));
+    }
+    let spoken = match sub_text {
+        Some(sub) => format!("{}: {state_word}. {sub}", control.label()),
+        None => format!("{}: {state_word}", control.label()),
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), enabled, &spoken)
+    });
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -593,36 +1159,77 @@ mod tests {
             )
         };
 
-        // Settle bottom panel layout before clicking pills.
+        // Settle bottom panel layout before clicking the single normalized Options pill.
         let _ = run_frame(&ctx, &mut state, Vec::new());
         let texts = run_frame(&ctx, &mut state, Vec::new());
-        let standard_pos = texts
+        let options_pos = texts
             .iter()
-            .find(|(t, _)| t == "Standard")
+            .find(|(t, _)| t == "Options")
             .map(|(_, pos)| *pos)
-            .expect("Standard speed pill should render");
-        assert!(texts.iter().any(|(t, _)| t == "Plan"), "Plan toggle pill should render");
+            .expect("single normalized Options pill should render");
+        assert!(
+            texts.iter().all(|(t, _)| t != "Standard" && t != "Plan"),
+            "provider options must not render as separate inline pills: {texts:?}"
+        );
 
-        // Open speed dropdown and verify rate multiplier details ("2×", "6× included") appear.
-        let _ = click_at(&ctx, &mut state, standard_pos);
+        // Open Options menu: both Speed choices (with rate multipliers) and Plan toggle row appear.
+        let _ = click_at(&ctx, &mut state, options_pos);
         let menu_texts = run_frame(&ctx, &mut state, Vec::new());
         assert!(
+            menu_texts.iter().any(|(t, _)| t == "Speed"),
+            "Speed section header should appear in Options menu"
+        );
+        assert!(
+            menu_texts.iter().any(|(t, _)| t == "Plan"),
+            "Plan toggle row should appear in Options menu"
+        );
+        assert!(
             menu_texts.iter().any(|(t, _)| t == "2×"),
-            "Fast multiplier 2× should appear in dropdown, got: {:?}",
+            "Fast multiplier 2× should appear in Options menu, got: {:?}",
             menu_texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
         assert!(
             menu_texts.iter().any(|(t, _)| t == "6× included"),
-            "Ultrafast multiplier 6× included should appear in dropdown, got: {:?}",
+            "Ultrafast multiplier 6× included should appear in Options menu, got: {:?}",
             menu_texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
 
-        // Select "Fast": emits SetOption("service_tier", "fast") and updates pill label & tooltip.
-        let fast_pos = menu_texts
+        // Toggle Plan first: emits SetOption("plan_mode", true) AND keeps the menu open.
+        let plan_pos = menu_texts
+            .iter()
+            .find(|(t, _)| t == "Plan")
+            .map(|(_, pos)| *pos)
+            .expect("Plan toggle row in Options menu");
+        let _ = click_at(&ctx, &mut state, plan_pos);
+        match cmd_rx.try_recv().expect("Plan toggle RPC") {
+            UiCommand::SetOption {
+                agent_id,
+                key,
+                value,
+                ..
+            } => {
+                assert_eq!(agent_id, "agent-speed");
+                assert_eq!(key, "plan_mode");
+                assert_eq!(value, json!(true));
+            }
+            other => panic!("expected SetOption for plan_mode, got {other:?}"),
+        }
+        let still_open = run_frame(&ctx, &mut state, Vec::new());
+        assert!(
+            still_open.iter().any(|(t, _)| t == "Options · 1"),
+            "pill should show active count 1 after enabling Plan: {still_open:?}"
+        );
+        assert!(
+            still_open.iter().any(|(t, _)| t == "Fast"),
+            "toggling Plan must keep Options menu open for subsequent edits"
+        );
+
+        // Select "Fast": emits SetOption("service_tier", "fast"), closes menu, updates active count to 2.
+        let fast_pos = still_open
             .iter()
             .find(|(t, _)| t == "Fast")
             .map(|(_, pos)| *pos)
-            .expect("Fast row in dropdown");
+            .expect("Fast row in Options menu");
         let _ = click_at(&ctx, &mut state, fast_pos);
         match cmd_rx.try_recv().expect("Fast RPC") {
             UiCommand::SetOption {
@@ -640,35 +1247,48 @@ mod tests {
             other => panic!("expected SetOption for fast, got {other:?}"),
         }
         let after_fast = run_frame(&ctx, &mut state, Vec::new());
-        let fast_pill_pos = after_fast
+        let active2_pos = after_fast
             .iter()
-            .find(|(t, _)| t == "Fast")
+            .find(|(t, _)| t == "Options · 2")
             .map(|(_, pos)| *pos)
-            .expect("pill label should update to Fast");
+            .expect("pill label should update to Options · 2");
+        assert!(
+            after_fast.iter().all(|(t, _)| t != "Ultrafast"),
+            "picking a Select choice should close the Options menu"
+        );
         let controls = state.agents["agent-speed"].snapshot.effective_controls();
         let options = state.agents["agent-speed"].snapshot.effective_options();
-        let fast_pill = option_control_pill(
+        let summary_pill = options_menu_pill(
             &state.palette,
             "codex",
             "gpt-6.2-sol",
-            &controls[0],
+            &controls,
             &options,
         )
         .unwrap();
-        assert_eq!(fast_pill.text.as_ref(), "Fast");
-        assert!(fast_pill.tooltip.contains("2×"), "tooltip: {}", fast_pill.tooltip);
-        drop(fast_pill);
+        assert_eq!(summary_pill.text.as_ref(), "Options · 2");
+        assert!(
+            summary_pill.tooltip.contains("Speed: Fast · 2×"),
+            "tooltip: {}",
+            summary_pill.tooltip
+        );
+        assert!(
+            summary_pill.tooltip.contains("Plan: On"),
+            "tooltip: {}",
+            summary_pill.tooltip
+        );
+        drop(summary_pill);
         drop(controls);
         drop(options);
 
-        // Re-open dropdown and select "Ultrafast": emits SetOption("service_tier", "ultrafast").
-        let _ = click_at(&ctx, &mut state, fast_pill_pos);
+        // Re-open Options menu and select "Ultrafast": emits SetOption("service_tier", "ultrafast").
+        let _ = click_at(&ctx, &mut state, active2_pos);
         let menu_texts2 = run_frame(&ctx, &mut state, Vec::new());
         let ultra_pos = menu_texts2
             .iter()
             .find(|(t, _)| t == "Ultrafast")
             .map(|(_, pos)| *pos)
-            .expect("Ultrafast row in dropdown");
+            .expect("Ultrafast row in Options menu");
         let _ = click_at(&ctx, &mut state, ultra_pos);
         match cmd_rx.try_recv().expect("Ultrafast RPC") {
             UiCommand::SetOption {
@@ -683,51 +1303,21 @@ mod tests {
             }
             other => panic!("expected SetOption for ultrafast, got {other:?}"),
         }
-        let after_ultra = run_frame(&ctx, &mut state, Vec::new());
-        assert!(
-            after_ultra.iter().any(|(t, _)| t == "Ultrafast"),
-            "pill label should update to Ultrafast"
-        );
         let controls = state.agents["agent-speed"].snapshot.effective_controls();
         let options = state.agents["agent-speed"].snapshot.effective_options();
-        let ultra_pill = option_control_pill(
+        let ultra_pill = options_menu_pill(
             &state.palette,
             "codex",
             "gpt-6.2-sol",
-            &controls[0],
+            &controls,
             &options,
         )
         .unwrap();
-        assert_eq!(ultra_pill.text.as_ref(), "Ultrafast");
         assert!(
-            ultra_pill.tooltip.contains("6× included"),
+            ultra_pill.tooltip.contains("Speed: Ultrafast · 6× included"),
             "tooltip: {}",
             ultra_pill.tooltip
         );
-        drop(ultra_pill);
-        drop(controls);
-        drop(options);
-
-        // Click Plan toggle pill: emits SetOption("plan_mode", true).
-        let plan_pos = after_ultra
-            .iter()
-            .find(|(t, _)| t == "Plan")
-            .map(|(_, pos)| *pos)
-            .expect("Plan pill");
-        let _ = click_at(&ctx, &mut state, plan_pos);
-        match cmd_rx.try_recv().expect("Plan toggle RPC") {
-            UiCommand::SetOption {
-                agent_id,
-                key,
-                value,
-                ..
-            } => {
-                assert_eq!(agent_id, "agent-speed");
-                assert_eq!(key, "plan_mode");
-                assert_eq!(value, json!(true));
-            }
-            other => panic!("expected SetOption for plan_mode, got {other:?}"),
-        }
     }
 
     #[test]
@@ -933,12 +1523,48 @@ mod tests {
             })
         };
         let (mode_pos, mode_rect) = find_text(&out, "Ask for permission").expect("mode pill");
-        let (auto_pos, auto_rect) = find_text(&out, "Auto Accept").expect("Auto Accept pill");
+        let (options_pos, options_rect) = find_text(&out, "Options").expect("normalized Options pill");
+        assert!(
+            find_text(&out, "Auto Accept").is_none(),
+            "Auto Accept must fold inside Options menu rather than occupying its own pill slot"
+        );
         // Both pills sit on the exact same vertical midline inside the toolbar.
-        assert!((mode_pos.y - auto_pos.y).abs() < 1.0, "mode_pos={mode_pos:?} auto_pos={auto_pos:?}");
-        assert!(auto_rect.left() > mode_rect.right());
+        assert!((mode_pos.y - options_pos.y).abs() < 1.0, "mode_pos={mode_pos:?} options_pos={options_pos:?}");
+        assert!(options_rect.left() > mode_rect.right());
 
-        // Click Auto Accept toggle pill -> emits SetOption("auto_accept", true) and turns active.
+        // Open Options menu and click Auto Accept toggle row -> emits SetOption("auto_accept", true).
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(options_pos),
+                egui::Event::PointerButton {
+                    pos: options_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(options_pos),
+                egui::Event::PointerButton {
+                    pos: options_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let menu_out = run_frame(&ctx, &mut state, Vec::new());
+        let (auto_pos, _) = find_text(&menu_out, "Auto Accept").expect("Auto Accept row in menu");
+        assert!(
+            find_text(&menu_out, "Off").is_some(),
+            "Auto Accept toggle row should show Off state text"
+        );
         let _ = run_frame(
             &ctx,
             &mut state,
@@ -973,21 +1599,25 @@ mod tests {
             other => panic!("expected SetOption for auto_accept, got {other:?}"),
         }
         let active_out = run_frame(&ctx, &mut state, Vec::new());
-        let expected_radius = CornerRadius::same((ui_row(CONTROL_HEIGHT) * 0.5) as u8);
-        let expected_fill = state
+        assert!(
+            find_text(&active_out, "Options · 1").is_some(),
+            "Options pill should show active count 1 after enabling Auto Accept"
+        );
+        assert!(
+            find_text(&active_out, "On").is_some(),
+            "Auto Accept toggle row should show On state text while menu remains open"
+        );
+        let expected_success = state
             .palette
-            .status_text(state.palette.status_success, state.palette.surface1)
-            .gamma_multiply(0.14);
+            .status_text(state.palette.status_success, state.palette.surface1);
         assert!(
             active_out.shapes.iter().any(|item| match &item.shape {
-                egui::Shape::Rect(r) => {
-                    r.corner_radius == expected_radius
-                        && (r.rect.height() - ui_row(CONTROL_HEIGHT)).abs() < 0.5
-                        && r.fill == expected_fill
+                egui::Shape::Text(t) => {
+                    t.galley.text() == "Options · 1" && t.override_text_color == Some(expected_success)
                 }
                 _ => false,
             }),
-            "active Auto Accept pill should use full-pill radius, CONTROL_HEIGHT, and Palette success tint"
+            "active Options pill for Auto Accept should use Palette success text tint"
         );
     }
 
@@ -1137,5 +1767,196 @@ mod tests {
         assert_eq!(node.role(), egui::Role::CheckBox);
         assert_eq!(node.label(), Some("Auto Accept: On"));
         assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
+    }
+
+    #[test]
+    fn options_menu_pill_hides_when_empty_tracks_active_count_and_summarizes_all_controls() {
+        let (_, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+        let empty = serde_json::Map::new();
+        assert!(options_menu_pill(p, "pi", "pi-1", &[], &empty).is_none());
+
+        let unknown_only = vec![AgentOptionControl::Unknown];
+        assert!(options_menu_pill(p, "pi", "pi-1", &unknown_only, &empty).is_none());
+
+        let empty_select: AgentOptionControl = serde_json::from_value(json!({
+            "type": "select",
+            "key": "empty",
+            "label": "Empty",
+            "choices": []
+        }))
+        .unwrap();
+        assert!(options_menu_pill(p, "pi", "pi-1", &[empty_select], &empty).is_none());
+
+        let claude_controls: Vec<AgentOptionControl> = serde_json::from_value(json!([
+            { "type": "toggle", "key": "fast_mode", "label": "Fast", "icon": "zap" },
+            { "type": "toggle", "key": "ultracode", "label": "Ultracode", "icon": "Workflow" }
+        ]))
+        .unwrap();
+
+        let off_pill = options_menu_pill(p, "claude", "claude-opus-5-5", &claude_controls, &empty).unwrap();
+        assert_eq!(off_pill.icon, Icon::SlidersHorizontal);
+        assert_eq!(off_pill.text.as_ref(), "Options");
+        assert!(off_pill.tint.is_none());
+        assert_eq!(off_pill.tooltip, "Options\nFast: Off\nUltracode: Off");
+
+        let one_on = json!({ "ultracode": true }).as_object().unwrap().clone();
+        let one_pill = options_menu_pill(p, "claude", "claude-opus-5-5", &claude_controls, &one_on).unwrap();
+        assert_eq!(one_pill.text.as_ref(), "Options · 1");
+        assert_eq!(one_pill.tint, Some(p.status_text(p.accent_bright, p.surface1)));
+        assert_eq!(one_pill.tooltip, "Options · 1 active\nFast: Off\nUltracode: On");
+
+        let fast_only = json!({ "fast_mode": true }).as_object().unwrap().clone();
+        let fast_pill = options_menu_pill(p, "claude", "claude-opus-5-5", &claude_controls, &fast_only).unwrap();
+        assert_eq!(fast_pill.text.as_ref(), "Options · 1");
+        assert_eq!(fast_pill.tint, Some(p.status_text(p.status_warning, p.surface1)));
+        assert!(fast_pill.tooltip.contains("Fast: On · 2× · credits only"), "tooltip: {}", fast_pill.tooltip);
+
+        let both_on = json!({ "fast_mode": true, "ultracode": true }).as_object().unwrap().clone();
+        let both_pill = options_menu_pill(p, "claude", "claude-opus-5-5", &claude_controls, &both_on).unwrap();
+        assert_eq!(both_pill.text.as_ref(), "Options · 2");
+        assert_eq!(both_pill.tint, Some(p.accent_text()));
+        assert!(both_pill.tooltip.contains("Options · 2 active"));
+        assert!(both_pill.tooltip.contains("Ultracode: On"));
+    }
+
+    #[test]
+    fn options_menu_toggle_row_and_narrow_pill_expose_accesskit_and_avoid_overlap() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let controls: Vec<AgentOptionControl> = serde_json::from_value(json!([
+            {
+                "type": "toggle",
+                "key": "ultracode",
+                "label": "Ultracode",
+                "description": "Plan workflows for substantive tasks",
+                "icon": "Workflow"
+            }
+        ]))
+        .unwrap();
+        let opts = json!({ "ultracode": true }).as_object().unwrap().clone();
+        let pill = options_menu_pill(&state.palette, "claude", "claude-opus-5-5", &controls, &opts).unwrap();
+
+        // Toggle row reports Role::CheckBox with description and Toggled::True.
+        let mut row_id = egui::Id::NULL;
+        let mut row_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(300.0);
+                let resp = option_menu_toggle_row(ui, &state.palette, "claude", "claude-opus-5-5", &controls[0], true);
+                row_id = resp.id;
+            },
+        );
+        row_out.textures_delta.clear();
+        let update = row_out.platform_output.accesskit_update.expect("accesskit update");
+        let node = update
+            .nodes
+            .iter()
+            .find_map(|(id, n)| (*id == row_id.accesskit_id()).then_some(n))
+            .expect("toggle row checkbox node");
+        assert_eq!(node.role(), egui::Role::CheckBox);
+        assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
+        assert!(
+            node.label().is_some_and(|l| l.contains("Ultracode: On") && l.contains("Plan workflows")),
+            "label: {:?}",
+            node.label()
+        );
+
+        // Narrow composer renders icon-only Options pill with summary tooltip as accessible label and no overlap.
+        let mut snap: crate::protocol::AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-narrow",
+            "provider": "claude",
+            "cwd": "/repo",
+            "model": "claude-opus-5-5",
+            "status": "idle",
+            "controls": [
+                { "type": "toggle", "key": "fast_mode", "label": "Fast", "icon": "zap" },
+                { "type": "toggle", "key": "ultracode", "label": "Ultracode", "icon": "Workflow" }
+            ],
+            "options": { "fast_mode": false, "ultracode": true }
+        }))
+        .unwrap();
+        snap.normalize_option_controls();
+        state.agents.insert(
+            "agent-narrow".into(),
+            crate::state::AgentEntry::from_snapshot(snap, None),
+        );
+        state.selected_agent_id = Some("agent-narrow".into());
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 400.0));
+        let mut narrow_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::bottom("test_narrow_composer").show(ui, |ui| {
+                    show_composer(ui, &mut state);
+                });
+            },
+        );
+        narrow_out.textures_delta.clear();
+        let narrow_update = narrow_out.platform_output.accesskit_update.expect("narrow accesskit");
+        let combo = narrow_update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::Role::ComboBox
+                    && n.label().is_some_and(|l| l.contains("Options · 1 active")))
+                .then_some(n)
+            })
+            .expect("narrow Options ComboBox should expose full summary in accessible label");
+        assert!(
+            combo.label().is_some_and(|l| l.contains("Ultracode: On") && l.contains("Fast: Off")),
+            "combo label: {:?}",
+            combo.label()
+        );
+        let bounds = combo.bounds().expect("bounds");
+        assert!(
+            bounds.x1 <= 340.0 + 0.5,
+            "narrow Options pill must stay within viewport: {bounds:?}"
+        );
+        drop(pill);
+    }
+
+    #[test]
+    fn composer_hides_options_pill_when_provider_has_no_extra_options() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let snap: crate::protocol::AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-plain",
+            "provider": "pi",
+            "cwd": "/repo",
+            "status": "idle",
+            "controls": [],
+            "options": {}
+        }))
+        .unwrap();
+        state.agents.insert(
+            "agent-plain".into(),
+            crate::state::AgentEntry::from_snapshot(snap, None),
+        );
+        state.selected_agent_id = Some("agent-plain".into());
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 400.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::bottom("test_plain_composer").show(ui, |ui| {
+                    show_composer(ui, &mut state);
+                });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            out.shapes.iter().all(|item| match &item.shape {
+                egui::Shape::Text(t) => !t.galley.text().starts_with("Options"),
+                _ => true,
+            }),
+            "Options pill must stay hidden when provider has no extra controls"
+        );
     }
 }

@@ -1470,8 +1470,16 @@ impl AppState {
                     }
                     self.load_next_timeline();
                 }
-                DaemonEvent::TurnEnded { agent_id, outcome } => self.manager_turn_ended(ctx, &agent_id, outcome),
+                DaemonEvent::TurnEnded { agent_id, outcome } => {
+                    if self.manager.agent_id.as_ref() == Some(&agent_id) {
+                        self.manager.log.turn_ended(&outcome);
+                    }
+                    self.manager_turn_ended(ctx, &agent_id, outcome);
+                }
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    if self.manager.agent_id.as_ref() == Some(&agent_id) {
+                        self.manager.log.item(&live.item);
+                    }
                     self.observe_manager_timeline(&agent_id, &live);
                     if self.sees_processes()
                         && self.record_skill_read(&agent_id, &live.item, &live.timestamp, "")
@@ -2599,6 +2607,9 @@ impl AppState {
                 }
                 DaemonEvent::DictationPartial { dictation_id, text } => {
                     self.dictation.on_partial(&dictation_id, text);
+                    if self.manager.dictation.open {
+                        self.manager.log.heard(&self.dictation.partial_text);
+                    }
                 }
                 DaemonEvent::DictationFinal { dictation_id, text } => {
                     if self.dictation.stream_id() == Some(&dictation_id) {
@@ -2759,6 +2770,7 @@ impl AppState {
         if pending_manager && rx.is_empty() {
             self.poll_manager_bundle();
         }
+        self.drain_pending_isolated_browser_open(ctx);
         true
     }
 

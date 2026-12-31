@@ -27,7 +27,7 @@ use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, TextButton, dialog_buttons, has_open_menu, menu_row,
-    menu_separator, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
+    menu_separator, name_button, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
@@ -369,7 +369,7 @@ impl VibeState {
     }
 
     /// Opens the view with the choices of the last time. Returns whether the microphone stays open.
-    pub fn enter(&mut self, ctx: &egui::Context, animated: bool) -> bool {
+    pub fn enter(&mut self, ctx: &egui::Context, animated: bool, docked: bool) -> bool {
         let now = ctx.input(|i| i.time);
         let prev_fading = self.fading_out.take();
         let dock_rect = self.dock_rect;
@@ -394,9 +394,10 @@ impl VibeState {
             (Arc::default(), None, false, None)
         };
 
-        let transition = animated.then_some(Transition::Enter { started: now });
+        let transition = (animated && !docked).then_some(Transition::Enter { started: now });
         *self = Self {
-            active: true,
+            active: !docked,
+            minimized: docked,
             was_fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             band,
             player,
@@ -419,6 +420,11 @@ impl VibeState {
         if want_music && !self.audio_enabled {
             self.band.set_fade(1.0);
             self.play(true);
+        }
+        if docked {
+            self.orb_started = motion::now();
+            ctx.request_repaint();
+            return false;
         }
         // Keys must not reach the message box behind.
         ctx.memory_mut(|m| {
@@ -1416,8 +1422,9 @@ fn bank_picker(ui: &mut Ui, state: &AppState, all: &[Groove], start: usize, at: 
         let center = at + Vec2::new(by as f32 * 51.0, 0.0);
         let id = Id::unique(("vibe_bank", by));
         let resp = ui.interact(Rect::from_center_size(center, Vec2::splat(25.0)), id, Sense::click());
-        let color = if resp.hovered() { Color32::WHITE } else { ON_VINYL.gamma_multiply(0.8) };
+        let color = if resp.hovered() || resp.has_focus() { Color32::WHITE } else { ON_VINYL.gamma_multiply(0.8) };
         paint_icon(ui, icon, center, 17.0, color);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         if tooltip(resp.on_hover_cursor(CursorIcon::PointingHand), &state.palette, tip, Some(key)).clicked() {
             choose = Some(adjacent_bank(all, start, by).id.clone());
         }
@@ -2126,7 +2133,8 @@ fn show_asking(ui: &mut Ui, state: &mut AppState, at: Pos2, align: Align, max_wi
     let left = if align == Align::Center { at.x - size.x * 0.5 } else { at.x };
     let rect = Rect::from_min_size(Pos2::new(left, at.y - size.y * 0.5), size);
     let resp = ui.interact(rect, Id::unique("vibe_asking"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let line = p.dot_warning.gamma_multiply(if resp.hovered() { 1.0 } else { 0.6 });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Question from {title}")));
+    let line = p.dot_warning.gamma_multiply(if resp.hovered() || resp.has_focus() { 1.0 } else { 0.6 });
     painter.rect(rect, CornerRadius::same(10), c.glass, Stroke::new(1.0, line), StrokeKind::Inside);
     let dot = Pos2::new(rect.left() + 20.0, at.y);
     paint_status_indicator(&painter, dot, AgentStatus::NeedsInput, &p, state.anim_time());
@@ -2208,6 +2216,7 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         paint_icon(ui, Icon::Zap, at, 15.0, p.status_warning);
         ui.painter().text(at + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, "YOLO", font, p.status_warning);
         let resp = ui.interact(badge, id.with("yolo_badge"), Sense::click());
+        name_button(ui, &p, &resp, "Turn YOLO off");
         if tooltip(resp, &p, "What the agents want permission for is approved. Click to turn that off.", None).clicked() {
             state.disable_yolo_mode();
         }

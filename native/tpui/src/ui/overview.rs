@@ -4,7 +4,7 @@
 
 use crate::compaction;
 use crate::config::ContentWidthPreset;
-use crate::display::{format_compact_count, format_duration_secs, relative_time};
+use crate::display::{as_sentence, format_compact_count, format_duration_secs, relative_time};
 use crate::icons::Icon;
 use crate::pane::{self, Pane};
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
@@ -12,13 +12,14 @@ use crate::session::kept_scroll;
 use crate::state::{ActiveView, AgentGoal, AppState, ExplorerTab, GoalCommand, GoalPhase};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, conversation_column, latest_todos, usage_tone};
+use crate::ui::notifications::{note_galley, plain_markdown_text};
 use crate::ui::subagents::{
     ARCHIVE_FINISHED, Link, child_row, provider_child_row_indented,
 };
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
     FxHasher, IconButton, Tone, menu_row_height, menu_separator, paint_cached_text, paint_hover,
-    paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
+    paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, pointer_in, row_galley_top, tooltip,
 };
 use crate::win2k;
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo};
@@ -426,13 +427,12 @@ fn goal_section_visuals(phase: &GoalPhase) -> (Icon, Tone) {
 }
 
 fn goal_tooltip(goal: &AgentGoal) -> String {
-    let mut tip = if goal.objective.trim().is_empty() {
-        goal.status_label().to_owned()
-    } else {
-        format!("{}\n{}", goal.status_label(), goal.objective.trim())
-    };
-    if let Some(reason) = goal.blocked_reason() {
-        tip += &format!("\nBlocked: {reason}");
+    let mut tip = goal.status_label().to_owned();
+    for text in [as_sentence(goal.blocked_reason().unwrap_or_default()).as_str(), goal.objective.trim()] {
+        if !text.is_empty() {
+            tip += "\n";
+            tip += &plain_markdown_text(text);
+        }
     }
     tip
 }
@@ -462,14 +462,15 @@ fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Op
     let status_ink = p.status_text(tone.color(p), fill);
 
     let outer = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 4))
+        .inner_margin(egui::Margin::symmetric(0, 4))
         .show(ui, |ui| {
             let card_w = ui.available_width();
             let card = egui::Frame::new()
                 .fill(fill)
                 .stroke(Stroke::new(1.0, border))
                 .corner_radius(radius)
-                .inner_margin(egui::Margin::symmetric(8, 6))
+                // With the border, in line with the rows above.
+                .inner_margin(egui::Margin::symmetric(7, 6))
                 .show(ui, |ui| {
                     ui.set_width((card_w - 16.0).max(0.0));
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -480,10 +481,10 @@ fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Op
                         Sense::hover(),
                     );
                     let cy = header.center().y;
-                    paint_icon(ui, icon, Pos2::new(header.left() + 8.0, cy), 14.0, status_ink);
+                    paint_icon(ui, icon, Pos2::new(header.left() + 7.0, cy), 14.0, status_ink);
 
                     let has_toggle = !matches!(goal.phase, GoalPhase::Met);
-                    let controls_w = if has_toggle { 52.0 } else { 26.0 };
+                    let controls_w = if has_toggle { 44.0 } else { 22.0 };
                     let label_left = header.left() + 22.0;
                     let label_w = (header.right() - controls_w - label_left).max(0.0);
                     paint_truncated_text(
@@ -497,9 +498,9 @@ fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Op
                     );
 
                     // Action buttons on the right.
-                    let clear_at = Pos2::new(header.right() - 12.0, cy);
+                    let clear_at = Pos2::new(header.right() - 4.0, cy);
                     if has_toggle {
-                        let toggle_at = Pos2::new(header.right() - 36.0, cy);
+                        let toggle_at = Pos2::new(header.right() - 26.0, cy);
                         let (toggle_icon, toggle_tip, toggle_cmd) = match goal.phase {
                             GoalPhase::Active => (Icon::Pause, "Pause goal", GoalCommand::Pause),
                             GoalPhase::Paused | GoalPhase::Blocked { .. } => {
@@ -508,14 +509,14 @@ fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Op
                             GoalPhase::Met => unreachable!(),
                         };
                         if IconButton::new(toggle_icon, toggle_tip)
-                            .small()
+                            .tiny()
                             .show_at(ui, p, toggle_at, ui.scope_id().with("goal_toggle"))
                             .clicked()
                         {
                             *action = Some(Action::GoalCommand(toggle_cmd));
                         }
                     }
-                    let mut clear_btn = IconButton::new(Icon::X, "Clear goal").small();
+                    let mut clear_btn = IconButton::new(Icon::X, "Clear goal").tiny();
                     if goal.needs_clear_confirmation() {
                         clear_btn = clear_btn.danger();
                     }
@@ -532,38 +533,24 @@ fn show_goal_section(ui: &mut Ui, p: &Palette, goal: &AgentGoal, action: &mut Op
                         Pos2::new((header.right() - controls_w).max(header.left()), header.bottom()),
                     );
 
-                    if let Some(reason) = goal.blocked_reason() {
-                        let (line_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ui_row(18.0)),
-                            Sense::hover(),
-                        );
-                        paint_truncated_text(
-                            ui.painter(),
-                            line_rect.left(),
-                            line_rect.center().y,
-                            line_rect.width(),
-                            reason,
-                            ui_font(Weight::Regular, 11.5),
-                            status_ink,
-                        );
-                        hover_rect = hover_rect.union(line_rect);
-                    }
-
-                    if !goal.objective.trim().is_empty() {
-                        let (line_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ui_row(18.0)),
-                            Sense::hover(),
-                        );
-                        paint_truncated_text(
-                            ui.painter(),
-                            line_rect.left(),
-                            line_rect.center().y,
-                            line_rect.width(),
-                            goal.objective.trim(),
-                            ui_font(Weight::Regular, 12.0),
-                            p.foreground_muted,
-                        );
-                        hover_rect = hover_rect.union(line_rect);
+                    let reason = as_sentence(goal.blocked_reason().unwrap_or_default());
+                    let lines = [
+                        (reason.as_str(), status_ink),
+                        (goal.objective.trim(), p.foreground_muted),
+                    ];
+                    for (text, color) in lines {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let size = Vec2::new(ui.available_width(), ui_row(18.0));
+                        let (line, _) = ui.allocate_exact_size(size, Sense::hover());
+                        if let Some(galley) =
+                            note_galley(ui, p, text, Weight::Regular, 12.0, color, line.width(), 1)
+                        {
+                            let top = row_galley_top(ui.painter(), line.center().y, &galley);
+                            ui.painter().galley(Pos2::new(line.left(), top), galley, color);
+                        }
+                        hover_rect = hover_rect.union(line);
                     }
 
                     hover_rect
@@ -1022,8 +1009,7 @@ mod tests {
         push_assistant(&mut state, "agent-0", "Goal blocked: waiting on CI runner");
         let goal = state.agent_goal("agent-0").expect("blocked goal");
         let tip = goal_tooltip(&goal);
-        assert!(tip.contains("Ship full multi-harness goal support"), "tip={tip}");
-        assert!(tip.contains("Blocked: waiting on CI runner"), "tip={tip}");
+        assert_eq!(tip, "Goal blocked\nWaiting on CI runner\nShip full multi-harness goal support");
         let (texts, a11y) = run_frame(&mut state);
         assert!(texts.iter().any(|t| t == "Goal blocked"), "texts={texts:?}");
         assert!(

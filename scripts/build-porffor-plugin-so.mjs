@@ -2583,7 +2583,12 @@ export function __paseo_render_frame() {
         if (settings) __hostEffects.push({ kind: "openScreen", screenId: "" + settings.id });
       },
       // Not part of the Paseo SDK, whose navigation prop also promises actions that the app lacks.
-      openBrowser(url) { __hostEffects.push({ kind: "openBrowser", url: "" + (url || "") }); },
+      openBrowser(url, opts) {
+        var eff = { kind: "openBrowser", url: "" + (url || "") };
+        if (opts && opts.profileDir) eff.profileDir = "" + opts.profileDir;
+        if (opts && opts.profileLabel) eff.profileLabel = "" + opts.profileLabel;
+        __hostEffects.push(eff);
+      },
       close() {},
     };
 

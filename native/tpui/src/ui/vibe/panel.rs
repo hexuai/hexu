@@ -337,7 +337,8 @@ fn controls(ui: &mut Ui, state: &mut AppState, mesh: &mut Mesh, area: Rect, c: &
         let resp = ui
             .interact(hit, Id::unique(("vibe_lever", name)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let color = if resp.hovered() { plate.alert } else { plate.ink };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        let color = if resp.hovered() || resp.has_focus() { plate.alert } else { plate.ink };
         ui.painter().text(pos2(x, area.top() + label), Align2::CENTER_CENTER, name, ui_mono(label), color);
         let on = if i == 2 { sound } else { resp.is_pointer_button_down_on() };
         let at = pos2(x, area.center().y + label * 0.65);
@@ -419,9 +420,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, n
         let mut levels = [0.0; ACTIVITIES.len() + 2];
         if let Some(g) = channel {
             let name = ui.interact(row, Id::unique(("vibe_channel", &g.id)), Sense::click());
-            let key = ui.interact(col, Id::unique(("vibe_paddle", &g.id)), Sense::click());
+            // The key does the same as the name and takes no keyboard focus of its own.
+            let key = ui.interact(col, Id::unique(("vibe_paddle", &g.id)), Sense::CLICK);
+            name.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &g.title));
             for resp in [name, key] {
-                hover |= resp.hovered();
+                hover |= resp.hovered() || resp.has_focus();
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                 if tooltip(resp, &state.palette, &g.title, None).clicked() {
                     chosen = Some(g.id.clone());

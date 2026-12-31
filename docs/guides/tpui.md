@@ -205,6 +205,14 @@ With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
+TPUI carries out interface commands itself, without a turn of the Manager. Say e.g. “turn on Vibe mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”. While you speak, a line with a lightning icon shows the command it understood. The command runs when you release the keys. If you tapped to record, it runs after 0.8 seconds of silence. TPUI only does this when it understands every word. Questions, conditions and anything that stops, closes, archives or approves go to the Manager. Your next message tells the Manager what TPUI did. Turn this off with **Settings → Voice → Instant commands**.
+
+#### Find slow and failed requests
+
+`tpui --manager-log` reports how long `Ctrl+Space` requests took at each step, from the first word to the finished action. It lists the slowest requests, recent failures and simple requests that an instant command could cover. `tpui --manager-log --json` prints every record: the text, live-text corrections, model, effort, context size, reasoning time, each tool and window action with its result, and whether you asked again.
+
+TPUI keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in its state folder, at most about 8 MB, readable only by you. It never sends the log anywhere. Times to the Manager's reply need its row pinned or its chat open. Turn the log off with **Settings → Voice → Log Manager requests**.
+
 See [Review before sending and recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Hive, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
@@ -297,6 +305,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 ### Agents and changes
 
 - `Ctrl+Shift+I` visits the next agent needing attention without answering its request; `Ctrl+Alt+Enter` sends and advances (`Cmd` on macOS). Right-click → **Open beside conversation** compares chats.
+- `Esc` first closes what is open: it clears or leaves a field, answers an inline question with **Keep**, or closes a thread or details in the right panel. With nothing open it stops the running agent.
 - Drag across blocks to copy one Markdown selection; click checkboxes to toggle locally.
 - **Waiting on command** (above composer) shows foreground command and elapsed time; **Stop** cancels.
 - **Changes**: click diff line to append location + text to draft (`Esc`/outside closes). **Turn edits** shows per-turn patches.
@@ -314,7 +323,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 ## Agent arena
 
-**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model each + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
+**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
 
 Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 

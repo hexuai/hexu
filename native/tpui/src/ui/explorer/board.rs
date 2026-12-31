@@ -120,7 +120,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
     let board = &mut state.board;
     // Escape closes the avatar picker first, then an open thread/detail view.
-    if ui.memory(|m| m.focused().is_none())
+    if (board.avatar_picker_open || board.detail.is_some())
+        && ui.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ui.ctx())
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
     {

@@ -189,6 +189,7 @@ impl AppState {
         let acts = self.dictation.poll_now(connected);
         let had_acts = !acts.is_empty();
         self.apply_dictation_actions(ctx, acts);
+        self.finish_spoken_command(ctx);
         if (!self.vibe.active || self.manager.dictation.open)
             && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
         {
@@ -305,7 +306,8 @@ impl AppState {
         if !matches!(
             self.active_view,
             ActiveView::Conversation | ActiveView::NewWorkspace
-        ) {
+        ) && !self.manager.dictation.open
+        {
             self.active_view = ActiveView::Conversation;
         }
         let acts = self.dictation.start_one_shot(Some(ctx.clone()), true);
@@ -314,6 +316,9 @@ impl AppState {
 
     /// Finishes an active recording and waits for the final transcript.
     pub fn finish_dictation(&mut self, ctx: &egui::Context) {
+        if self.manager.dictation.open && self.dictation.is_recording() {
+            self.manager.log.released(self.dictation.silence_secs());
+        }
         let acts = self.dictation.finish_recording();
         self.apply_dictation_actions(ctx, acts);
     }
@@ -353,7 +358,18 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);
-        let hands_free = self.vibe.enter(ctx, self.config.animates_interface());
+        let hands_free = self.start_vibe_band(ctx, false);
+        self.dictation.listen_mode = ListenMode::TapToTalk;
+        if hands_free {
+            self.dictation.listen_mode = ListenMode::HandsFree;
+            self.dictation.start_mic(Some(ctx.clone()));
+        }
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Starts the music with every busy agent in it. Returns whether the microphone should listen.
+    fn start_vibe_band(&mut self, ctx: &egui::Context, docked: bool) -> bool {
+        let hands_free = self.vibe.enter(ctx, self.config.animates_interface(), docked);
         let mut busy: Vec<_> = self
             .agents
             .iter()
@@ -368,12 +384,17 @@ impl AppState {
             self.vibe.band.seat(id, status);
         }
         self.send_cmd(UiCommand::PlayFor(Some(self.vibe.band.clone())));
-        self.dictation.listen_mode = ListenMode::TapToTalk;
-        if hands_free {
-            self.dictation.listen_mode = ListenMode::HandsFree;
-            self.dictation.start_mic(Some(ctx.clone()));
+        hands_free
+    }
+
+    /// Runs Vibe Mode in the footer dock without taking the screen, or moves it there.
+    pub fn dock_vibe_mode(&mut self, ctx: &egui::Context) {
+        if self.vibe.active {
+            self.minimize_vibe_mode(ctx);
+        } else if !self.vibe.minimized {
+            self.start_vibe_band(ctx, true);
+            self.changes.pane(crate::pane::Pane::Sidebar);
         }
-        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
     /// Minimizes fullscreen Vibe Mode into the footer dock orb while keeping the music playing.

@@ -1069,3 +1069,109 @@ fn sortie_requires_confirmation_and_cancels_when_the_page_closes() {
         ]);
     }
 }
+
+#[test]
+fn compiled_subscriptions_plugin_routes_isolated_login_and_open_profile_to_in_app_browser() {
+    let root = std::env::temp_dir().join(format!(
+        "tpui-aot-iso-{}",
+        crate::browser::new_uuid_v4()
+    ));
+    let profile = root.join("browser-profiles").join("claude-work");
+    std::fs::create_dir_all(&profile).expect("create profile dir");
+
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(Default::default());
+    let (default_handle, mut default_cmds) = crate::browser::BrowserHandle::for_tests();
+    state.browser.handle = Some(default_handle);
+
+    // 1. Compiled plugin login.start response with useInAppBrowser + browserProfileDir.
+    let login_url = "https://claude.ai/oauth/login?code=abc";
+    state.handle_plugin_rpc_response(
+        "paseo-subscriptions",
+        "subscriptions.login.start",
+        false,
+        json!({
+            "id": "login-1",
+            "family": "claude",
+            "provider": "claude",
+            "method": "browser",
+            "accountId": "work",
+            "step": "waiting",
+            "url": login_url,
+            "browserProfileDir": profile.to_string_lossy(),
+            "useInAppBrowser": true
+        }),
+    );
+    state.poll_browser_events(&ctx);
+    let canon = std::fs::canonicalize(&profile).unwrap();
+    assert_eq!(state.active_view, ActiveView::Browser);
+    assert_eq!(state.browser.active_isolated_profile.as_ref(), Some(&canon));
+
+    // 2. Compiled plugin clicking "Open in-app browser" emits OpenUrl -> routed to isolated browser, never external.
+    state.return_to_default_browser_profile();
+    let _ = crate::browser::take_test_opened_external();
+    state.apply_aot_effects(
+        "paseo-subscriptions",
+        vec![crate::plugin_aot::PluginEffect::OpenUrl {
+            url: login_url.to_owned(),
+        }],
+        &ctx,
+    );
+    assert_eq!(state.browser.active_isolated_profile.as_ref(), Some(&canon));
+    assert!(
+        crate::browser::take_test_opened_external().is_empty(),
+        "isolated login OpenUrl must not fall back to external browser"
+    );
+    assert!(default_cmds.try_recv().is_err());
+
+    // 3. Compiled plugin OpenBrowser effect with profileDir routes to isolated profile and rejects bad schemes.
+    state.return_to_default_browser_profile();
+    let effect: crate::plugin_aot::PluginEffect = serde_json::from_value(json!({
+        "kind": "openBrowser",
+        "url": "https://chatgpt.com/",
+        "profileDir": profile.to_string_lossy(),
+        "profileLabel": "Work"
+    }))
+    .expect("openBrowser effect");
+    state.apply_aot_effects("paseo-subscriptions", vec![effect], &ctx);
+    assert_eq!(state.browser.active_isolated_profile.as_ref(), Some(&canon));
+
+    state.return_to_default_browser_profile();
+    let bad_effect: crate::plugin_aot::PluginEffect = serde_json::from_value(json!({
+        "kind": "openBrowser",
+        "url": "javascript:alert(1)",
+        "profileDir": profile.to_string_lossy(),
+        "profileLabel": "Work"
+    }))
+    .expect("bad openBrowser effect");
+    state.apply_aot_effects("paseo-subscriptions", vec![bad_effect], &ctx);
+    assert_eq!(state.browser.active_isolated_profile, None);
+
+    // 4. Compiled plugin calling subscriptions.accounts.browser_profile.open opens isolated profile.
+    state.handle_plugin_rpc_response(
+        "paseo-subscriptions",
+        "subscriptions.accounts.browser_profile.open",
+        false,
+        json!({
+            "accountId": "work",
+            "provider": "codex",
+            "profileDir": profile.to_string_lossy(),
+            "exists": true,
+            "enabled": true,
+            "createdAt": "2026-12-31T00:00:00Z",
+            "lastUsedAt": "2026-12-31T00:10:00Z"
+        }),
+    );
+    state.poll_browser_events(&ctx);
+    assert_eq!(state.browser.active_isolated_profile.as_ref(), Some(&canon));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

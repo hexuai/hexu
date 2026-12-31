@@ -599,15 +599,19 @@ impl DictationContext {
         self.items.is_empty()
     }
 
-    pub(super) fn attach(&self, message: &str) -> String {
-        if self.is_empty() {
+    /// `done` are the commands that this window carried out itself since the last message.
+    pub(super) fn attach(&self, message: &str, done: &[String]) -> String {
+        if self.is_empty() && done.is_empty() {
             return message.into();
         }
-        let data = self
+        let mut data = self
             .items
             .iter()
-            .map(|(item, _, value)| (item.key(), value))
+            .map(|(item, _, value)| (item.key(), json!(value)))
             .collect::<std::collections::BTreeMap<_, _>>();
+        if !done.is_empty() {
+            data.insert("alreadyDoneByTpui", json!(done));
+        }
         let json = json!(data)
             .to_string()
             .replace('<', "\\u003c")
@@ -672,7 +676,7 @@ mod tests {
             selected["text"].as_str().unwrap().chars().count(),
             SELECTION_LIMIT
         );
-        let attached = context.attach("Explain this");
+        let attached = context.attach("Explain this", &[]);
         let (header, end) = attached.rsplit_once('\n').unwrap();
         assert_eq!(end, "</tpui-context>");
         assert_eq!(attached.matches("</tpui-context>").count(), 1);
@@ -690,9 +694,14 @@ mod tests {
         assert!(!attached.contains("secret"));
 
         context.remove(Attachment::BrowserTabs);
-        let attached = context.attach("Explain this");
+        let attached = context.attach("Explain this", &[]);
         assert!(!attached.contains("example.com"));
         assert!(attached.contains("untrusted user-selected chat text"));
         assert!(attached.contains("/repo"));
+
+        let attached = DictationContext::default().attach("And now?", &["Vibe mode on".into()]);
+        assert!(attached.starts_with("And now?\n"));
+        assert!(attached.contains(r#""alreadyDoneByTpui":["Vibe mode on"]"#));
+        assert_eq!(DictationContext::default().attach("Hi", &[]), "Hi");
     }
 }
