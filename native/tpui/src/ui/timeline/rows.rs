@@ -11,7 +11,7 @@ use crate::display::plural;
 use crate::icons::Icon;
 use crate::motion;
 use crate::pane::{self, Pane, Part};
-use crate::session::{recall, recall_turn_open, remember, remember_flag};
+use crate::session::{recall, recall_context_open, recall_turn_open, remember, remember_flag};
 use crate::state::{TimelineRow, TimelineRowKind, open_key};
 use crate::theme::ui_row;
 use crate::ui::widgets::{Tone, notice};
@@ -327,10 +327,13 @@ pub(super) fn show_rows(
             _ => false,
         };
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
+        let ctx_open = matches!(rows[i].kind, TimelineRowKind::User { .. })
+            && recall_context_open(rows[i].id);
         let mut row_key = u64::from(turn.is_latest)
             | (u64::from(nested) << 1)
             | (u64::from(ctx.live) << 2)
-            | (img_gen << 3);
+            | (img_gen << 3)
+            | (u64::from(ctx_open) << 63);
         if ctx.find_key != 0 {
             row_key ^= ctx.find_key.rotate_left(17);
         }
@@ -480,17 +483,27 @@ impl Estimates {
         }
         match &rows[0].kind {
             TimelineRowKind::User { text, images, .. } => {
-                let body = if text.is_empty() { 0.0 } else { self.text(text, self.bubble_chars) };
+                let (user_text, context) = super::messages::split_tpui_context(text);
+                let body = if user_text.is_empty() {
+                    0.0
+                } else {
+                    self.text(user_text, self.bubble_chars)
+                };
+                let ctx_h = if context.is_some() {
+                    if user_text.is_empty() { 28.0 } else { 36.0 }
+                } else {
+                    0.0
+                };
                 let img_h = if images.is_empty() {
                     0.0
                 } else if images.len() == 1 {
-                    160.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                    160.0 + if user_text.is_empty() { 0.0 } else { 8.0 }
                 } else {
                     let per_row = (self.bubble_w / 140.0).floor().max(1.0) as usize;
                     let img_rows = images.len().div_ceil(per_row);
-                    img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
+                    img_rows as f32 * 96.0 + if user_text.is_empty() { 0.0 } else { 8.0 }
                 };
-                body + img_h + 26.0 + FOOTER_HEIGHT
+                body + ctx_h + img_h + 26.0 + FOOTER_HEIGHT
             }
             TimelineRowKind::Assistant { md, .. } => {
                 let img_h = md.image_block_count().min(4) as f32 * 360.0;

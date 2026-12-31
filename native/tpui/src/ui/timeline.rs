@@ -28,6 +28,7 @@ pub use view::{show_timeline, show_timeline_for};
 pub(crate) use activity::format_running_tool_badge;
 pub(super) use details::{has_known_detail, show_known_detail, show_markdown};
 pub(super) use headers::{RowHeader, row_header};
+pub(in crate::ui) use messages::split_tpui_context;
 pub(super) use scroll::above_jump_button;
 pub(super) use subagents::{
     LinkedSubagent, linked_subagent_description, linked_subagents, show_linked_subagents,

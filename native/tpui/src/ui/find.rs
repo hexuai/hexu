@@ -280,11 +280,15 @@ fn hits_in(
     let mut end = 0;
     let mut visit = |idx: usize, row: &mut TimelineRow| {
         let found = match &mut row.kind {
-            TimelineRowKind::User { text, .. } if crate::markdown::may_have_code_markup(text) => {
-                crate::markdown::CachedMarkdown::from_text(text.clone())
-                    .count_matches_with(needle, &mut scratch)
+            TimelineRowKind::User { text, .. } => {
+                let (user_text, _) = crate::ui::timeline::split_tpui_context(text);
+                if crate::markdown::may_have_code_markup(user_text) {
+                    crate::markdown::CachedMarkdown::from_text(user_text.to_owned())
+                        .count_matches_with(needle, &mut scratch)
+                } else {
+                    count(user_text, needle)
+                }
             }
-            TimelineRowKind::User { text, .. } => count(text, needle),
             TimelineRowKind::Assistant { md, .. } => md.count_matches_with(needle, &mut scratch),
             _ => 0,
         };
@@ -1142,5 +1146,20 @@ mod tests {
         find.search("a", &mut tl);
         assert!(!find.wants_older);
         assert_eq!(find.hits.get(find.at), Some(Hit { row: 2, nth: 2 }));
+    }
+
+    #[test]
+    fn find_searches_user_text_and_ignores_folded_tpui_context() {
+        let msg = "Pin workspace\n\n<tpui-context>\nRead-only UI context.\n{\"active\":{\"activeView\":\"conversation\"},\"workspaceId\":\"wks_secret\"}\n</tpui-context>";
+        let mut tl = timeline(vec![user(1, msg)]);
+
+        let mut find = Find { open: true, query: "workspace".into(), ..Default::default() };
+        find.search("a", &mut tl);
+        assert_eq!(find.hits.len(), 1);
+        assert_eq!(find.hits.get(0), Some(Hit { row: 1, nth: 0 }));
+
+        let mut hidden = Find { open: true, query: "wks_secret".into(), ..Default::default() };
+        hidden.search("a", &mut tl);
+        assert_eq!(hidden.hits.len(), 0);
     }
 }

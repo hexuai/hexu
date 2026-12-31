@@ -313,23 +313,32 @@ fn space_dictation_keeps_a_draft_if_the_command_channel_closes() {
 }
 
 #[test]
-fn space_dictation_on_new_workspace_only_inserts() {
+fn space_dictation_on_new_workspace_sends_on_final() {
     for switch in [false, true] {
         let mut f = Fixture::new();
         f.state.open_new_agent_in_workspace(None);
+        f.state.new_workspace.cwd = "/repo".into();
         f.hold();
         assert_eq!(
             f.state.space_dictation_hint(),
-            Some("Release Space to insert")
+            Some("Release Space to send")
         );
         let id = f.record_audio();
         f.frame(space_hold_input(1.2, Some(false)));
+        assert!(f.state.dictation.is_transcribing());
+        f.assert_no_send();
         if switch {
             f.state.select_agent(CHAT.into());
         }
         f.final_transcript(id, TRANSCRIPT, vec![]);
-        f.assert_no_send();
-        assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+        let messages = f.messages();
+        let [UiCommand::CreateWorkspace(params)] = messages.as_slice() else {
+            panic!("expected one CreateWorkspace, got {messages:?}");
+        };
+        let agent = params.agent.as_ref().expect("initial agent");
+        assert_eq!(agent.initial_prompt.as_deref(), Some(TRANSCRIPT));
+        assert!(agent.images.is_empty());
+        assert!(f.state.creating);
         assert!(f.state.composer_text.is_empty());
         assert_eq!(
             f.state.active_view,
@@ -340,6 +349,206 @@ fn space_dictation_on_new_workspace_only_inserts() {
             }
         );
     }
+}
+
+#[test]
+fn space_dictation_on_new_agent_in_existing_workspace_sends_on_final() {
+    let mut f = Fixture::new();
+    let workspace = serde_json::json!({
+        "id": "wks_existing",
+        "name": "Existing",
+        "workspaceDirectory": "/repo",
+    });
+    let workspace = serde_json::from_value(workspace).expect("workspace");
+    f.state.workspaces.insert("wks_existing".into(), workspace);
+    f.state.open_new_agent_in_workspace(Some("wks_existing".into()));
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    let messages = f.messages();
+    let [UiCommand::CreateAgent(params)] = messages.as_slice() else {
+        panic!("expected one CreateAgent, got {messages:?}");
+    };
+    assert_eq!(params.workspace_id.as_deref(), Some("wks_existing"));
+    assert_eq!(params.initial_prompt.as_deref(), Some(TRANSCRIPT));
+    assert!(f.state.creating);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_keeps_draft_if_target_changes() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo-a".into();
+    let id = f.release();
+    f.state.open_new_workspace_for_project(None, "/repo-b".into());
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_keeps_dirty_draft_or_attachment() {
+    // Text typed on the final frame.
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, vec![Event::Text("Already typed.".into())]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(
+        f.state.new_workspace.prompt,
+        format!("Already typed. {TRANSCRIPT}")
+    );
+
+    // Attachment pasted on the final frame.
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    let image = ColorImage::filled([2, 1], f.state.palette.foreground);
+    f.final_transcript(id, TRANSCRIPT, vec![Event::PasteImage(image.into())]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+    assert_eq!(f.state.new_workspace_images.len(), 1);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_review_setting_keeps_draft() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    f.hold();
+    assert_eq!(
+        f.state.space_dictation_hint(),
+        Some("Release Space to send")
+    );
+    f.state.config.review_manager_dictation_before_send = true;
+    assert_eq!(
+        f.state.space_dictation_hint(),
+        Some("Release Space to insert")
+    );
+    let id = f.record_audio();
+    f.frame(space_hold_input(1.2, Some(false)));
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_keeps_draft_when_cannot_submit() {
+    // Missing project folder.
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd.clear();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+
+    // Disconnected before transcription finishes.
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.state.connection = ConnectionState::Disconnected("offline".into());
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+
+    // Closed command channel.
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.commands.close();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_empty_and_error_send_nothing() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.final_transcript(id, "  \n", vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert!(f.state.new_workspace.prompt.is_empty());
+    assert!(f.state.space_dictation.is_none());
+
+    for partial in ["", "Read the test"] {
+        let mut f = Fixture::new();
+        f.state.open_new_agent_in_workspace(None);
+        f.state.new_workspace.cwd = "/repo".into();
+        let id = f.release();
+        f.state.dictation.on_partial(&id, partial.into());
+        f.events
+            .send(DaemonEvent::DictationError {
+                dictation_id: id,
+                error: "Transcription failed".into(),
+                retryable: false,
+            })
+            .unwrap();
+        f.frame(raw_input(vec![]));
+        f.assert_no_send();
+        assert!(!f.state.creating);
+        assert_eq!(f.state.new_workspace.prompt, partial);
+        assert!(f.state.space_dictation.is_none());
+    }
+}
+
+#[test]
+fn space_dictation_on_new_workspace_escape_cancels() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, press_with(Key::Escape, Modifiers::NONE));
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert!(f.state.new_workspace.prompt.is_empty());
+    assert!(!f.state.dictation.is_active());
+}
+
+#[test]
+fn toggle_dictation_shortcut_on_new_workspace_only_inserts() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    assert!(!f.state.config.review_manager_dictation_before_send);
+    f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+    let id = f.record_audio();
+    f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+    assert!(f.state.dictation.is_transcribing());
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_blocks_enter_on_final_frame() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, press_with(Key::Enter, Modifiers::NONE));
+    let messages = f.messages();
+    let [UiCommand::CreateWorkspace(params)] = messages.as_slice() else {
+        panic!("expected one CreateWorkspace, got {messages:?}");
+    };
+    assert_eq!(
+        params.agent.as_ref().and_then(|agent| agent.initial_prompt.as_deref()),
+        Some(TRANSCRIPT)
+    );
 }
 
 #[test]

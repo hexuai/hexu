@@ -1,11 +1,20 @@
-use super::{ActiveView, AppState, ComposerDraft, ConnectionState};
+use super::{ActiveView, AppState, ComposerDraft, ConnectionState, WorkspacePlacement};
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::dictation::ListenMode;
 use crate::protocol::AgentStatus;
 use crate::toast::Toast;
 
+enum SpaceDictationTarget {
+    Agent(String),
+    NewWorkspace {
+        workspace_id: Option<String>,
+        placement: WorkspacePlacement,
+        cwd: String,
+    },
+}
+
 pub(crate) struct SpaceDictation {
-    agent_id: Option<String>,
+    target: SpaceDictationTarget,
     pub(crate) released: bool,
     transcript: Option<String>,
 }
@@ -19,15 +28,23 @@ fn append_transcript(draft: &mut String, text: &str) {
 
 impl AppState {
     pub(crate) fn track_space_dictation(&mut self, agent_id: Option<String>) {
-        self.space_dictation = Some(SpaceDictation { agent_id, released: false, transcript: None });
+        let target = match agent_id {
+            Some(id) => SpaceDictationTarget::Agent(id),
+            None => SpaceDictationTarget::NewWorkspace {
+                workspace_id: self.new_workspace.workspace_id.clone(),
+                placement: self.new_workspace.placement,
+                cwd: self.new_workspace.cwd.trim().to_owned(),
+            },
+        };
+        self.space_dictation = Some(SpaceDictation { target, released: false, transcript: None });
     }
 
     pub(crate) fn space_dictation_hint(&self) -> Option<&'static str> {
-        let dictation = self.space_dictation.as_ref()?;
+        self.space_dictation.as_ref()?;
         if !self.dictation.is_recording() {
             return None;
         }
-        Some(if dictation.agent_id.is_some() && !self.config.review_manager_dictation_before_send {
+        Some(if !self.config.review_manager_dictation_before_send {
             "Release Space to send"
         } else {
             "Release Space to insert"
@@ -43,11 +60,11 @@ impl AppState {
         let Some(hold) = &self.space_dictation else {
             return false;
         };
-        match (&hold.agent_id, self.active_view) {
-            (Some(id), ActiveView::Conversation) => {
+        match (&hold.target, self.active_view) {
+            (SpaceDictationTarget::Agent(id), ActiveView::Conversation) => {
                 self.selected_agent_id.as_deref() != Some(id.as_str())
             }
-            (None, ActiveView::NewWorkspace) => false,
+            (SpaceDictationTarget::NewWorkspace { .. }, ActiveView::NewWorkspace) => false,
             _ => true,
         }
     }
@@ -86,13 +103,13 @@ impl AppState {
 
     /// Applies the transcript after this frame's composer edits and attachment drops.
     pub(crate) fn deliver_space_transcript(&mut self, ctx: &egui::Context) {
-        let Some(SpaceDictation { agent_id, released, transcript: Some(text) }) =
+        let Some(SpaceDictation { target, released, transcript: Some(text) }) =
             self.space_dictation.take_if(|hold| hold.transcript.is_some())
         else {
             return;
         };
-        match agent_id {
-            Some(id) if self.agents.contains_key(&id) => {
+        match target {
+            SpaceDictationTarget::Agent(id) if self.agents.contains_key(&id) => {
                 let selected = self.selected_agent_id.as_deref() == Some(&id);
                 let empty = if selected {
                     self.composer_text.is_empty() && self.pasted_images.is_empty()
@@ -113,18 +130,39 @@ impl AppState {
                     append_transcript(&mut self.drafts.entry(id).or_default().text, &text);
                 }
             }
-            Some(_) => {
+            SpaceDictationTarget::Agent(_) => {
                 if self.selected_agent_id.as_ref().is_none_or(|id| !self.agents.contains_key(id)) {
                     self.open_new_agent_in_workspace(None);
                 }
                 self.insert_dictated_text(&text);
                 self.show_toast(Toast::warning("Original chat is gone").detail("Dictation kept as a draft"));
             }
-            None => {
-                append_transcript(&mut self.new_workspace.prompt, &text);
-                if self.active_view == ActiveView::NewWorkspace {
-                    self.focus_composer = true;
-                    self.cursor_to_end = true;
+            SpaceDictationTarget::NewWorkspace { workspace_id, placement, cwd } => {
+                let same_target = self.new_workspace.workspace_id == workspace_id
+                    && self.new_workspace.placement == placement
+                    && self.new_workspace.cwd.trim() == cwd;
+                if released
+                    && same_target
+                    && !self.creating
+                    && !self.config.review_manager_dictation_before_send
+                    && self.new_workspace.prompt.is_empty()
+                    && self.new_workspace_images.is_empty()
+                {
+                    self.new_workspace.prompt = text;
+                    self.create_new_agent(ctx);
+                    if !self.creating
+                        && !self.new_workspace.prompt.is_empty()
+                        && self.active_view == ActiveView::NewWorkspace
+                    {
+                        self.focus_composer = true;
+                        self.cursor_to_end = true;
+                    }
+                } else {
+                    append_transcript(&mut self.new_workspace.prompt, &text);
+                    if self.active_view == ActiveView::NewWorkspace {
+                        self.focus_composer = true;
+                        self.cursor_to_end = true;
+                    }
                 }
             }
         }
@@ -151,7 +189,7 @@ impl AppState {
         let acts = self.dictation.poll_now(connected);
         let had_acts = !acts.is_empty();
         self.apply_dictation_actions(ctx, acts);
-        if !self.vibe.active
+        if (!self.vibe.active || self.manager.dictation.open)
             && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
         {
             self.manager.dictation.auto_send_on_final = false;
@@ -204,11 +242,11 @@ impl AppState {
                     }
                 }
                 crate::dictation::DictationAction::FinalTranscript(text) => {
-                    if self.vibe.active {
+                    if self.manager.dictation.open {
+                        self.handle_manager_dictation_final(ctx, text);
+                    } else if self.vibe.active {
                         let now = ctx.input(|i| i.time);
                         crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
-                    } else if self.manager.dictation.open {
-                        self.handle_manager_dictation_final(ctx, text);
                     } else if self.space_dictation.is_some() {
                         self.stage_space_transcript(text, false);
                     } else {
@@ -245,7 +283,7 @@ impl AppState {
     /// Starts one-shot voice dictation, or finishes it if already recording.
     pub fn toggle_dictation(&mut self, ctx: &egui::Context) {
         let connected = matches!(self.connection, ConnectionState::Connected(_));
-        if self.vibe.active {
+        if self.vibe.active && !self.manager.dictation.open {
             let acts = self
                 .dictation
                 .toggle_primary_action(Some(ctx.clone()), connected);
