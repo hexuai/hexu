@@ -17,8 +17,9 @@ use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A step that would take longer than this, going by the steps before it, is left out.
 const STEP_LIMIT_SECS: f64 = 8.0;
@@ -339,6 +340,121 @@ impl Bench {
 /// `TPUI_SLOW_FRAMES=3` also writes when each frame of more than 3 ms began and ended, to look only at
 /// these in what `perf record -k CLOCK_MONOTONIC` saw, how many instructions it took and what it
 /// painted.
+/// Background heartbeat thread that periodically reports `Script` progress even if the UI thread
+/// stalls or deadlocks.
+struct ProgressHeartbeat {
+    state: Arc<HeartbeatState>,
+    stop: Option<crossbeam_channel::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct HeartbeatState {
+    started: Instant,
+    part_total: usize,
+    part_idx: AtomicUsize,
+    part_frames: AtomicU64,
+    total_frames: AtomicU64,
+    part_started_ms: AtomicU64,
+    part_name: Mutex<String>,
+    finished: AtomicBool,
+}
+
+impl ProgressHeartbeat {
+    fn spawn(
+        part_total: usize,
+        interval: Duration,
+        mut emit: impl FnMut(String) + Send + 'static,
+    ) -> Option<Self> {
+        let state = Arc::new(HeartbeatState {
+            started: Instant::now(),
+            part_total,
+            part_idx: AtomicUsize::new(0),
+            part_frames: AtomicU64::new(0),
+            total_frames: AtomicU64::new(0),
+            part_started_ms: AtomicU64::new(0),
+            part_name: Mutex::new("starting".to_owned()),
+            finished: AtomicBool::new(false),
+        });
+        let (stop_tx, stop_rx) = crossbeam_channel::bounded(0);
+        let shared = Arc::clone(&state);
+        let thread = std::thread::Builder::new()
+            .name("tpui-script-heartbeat".into())
+            .spawn(move || {
+                loop {
+                    match stop_rx.recv_timeout(interval) {
+                        Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            if shared.finished.load(Relaxed) {
+                                break;
+                            }
+                            let idx = shared.part_idx.load(Relaxed);
+                            let frames = shared.part_frames.load(Relaxed);
+                            let total_frames = shared.total_frames.load(Relaxed);
+                            let elapsed_ms = shared
+                                .started
+                                .elapsed()
+                                .as_millis()
+                                .min(u128::from(u64::MAX)) as u64;
+                            let part_ms = elapsed_ms.saturating_sub(shared.part_started_ms.load(Relaxed));
+                            let name = shared
+                                .part_name
+                                .try_lock()
+                                .map(|guard| guard.clone())
+                                .unwrap_or_else(|_| "busy".to_owned());
+                            emit(format!(
+                                "tpui-script: heartbeat {}/{} {name} frames={frames} total_frames={total_frames} elapsed={:.1}s",
+                                idx,
+                                shared.part_total,
+                                part_ms as f64 / 1000.0,
+                            ));
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            state,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+
+    fn on_part_start(&self, part_zero_based: usize, name: &str) {
+        let now_ms = self
+            .state
+            .started
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        self.state.part_idx.store(part_zero_based + 1, Relaxed);
+        self.state.part_frames.store(0, Relaxed);
+        self.state.part_started_ms.store(now_ms, Relaxed);
+        if let Ok(mut guard) = self.state.part_name.lock() {
+            guard.clear();
+            guard.push_str(name);
+        }
+    }
+
+    fn on_frame(&self) {
+        self.state.part_frames.fetch_add(1, Relaxed);
+        self.state.total_frames.fetch_add(1, Relaxed);
+    }
+
+    fn finish(&mut self) {
+        self.state.finished.store(true, Relaxed);
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ProgressHeartbeat {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 pub struct Script {
     parts: Vec<(String, f64)>,
     part: usize,
@@ -363,6 +479,7 @@ pub struct Script {
     frame_ns: u64,
     report: Vec<serde_json::Value>,
     progress: bool,
+    heartbeat: Option<ProgressHeartbeat>,
 }
 
 /// The step in which a part acts. The costs of a frame are known two frames later.
@@ -467,12 +584,21 @@ fn save_picture(ctx: &egui::Context, name: String) {
 impl Script {
     pub fn from_env() -> Option<Self> {
         let script = std::env::var("TPUI_SCRIPT").ok()?;
-        let parts = script.split(',').map(|part| {
-            let (name, seconds) = part.split_once('=').expect("name=seconds");
-            (name.to_owned(), seconds.parse().expect("seconds"))
-        });
+        let parts: Vec<(String, f64)> = script
+            .split(',')
+            .map(|part| {
+                let (name, seconds) = part.split_once('=').expect("name=seconds");
+                (name.to_owned(), seconds.parse().expect("seconds"))
+            })
+            .collect();
+        let progress = std::env::var_os("TPUI_SCRIPT_PROGRESS").is_some();
+        let heartbeat = if progress {
+            ProgressHeartbeat::spawn(parts.len(), Duration::from_secs(1), |line| eprintln!("{line}"))
+        } else {
+            None
+        };
         Some(Self {
-            parts: parts.collect(),
+            parts,
             part: 0,
             began: None,
             step: 0,
@@ -489,7 +615,8 @@ impl Script {
             frame_ns: 0,
             counts: std::collections::BTreeMap::new(),
             report: Vec::new(),
-            progress: std::env::var_os("TPUI_SCRIPT_PROGRESS").is_some(),
+            progress,
+            heartbeat,
         })
     }
 
@@ -513,8 +640,16 @@ impl Script {
         let Some((name, seconds)) = self.parts.get(self.part).cloned() else {
             return;
         };
-        if self.began.is_none() && self.progress {
-            eprintln!("tpui-script: start {}/{} {name} ({seconds}s)", self.part + 1, self.parts.len());
+        if self.began.is_none() {
+            if let Some(heartbeat) = &self.heartbeat {
+                heartbeat.on_part_start(self.part, &name);
+            }
+            if self.progress {
+                eprintln!("tpui-script: start {}/{} {name} ({seconds}s)", self.part + 1, self.parts.len());
+            }
+        }
+        if let Some(heartbeat) = &self.heartbeat {
+            heartbeat.on_frame();
         }
         let began = *self.began.get_or_insert_with(Instant::now);
         let now = Instant::now();
@@ -548,6 +683,9 @@ impl Script {
             self.step = 0;
             self.began = None;
             if self.part == self.parts.len() {
+                if let Some(heartbeat) = &mut self.heartbeat {
+                    heartbeat.finish();
+                }
                 if self.progress {
                     eprintln!("tpui-script: closing");
                 }
@@ -1577,6 +1715,7 @@ mod script_tests {
             frame_ns: 0,
             report: Vec::new(),
             progress: false,
+            heartbeat: None,
         };
         for _ in 0..=ACTS_AT + 3 {
             let mut input = egui::RawInput::default();
@@ -1589,6 +1728,37 @@ mod script_tests {
                 delay <= std::time::Duration::from_secs(17),
                 "warm stage must schedule a finite wake-up instead of idling forever (step={}, delay={delay:?})",
                 script.step,
+            );
+        }
+    }
+
+    #[test]
+    fn heartbeat_reports_frame_count_and_elapsed_while_ui_thread_is_stalled() {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let mut heartbeat = ProgressHeartbeat::spawn(7, Duration::from_millis(20), move |line| {
+            sink.lock().expect("lines").push(line);
+        })
+        .expect("heartbeat thread spawns");
+        heartbeat.on_part_start(0, "warm");
+        heartbeat.on_frame();
+        heartbeat.on_frame();
+        heartbeat.on_frame();
+
+        // Simulate a stalled UI thread that stops calling `on_frame`; the separate heartbeat thread
+        // must still emit periodic lines showing the frozen frame count and elapsed time.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lines.lock().expect("lines").len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        heartbeat.finish();
+
+        let captured = lines.lock().expect("lines").clone();
+        assert!(captured.len() >= 2, "expected >=2 heartbeat lines, got {captured:?}");
+        for line in &captured {
+            assert!(
+                line.starts_with("tpui-script: heartbeat 1/7 warm frames=3 total_frames=3 elapsed="),
+                "unexpected heartbeat line: {line}",
             );
         }
     }
