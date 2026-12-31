@@ -4,6 +4,7 @@
 use crate::toast::Toast;
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -11,10 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::process::{Child, Command as TokioCommand};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
@@ -198,6 +203,7 @@ pub enum BrowserCommand {
         accept: bool,
         text: String,
     },
+    #[cfg(not(target_arch = "wasm32"))]
     Automation {
         request: Value,
         fallback_workspace_id: Option<String>,
@@ -207,6 +213,7 @@ pub enum BrowserCommand {
 }
 
 /// Cloneable sender handle to the background browser engine.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct BrowserHandle {
     cmd_tx: tokio_mpsc::UnboundedSender<BrowserCommand>,
@@ -215,6 +222,25 @@ pub struct BrowserHandle {
     pub identity: BrowserHostIdentity,
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub struct BrowserHandle {
+    cmd_tx: Sender<BrowserCommand>,
+    pub identity: BrowserHostIdentity,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserHandle {
+    pub fn send(&self, cmd: BrowserCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    pub fn close_tab(&self, browser_id: String) {
+        self.send(BrowserCommand::CloseTab { browser_id });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl BrowserHandle {
     /// A handle without an engine, and what it would send to one.
     #[cfg(test)]
@@ -275,6 +301,7 @@ pub fn spawn_browser_engine(egui_ctx: egui::Context) -> (BrowserHandle, Receiver
 }
 
 /// Spawns a background browser engine bound to an explicit `--user-data-dir` profile override.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_browser_engine_with_profile(
     egui_ctx: egui::Context,
     profile_override: Option<PathBuf>,
@@ -303,6 +330,17 @@ pub fn spawn_browser_engine_with_profile(
         .expect("spawn tpui-browser-engine");
 
     (BrowserHandle { cmd_tx, closing, identity }, event_rx)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_browser_engine_with_profile(
+    _egui_ctx: egui::Context,
+    _profile_override: Option<PathBuf>,
+) -> (BrowserHandle, Receiver<BrowserEvent>) {
+    let (cmd_tx, _cmd_rx) = unbounded();
+    let (_event_tx, event_rx) = unbounded();
+    let identity = BrowserHostIdentity::generate();
+    (BrowserHandle { cmd_tx, identity }, event_rx)
 }
 
 // ---------------------------------------------------------------------------
@@ -849,7 +887,10 @@ pub(crate) fn linked_file_if(link: &str, cwd: Option<&str>, exists: impl Fn(&Pat
         .get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
     {
+        #[cfg(not(target_arch = "wasm32"))]
         return url::Url::parse(link).ok()?.to_file_path().ok();
+        #[cfg(target_arch = "wasm32")]
+        return None;
     }
     if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
         return None;
@@ -961,7 +1002,19 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
             .map_err(|err| format!("rundll32: {err}"))
     }
 
-    #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos", target_os = "windows"))))]
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    {
+        if let Some(window) = web_sys::window() {
+            window
+                .open_with_url_and_target(target, "_blank")
+                .map(|_| ())
+                .map_err(|err| format!("window.open failed: {err:?}"))
+        } else {
+            Err("Browser window unavailable".into())
+        }
+    }
+
+    #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos", target_os = "windows", target_arch = "wasm32"))))]
     {
         let _ = target;
         Err("External browser opening is not supported on this platform".into())
@@ -1088,7 +1141,10 @@ pub fn new_uuid_v4() -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let c = COUNTER.fetch_add(1, Ordering::Relaxed) as u128;
+        #[cfg(not(target_arch = "wasm32"))]
         let pid = std::process::id() as u128;
+        #[cfg(target_arch = "wasm32")]
+        let pid = 0_u128;
         let mut x = now ^ (c << 64) ^ (pid << 32) ^ 0x9e37_79b9_7f4a_7c15_u128;
         for chunk in bytes.chunks_mut(8) {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -1130,6 +1186,10 @@ fn now_millis_f64() -> f64 {
 // CDP transport & tab state
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_cdp {
+use super::*;
+
 /// Request ID of dialog answers, whose replies nobody waits for (`next_id` starts at 1).
 const DIALOG_ANSWER_ID: u64 = 0;
 
@@ -1142,7 +1202,7 @@ fn accepts_dialog(dialog_type: &str) -> bool {
 }
 
 /// The error of a command whose page closed before Chromium answered.
-const PAGE_CLOSED: &str = "The page closed";
+pub(super) const PAGE_CLOSED: &str = "The page closed";
 /// Chromium's error code for a command to a page that is gone.
 const NO_SESSION: i64 = -32001;
 
@@ -1155,10 +1215,10 @@ struct CdpOutbound {
 
 /// The commands that Chromium has yet to answer, with the session that each went to.
 #[derive(Default)]
-struct Unanswered(HashMap<u64, (Option<String>, oneshot::Sender<Result<Value, String>>)>);
+pub(super) struct Unanswered(pub(super) HashMap<u64, (Option<String>, oneshot::Sender<Result<Value, String>>)>);
 
 impl Unanswered {
-    fn answer(&mut self, id: u64, message: &Value) {
+    pub(super) fn answer(&mut self, id: u64, message: &Value) {
         let Some((_, reply)) = self.0.remove(&id) else { return };
         let _ = reply.send(match message.get("error") {
             Some(error) if error.get("code").and_then(Value::as_i64) == Some(NO_SESSION) => Err(PAGE_CLOSED.to_owned()),
@@ -1170,7 +1230,7 @@ impl Unanswered {
     }
 
     /// Chromium never answers what a page still had to do when it closed.
-    fn end_session(&mut self, session_id: &str) {
+    pub(super) fn end_session(&mut self, session_id: &str) {
         for (_, (_, reply)) in self.0.extract_if(|_, (session, _)| session.as_deref() == Some(session_id)) {
             let _ = reply.send(Err(PAGE_CLOSED.to_owned()));
         }
@@ -3578,7 +3638,7 @@ impl Engine {
 }
 
 /// What an agent hears about its input. A page that a press closed got the press.
-fn input_result(sent: Result<Value, String>, is_press: bool) -> Result<(), (&'static str, String, bool)> {
+pub(super) fn input_result(sent: Result<Value, String>, is_press: bool) -> Result<(), (&'static str, String, bool)> {
     match sent {
         Ok(_) => Ok(()),
         Err(error) if error == PAGE_CLOSED && is_press => Ok(()),
@@ -3703,7 +3763,7 @@ fn key_event(event_type: &str, key: &str, code: &str, key_code: i32, text: Optio
     event
 }
 
-async fn browser_engine_loop(
+pub(super) async fn browser_engine_loop(
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<BrowserCommand>,
     closing: watch::Sender<HashSet<String>>,
     event_tx: Sender<BrowserEvent>,
@@ -3858,7 +3918,7 @@ fn ok_payload(request_id: &str, result: Value, dialogs: Vec<Value>) -> Value {
     payload
 }
 
-fn error_payload(
+pub(super) fn error_payload(
     request_id: &str,
     code: &str,
     message: &str,
@@ -3896,15 +3956,15 @@ fn parse_modifier_mask(modifiers: Option<&Value>) -> u32 {
     mask
 }
 
-struct ParsedKey {
-    key: String,
-    code: String,
-    key_code: i32,
-    text: Option<String>,
-    modifiers: u32,
+pub(super) struct ParsedKey {
+    pub(super) key: String,
+    pub(super) code: String,
+    pub(super) key_code: i32,
+    pub(super) text: Option<String>,
+    pub(super) modifiers: u32,
 }
 
-fn parse_key_spec(spec: &str) -> ParsedKey {
+pub(super) fn parse_key_spec(spec: &str) -> ParsedKey {
     let mut modifiers = 0u32;
     let parts: Vec<&str> = spec.split('+').collect();
     let main = parts.last().copied().unwrap_or(spec);
@@ -4426,6 +4486,17 @@ const ARIA_SNAPSHOT_SCRIPT: &str = r#"(BUDGET) => {
   });
 }"#;
 
+} // mod native_cdp
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_cdp::format_aria_snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+use native_cdp::browser_engine_loop;
+#[cfg(not(target_arch = "wasm32"))]
+use native_cdp::error_payload;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use native_cdp::*;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4851,7 +4922,7 @@ mod tests {
                 delta_y: 0.0,
             });
         }
-        let closed_at = std::time::Instant::now();
+        let closed_at = crate::time::Instant::now();
         handle.close_tab(browser_id);
         while !next_tabs().is_empty() {}
         let took = closed_at.elapsed();
@@ -4884,7 +4955,7 @@ mod tests {
             spawn_browser_engine_with_profile(egui::Context::default(), Some(profile.clone()));
         let _stopped = StopsBrowser { handle: handle.clone(), profile };
         let wait = |what: &str, done: &dyn Fn(&BrowserTabSummary) -> bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let deadline = crate::time::Instant::now() + Duration::from_secs(30);
             let mut last = None;
             loop {
                 match events.recv_deadline(deadline) {
@@ -5032,7 +5103,7 @@ mod tests {
         agent_command(handle, "click", json!({ "browserId": first, "ref": "@e2" }));
         let id = agent_tabs(handle, 2)[1]["browserId"].clone();
         agent_command(handle, "wait", json!({ "browserId": id, "text": "Close me" }));
-        let began = std::time::Instant::now();
+        let began = crate::time::Instant::now();
         let request = json!({
             "type": "browser.automation.execute.request",
             "requestId": "forever",

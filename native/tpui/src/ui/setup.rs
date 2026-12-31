@@ -11,7 +11,7 @@ use super::widgets::{
     page_shifted, painted_fill, hairline, paint_focus_ring, paint_icon, paint_provider,
     paint_truncated_text, radio_row, segmented_control, toggle_switch, wrapped_galley,
 };
-use crate::config::{AlertMode, AppConfig, DensityPreset, SendShortcut, SettingsLevel};
+use crate::config::{AlertMode, AppConfig, DensityPreset, OnboardingPreset, SendShortcut, SettingsLevel};
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion;
@@ -172,11 +172,15 @@ pub(crate) struct Wizard {
     feature: Feature,
     /// Optional view queued to open after completing onboarding.
     launch_after: Option<QuickLaunch>,
+    /// True once the user explicitly picks a preset card during this wizard session.
+    preset_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Start,
+    /// Starter feature preset (Focused, Standard, Everything).
+    Features,
     /// Interactive showcase of TurboPaseo's standout features.
     Explore,
     Daemon,
@@ -189,8 +193,9 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Start,
+        Self::Features,
         Self::Daemon,
         Self::Tools,
         Self::Layout,
@@ -203,6 +208,7 @@ impl Step {
     const fn id(self) -> &'static str {
         match self {
             Self::Start => "setup-start",
+            Self::Features => "setup-features",
             Self::Explore => "setup-explore",
             Self::Daemon => "setup-daemon",
             Self::Tools => "setup-tools",
@@ -220,6 +226,10 @@ impl Step {
             Self::Start => (
                 "Welcome to TurboPaseo",
                 "How much would you like to see in Settings? You can change this at any time.",
+            ),
+            Self::Features => (
+                "How do you use AI?",
+                "Pick what describes you best — we’ll match your workspace to how you work. You can turn any tool on or off anytime in Settings → Plugins.",
             ),
             Self::Explore if tour_only => (
                 "Explore TurboPaseo",
@@ -310,6 +320,7 @@ impl Wizard {
             scene: Scene::Conversation,
             feature: Feature::Themes,
             launch_after: None,
+            preset_changed: false,
         }
     }
 
@@ -341,11 +352,66 @@ impl Wizard {
         Palette::for_theme_resolved(d.theme, ctx.system_theme() != Some(egui::Theme::Light))
     }
 
+    fn select_preset(&mut self, preset: OnboardingPreset) {
+        self.draft.apply_onboarding_preset(preset);
+        self.preset_changed = true;
+    }
+
+    fn has_custom_tools(&self) -> bool {
+        let mut expected = self.draft.clone();
+        expected.apply_onboarding_preset(self.draft.onboarding_preset);
+        expected.builtin_plugin_uis != self.draft.builtin_plugin_uis
+            || expected.disabled_plugin_uis != self.draft.disabled_plugin_uis
+            || expected.show_fps_hud != self.draft.show_fps_hud
+            || expected.experimental_aot_plugins != self.draft.experimental_aot_plugins
+            || expected.experimental_plugin_catalog != self.draft.experimental_plugin_catalog
+            || expected.experimental_resource_qos != self.draft.experimental_resource_qos
+            || expected.microvm.enabled != self.draft.microvm.enabled
+    }
+
+    fn handle_preset_keys(&mut self, ui: &Ui) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let current = OnboardingPreset::ALL
+            .iter()
+            .position(|preset| *preset == self.draft.onboarding_preset)
+            .unwrap_or(1);
+        let mut chosen = None;
+        ui.input(|i| {
+            if i.modifiers.any() {
+                return;
+            }
+            if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowRight) {
+                let next = (current + 1) % OnboardingPreset::ALL.len();
+                chosen = Some(OnboardingPreset::ALL[next]);
+            } else if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowLeft) {
+                let prev = (current + OnboardingPreset::ALL.len() - 1) % OnboardingPreset::ALL.len();
+                chosen = Some(OnboardingPreset::ALL[prev]);
+            } else if i.key_pressed(Key::Num1) {
+                chosen = Some(OnboardingPreset::Focused);
+            } else if i.key_pressed(Key::Num2) {
+                chosen = Some(OnboardingPreset::Standard);
+            } else if i.key_pressed(Key::Num3) {
+                chosen = Some(OnboardingPreset::Everything);
+            } else if i.key_pressed(Key::Num4) {
+                chosen = Some(OnboardingPreset::Daredevil);
+            }
+        });
+        if let Some(preset) = chosen {
+            self.select_preset(preset);
+        }
+    }
+
     fn finish(&self, ui: &Ui, state: &mut AppState) {
         let d = &self.draft;
-        let c = &mut state.config;
-        c.apply_setup(d);
-        if c.theme != d.theme || c.active_plugin_theme != d.active_plugin_theme {
+        state.config.apply_setup_with_preset(d, self.preset_changed);
+        if self.preset_changed {
+            state.frame_stats.show_hud = state.config.show_fps_hud;
+            state.sync_compiled_plugin_uis();
+            state.enforce_active_view_enabled();
+        }
+        if state.config.theme != d.theme || state.config.active_plugin_theme != d.active_plugin_theme {
             state.set_theme(ui.ctx(), d.theme);
         }
         state.rebuild_sorted_agents();
@@ -423,6 +489,8 @@ impl Wizard {
         let prev_feature = self.feature;
         if self.step == Step::Explore {
             close |= self.handle_explore_keys(ui);
+        } else if self.step == Step::Features {
+            self.handle_preset_keys(ui);
         }
         let step = self.step;
         let steps = self.steps(state);
@@ -439,6 +507,7 @@ impl Wizard {
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).ui_stack_info(painted_fill(p.surface0)));
         content.set_clip_rect(body.intersect(ui.clip_rect()));
         let scene = match step {
+            Step::Features => Some(Scene::Presets),
             Step::Explore => Some(Scene::Feature(self.feature)),
             Step::Layout => Some(self.scene),
             Step::Messages => Some(Scene::Messages),
@@ -485,6 +554,7 @@ impl Wizard {
             }
             ui.push_id(step.id(), |ui| match step {
                 Step::Start => self.start(ui, p, state.config.settings_level == SettingsLevel::Experimental),
+                Step::Features => self.features_step(ui, p),
                 Step::Explore => close |= self.explore(ui, p, state),
                 Step::Daemon => self.daemon.show(ui, p, state),
                 Step::Tools => self.tools.show(ui, p, state),
@@ -567,6 +637,34 @@ impl Wizard {
         });
         ui.add_space(14.0);
         ui.label(muted(p, "This changes which settings you see. Your agent permissions stay the same."));
+    }
+
+    fn features_step(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut clicked = None;
+        for (idx, preset) in OnboardingPreset::ALL.into_iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(10.0);
+            }
+            let selected = self.draft.onboarding_preset == preset;
+            if preset_choice_card(ui, p, preset, selected).clicked() {
+                clicked = Some(preset);
+            }
+        }
+        if let Some(preset) = clicked {
+            self.select_preset(preset);
+        }
+        ui.add_space(12.0);
+        if !self.preset_changed && self.has_custom_tools() {
+            ui.label(muted(
+                p,
+                "Your current tool customizations stay as they are unless you pick an option above.",
+            ));
+            ui.add_space(4.0);
+        }
+        ui.label(muted(
+            p,
+            "You can turn any tool on or off anytime in Settings → Plugins or the Command Palette.",
+        ));
     }
 
     /// Interactive showcase grid + detail panel. Returns whether a quick-try action closed tour mode.
@@ -866,6 +964,25 @@ impl Wizard {
         card(ui, p, |ui| {
             for (step, name, value) in [
                 (Step::Start, "Settings", d.settings_level.label().to_owned()),
+                (
+                    Step::Features,
+                    "Workflow",
+                    if d.onboarding_preset.enables_experimental() {
+                        format!(
+                            "{} · CPU {} · FPS HUD {} · Experimental on",
+                            d.onboarding_preset.label(),
+                            on_off(d.show_cpu_use),
+                            on_off(d.show_fps_hud)
+                        )
+                    } else {
+                        format!(
+                            "{} · CPU {} · FPS HUD {}",
+                            d.onboarding_preset.label(),
+                            on_off(d.show_cpu_use),
+                            on_off(d.show_fps_hud)
+                        )
+                    },
+                ),
                 (Step::Daemon, "Connection", self.daemon.summary()),
                 (Step::Tools, "Subscriptions", self.tools.summary()),
                 (
@@ -1134,6 +1251,206 @@ fn example_group(ui: &mut Ui, p: &Palette, heading: &str, examples: &[&str]) {
                 });
             });
     }
+}
+
+const fn preset_icon(preset: OnboardingPreset) -> Icon {
+    match preset {
+        OnboardingPreset::Focused => Icon::MessageSquare,
+        OnboardingPreset::Standard => Icon::SlidersHorizontal,
+        OnboardingPreset::Everything => Icon::Zap,
+        OnboardingPreset::Daredevil => Icon::Sparkles,
+    }
+}
+
+fn paint_chip_row(ui: &mut Ui, p: &Palette, heading: &str, items: &[&str], muted_chip: bool) {
+    if items.is_empty() {
+        return;
+    }
+    let radius = if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(5) };
+    let fill = if muted_chip { p.surface0 } else { p.accent_tint(0.12) };
+    let stroke = Stroke::new(1.0, if muted_chip { p.border } else { p.border_accent });
+    let ink = if muted_chip { p.foreground_extra_muted } else { p.foreground_muted };
+    let head_font = ui_font(Weight::Medium, 11.0);
+    let chip_font = ui_font(Weight::Medium, 11.0);
+    let head_galley = ui.painter().layout_no_wrap(heading.to_owned(), head_font, p.foreground_extra_muted);
+    let chips: Vec<_> = items
+        .iter()
+        .map(|label| ui.painter().layout_no_wrap((*label).to_owned(), chip_font.clone(), ink))
+        .collect();
+    let pad_x = 6.0;
+    let pad_y = 2.0;
+    let gap_x = 5.0;
+    let gap_y = 4.0;
+    let chip_h = chips
+        .iter()
+        .map(|g| g.size().y + pad_y * 2.0)
+        .fold(head_galley.size().y, f32::max)
+        .ceil();
+    let max_w = ui.available_width().max(60.0);
+
+    // First pass: measure wrapped height so we allocate the exact rect inside the card.
+    let mut x = head_galley.size().x + gap_x;
+    let mut rows = 1usize;
+    for g in &chips {
+        let w = (g.size().x + pad_x * 2.0).ceil();
+        if x > 0.0 && x + w > max_w {
+            rows += 1;
+            x = 0.0;
+        }
+        x += w + gap_x;
+    }
+    let total_h = rows as f32 * chip_h + (rows - 1) as f32 * gap_y;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(max_w, total_h), Sense::hover());
+
+    // Second pass: paint heading and chips strictly within rect.
+    let head_w = head_galley.size().x;
+    let mut cx = rect.left();
+    let mut cy = rect.top();
+    let head_y = cy + (chip_h - head_galley.size().y) * 0.5;
+    ui.painter().galley(Pos2::new(cx, head_y), head_galley, p.foreground_extra_muted);
+    cx += head_w + gap_x;
+    for g in chips {
+        let w = (g.size().x + pad_x * 2.0).ceil().min(rect.width());
+        if cx > rect.left() && cx + w > rect.right() + 0.5 {
+            cx = rect.left();
+            cy += chip_h + gap_y;
+        }
+        let chip_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(w, chip_h));
+        ui.painter().rect(chip_rect, radius, fill, stroke, StrokeKind::Inside);
+        let text_pos = Pos2::new(
+            chip_rect.left() + pad_x,
+            chip_rect.center().y - g.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, g, ink);
+        cx += w + gap_x;
+    }
+}
+
+fn preset_choice_card(
+    ui: &mut Ui,
+    p: &Palette,
+    preset: OnboardingPreset,
+    selected: bool,
+) -> egui::Response {
+    let radius = if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(10) };
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(28.0)), Sense::hover());
+                let icon_fill = if selected { p.accent_tint(0.18) } else { neutral_fill(p) };
+                ui.painter().rect_filled(icon_rect, 6, icon_fill);
+                paint_icon(
+                    ui,
+                    preset_icon(preset),
+                    icon_rect.center(),
+                    14.0,
+                    if selected { p.accent_text() } else { p.foreground_muted },
+                );
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 28.0).max(60.0));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+                                ui.label(
+                                    RichText::new(preset.label())
+                                        .font(ui_font(Weight::SemiBold, 14.0))
+                                        .color(p.foreground),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{} settings", preset.settings_level().label()))
+                                        .font(ui_font(Weight::Regular, 11.5))
+                                        .color(if selected { p.accent_text() } else { p.foreground_extra_muted }),
+                                );
+                            });
+                            let desc = wrapped_galley(
+                                ui,
+                                preset.description(),
+                                ui_font(Weight::Regular, 12.5),
+                                p.foreground_muted,
+                                ui.available_width().max(60.0),
+                            );
+                            ui.label(desc);
+                        });
+                    });
+                });
+            });
+
+            ui.add_space(8.0);
+            paint_chip_row(ui, p, "Included", preset.included_labels(), false);
+            let hidden = preset.hidden_labels();
+            if !hidden.is_empty() {
+                ui.add_space(4.0);
+                paint_chip_row(ui, p, "Hidden", hidden, true);
+            }
+            if preset == OnboardingPreset::Daredevil {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (warn_rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(14.0)), Sense::hover());
+                    paint_icon(ui, Icon::TriangleAlert, warn_rect.center(), 12.0, p.status_warning);
+                    let note = wrapped_galley(
+                        ui,
+                        "Experimental features may change or have rough edges. YOLO auto-approval stays off until you turn it on.",
+                        ui_font(Weight::Regular, 11.5),
+                        p.status_warning,
+                        ui.available_width().max(60.0),
+                    );
+                    ui.label(note);
+                });
+            }
+        });
+
+    let rect = inner.response.rect;
+    let id = ui.scope_id().with(("onboarding_preset_card", preset.label()));
+    let resp = ui.interact(rect, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    let hot = resp.hovered() || resp.has_focus();
+    let glow = motion::hover(resp.id, hot);
+    let fill = if selected {
+        p.surface2
+    } else {
+        p.surface1.lerp_to_gamma(p.surface2, glow * 0.7)
+    };
+    let stroke = if selected {
+        Stroke::new(2.0, p.accent_bright)
+    } else if hot {
+        Stroke::new(1.0, p.border_focus)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    ui.painter().set(bg, egui::Shape::rect_filled(rect, radius, fill));
+    ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+    paint_focus_ring(ui, p, rect, &resp);
+
+    let dot_center = Pos2::new(rect.right() - 18.0, rect.top() + 20.0);
+    if selected {
+        ui.painter().circle_filled(dot_center, 7.0, p.accent);
+        ui.painter().circle_filled(dot_center, 2.8, p.on_accent(p.accent));
+    } else {
+        ui.painter().circle_stroke(dot_center, 7.0, Stroke::new(1.25, p.border_accent));
+    }
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::RadioButton,
+            ui.is_enabled(),
+            selected,
+            format!(
+                "{}: {}. {} settings.",
+                preset.label(),
+                preset.description(),
+                preset.settings_level().label()
+            ),
+        )
+    });
+    resp
 }
 
 fn feature_card(
@@ -1917,5 +2234,180 @@ mod tests {
         assert_eq!(state.config.theme, ThemeKind::LiquidGlass);
         assert_eq!(state.active_view, ActiveView::Settings);
         assert!(state.config.settings_level >= SettingsLevel::Standard);
+    }
+
+    #[test]
+    fn onboarding_preset_step_applies_switches_and_renders_cleanly() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Features;
+
+        // Focused hides power tools and telemetry while keeping core Tasks visible.
+        wizard.select_preset(OnboardingPreset::Focused);
+        assert!(wizard.preset_changed);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Focused);
+        assert_eq!(wizard.draft.settings_level, SettingsLevel::Simple);
+        assert!(!wizard.draft.show_cpu_use);
+        assert!(!wizard.draft.show_fps_hud);
+        assert_eq!(wizard.draft.plugin_ui_mode("better-paseo"), crate::config::PluginUiMode::BuiltIn);
+        assert_eq!(wizard.draft.plugin_ui_mode("hive"), crate::config::PluginUiMode::Off);
+        assert_eq!(wizard.draft.plugin_ui_mode("tpui-agent-arena"), crate::config::PluginUiMode::Off);
+        assert_eq!(wizard.draft.plugin_ui_mode("tpui-resources"), crate::config::PluginUiMode::Off);
+        assert_eq!(wizard.draft.plugin_ui_mode("paseo-visual-ask"), crate::config::PluginUiMode::Off);
+
+        // Switching Focused -> Everything restores every tool and telemetry flag.
+        wizard.select_preset(OnboardingPreset::Everything);
+        assert_eq!(wizard.draft.settings_level, SettingsLevel::Expert);
+        assert!(wizard.draft.show_cpu_use);
+        assert!(wizard.draft.show_fps_hud);
+        for (id, _) in OnboardingPreset::Everything.builtin_tool_states() {
+            assert_eq!(wizard.draft.plugin_ui_mode(id), crate::config::PluginUiMode::BuiltIn, "{id}");
+        }
+
+        // Switching Everything -> Focused hides advanced tools cleanly again.
+        wizard.select_preset(OnboardingPreset::Focused);
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state))
+            .textures_delta
+            .clear();
+        assert_eq!(state.config.onboarding_preset, OnboardingPreset::Focused);
+        assert!(!state.frame_stats.show_hud);
+        assert_eq!(state.config.plugin_ui_mode("tpui-agent-graph"), crate::config::PluginUiMode::Off);
+        assert_eq!(state.config.plugin_ui_mode("paseo-yolo"), crate::config::PluginUiMode::Off);
+
+        // Renders cleanly on narrow and wide screens, plus Review summary shows the chosen persona.
+        for (step, width, needle) in [
+            (Step::Features, 420.0, "How do you use AI?"),
+            (Step::Features, 420.0, "Just getting started"),
+            (Step::Features, 900.0, "Daily builder"),
+            (Step::Features, 1440.0, "Orchestrating a fleet"),
+            (Step::Features, 1440.0, "Daredevil"),
+            (Step::Features, 1440.0, "YOLO auto-approval stays off"),
+            (Step::Features, 1440.0, "Settings → Plugins"),
+            (Step::Review, 420.0, "Workflow"),
+            (Step::Review, 1440.0, "Just getting started · CPU off · FPS HUD off"),
+        ] {
+            wizard.step = step;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1100.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                assert!(!wizard.show(ui, &mut state));
+            });
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    assert!(
+                        text.visual_bounding_rect().right() <= width + 1.0,
+                        "step={step:?} width={width} clipped {:?}",
+                        text.galley.text()
+                    );
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            let joined = texts.join("\n");
+            assert!(joined.contains(needle), "step={step:?} width={width} missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn onboarding_preset_rerun_preserves_manual_tool_overrides() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.config.apply_onboarding_preset(OnboardingPreset::Focused);
+        // User manually enables Schedules and Statistics after initial onboarding.
+        state.config.set_plugin_ui_mode("tpui-schedules", crate::config::PluginUiMode::BuiltIn);
+        state.config.set_plugin_ui_mode("paseo-statistics", crate::config::PluginUiMode::BuiltIn);
+        state.config.show_fps_hud = true;
+
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Features;
+        // User reviews without clicking a preset card and finishes.
+        assert!(!wizard.preset_changed);
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state))
+            .textures_delta
+            .clear();
+
+        assert_eq!(state.config.onboarding_preset, OnboardingPreset::Focused);
+        assert_eq!(state.config.plugin_ui_mode("tpui-schedules"), crate::config::PluginUiMode::BuiltIn);
+        assert_eq!(state.config.plugin_ui_mode("paseo-statistics"), crate::config::PluginUiMode::BuiltIn);
+        assert_eq!(state.config.plugin_ui_mode("hive"), crate::config::PluginUiMode::Off);
+        assert!(state.config.show_fps_hud);
+    }
+
+    #[test]
+    fn onboarding_preset_keyboard_navigation_and_preview_updates() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Features;
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Standard);
+
+        let send_key = |wizard: &mut Wizard, state: &mut AppState, key: Key| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!(!wizard.show(ui, state));
+            });
+            out.textures_delta.clear();
+        };
+
+        send_key(&mut wizard, &mut state, Key::Num1);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Focused);
+        assert!(wizard.preset_changed);
+        send_key(&mut wizard, &mut state, Key::ArrowDown);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Standard);
+        send_key(&mut wizard, &mut state, Key::ArrowRight);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Everything);
+        send_key(&mut wizard, &mut state, Key::ArrowDown);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Daredevil);
+        assert_eq!(
+            super::super::settings::enabled_experimental_count(&wizard.draft),
+            4,
+            "Daredevil must enable every registered experimental feature"
+        );
+        send_key(&mut wizard, &mut state, Key::ArrowDown);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Focused);
+        assert_eq!(super::super::settings::enabled_experimental_count(&wizard.draft), 0);
+
+        // Finishing on Daredevil enables all experimental features and never arms YOLO mode.
+        send_key(&mut wizard, &mut state, Key::Num4);
+        assert_eq!(wizard.draft.onboarding_preset, OnboardingPreset::Daredevil);
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state))
+            .textures_delta
+            .clear();
+        assert_eq!(state.config.settings_level, SettingsLevel::Experimental);
+        assert_eq!(super::super::settings::enabled_experimental_count(&state.config), 4);
+        assert!(!state.yolo_mode, "Daredevil must never silently arm YOLO mode");
+
+        let daredevil_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Daredevil), Scene::Presets);
+        assert!(daredevil_preview.iter().any(|t| t == "EXP"));
+        assert!(daredevil_preview.iter().any(|t| t == "FPS"));
+        assert!(daredevil_preview.iter().any(|t| t == "CPU"));
+
+        let focused_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Focused), Scene::Presets);
+        assert!(focused_preview.iter().any(|t| t == "Tasks"));
+        assert!(focused_preview.iter().any(|t| t == "1 shown"));
+        assert!(!focused_preview.iter().any(|t| t == "Hive"));
+        assert!(!focused_preview.iter().any(|t| t == "CPU"));
+        assert!(!focused_preview.iter().any(|t| t == "FPS"));
+
+        let std_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Standard), Scene::Presets);
+        assert!(std_preview.iter().any(|t| t == "Schedules"));
+        assert!(std_preview.iter().any(|t| t == "Resources"));
+        assert!(std_preview.iter().any(|t| t == "CPU"));
+        assert!(!std_preview.iter().any(|t| t == "FPS"));
+        assert!(!std_preview.iter().any(|t| t == "YOLO mode"));
+
+        let all_preview = preview_texts(|d| d.apply_onboarding_preset(OnboardingPreset::Everything), Scene::Presets);
+        assert!(all_preview.iter().any(|t| t == "17 shown"));
+        assert!(all_preview.iter().any(|t| t == "Hive"));
+        assert!(all_preview.iter().any(|t| t == "CPU"));
+        assert!(all_preview.iter().any(|t| t == "FPS"));
     }
 }

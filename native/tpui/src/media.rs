@@ -524,6 +524,7 @@ fn worker_file_path(uri: &str) -> Result<PathBuf, String> {
     if direct.is_file() {
         return Ok(direct);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(parsed) = url::Url::parse(uri)
         && let Ok(decoded) = parsed.to_file_path()
         && decoded.is_file()
@@ -1603,11 +1604,19 @@ fn format_dimensions(size: Vec2, is_vector: bool) -> String {
 }
 
 fn local_file_path(uri: &str) -> Option<PathBuf> {
-    let parsed = url::Url::parse(uri).ok()?;
-    if parsed.scheme() != "file" {
-        return None;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = uri;
+        None
     }
-    parsed.to_file_path().ok()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let parsed = url::Url::parse(uri).ok()?;
+        if parsed.scheme() != "file" {
+            return None;
+        }
+        parsed.to_file_path().ok()
+    }
 }
 
 fn apply_lightbox_zoom(view: &mut LightboxView, factor: f32, anchor: Pos2, center: Pos2) {

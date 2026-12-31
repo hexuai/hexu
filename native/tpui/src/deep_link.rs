@@ -427,6 +427,7 @@ struct LoopbackEndpoint {
     pid: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(all(not(test), not(windows)), expect(dead_code, reason = "used by Windows single-instance IPC and tests"))]
 fn generate_ipc_token() -> io::Result<String> {
     use ring::rand::{SecureRandom, SystemRandom};
@@ -440,6 +441,12 @@ fn generate_ipc_token() -> io::Result<String> {
         let _ = write!(&mut hex, "{b:02x}");
     }
     Ok(hex)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+fn generate_ipc_token() -> std::io::Result<String> {
+    Err(std::io::Error::other("deep-link IPC unsupported in browser"))
 }
 
 #[cfg_attr(all(not(test), not(windows)), expect(dead_code, reason = "used by Windows single-instance IPC and tests"))]

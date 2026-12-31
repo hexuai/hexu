@@ -1267,11 +1267,22 @@ impl ContextBiaser {
                     consider(idx, 1.35);
                 }
             } else {
-                // Multi-word exact compact match (e.g. `"vibe mode"` -> `Vibe Mode`, `"work tree"` -> `Worktree`,
+                // Multi-word exact compact match (e.g. `"work tree"` -> `Worktree`,
                 // `"sub agent"` -> `Subagent`, `"fast frame"` -> `FastFrame`, `"tp ui"` -> `TPUI`).
-                let already_exact = span.len() == 1 && span[0].core == term.canonical
-                    || span_matches_canonical_exact(span, &term.canonical);
-                if !already_exact && !(term.is_filename && !span_has_ext_hint(span, &term.file_ext)) {
+                let already_exact = span_matches_canonical_exact(span, &term.canonical);
+                // Do not perform case-only rewrites on already-spelled multi-word common English
+                // phrases (e.g. `"vibe mode"`, `"setup wizard"`) unless explicitly added by user.
+                let case_only_common_phrase = term.source != BiasSource::UserCustom
+                    && term.canonical.contains(' ')
+                    && span_matches_canonical_case_insensitive(span, &term.canonical)
+                    && term
+                        .canonical
+                        .split_whitespace()
+                        .all(|w| is_common_english(&w.to_ascii_lowercase()));
+                if !already_exact
+                    && !case_only_common_phrase
+                    && !(term.is_filename && !span_has_ext_hint(span, &term.file_ext))
+                {
                     // Guard against accidental 2-word common-English collisions with a single common word.
                     if is_distinctive_term(&term.canonical) || term.source == BiasSource::UserCustom {
                         consider(idx, 1.45 + 0.15 * span.len() as f32);
@@ -1548,6 +1559,19 @@ fn span_matches_canonical_exact(span: &[Token<'_>], canonical: &str) -> bool {
     let mut parts = canonical.split_whitespace();
     for tok in span {
         if parts.next() != Some(tok.core) {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
+fn span_matches_canonical_case_insensitive(span: &[Token<'_>], canonical: &str) -> bool {
+    let mut parts = canonical.split_whitespace();
+    for tok in span {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if !tok.core.eq_ignore_ascii_case(part) {
             return false;
         }
     }
@@ -1844,7 +1868,7 @@ fn tokenize(input: &str) -> Vec<Token<'_>> {
 // Release-mode benchmark CLI (`--bench-dictation-bias <corpus.json>`)
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", not(target_arch = "wasm32")))]
 pub fn run_bench_cli(corpus_path: &str) {
     use serde::{Deserialize, Serialize};
     use std::time::Instant;
@@ -2045,7 +2069,8 @@ mod tests {
             ("enable ghost tea terminal support", "enable Ghostty terminal support"),
             ("launch a micro vm sandbox", "launch a MicroVM sandbox"),
             ("run benchmarks on sort ee", "run benchmarks on Sortie"),
-            ("turn on vibe mode please", "turn on Vibe Mode please"),
+            ("turn on vibemode please", "turn on Vibe Mode please"),
+            ("Turn on vibe mode when the tests pass.", "Turn on vibe mode when the tests pass."),
             ("create a new work tree for this fix", "create a new Worktree for this fix"),
             ("spawn a sub agent to audit tests", "spawn a Subagent to audit tests"),
             ("render with web gpu and web gl two", "render with WebGPU and WebGL2"),

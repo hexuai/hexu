@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub const PLUGIN: &str = "paseo-manager";
 pub const DEFAULT_MANAGER_NAME: &str = "Manager";

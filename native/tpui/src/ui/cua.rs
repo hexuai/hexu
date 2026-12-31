@@ -20,7 +20,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use serde_json::json;
-use std::time::Instant;
+use crate::time::Instant;
 
 /// Short label describing the state of computer use for split pane headers and drag ghosts.
 pub(crate) fn cua_pane_title(state: &AppState) -> String {

@@ -3569,8 +3569,8 @@ fn show_connection_section(
                         .then(|| lan_view.state.manual_password.clone());
                     let id = format!(
                         "remote-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
+                        crate::time::SystemTime::now()
+                            .duration_since(crate::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_millis())
                     );
                     config.upsert_saved_host(SavedHost {

@@ -1,7 +1,7 @@
 pub mod fight;
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 use fight::{Activity, Bout, Corner, Fight, Ruling};
 

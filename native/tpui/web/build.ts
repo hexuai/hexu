@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, copyFileSync } from "nod
 import path from "node:path";
 
 const WEB_DIR = path.resolve(import.meta.dir);
+const TPUI_DIR = path.resolve(WEB_DIR, "..");
 const REPO_ROOT = path.resolve(WEB_DIR, "../../..");
 
 interface CliOptions {
@@ -110,7 +111,7 @@ function runOrThrow(cmd: string[], cwd: string): void {
 }
 
 function readLockedWasmBindgenVersion(): string | null {
-  const lockPath = path.join(WEB_DIR, "Cargo.lock");
+  const lockPath = path.join(TPUI_DIR, "Cargo.lock");
   if (!existsSync(lockPath)) {
     return null;
   }
@@ -133,7 +134,7 @@ function checkTools(): void {
   const lockedVersion = readLockedWasmBindgenVersion();
   if (lockedVersion && cliVersion !== lockedVersion) {
     throw new Error(
-      `wasm-bindgen CLI version (${cliVersion}) does not match native/tpui/web/Cargo.lock (${lockedVersion}). Install the matching CLI: cargo install wasm-bindgen-cli --version ${lockedVersion} --locked`,
+      `wasm-bindgen CLI version (${cliVersion}) does not match native/tpui/Cargo.lock (${lockedVersion}). Install the matching CLI: cargo install wasm-bindgen-cli --version ${lockedVersion} --locked`,
     );
   }
 }
@@ -152,22 +153,24 @@ function buildBundle(opts: CliOptions): void {
     "cargo",
     "build",
     "--manifest-path",
-    path.join(WEB_DIR, "Cargo.toml"),
+    path.join(TPUI_DIR, "Cargo.toml"),
+    "--example",
+    "tpui_web",
     "--target",
     "wasm32-unknown-unknown",
     "--locked",
   ];
   if (opts.release) {
-    cargoArgs.push("--release");
+    cargoArgs.push("--profile", "wasm-release");
   }
-  console.log("[tpui-web] Compiling wasm32-unknown-unknown...");
+  console.log("[tpui-web] Compiling full desktop TPUI for wasm32-unknown-unknown...");
   runOrThrow(cargoArgs, REPO_ROOT);
 
-  const profileDir = opts.release ? "release" : "debug";
+  const profileDir = opts.release ? "wasm-release" : "debug";
   const targetDir = process.env.CARGO_TARGET_DIR
     ? path.resolve(process.env.CARGO_TARGET_DIR)
-    : path.join(WEB_DIR, "target");
-  const wasmInput = path.join(targetDir, "wasm32-unknown-unknown", profileDir, "tpui_web.wasm");
+    : path.join(TPUI_DIR, "target");
+  const wasmInput = path.join(targetDir, "wasm32-unknown-unknown", profileDir, "examples", "tpui_web.wasm");
   if (!existsSync(wasmInput)) {
     throw new Error(`Expected compiled WASM file not found: ${wasmInput}`);
   }
@@ -197,6 +200,7 @@ function buildBundle(opts: CliOptions): void {
         "wasm-opt",
         "-O3",
         "--strip-debug",
+        "--strip-producers",
         "--enable-bulk-memory",
         "--enable-nontrapping-float-to-int",
         "--enable-sign-ext",

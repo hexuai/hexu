@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Timeout for local inspection commands.
 const CHECK: Duration = Duration::from_secs(30);
@@ -2403,8 +2403,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "tpui-fake-tp-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2529,8 +2529,8 @@ esac
         let dir = std::env::temp_dir().join(format!(
             "tpui-runtime-detect-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2628,8 +2628,8 @@ esac
         let dir = std::env::temp_dir().join(format!(
             "tpui-switch-runtime-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));

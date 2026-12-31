@@ -11,7 +11,7 @@ use crate::processes::Owner;
 use crate::toast::Toast;
 use crate::ui::processes::ProcessView;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Percent of one core from which an agent counts as busy.
 const BUSY_CPU: f32 = 20.0;

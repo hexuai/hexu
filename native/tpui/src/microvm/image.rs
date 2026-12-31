@@ -1,6 +1,9 @@
 mod manager;
 pub(crate) use manager::{prepare, registry_reference};
+#[cfg(not(target_arch = "wasm32"))]
 use super::{Job, worker};
+#[cfg(target_arch = "wasm32")]
+use super::{Job, unavailable};
 use serde::{Deserialize, Deserializer};
 use std::io::Read as _;
 use std::sync::{Arc, OnceLock};
@@ -18,6 +21,14 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn check_image_release(_ctx: egui::Context) -> Job<Option<semver::Version>> {
+    Arc::new(OnceLock::from(Err(
+        "MicroVM image checks are unavailable in the browser.".into(),
+    )))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check_image_release(ctx: egui::Context) -> Job<Option<semver::Version>> {
     if cfg!(test) {
         return Arc::new(OnceLock::from(Err(

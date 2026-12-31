@@ -242,6 +242,7 @@ pub(crate) fn svg_options() -> &'static usvg::Options<'static> {
                 db.set_sans_serif_family("Inter");
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         db.load_system_fonts();
         opt
     })
@@ -1414,7 +1415,7 @@ pub(crate) fn render_sync_for_test(source: &str, p: &Palette) -> Result<(String,
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
-    use std::time::Instant;
+    use crate::time::Instant;
 
     #[test]
     fn renders_all_paseo_themes_with_crisp_pixels() {

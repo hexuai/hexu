@@ -29,7 +29,7 @@ use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub(crate) mod spoken;
 
@@ -213,7 +213,7 @@ impl Page {
             Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
             Self::BugReports => state.config.builtin_plugin_uis.use_bug_reports(),
-            Self::VisualAsk => state.config.builtin_plugin_uis.enabled,
+            Self::VisualAsk => state.config.builtin_plugin_uis.use_visual_ask(),
         }
     }
 }

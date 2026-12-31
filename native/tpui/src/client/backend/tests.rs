@@ -8,7 +8,7 @@ use crate::state::{AppState, ConnectionState};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 const ADDRESS: &str = "scripted://agents";

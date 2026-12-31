@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What `tp start` calls its scope.
 const TP_SCOPE: &str = "Paseo daemon started by tp";

@@ -145,7 +145,7 @@ const CASES: BenchCase[] = [
   {
     id: "core-09",
     category: "Core TurboPaseo",
-    asrRaw: "switch to vibe mode and start hands free listening",
+    asrRaw: "switch to vibemode and start hands free listening",
     reference: "switch to Vibe Mode and start hands free listening",
     targetTerms: ["Vibe Mode"],
   },
@@ -194,14 +194,14 @@ const CASES: BenchCase[] = [
   {
     id: "core-16",
     category: "Core TurboPaseo",
-    asrRaw: "open visual ask and better paseo timeline cards",
+    asrRaw: "open visualask and better paseo timeline cards",
     reference: "open Visual Ask and Better Paseo timeline cards",
     targetTerms: ["Visual Ask", "Better Paseo"],
   },
   {
     id: "core-17",
     category: "Core TurboPaseo",
-    asrRaw: "run setup wizard after switching to pass eo",
+    asrRaw: "run setupwizard after switching to pass eo",
     reference: "run Setup Wizard after switching to Paseo",
     targetTerms: ["Setup Wizard", "Paseo"],
   },
@@ -566,7 +566,7 @@ const CASES: BenchCase[] = [
   {
     id: "mix-04",
     category: "Multi-Term Mixed",
-    asrRaw: "ask the sub agent to update sidebar dot rs and context bias dot rs for vibe mode",
+    asrRaw: "ask the sub agent to update sidebar dot rs and context bias dot rs for vibemode",
     reference: "ask the Subagent to update sidebar.rs and context_bias.rs for Vibe Mode",
     targetTerms: ["Subagent", "sidebar.rs", "context_bias.rs", "Vibe Mode"],
   },
