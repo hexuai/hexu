@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>TPUI Web (Experimental)</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #181b1a;
+      color: #fafafa;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    #tpui-stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    canvas#tpui_canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+    }
+
+    #tpui-boot {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 24px;
+      text-align: center;
+      background: #181b1a;
+      color: #fafafa;
+      z-index: 10;
+    }
+
+    #tpui-boot[hidden] {
+      display: none;
+    }
+
+    #tpui-boot .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: #20744a;
+      color: #ffffff;
+    }
+
+    #tpui-boot .status {
+      font-size: 14px;
+      color: #a1a5a4;
+      max-width: 520px;
+      line-height: 1.5;
+    }
+
+    #tpui-boot .error {
+      color: #f7796d;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      max-width: 640px;
+      text-align: left;
+      background: #1e2120;
+      border: 1px solid rgba(250, 250, 250, 0.12);
+      border-radius: 6px;
+      padding: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="tpui-stage">
+    <canvas id="tpui_canvas" aria-label="TPUI Web Workspace"></canvas>
+  </div>
+  <div id="tpui-boot" role="status" aria-live="polite">
+    <span class="badge">Experimental: TPUI Web (WASM)</span>
+    <div id="tpui-boot-status" class="status">Loading WebAssembly module and graphics backend...</div>
+    <pre id="tpui-boot-error" class="error" hidden></pre>
+  </div>
+  <script type="module">
+    import init, { start_tpui_web } from "./tpui_web.js";
+
+    const boot = document.getElementById("tpui-boot");
+    const statusEl = document.getElementById("tpui-boot-status");
+    const errorEl = document.getElementById("tpui-boot-error");
+
+    function showError(message) {
+      statusEl.textContent = "TPUI Web could not start in this browser.";
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+    }
+
+    async function bootApp() {
+      try {
+        await init();
+        const backend = await start_tpui_web("tpui_canvas");
+        boot.hidden = true;
+        console.info("[tpui-web] started with graphics backend:", backend);
+      } catch (err) {
+        const text = err instanceof Error ? (err.stack || err.message) : String(err);
+        console.error("[tpui-web] startup failed:", err);
+        showError(text);
+      }
+    }
+
+    bootApp();
+  </script>
+</body>
+</html>
