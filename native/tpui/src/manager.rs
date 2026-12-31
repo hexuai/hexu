@@ -3480,6 +3480,7 @@ impl AppState {
                             return true;
                         }
                         let mut cleared = 0usize;
+                        let mut cleared_workspaces = Vec::new();
                         for id in &ids {
                             if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
                                 continue;
@@ -3487,6 +3488,9 @@ impl AppState {
                             if let Some(entry) = self.agents.get_mut(id) {
                                 entry.snapshot.requires_attention = Some(false);
                                 entry.snapshot.attention_reason = None;
+                                if let Some(ws_id) = entry.snapshot.workspace_id.clone() {
+                                    cleared_workspaces.push(ws_id);
+                                }
                             }
                             self.send_cmd(UiCommand::ClearAttention {
                                 agent_id: id.clone(),
@@ -3495,6 +3499,14 @@ impl AppState {
                         }
                         if cleared > 0 {
                             self.rebuild_sorted_agents();
+                            for ws_id in cleared_workspaces {
+                                if self.workspace_status(&ws_id) != AgentStatus::Unread
+                                    && let Some(ws) = self.workspaces.get_mut(&ws_id)
+                                    && ws.status == "attention"
+                                {
+                                    ws.status = "done".to_owned();
+                                }
+                            }
                             self.rebuild_sorted_workspaces();
                             self.sidebar_tree.mark_dirty();
                             self.changes.pane(Pane::Sidebar);

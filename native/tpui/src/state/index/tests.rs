@@ -1,4 +1,4 @@
-use crate::client::{DaemonClientHandle, DaemonEvent};
+use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
 use crate::config::{AppConfig, SidebarSort};
 use crate::protocol::{AgentSnapshot, AgentStatus, ProjectDescriptor, WorkspaceDescriptor};
 use crate::state::{AgentEntry, AppState};
@@ -460,4 +460,166 @@ fn pin_acknowledgement_and_failed_unpin_preserve_custom_order() {
     state.finish_workspace_pin("unpinned", None);
     assert_eq!(state.workspaces["unpinned"].pinned_at, confirmed_at);
     assert_eq!(state.sorted_workspace_ids[0], "unpinned");
+}
+
+#[test]
+fn selecting_last_unread_agent_clears_workspace_green_dot_immediately() {
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.config.sidebar_sort = SidebarSort::StatusPriority;
+    for ws_id in ["ws-single", "ws-pair", "ws-split"] {
+        state.workspaces.insert(
+            ws_id.into(),
+            WorkspaceDescriptor {
+                id: ws_id.into(),
+                name: ws_id.into(),
+                status: "attention".into(),
+                ..Default::default()
+            },
+        );
+    }
+    for (id, ws_id) in [
+        ("a-single", "ws-single"),
+        ("a-pair-1", "ws-pair"),
+        ("a-pair-2", "ws-pair"),
+        ("a-split", "ws-split"),
+    ] {
+        let snap = AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some(ws_id.into()),
+            status: "idle".into(),
+            requires_attention: Some(true),
+            attention_reason: Some("finished".into()),
+            ..Default::default()
+        };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.rebuild_sorted_workspaces();
+    assert_eq!(state.workspace_status("ws-single"), AgentStatus::Unread);
+    assert_eq!(state.workspace_status("ws-pair"), AgentStatus::Unread);
+    assert_eq!(state.workspace_status("ws-split"), AgentStatus::Unread);
+    assert_eq!(state.non_idle_count(), 3);
+    assert_eq!(state.attention_rows.len(), 4);
+
+    // Selecting the sole unread agent clears its green dot immediately despite stale ws.status.
+    state.select_agent("a-single".into());
+    assert_eq!(state.agents["a-single"].snapshot.requires_attention, Some(false));
+    assert_eq!(state.agents["a-single"].snapshot.attention_reason, None);
+    assert_eq!(state.workspace_status("ws-single"), AgentStatus::Idle);
+    assert_eq!(state.workspaces["ws-single"].status, "done");
+    assert_eq!(state.non_idle_count(), 2);
+    assert!(!state.attention_rows.iter().any(|(id, _)| id == "a-single"));
+    assert_eq!(state.sorted_workspace_ids.last().map(String::as_str), Some("ws-single"));
+
+    // Clearing one of two unread agents keeps the workspace Unread until the last one is viewed.
+    state.select_agent("a-pair-1".into());
+    assert_eq!(state.workspace_status("ws-pair"), AgentStatus::Unread);
+    assert_eq!(state.workspaces["ws-pair"].status, "attention");
+    assert_eq!(state.non_idle_count(), 2);
+    state.select_agent("a-pair-2".into());
+    assert_eq!(state.workspace_status("ws-pair"), AgentStatus::Idle);
+    assert_eq!(state.workspaces["ws-pair"].status, "done");
+    assert_eq!(state.non_idle_count(), 1);
+
+    // Switching focus via split_layout clears attention and updates workspace status too.
+    state.split_layout = crate::tabs_layout::SplitLayout::from_agents(
+        &["a-split".into(), "a-single".into()],
+        crate::tabs_layout::SplitAxis::Horizontal,
+    );
+    state.selected_agent_id = Some("a-single".into());
+    state.sync_selection_to_active_pane();
+    assert_eq!(state.agents["a-split"].snapshot.requires_attention, Some(false));
+    assert_eq!(state.workspace_status("ws-split"), AgentStatus::Idle);
+    assert_eq!(state.workspaces["ws-split"].status, "done");
+    assert_eq!(state.non_idle_count(), 0);
+    assert!(state.attention_rows.is_empty());
+
+    let mut cleared = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let UiCommand::ClearAttention { agent_id } = cmd {
+            cleared.push(agent_id);
+        }
+    }
+    assert_eq!(cleared, ["a-single", "a-pair-1", "a-pair-2", "a-split"]);
+}
+
+#[test]
+fn loaded_agents_override_stale_attention_workspace_status_and_unloaded_fall_back() {
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    for (ws_id, status) in [
+        ("ws-idle", "attention"),
+        ("ws-running", "attention"),
+        ("ws-unread", "attention"),
+        ("ws-needs-input", "needs_input"),
+        ("ws-ws-running", "running"),
+        ("ws-failed", "failed"),
+        ("ws-unloaded-attention", "attention"),
+        ("ws-unloaded-needs-input", "needs_input"),
+        ("ws-unloaded-running", "running"),
+        ("ws-unloaded-failed", "failed"),
+    ] {
+        state.workspaces.insert(
+            ws_id.into(),
+            WorkspaceDescriptor {
+                id: ws_id.into(),
+                name: ws_id.into(),
+                status: status.into(),
+                ..Default::default()
+            },
+        );
+    }
+    for (id, ws_id, status, attention) in [
+        ("a-idle", "ws-idle", "idle", false),
+        ("a-running", "ws-running", "running", false),
+        ("a-unread-idle", "ws-unread", "idle", false),
+        ("a-unread-yes", "ws-unread", "idle", true),
+        ("a-ni-idle", "ws-needs-input", "idle", false),
+        ("a-wr-idle", "ws-ws-running", "idle", false),
+        ("a-fail-idle", "ws-failed", "idle", false),
+    ] {
+        let snap = AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some(ws_id.into()),
+            status: status.into(),
+            requires_attention: Some(attention),
+            ..Default::default()
+        };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.rebuild_sorted_workspaces();
+
+    assert_eq!(state.workspace_status("ws-idle"), AgentStatus::Idle);
+    assert_eq!(state.workspace_status("ws-running"), AgentStatus::Running);
+    assert_eq!(state.workspace_status("ws-unread"), AgentStatus::Unread);
+
+    // Non-"attention" workspace statuses stay intact even when loaded agents are idle.
+    assert_eq!(state.workspace_status("ws-needs-input"), AgentStatus::NeedsInput);
+    assert_eq!(state.workspace_status("ws-ws-running"), AgentStatus::Running);
+    assert_eq!(state.workspace_status("ws-failed"), AgentStatus::Failed);
+
+    // Workspaces whose agents have not been fetched yet fall back to WorkspaceDescriptor.status.
+    assert_eq!(state.workspace_status("ws-unloaded-attention"), AgentStatus::Unread);
+    assert_eq!(state.workspace_status("ws-unloaded-needs-input"), AgentStatus::NeedsInput);
+    assert_eq!(state.workspace_status("ws-unloaded-running"), AgentStatus::Running);
+    assert_eq!(state.workspace_status("ws-unloaded-failed"), AgentStatus::Failed);
+
+    // Only ws-idle is Idle; the other 9 workspaces remain non-idle.
+    assert_eq!(state.non_idle_count(), 9);
 }
