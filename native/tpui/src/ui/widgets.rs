@@ -923,12 +923,33 @@ pub fn clicked_alone(resp: &Response) -> bool {
 }
 
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
+/// Escape keeps it, see [`open_question`].
 pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     ui.spacing_mut().item_spacing.x = 6.0;
     let remove = TextButton::new(ButtonKind::Danger, remove).show(ui, p);
     let keep = TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p);
     let remove = clicked_alone(&remove);
-    (remove || keep.clicked()).then_some(remove)
+    let is_kept = ui.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("open_question"), keep.id);
+        let kept = egui::Id::unique("kept_question");
+        let is_kept = d.get_temp(kept) == Some(keep.id);
+        if is_kept {
+            d.remove::<egui::Id>(kept);
+        }
+        is_kept
+    });
+    (remove || keep.clicked() || is_kept).then_some(remove)
+}
+
+/// The last question of [`confirm_removal`] while it is on the screen.
+pub fn open_question(ctx: &egui::Context) -> Option<egui::Id> {
+    let keep = ctx.data(|d| d.get_temp(egui::Id::unique("open_question")))?;
+    ctx.read_response(keep).map(|_| keep)
+}
+
+/// Answers a question from [`open_question`] like its "Keep" button.
+pub fn keep_question(ctx: &egui::Context, question: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("kept_question"), question));
 }
 
 /// The fill of an active button or a selected row on any surface. What is on such a row takes

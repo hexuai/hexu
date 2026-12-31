@@ -6,7 +6,7 @@ use crate::toast::Toast;
 use crate::ui::widgets::ScrollKey;
 use crate::ui::{
     better_paseo, browser, bug_reports, completions, explorer, find, input, quick_terminal, settings,
-    sidebar, stroll, tabs,
+    sidebar, stroll, tabs, widgets,
 };
 use crate::{media, mermaid};
 use egui::{Key, Modifiers};
@@ -598,6 +598,8 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     };
     let escape_is_taken =
         focused_reply.is_none() && (left_field || (!editing && explorer::has_open_part(state)));
+    let open_question = widgets::open_question(ctx);
+    let mut kept_question = None;
     let mut close_reply = None;
     let mut triggered_actions = Vec::new();
     let mut armed_prefix = false;
@@ -697,6 +699,8 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 cancel_dictation = true;
             } else if focused_reply.is_some() {
                 close_reply = focused_reply.take();
+            } else if open_question.is_some() {
+                kept_question = open_question;
             } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
@@ -782,6 +786,9 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_secs_f64(
             crate::keybindings::CHORD_TIMEOUT_SECS,
         ));
+    }
+    if let Some(question) = kept_question {
+        widgets::keep_question(ctx, question);
     }
     if let Some(workspace) = close_reply {
         explorer::board::close_reply(ctx, state, workspace);

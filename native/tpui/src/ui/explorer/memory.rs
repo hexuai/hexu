@@ -1183,6 +1183,29 @@ mod tests {
     }
 
     #[test]
+    fn escape_keeps_a_fact_before_it_stops_the_agent() {
+        use crate::ui::tests::{key_press, run_pass};
+        let (ctx, mut state, mut commands) = manager_memory_state();
+        state.agents.get_mut("mgr-1").unwrap().snapshot.status = "running".into();
+        state.focus_composer = false;
+        state.manager.memory.confirm_delete_key = Some("sortie_profile".into());
+        run_pass(&ctx, &mut state, Vec::new());
+        let mut stops = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, UiCommand::CancelAgent { .. }))
+                .count()
+        };
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!((state.manager.memory.confirm_delete_key.as_deref(), stops()), (None, 0));
+        assert_eq!(state.manager.memory.entries.len(), 1);
+        for _ in 0..2 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(stops(), 1);
+    }
+
+    #[test]
     fn a_long_name_leaves_room_for_the_age_and_the_buttons() {
         let (ctx, mut state, _rx) = manager_memory_state();
         let entry = &mut state.manager.memory.entries[0];
