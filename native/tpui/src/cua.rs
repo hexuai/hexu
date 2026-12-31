@@ -7,7 +7,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Parameters to open a live VNC/SHM stream for the private desktop.
 #[derive(Clone)]

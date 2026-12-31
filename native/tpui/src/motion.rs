@@ -13,7 +13,7 @@ use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Motion starts this far in, so that the frame that starts it already moves.
 pub const LEAD: f64 = 1.0 / 60.0;

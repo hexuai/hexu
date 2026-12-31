@@ -24,7 +24,7 @@ Use the [desktop guide](guides/tpui.md) for setup and shortcuts, or [search Sett
 - [Find workspaces](guides/tpui.md#finding-a-workspace), [review turns](guides/tpui.md#agents-and-changes), [Sweep](guides/tpui.md#sweep)
 - [Split/maximize panes](guides/tpui.md#terminals-and-browser-tabs), [terminal search](guides/tpui.md#terminal-controls), [ports and uploads](guides/tpui.md#remote-terminals)
 - [Manager](guides/tpui.md#manager), [schedules](guides/tpui.md#schedules), [workspace board](guides/tpui.md#workspace-board)
-- [Agent arena](guides/tpui.md#agent-arena), [Spydr](guides/tpui.md#spydr)
+- [Agent arena](guides/tpui.md#agent-arena), [Hive](guides/tpui.md#hive)
 - [Model/reasoning usage](guides/model-usage.md): prices, effort hints, [recorded usage](guides/tpui.md#statistics), [budgets](guides/tpui.md#budgets-and-voice)
 - [Processes/cleanup](guides/tpui.md#resources-and-cleanup), [crash reports](guides/tpui.md#bug-reports)
 - [Dictation](guides/tpui.md#budgets-and-voice), [notifications/shortcuts](guides/tpui.md#find-a-setting), [themes/Zen](guides/tpui.md#appearance-and-motion), [ambient/Vibe mode](guides/tpui.md#ambient-views)
@@ -73,6 +73,7 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Atomicity audit](research/atomicity-audit.md): failures, recovery, fixes
 - [Agent microVMs](research/agent-microvms.md): isolation, one-shot, RAM preservation
 - [Agent suspension](research/agent-suspend-research.md): restart vs reboot preservation
+- [Dictation context biasing](research/dictation-context-biasing.md): zero-I/O context extraction, phonetic rescoring, before/after benchmark
 - [Dictation research](research/dictation-research.md): delay, errors
 - [Dictation roadmap](research/dictation-roadmap.md): recording-to-prediction experiments
 - [Porffor research](research/porffor-research.md): compilation, tradeoffs, early data

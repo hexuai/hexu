@@ -77,6 +77,7 @@ impl Runtime {
 
 pub type Job<T> = Arc<OnceLock<Result<T, String>>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn worker<T: Send + Sync + 'static>(
     ctx: egui::Context,
     task: impl FnOnce(tokio::runtime::Runtime) -> Result<T, String> + Send + 'static,
@@ -97,35 +98,71 @@ fn worker<T: Send + Sync + 'static>(
     job
 }
 
+#[cfg(target_arch = "wasm32")]
+fn unavailable<T>() -> Job<T> {
+    Arc::new(OnceLock::from(Err(
+        "MicroVMs are unavailable in the browser.".into(),
+    )))
+}
+
 pub fn check(ctx: egui::Context) -> Job<Runtime> {
-    if cfg!(test) {
-        return Arc::new(OnceLock::from(Err("smolvm probes are disabled in tests.".into())));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        unavailable()
     }
-    worker(ctx, |rt| probe::local(&rt).map_err(str::to_owned))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if cfg!(test) {
+            return Arc::new(OnceLock::from(Err("smolvm probes are disabled in tests.".into())));
+        }
+        worker(ctx, |rt| probe::local(&rt).map_err(str::to_owned))
+    }
 }
 
 pub fn check_setup(ctx: egui::Context) -> Job<Setup> {
-    #[cfg(test)]
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        unavailable()
+    }
+    #[cfg(all(not(target_arch = "wasm32"), test))]
     {
         let _ = ctx;
         Arc::new(OnceLock::from(Ok(probe::test_setup())))
     }
-    #[cfg(not(test))]
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
     worker(ctx, |rt| Ok(probe::inspect(&rt)))
 }
 
 pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: String, prompt: String) -> Job<String> {
-    if cfg!(test) || !settings.enabled {
-        return Arc::new(OnceLock::from(Err("VM launch is disabled.".into())));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (ctx, runtime, settings, folder, prompt);
+        unavailable()
     }
-    worker(ctx, move |rt| rt.block_on(run::launch(runtime, settings, folder, prompt)))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if cfg!(test) || !settings.enabled {
+            return Arc::new(OnceLock::from(Err("VM launch is disabled.".into())));
+        }
+        worker(ctx, move |rt| rt.block_on(run::launch(runtime, settings, folder, prompt)))
+    }
 }
 
 pub fn test_run(ctx: egui::Context, runtime: Runtime, settings: Settings) -> Job<String> {
-    if cfg!(test) || !settings.enabled || settings.image != DEFAULT_IMAGE {
-        return Arc::new(OnceLock::from(Err("The default image test run is disabled.".into())));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (ctx, runtime, settings);
+        unavailable()
     }
-    worker(ctx, move |rt| rt.block_on(run::test_run(runtime, settings)))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if cfg!(test) || !settings.enabled || settings.image != DEFAULT_IMAGE {
+            return Arc::new(OnceLock::from(Err("The default image test run is disabled.".into())));
+        }
+        worker(ctx, move |rt| rt.block_on(run::test_run(runtime, settings)))
+    }
 }
 
 #[derive(Default)]

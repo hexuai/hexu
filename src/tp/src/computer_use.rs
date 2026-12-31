@@ -56,10 +56,32 @@ pub fn checks() -> Vec<Json> {
         let version = files::run(Command::new(path).arg("--version"), 5)
             .ok()
             .and_then(|o| {
-                Regex::new(r"\d+\.\d+\.\d+\S*")
-                    .unwrap()
-                    .find(&String::from_utf8_lossy(&o.stdout))
-                    .map(|m| format!("Version {}", m.as_str()))
+                let text = String::from_utf8_lossy(&o.stdout);
+                let bytes = text.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i].is_ascii_digit() {
+                        let start = i;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
+                        if i < bytes.len() && bytes[i] == b'.' {
+                            i += 1;
+                            let d2 = i;
+                            while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
+                            if i > d2 && i < bytes.len() && bytes[i] == b'.' {
+                                i += 1;
+                                let d3 = i;
+                                while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
+                                if i > d3 {
+                                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() { i += 1; }
+                                    return Some(format!("Version {}", &text[start..i]));
+                                }
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                None
             });
         items.push(item(
             "driver",
@@ -91,16 +113,29 @@ pub fn checks() -> Vec<Json> {
         let mut missing = vec![];
         if let Some(out) = &status {
             let text = String::from_utf8_lossy(&out.stdout);
-            for (k, label) in [
-                ("accessibility", "Accessibility"),
-                ("screen_recording|screenRecording", "Screen Recording"),
+            let parsed = serde_json::from_str::<Json>(&text).ok();
+            let granted = |v: &Json| {
+                v.as_bool() == Some(true)
+                    || v.as_str() == Some("granted")
+                    || v.get("granted").and_then(Json::as_bool) == Some(true)
+            };
+            fn find_key<'a>(v: &'a Json, key: &str) -> Option<&'a Json> {
+                match v {
+                    Json::Object(map) => map
+                        .get(key)
+                        .or_else(|| map.values().find_map(|child| find_key(child, key))),
+                    Json::Array(arr) => arr.iter().find_map(|child| find_key(child, key)),
+                    _ => None,
+                }
+            }
+            for (keys, label) in [
+                (&["accessibility"][..], "Accessibility"),
+                (&["screen_recording", "screenRecording"][..], "Screen Recording"),
             ] {
-                if !Regex::new(&format!(
-                    r#""({k})"\s*:\s*(true|"granted"|\{{[^}}]*"granted"\s*:\s*true)"#
-                ))
-                .unwrap()
-                .is_match(&text)
-                {
+                let ok = parsed
+                    .as_ref()
+                    .is_some_and(|doc| keys.iter().any(|k| find_key(doc, k).is_some_and(granted)));
+                if !ok {
                     missing.push(label)
                 }
             }

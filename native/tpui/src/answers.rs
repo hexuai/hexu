@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Cache lifetime for agent slash commands.
 const COMMANDS_KEPT: Duration = Duration::from_secs(300);

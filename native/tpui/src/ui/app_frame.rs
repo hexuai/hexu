@@ -27,7 +27,7 @@ use crate::ui::{
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
 use egui::{Align2, Color32, Rect, Ui, Vec2};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     crate::prefetch::begin_pass(ui.ctx());
@@ -99,7 +99,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let left = u64::try_from(until - state.frame_now_secs).unwrap_or_default();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(left));
     }
-    if let Some(wait) = state.expire_timed_out_control_requests(std::time::Instant::now()) {
+    if let Some(wait) = state.expire_timed_out_control_requests(crate::time::Instant::now()) {
         ui.ctx().request_repaint_after(wait);
     }
     state.tick_animations(input_snap.now_time);

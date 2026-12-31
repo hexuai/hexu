@@ -264,6 +264,7 @@ impl Picture {
                 }
                 read(&file, LIMIT)?
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Url(url) => {
                 let agent = ureq::Agent::new_with_config(
                     ureq::Agent::config_builder()
@@ -282,6 +283,8 @@ impl Picture {
                     .read_to_vec()
                     .ok()?
             }
+            #[cfg(target_arch = "wasm32")]
+            Self::Url(_) => return None,
         };
         let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
         let mut limits = image::Limits::default();

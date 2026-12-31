@@ -38,19 +38,21 @@ rmSync(work, { recursive: true, force: true });
 for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
 
 // With `--target`, the flags stay away from build scripts and macros.
-const build = (flags: string[], args: string[], env = {}) =>
-  $`${cargo} rustc --release --locked --target ${host} ${args}`.env({
+const build = (flags: string[], env: Record<string, string> = {}) =>
+  $`${cargo} build --release --locked --target ${host} --bin tpui`.env({
     ...process.env,
     CARGO_TARGET_DIR: target,
     CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
+    TPUI_PGO_BENCH: "",
     ...env,
   });
 const built = join(target, host, "release/tpui");
 
-// As a feature, `bench` would give all functions other names than in the second build. The linker of the
-// system, because `zig cc` refuses the options for counting.
+// As a feature, `bench` would give all functions other names than in the second build. `TPUI_PGO_BENCH`
+// enables `cfg(feature = "bench")` in build.rs for both the lib and bin targets without changing Cargo's
+// crate metadata hash. The linker of the system, because `zig cc` refuses the options for counting.
 const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`;
-await build([`-Cprofile-generate=${raw}`], ["--", "--cfg", 'feature="bench"'], { [linkerVariable]: "cc" });
+await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", TPUI_PGO_BENCH: "1" });
 await $`${process.execPath} ${join(import.meta.dir, "tpui-session.ts")} ${built}`.quiet();
 await $`${built} --bench-digest`.quiet().env({
   PATH: process.env.PATH ?? "",
@@ -62,9 +64,12 @@ await $`${built} --bench-digest`.quiet().env({
 });
 await $`${profdata} merge -o ${profile} ${raw}`;
 const linking = process.platform === "linux" ? await startLinking() : {};
-await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function=false"], [], linking);
+await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function=false"], linking);
 if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
   throw new Error("tpui-link.ts did not link tpui");
+}
+if (process.platform === "linux") {
+  await $`${process.execPath} ${join(import.meta.dir, "tpui-pack-symbols.ts")} ${built}`;
 }
 
 mkdirSync(join(target, "release"), { recursive: true });

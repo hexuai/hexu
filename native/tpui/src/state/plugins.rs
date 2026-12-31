@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub(super) const SUBSCRIPTIONS_INTERVAL: Duration = Duration::from_secs(15);
 pub(super) const ALIAS_COMPRESSION_SUB_START: u64 = 1 << 62;
@@ -226,7 +226,7 @@ impl AppState {
             ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             ActiveView::ImportSessions => !self.config.builtin_plugin_uis.use_import_sessions(),
             ActiveView::BugReports => !self.config.builtin_plugin_uis.use_bug_reports(),
-            ActiveView::VisualAsk => !self.config.builtin_plugin_uis.enabled,
+            ActiveView::VisualAsk => !self.config.builtin_plugin_uis.use_visual_ask(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const KEY: &str = "worktree-sizes";
 /// The sizes that are kept, over all repositories.

@@ -46,15 +46,15 @@ On a fresh home, run `tp start`, then `tp status`, and open `tpui` (`open -a Tur
 
 [TPUI](native/tpui/Cargo.toml): Rust + fastframe (no Electron/WebView), on an [independent release track](docs/releases/releases.md#release-tracks).
 
-| [Spydr](docs/guides/tpui.md#spydr) | [Subscriptions](docs/guides/tpui.md#subscriptions) |
+| [Hive](docs/guides/tpui.md#hive) | [Subscriptions](docs/guides/tpui.md#subscriptions) |
 | --- | --- |
-| [![Spydr task tree with active workers and reviews](docs/images/screenshots/tpui-spydr.png)](docs/guides/tpui.md#spydr) | [![Account usage, reset times and routing priorities](docs/images/screenshots/tpui-subscriptions.png)](docs/guides/tpui.md#subscriptions) |
+| [![Hive task tree with active workers and reviews](docs/images/screenshots/tpui-spydr.png)](docs/guides/tpui.md#hive) | [![Account usage, reset times and routing priorities](docs/images/screenshots/tpui-subscriptions.png)](docs/guides/tpui.md#subscriptions) |
 | Split one task across agents; check workload warning before launch; track runs and approvals. | Import sign-ins, compare quota, switch accounts in composer. |
 | **[Split panes](docs/guides/tpui.md#terminals-and-browser-tabs)** | **[Vibe mode](docs/guides/tpui.md#vibe-mode)** |
 | [![Conversation, browser and terminal side by side](docs/images/screenshots/tpui-split.png)](docs/guides/tpui.md#terminals-and-browser-tabs) | [![Vibe mode with a groove for each agent](docs/images/screenshots/tpui-vibe-full.webp)](docs/guides/tpui.md#vibe-mode) |
 | Browser, shell, or [Computer Use](docs/guides/tpui.md#computer-use) beside diffs; maximize, custom shortcuts. | Hear agent activity; minimize to [dock orb](docs/images/screenshots/tpui-vibe-dock.webp), or use [Zen mode](docs/guides/tpui.md#appearance-and-motion) (still, grayscale). |
 
-- **Workspace:** pinned [Manager](docs/guides/tpui.md#manager) (voice, Inbox, Spydr, layout, schedules, Memory), [Agent profiles](docs/guides/tpui.md#agent-profiles), [schedules](docs/guides/tpui.md#schedules), [Sweep](docs/guides/tpui.md#sweep) (undo Keep/Snooze).
+- **Workspace:** pinned [Manager](docs/guides/tpui.md#manager) (voice, Inbox, Hive, layout, schedules, Memory), [Agent profiles](docs/guides/tpui.md#agent-profiles), [schedules](docs/guides/tpui.md#schedules), [Sweep](docs/guides/tpui.md#sweep) (undo Keep/Snooze).
 - **Review:** cross-block Markdown copy & checkboxes, waiting command pill ([changes](docs/guides/tpui.md#agents-and-changes)), [Daybreak](docs/guides/tpui.md#plugin-controls).
 - **Remote:** [terminals](docs/guides/tpui.md#terminals-and-browser-tabs) (Find, OSC 8/URL/path links, inline IME, pixel-aligned box glyphs), [resume without losing output while daemon retains it, port/reverse forwarding, uploads, opt-in clipboard sync](docs/guides/tpui.md#remote-terminals).
 - **Look:** [Light, Dark, Liquid Glass, Vista Aero, XP Luna, Win2k](docs/guides/tpui.md#appearance-and-motion), [notifications](docs/guides/tpui.md#find-a-setting), [dictation mute](docs/guides/tpui.md#budgets-and-voice).

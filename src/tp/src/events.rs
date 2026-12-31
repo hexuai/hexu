@@ -137,8 +137,7 @@ fn matches(c: &Cli, j: &Json) -> bool {
             let p = pat.to_lowercase();
             j["category"] == p
                 || if p.contains('*') {
-                    Regex::new(&format!("^{}$", regex::escape(&p).replace(r"\*", ".*")))
-                        .is_ok_and(|r| r.is_match(&t))
+                    glob_match(&p, &t, false, false)
                 } else {
                     t == p || t.starts_with(&format!("{p}.")) || t.starts_with(&format!("{p}_"))
                 }

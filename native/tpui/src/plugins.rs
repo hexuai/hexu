@@ -7,7 +7,7 @@ pub mod inspection;
 use crate::processes::LongRunning;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::time::Instant;
+use crate::time::Instant;
 
 /// Plugin entry returned by `plugin.list.response`.
 #[derive(Clone, Debug, Default, Deserialize)]

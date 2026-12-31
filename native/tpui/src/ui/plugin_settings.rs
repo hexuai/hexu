@@ -195,9 +195,9 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     },
     BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
-        name: "Spydr",
+        name: "Hive",
         summary: "Split work across agents and review the combined result.",
-        adds: &[(Place::Page, "Task web, activity and run settings")],
+        adds: &[(Place::Page, "Task hive, activity and run settings")],
         page: Some(ActiveView::Spydr),
         standalone: true,
     },
@@ -264,6 +264,14 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
             (Place::Chat, "Question after a crash"),
         ],
         page: Some(ActiveView::BugReports),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: crate::ui::visual_ask::model::PLUGIN_ID,
+        name: "Visual Ask",
+        summary: "Interactive visual prompts and widget playground.",
+        adds: &[(Place::Page, "Playground and prompt queue")],
+        page: Some(ActiveView::VisualAsk),
         standalone: true,
     },
 ];
@@ -1721,7 +1729,7 @@ mod tests {
             "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",
-            "spydr",
+            "hive",
             "quick-terminal",
             "paseo-statistics",
             "tpui-skills",
@@ -1947,7 +1955,7 @@ mod tests {
             assert_eq!(take_animated(), on);
             assert!(section.right <= 330.5, "{}", section.right);
         }
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         while section.aot.poll_compiles(true).is_empty() {
             assert!(start.elapsed().as_secs() < 5, "missing client check did not finish");
             std::thread::yield_now();
@@ -2151,7 +2159,7 @@ mod tests {
             ("tpui-schedules", "Schedules"),
             ("tpui-agent-graph", "Agent graph"),
             ("tpui-agent-arena", "Agent arena"),
-            ("spydr", "Spydr"),
+            ("hive", "Hive"),
             ("tpui-resources", "Resources"),
             ("tpui-map", "Map"),
             ("tpui-sweep", "Sweep"),

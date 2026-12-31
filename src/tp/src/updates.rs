@@ -36,9 +36,20 @@ fn safe(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 fn tp_tag(s: &str) -> bool {
-    static PAT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$").unwrap());
-    PAT.is_match(s)
+    let Some(rest) = s.strip_prefix("tp-v") else {
+        return false;
+    };
+    let (ver, suffix) = rest.split_once('-').map_or((rest, None), |(a, b)| (a, Some(b)));
+    let mut parts = ver.split('.');
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let ok_ver = parts.next().is_some_and(digits)
+        && parts.next().is_some_and(digits)
+        && parts.next().is_some_and(digits)
+        && parts.next().is_none();
+    ok_ver
+        && suffix.is_none_or(|n| {
+            !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 fn rank(s: &str) -> (bool, Vec<u64>) {
     (
@@ -187,7 +198,7 @@ struct Tags {
 fn resolve_tags(net: Net, tp: bool, daemon: bool, ui: Option<&str>) -> Result<Tags> {
     let (list, latest) = thread::scope(|s| {
         let api = s.spawn(|| {
-            if tp || ui.is_some() {
+            if tp || daemon || ui.is_some() {
                 net.releases()
             } else {
                 None
@@ -196,7 +207,11 @@ fn resolve_tags(net: Net, tp: bool, daemon: bool, ui: Option<&str>) -> Result<Ta
         let latest = if daemon { Some(net.latest()) } else { None };
         (api.join().unwrap(), latest)
     });
-    let latest = latest.transpose()?;
+    let (latest, latest_err) = match latest {
+        Some(Ok(tag)) => (Some(tag), None),
+        Some(Err(err)) => (None, Some(err)),
+        None => (None, None),
+    };
     if tp && list.is_none() {
         if !daemon {
             return Err(error("unavailable", "could not check tp releases"));
@@ -208,6 +223,7 @@ fn resolve_tags(net: Net, tp: bool, daemon: bool, ui: Option<&str>) -> Result<Ta
     } else {
         latest
     };
+    let list_missing = list.is_none();
     let list = list.unwrap_or_default();
     let cli = tp.then(|| select(&list, &tp_asset(), "tp")).flatten();
     let server = fallback
@@ -225,6 +241,20 @@ fn resolve_tags(net: Net, tp: bool, daemon: bool, ui: Option<&str>) -> Result<Ta
         desktop
     }
     .ok_or_else(|| {
+        if daemon {
+            if let Some(err) = latest_err {
+                return err;
+            }
+            if list_missing
+                && let Some(other) = fallback.as_deref().filter(|s| !s.starts_with('v'))
+            {
+                return error(
+                    "unavailable",
+                    format!("could not check daemon releases (/releases/latest points to {other})"),
+                )
+                .hint("check the network or GitHub API limit and try again");
+            }
+        }
         error(
             "not_found",
             format!(
@@ -1220,5 +1250,55 @@ mod tests {
         assert_eq!(select(l, "a", "daemon"), Some("v99-tp-1"));
         assert_eq!(select(l, "b", "tp"), None);
         assert!(rank("tp-v1.0.0-10") > rank("tp-v1.0.0-2"));
+    }
+
+    #[test]
+    fn daemon_resolution_uses_releases_list_when_latest_is_tpui() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let daemon_file = daemon_asset();
+        let body = json!([
+            {"tag_name": "tpui-v1.1.11", "draft": false, "prerelease": false, "assets": [{"name": "tpui-windows-x64.exe"}]},
+            {"tag_name": "v0.23.0-tp-12", "draft": false, "prerelease": false, "assets": [{"name": daemon_file}]}
+        ])
+        .to_string();
+        let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_srv = mode.clone();
+        let server = thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.unwrap();
+                let mut req = [0u8; 1024];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let line = std::str::from_utf8(&req[..n]).unwrap_or("").lines().next().unwrap_or("");
+                let resp = if line.contains("/releases/latest") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/{REPO}/releases/tag/tpui-v1.1.11\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else if mode_srv.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        unsafe { std::env::set_var("TP_GITHUB", format!("http://{addr}")) };
+        let net = Net {
+            deadline: Some(Instant::now() + Duration::from_secs(5)),
+        };
+        let resolved = resolve_tags(net, false, true, None).unwrap();
+        assert_eq!(resolved.tag, "v0.23.0-tp-12");
+
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let err = resolve_tags(net, false, true, None).err().unwrap();
+        assert_eq!(err.kind, "unavailable");
+        assert!(err.message.contains("tpui-v1.1.11"), "{}", err.message);
+        unsafe { std::env::remove_var("TP_GITHUB") };
+        server.join().unwrap();
     }
 }

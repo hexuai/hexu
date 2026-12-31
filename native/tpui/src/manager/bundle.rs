@@ -10,8 +10,37 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-const FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/manager.rs"));
+#[cfg(not(target_arch = "wasm32"))]
+const BUNDLE_ZLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/manager.zlib"));
 const MARKER: &str = ".turbopaseo-bundled";
+
+#[cfg(target_arch = "wasm32")]
+fn bundled_files() -> Vec<(String, Vec<u8>)> {
+    Vec::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bundled_files() -> Vec<(String, Vec<u8>)> {
+    use std::io::Read as _;
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(BUNDLE_ZLIB)
+        .read_to_end(&mut raw)
+        .expect("bundled Manager archive decodes");
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let name_len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let name = String::from_utf8(raw[pos..pos + name_len].to_vec()).expect("UTF-8 Manager path");
+        pos += name_len;
+        let body_len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let body = raw[pos..pos + body_len].to_vec();
+        pos += body_len;
+        out.push((name, body));
+    }
+    out
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
@@ -42,17 +71,24 @@ impl AppState {
     }
 
     fn bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {
-        let ConnectionState::Connected(info) = &self.connection else {
+        #[cfg(target_arch = "wasm32")]
+        {
             return None;
-        };
-        let url = self.daemon_url.trim();
-        let local = crate::local_diff::is_local_daemon(url)
-            || url.starts_with("tp3+unix://")
-            || url.starts_with("tp3+shm://");
-        (local
-            && !info.server_id.is_empty()
-            && self.features().plugin_source_installation)
-            .then_some(info)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ConnectionState::Connected(info) = &self.connection else {
+                return None;
+            };
+            let url = self.daemon_url.trim();
+            let local = crate::local_diff::is_local_daemon(url)
+                || url.starts_with("tp3+unix://")
+                || url.starts_with("tp3+shm://");
+            (local
+                && !info.server_id.is_empty()
+                && self.features().plugin_source_installation)
+                .then_some(info)
+        }
     }
 
     fn manual_bundle_server(&self) -> Option<&crate::protocol::ServerInfo> {
@@ -340,9 +376,9 @@ fn publish(root: &Path, target: &Path, installed: Option<&str>, install: Action)
     let stage = root.join(format!(".stage-{}", crate::host::instance()));
     fs::create_dir(&stage)?;
     let result = (|| {
-        for &(file, bytes) in FILES {
-            let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
-            crate::session::write_private(&stage.join(dir), name, bytes)?;
+        for (file, bytes) in bundled_files() {
+            let (dir, name) = file.rsplit_once('/').unwrap_or(("", file.as_str()));
+            crate::session::write_private(&stage.join(dir), name, &bytes)?;
         }
         let hash = digest(&stage)?;
         let marker = json!({"owner":"tpui","id":PLUGIN,"version":1,"tag":tag,"digest":hash});

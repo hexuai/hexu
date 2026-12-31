@@ -187,8 +187,8 @@ pub(super) fn show_remove_host_confirm_modal(ctx: &egui::Context, state: &mut Ap
 /// Shows the PIN for another daemon on the network that asks to pair. It stays in a corner, as a
 /// request from outside must not interrupt what is being typed.
 pub(super) fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now_secs = crate::time::SystemTime::now()
+        .duration_since(crate::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     state.lan.incoming.retain(|req| {
         crate::display::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)

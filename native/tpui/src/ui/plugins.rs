@@ -1231,7 +1231,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some(deadline) = cleanup.scan_deadline
         && (cleanup.scanning || !cleanup.provider_pending.is_empty())
     {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(crate::time::Instant::now());
         if remaining.is_zero() {
             cleanup.provider_failed += cleanup.provider_pending.len();
             cleanup.provider_pending.clear();
@@ -1605,7 +1605,7 @@ fn stuck_agent_card(
     agent: &StuckAgent,
     review: bool,
     can_end: bool,
-    scan: Option<std::time::Instant>,
+    scan: Option<crate::time::Instant>,
 ) -> Option<CleanupAction> {
     let mut action = None;
     let confirm_id = ui.make_persistent_id(("cleanup_confirm", &agent.agent_id, scan));

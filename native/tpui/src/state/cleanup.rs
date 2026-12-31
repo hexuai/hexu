@@ -5,7 +5,7 @@ use crate::plugins::{ScanAgent, StuckAgent};
 use crate::toast::Toast;
 use serde_json::json;
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Keep the fresh list's order. Index bulk requests, but avoid hashing for a single row.
 fn requested_ids<T: Eq + std::hash::Hash>(ids: &[T]) -> impl Fn(&T) -> bool {

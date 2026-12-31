@@ -122,9 +122,15 @@ fn valid(k: &str, v: &str) -> bool {
         v.strip_suffix('%')
             .is_some_and(|s| !s.starts_with(['0', '+']) && s.parse::<u8>().is_ok_and(|n| n <= 100))
     };
+    let decimal = |s: &str| {
+        let (whole, frac) = s.split_once('.').map_or((s, None), |(a, b)| (a, Some(b)));
+        !whole.is_empty()
+            && whole.bytes().all(|b| b.is_ascii_digit())
+            && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+    };
     let size = || {
         percent()
-            || Regex::new(r"^\d+(\.\d+)?[KMGT]$").unwrap().is_match(v)
+            || v.strip_suffix(['K', 'M', 'G', 'T']).is_some_and(decimal)
                 && bytes(v) <= 9007199254740991
     };
     match k {
@@ -150,7 +156,7 @@ fn valid(k: &str, v: &str) -> bool {
         }
         "cpu" | "workspace-cpu" => {
             percent()
-                || Regex::new(r"^\d+(\.\d+)?$").unwrap().is_match(v)
+                || decimal(v)
                     && v.parse::<f64>()
                         .is_ok_and(|n| n >= 0.1 && (n * 100000.).round() <= 9007199254740991.)
         }

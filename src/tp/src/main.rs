@@ -18,7 +18,6 @@ mod ws;
 
 use cli::Cli;
 use files::{Lock, private, read};
-use regex::Regex;
 use serde_json::{Value as Json, json};
 use std::{
     env, fs,
@@ -29,6 +28,37 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+fn glob_match(pattern: &str, value: &str, ignore_case: bool, single_wild: bool) -> bool {
+    let norm = |s: &str| -> Vec<char> {
+        if ignore_case {
+            s.chars().map(|c| c.to_ascii_lowercase()).collect()
+        } else {
+            s.chars().collect()
+        }
+    };
+    let (p, v) = (norm(pattern), norm(value));
+    let (mut pi, mut vi, mut star, mut matched) = (0, 0, None, 0);
+    while vi < v.len() {
+        if pi < p.len() && ((single_wild && p[pi] == '?') || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            matched = vi;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            matched += 1;
+            vi = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
 const VERSION: &str = env!("TP_VERSION");
 const EXE: &str = env::consts::EXE_SUFFIX;
 type Result<T = ()> = std::result::Result<T, Error>;
