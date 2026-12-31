@@ -570,6 +570,7 @@ impl Palette {
         }
         if self.catppuccin {
             return catppuccin::selection(self.dark);
+        }
         if self.high_contrast {
             return high_contrast::text_selection(self);
         }
@@ -601,6 +602,7 @@ impl Palette {
     pub fn terminal_ansi(&self) -> [Color32; 16] {
         if self.tokyo_night {
             return tokyo_night::terminal_ansi();
+        }
         if self.gruvbox {
             return if self.dark { TerminalPalette::gruvbox_dark().ansi } else { gruvbox::light_terminal().ansi };
         }
@@ -627,6 +629,7 @@ impl Palette {
         }
         if self.rose_pine {
             return rose_pine::ansi(self.dark);
+        }
         if self.high_contrast {
             return high_contrast::terminal_ansi(self);
         }

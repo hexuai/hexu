@@ -63,12 +63,16 @@ impl Token {
         }
         if p.tokyo_night {
             return crate::tokyo_night::token_color(self);
+        }
         if p.catppuccin {
             return crate::catppuccin::code(self, p);
+        }
         if p.gruvbox {
             return crate::gruvbox::code(self, p);
+        }
         if p.rose_pine {
             return crate::rose_pine::token_color(self, p.dark);
+        }
         if p.nextstep {
             return self.nextstep_color(p);
         }

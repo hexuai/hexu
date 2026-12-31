@@ -195,6 +195,7 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
         let color = Color32::WHITE;
         paint_truncated_text(ui.painter(), start, mark.y, right - start - 5.0, "TurboPaseo", font, color);
         return;
+    }
     if p.nextstep {
         return crate::nextstep::preview_bar(ui.painter(), bar);
     }

@@ -191,6 +191,8 @@ struct LayoutCacheKey {
     catppuccin: bool,
     gruvbox: bool,
     rose_pine: bool,
+    high_contrast: bool,
+    nextstep: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -206,6 +208,8 @@ impl LayoutCacheKey {
             catppuccin: p.catppuccin,
             gruvbox: p.gruvbox,
             rose_pine: p.rose_pine,
+            high_contrast: p.high_contrast,
+            nextstep: p.nextstep,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -4491,6 +4495,9 @@ mod tests {
         let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
         let catppuccin = Palette { catppuccin: true, ..p };
         assert_ne!(LayoutCacheKey::new(&p, 13.0), LayoutCacheKey::new(&catppuccin, 13.0));
+    }
+
+    #[test]
     fn code_changes_its_colors_between_gruvbox_and_a_plugin_theme_with_the_same_palette() {
         let ctx = egui::Context::default();
         let code = "fn main() { let word = \"text\"; }";

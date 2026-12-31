@@ -1175,8 +1175,11 @@ pub fn compute_frame_key(
         h = fnv_bytes(h, id.as_bytes());
         h = hash_u64(h, 0xff);
     }
-    h = hash_u64(h, u64::from(state.palette.catppuccin));
-    h = hash_u64(h, u64::from(state.palette.gruvbox));
+    // A plugin's theme can have the surfaces of a built-in one, but not its code and controls.
+    let p = &state.palette;
+    for own_look in [p.tokyo_night, p.catppuccin, p.gruvbox, p.rose_pine, p.high_contrast, p.nextstep] {
+        h = hash_u64(h, u64::from(own_look));
+    }
     h = hash_u64(
         h,
         u64::from(u32::from_ne_bytes(state.palette.surface0.to_array()))
@@ -2553,14 +2556,20 @@ mod tests {
         let k_theme = compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state);
         assert_ne!(k0, k_theme);
         state.theme = crate::theme::ThemeKind::PaseoDark;
-        // Code colors of Catppuccin, where a plugin theme has the same surfaces
-        state.palette.catppuccin = true;
-        assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state));
-        state.palette.catppuccin = false;
-        // Code colors of Gruvbox, where a plugin theme has the same surfaces
-        state.palette.gruvbox = true;
-        assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state));
-        state.palette.gruvbox = false;
+        // The own look of a built-in theme, where a plugin's theme has the same surfaces
+        let plain = state.palette;
+        for own_look in [
+            Palette { tokyo_night: true, ..plain },
+            Palette { catppuccin: true, ..plain },
+            Palette { gruvbox: true, ..plain },
+            Palette { rose_pine: true, ..plain },
+            Palette { high_contrast: true, ..plain },
+            Palette { nextstep: true, ..plain },
+        ] {
+            state.palette = own_look;
+            assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state));
+        }
+        state.palette = plain;
         // Sidebar resize
         state.left_sidebar_width += 10.0;
         let k_resize = compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state);

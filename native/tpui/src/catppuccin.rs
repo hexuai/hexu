@@ -188,8 +188,9 @@ pub const LATTE_TERMINAL: TerminalPalette = TerminalPalette {
 mod tests {
     use super::*;
     use crate::config::{AppConfig, TerminalTheme};
-    use crate::state::{AppState, PreviewTheme};
+    use crate::state::AppState;
     use crate::theme::contrast;
+    use crate::theme_list::ThemeChoice;
     use crate::ui::widgets::{hover_fill, selected_fill};
     use serde_json::json;
 
@@ -337,7 +338,7 @@ mod tests {
             state.preview_theme(&ctx, ThemeKind::CatppuccinMocha);
             state.apply_next_look(&ctx);
             assert_eq!(state.palette, built_in);
-            assert_eq!(state.command_center.preview_theme, Some(PreviewTheme::Builtin(ThemeKind::CatppuccinMocha)));
+            assert_eq!(state.command_center.preview_theme, Some(ThemeChoice::Builtin(ThemeKind::CatppuccinMocha)));
             state.restore_theme_preview(&ctx);
             state.apply_next_look(&ctx);
             assert_eq!(state.palette.surface0, plugin_background);
