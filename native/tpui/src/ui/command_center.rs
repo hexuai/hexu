@@ -648,7 +648,7 @@ impl Command {
             Self::Open(Page::Schedules) => "cron timer automation",
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Arena) => "answers proposals judge debate verdict duel fight",
-            Self::Open(Page::Spydr) => "spydr split task tree decompose subtasks plan bees honeycomb",
+            Self::Open(Page::Spydr) => "split task tree decompose subtasks plan bees honeycomb queen",
             Self::Open(Page::Processes) => "cpu memory disk monitor system task manager processes",
             Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
@@ -701,7 +701,7 @@ impl Command {
             Self::Settings => "preferences config options",
             Self::ExperimentalSettings => "experimental preview beta labs flags aot porffor compiled plugins catalog settings",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
-            Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes hive spydr graph arena cua sortie vibe voice resources statistics onboarding",
+            Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes hive graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
             Self::LocalDaemonStart => "tp start launch local daemon",
             Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
@@ -4160,13 +4160,14 @@ mod tests {
     use crate::state::AgentEntry;
 
     #[test]
-    fn hive_command_palette_entry_keeps_spydr_search_alias() {
+    fn hive_command_palette_entry_uses_hive_only() {
         let cmd = Command::Open(Page::Spydr);
         assert_eq!(cmd.label(), "Hive");
         assert_eq!(cmd.icon(), Icon::Hive);
         let haystack = format!("{} {}", cmd.label(), cmd.keywords()).to_ascii_lowercase();
         assert!(haystack.contains("hive"));
-        assert!(haystack.contains("spydr"));
+        assert!(haystack.contains("queen"));
+        assert!(!haystack.contains("spydr"));
     }
 
     fn test_state() -> AppState {

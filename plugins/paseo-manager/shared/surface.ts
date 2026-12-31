@@ -213,7 +213,6 @@ export const viewsAction = defineRpc({
       "sweep",
       "sweep_list",
       "auto_optimize",
-      "spydr_timeline",
       "hive_timeline",
       "sortie_open",
       "sortie_stats",

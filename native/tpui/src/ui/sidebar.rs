@@ -1535,7 +1535,6 @@ impl<'a> NavRow<'a> {
             }
         } else if label == "Hive" {
             let row_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-            super::ping::mark_viewport(ui, "sidebar.tool.spydr", row_rect);
             super::ping::mark_viewport(ui, "sidebar.tool.hive", row_rect);
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };

@@ -741,7 +741,7 @@ pub struct BuiltinPluginUisConfig {
     pub daybreak: bool,
     #[serde(default = "default_true")]
     pub nested_workspaces: bool,
-    #[serde(default = "default_true", alias = "hive")]
+    #[serde(default = "default_true", rename = "hive")]
     pub spydr: bool,
     #[serde(default = "default_true")]
     pub quick_terminal: bool,
@@ -876,7 +876,6 @@ impl BuiltinPluginUisConfig {
                 | "better-paseo"
                 | "paseo-daybreak"
                 | "nested-workspaces"
-                | "spydr"
                 | "hive"
                 | "quick-terminal"
                 | "paseo-statistics"
@@ -901,7 +900,7 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.use_better_paseo(),
             "paseo-daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
-            "spydr" | "hive" => self.use_spydr(),
+            "hive" => self.use_spydr(),
             "quick-terminal" => self.enabled && self.quick_terminal,
             "paseo-statistics" => self.use_statistics(),
             "tpui-skills" => self.use_skills(),
@@ -926,7 +925,7 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.better_paseo = enabled,
             "paseo-daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
-            "spydr" | "hive" => self.spydr = enabled,
+            "hive" => self.spydr = enabled,
             "quick-terminal" => self.quick_terminal = enabled,
             "paseo-statistics" => self.statistics = enabled,
             "tpui-skills" => self.skills = enabled,
@@ -1095,7 +1094,7 @@ pub enum GraphMode {
     Guild,
     Platinum,
     Sortie,
-    #[serde(rename = "hive", alias = "spydr")]
+    #[serde(rename = "hive")]
     Spydr,
     #[default]
     #[serde(other)]

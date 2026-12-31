@@ -39,7 +39,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
 | (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. | |
-| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `hive_timeline` (or `spydr_timeline`) for the focused Hive run. | |
+| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `hive_timeline` for the focused Hive run. | |
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
@@ -106,5 +106,5 @@ Window actions need exactly one connected TPUI window sending `replies: true` on
 - Memory (<=200 entries): `manager.memory.{remember,recall,list,forget}`; Memory tab supports editing, confirmed delete, **Compress**; atomic `0600` writes to `state.json` and `memory.json`.
 - Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Hive previews when requested.
 - `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
-- `manager.inbox.{list,action}`, `manager.spydr.{list,action}`.
+- `manager.inbox.{list,action}`, `manager.hive.{list,action}`.
 - `manager.plugins.{set_enabled,summaries}`, `manager.sortie.{sessions,profiles,action}`.

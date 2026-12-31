@@ -21,7 +21,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PLUGIN_ID: &str = "spydr";
+pub const PLUGIN_ID: &str = "hive";
 /// The client passes on the answer to a creation whose id starts with `arena-`, and to a read whose
 /// id starts with `arenaread-`.
 const CREATE: &str = "arena-spydr-";

@@ -40,9 +40,9 @@ use look::{Look, PILL};
 use web::{Card, Mode, Scene, Spider, Stage, plate};
 
 const PAGE_WIDTH: f32 = 740.0;
-const DRAFT_KEY: &str = "spydr/draft";
-const MODE_KEY: &str = "spydr/mode";
-const ACTIVITY_KEY: &str = "spydr/activity";
+const DRAFT_KEY: &str = "hive/draft";
+const MODE_KEY: &str = "hive/mode";
+const ACTIVITY_KEY: &str = "hive/activity";
 const MARGIN: f32 = 14.0;
 /// A view narrower than this shows a panel in the place of the web.
 const SPLIT_WIDTH: f32 = 760.0;
@@ -288,7 +288,7 @@ impl View {
 
 pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
     let mode = match mode_name.trim().to_ascii_lowercase().as_str() {
-        "web" | "hive" | "comb" | "honeycomb" => Mode::Web,
+        "hive" => Mode::Web,
         "tree" => Mode::Tree,
         _ => return false,
     };
@@ -393,7 +393,7 @@ enum Action {
 }
 
 const TAB_TITLE: &str = "Hive";
-const TAB_ID: &str = "workspace_spydr_tab";
+const TAB_ID: &str = "workspace_hive_tab";
 
 fn workspace_tab(state: &AppState) -> super::workspace_tab::Tab<'static> {
     super::workspace_tab::Tab {
@@ -2654,7 +2654,7 @@ mod tests {
 
     #[test]
     fn spydr_task_menus_inspect_and_confirm_stop_in_web_and_tree() {
-        for mode in ["web", "tree"] {
+        for mode in ["hive", "tree"] {
             let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
             let task = app.state.spydr.tasks()[&root].children[0];
             set_view_mode(&mut app.state.spydr.view, mode);

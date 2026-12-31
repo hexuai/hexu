@@ -25,7 +25,7 @@ import {
   resolveWorkspaceFromList,
 } from "./agent-ops";
 
-const HIVE_TITLE_PREFIXES = ["hive ", "spydr "] as const;
+const HIVE_TITLE_PREFIX = "hive ";
 const MAX_DERIVED_TITLE_CHARS = 120;
 
 export function emptySpydrSummary(): SpydrSummary {
@@ -108,8 +108,7 @@ export function extractFallbackSpydrAgents(
     if (!id) continue;
     if (typeof raw.archivedAt === "string" && raw.archivedAt.trim()) continue;
     const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : null;
-    const titleLower = title?.toLowerCase() ?? "";
-    if (!title || !HIVE_TITLE_PREFIXES.some((prefix) => titleLower.startsWith(prefix))) continue;
+    if (!title || !title.toLowerCase().startsWith(HIVE_TITLE_PREFIX)) continue;
     const workspaceId =
       typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId.trim() : null;
     out.push({
@@ -411,7 +410,7 @@ export async function listSpydrAction(
     workspace: input.workspace,
   });
 
-  const spydrState = bridge.getUiState()?.spydr ?? null;
+  const spydrState = bridge.getUiState()?.hive ?? null;
   const fallbackAgents = extractFallbackSpydrAgents(rawAgents, workspaceNames);
 
   if (wsRes.status === "ambiguous") {
@@ -481,7 +480,7 @@ export async function listSpydrAction(
     message =
       scopedFallback.length > 0
         ? `No live TPUI Hive snapshot received yet, but found ${scopedFallback.length} live Hive agent${scopedFallback.length === 1 ? "" : "s"}${scope}.`
-        : "No live TPUI Hive snapshot received yet. Open TurboPaseo or call manager_spydr_action({ action: 'open_hive' }).";
+        : "No live TPUI Hive snapshot received yet. Open TurboPaseo or call manager_hive_action({ action: 'open_hive' }).";
   } else if (!section.enabled) {
     message = "Hive is currently disabled in TPUI Settings -> Plugins.";
   } else if (section.elsewhere) {
@@ -543,7 +542,7 @@ export interface SpydrActionInput {
   agentId?: string;
   role?: SpydrRole;
   openBeside?: boolean;
-  mode?: "hive" | "web" | "comb" | "honeycomb" | "tree";
+  mode?: "hive" | "tree";
   followAgents?: boolean;
   fitView?: boolean;
   showActivity?: boolean;
@@ -595,7 +594,7 @@ export async function spydrActionHandler(
   const action = input.action;
   const dryRun = input.dryRun === true;
   const uiState = bridge.getUiState();
-  const spydrState = uiState?.spydr ?? null;
+  const spydrState = uiState?.hive ?? null;
 
   const [workspaces] = await Promise.all([listAllWorkspaces(paseo)]);
   const workspaceNames = new Map<string, string>();
@@ -663,10 +662,10 @@ export async function spydrActionHandler(
     return baseResult(action, { ok: true, dryRun, message: "Would perform " + action + "." });
   }
 
-  if (action === "open_spydr" || action === "open_hive") {
-    const payload: Record<string, unknown> = { action: "open_spydr" };
+  if (action === "open_hive") {
+    const payload: Record<string, unknown> = { action: "open_hive" };
     if (resolvedWs) payload.workspaceId = resolvedWs.id;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
@@ -678,7 +677,7 @@ export async function spydrActionHandler(
   }
 
   if (action === "open_settings") {
-    await bridge.enqueueAction("spydr_action", { action: "open_settings" });
+    await bridge.enqueueAction("hive_action", { action: "open_settings" });
     return baseResult(action, {
       ok: true,
       dispatchedToUi: true,
@@ -694,7 +693,7 @@ export async function spydrActionHandler(
     if (description) payload.description = description;
     if (input.depth !== undefined) payload.depth = input.depth;
     if (input.forceSplit !== undefined) payload.forceSplit = input.forceSplit;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
@@ -770,7 +769,7 @@ export async function spydrActionHandler(
     if (input.preset) payload.preset = input.preset;
     if (Object.keys(settingsPatch).length > 0) payload.settings = settingsPatch;
 
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: targetWs,
@@ -797,7 +796,7 @@ export async function spydrActionHandler(
         message: `Dry run: would apply Hive model preset "${input.preset}".`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "apply_preset",
       preset: input.preset,
     });
@@ -831,7 +830,7 @@ export async function spydrActionHandler(
         message: "Dry run: would update Hive settings.",
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "update_settings",
       ...(input.preset ? { preset: input.preset } : {}),
       settings: settingsPatch,
@@ -853,7 +852,7 @@ export async function spydrActionHandler(
     ) {
       return baseResult(action, {
         ok: false,
-        message: "Provide at least one of mode ('hive' | 'web' | 'tree'), followAgents, fitView, or showActivity.",
+        message: "Provide at least one of mode ('hive' | 'tree'), followAgents, fitView, or showActivity.",
       });
     }
     const payload: Record<string, unknown> = { action: "set_view_mode" };
@@ -861,7 +860,7 @@ export async function spydrActionHandler(
     if (input.followAgents !== undefined) payload.followAgents = input.followAgents;
     if (input.fitView !== undefined) payload.fitView = input.fitView;
     if (input.showActivity !== undefined) payload.showActivity = input.showActivity;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       dispatchedToUi: true,
@@ -903,7 +902,7 @@ export async function spydrActionHandler(
         message: `Clearing completed Hive runs permanently deletes ${spydrState ? `${closedRuns.length} completed run${closedRuns.length === 1 ? "" : "s"}` : "all completed runs"}. Re-run with confirm: true to proceed.`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "clear_completed",
       confirm: true,
     });
@@ -929,7 +928,7 @@ export async function spydrActionHandler(
           message: `No Hive task #${input.taskId} was found.`,
         });
       }
-      await bridge.enqueueAction("spydr_action", {
+      await bridge.enqueueAction("hive_action", {
         action: "focus_task",
         taskId: input.taskId,
         ...(found ? { runId: found.run.id } : input.runId ? { runId: input.runId } : {}),
@@ -977,7 +976,7 @@ export async function spydrActionHandler(
         message: `No Hive task matched "${q}".`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "focus_task",
       taskId: taskRes.task.id,
       runId: taskRes.run.id,
@@ -995,7 +994,7 @@ export async function spydrActionHandler(
   if (action === "open_agent") {
     if (input.agentId?.trim()) {
       const agentId = input.agentId.trim();
-      await bridge.enqueueAction("spydr_action", {
+      await bridge.enqueueAction("hive_action", {
         action: "open_agent",
         agentId,
         openBeside: input.openBeside === true,
@@ -1087,7 +1086,7 @@ export async function spydrActionHandler(
     else if (typeof input.runId === "number") payload.runId = input.runId;
     if (input.role) payload.role = input.role;
 
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
@@ -1273,7 +1272,7 @@ export async function spydrActionHandler(
         message: `Deleting Hive ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label} stops its agents and permanently removes it. Re-run with confirm: true to proceed.`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "delete_run",
       taskId: targetTaskId,
       confirm: true,
@@ -1319,7 +1318,7 @@ export async function spydrActionHandler(
     payload.notes = input.notes.trim();
   }
 
-  await bridge.enqueueAction("spydr_action", payload);
+  await bridge.enqueueAction("hive_action", payload);
 
   const verbMap: Record<string, string> = {
     focus_run: "Focused Hive run",

@@ -789,7 +789,7 @@ impl AppState {
                     self.finish_dictation(ctx);
                 }
             }
-            "spydr_timeline" | "hive_timeline" => {
+            "hive_timeline" => {
                 if !self.config.builtin_plugin_uis.use_spydr() || self.spydr.is_elsewhere() {
                     return Err("Hive is unavailable in this window.");
                 }

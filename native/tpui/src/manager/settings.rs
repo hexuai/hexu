@@ -513,7 +513,7 @@ impl AppState {
         id: &str,
     ) -> Result<Value, &'static str> {
         if action == "context" {
-            return self.request_manager_context(ctx, id, input["includeSpydr"] != false);
+            return self.request_manager_context(ctx, id, input["includeHive"] != false);
         }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
@@ -904,8 +904,7 @@ mod tests {
         assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
         let hive_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("hive"), &[]).unwrap();
         assert_eq!(hive_cfg.agent_graph_mode, config::GraphMode::Spydr);
-        let legacy_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("spydr"), &[]).unwrap();
-        assert_eq!(legacy_cfg.agent_graph_mode, config::GraphMode::Spydr);
+        assert!(change_config(&AppConfig::default(), "agentGraphMode", &json!("spydr"), &[]).is_err());
         assert!(change_config(&config, "agentGraphMode", &json!("invalid"), &[]).is_err());
         let items: Vec<ConfigSetting> =
             serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();

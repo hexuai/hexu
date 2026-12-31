@@ -47,7 +47,7 @@ const FLASH: f64 = 1.0;
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
-    #[serde(alias = "hive", alias = "comb", alias = "honeycomb")]
+    #[serde(rename = "hive")]
     Web,
     Tree,
 }
@@ -290,7 +290,7 @@ impl Stage {
             let node = &nodes.rows[slot];
             sight.draw_card(ui, &painter, node, &response);
             if has_active_ping {
-                crate::ui::ping::mark_viewport(ui, &format!("spydr.task.{}", node.id), node.rect);
+                crate::ui::ping::mark_viewport(ui, &format!("hive.task.{}", node.id), node.rect);
             }
         }
         let mut lights = scene.texture.map(Canvas::new);
@@ -1661,27 +1661,23 @@ mod tests {
     }
 
     #[test]
-    fn hive_mode_and_state_aliases_deserialize_and_bees_paint_in_dark_and_light() {
-        for raw in ["\"web\"", "\"hive\"", "\"comb\"", "\"honeycomb\""] {
-            assert_eq!(serde_json::from_str::<Mode>(raw).unwrap(), Mode::Web, "{raw}");
-        }
+    fn hive_mode_and_state_deserialize_cleanly_and_bees_paint_in_dark_and_light() {
+        assert_eq!(serde_json::from_str::<Mode>("\"hive\"").unwrap(), Mode::Web);
         assert_eq!(serde_json::from_str::<Mode>("\"tree\"").unwrap(), Mode::Tree);
-        assert_eq!(
-            serde_json::from_str::<crate::config::GraphMode>("\"spydr\"").unwrap(),
-            crate::config::GraphMode::Spydr
-        );
+        assert!(serde_json::from_str::<Mode>("\"web\"").is_err());
         assert_eq!(
             serde_json::from_str::<crate::config::GraphMode>("\"hive\"").unwrap(),
             crate::config::GraphMode::Spydr
         );
         assert_eq!(
-            serde_json::from_str::<crate::state::ActiveView>("\"Spydr\"").unwrap(),
-            crate::state::ActiveView::Spydr
+            serde_json::from_str::<crate::config::GraphMode>("\"spydr\"").unwrap(),
+            crate::config::GraphMode::Classic
         );
         assert_eq!(
             serde_json::from_str::<crate::state::ActiveView>("\"Hive\"").unwrap(),
             crate::state::ActiveView::Spydr
         );
+        assert!(serde_json::from_str::<crate::state::ActiveView>("\"Spydr\"").is_err());
 
         let ctx = egui::Context::default();
         for theme in [crate::theme::ThemeKind::PaseoDark, crate::theme::ThemeKind::Light] {
