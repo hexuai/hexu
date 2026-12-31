@@ -195,7 +195,7 @@ fn paint_cream(case: &mut image::RgbImage) {
 
 fn parts() -> egui::ColorImage {
     let raw =
-        image::load_from_memory(include_bytes!("../../../assets/vibe/parts.png")).expect("Vibe controls").into_rgba8();
+        image::load_from_memory(include_bytes!("../../../assets/vibe/parts.webp")).expect("Vibe controls").into_rgba8();
     let width = 9 * PART;
     let mut raw = raw.into_raw();
     raw.resize(width * ATLAS_HEIGHT * 4, 0);

@@ -44,16 +44,31 @@ pub fn add_to(fonts: &mut FontDefinitions, name: &str) {
     lead(fonts, faces(name));
 }
 
+fn bundled_face(index: usize) -> &'static [u8] {
+    static FACES_DATA: std::sync::OnceLock<(Box<[u8]>, [(usize, usize); 4])> = std::sync::OnceLock::new();
+    let (blob, ranges) = FACES_DATA.get_or_init(|| {
+        use std::io::Read as _;
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/jetbrains_mono.zlib")).as_slice(),
+        )
+        .read_to_end(&mut raw)
+        .expect("bundled JetBrains Mono NL fonts decode");
+        let mut ranges = [(0usize, 0usize); 4];
+        let mut pos = 16usize;
+        for (i, slot) in ranges.iter_mut().enumerate() {
+            let len = u32::from_le_bytes(raw[i * 4..(i + 1) * 4].try_into().unwrap()) as usize;
+            *slot = (pos, pos + len);
+            pos += len;
+        }
+        (raw.into_boxed_slice(), ranges)
+    });
+    let (start, end) = ranges[index];
+    &blob[start..end]
+}
+
 fn faces(name: &str) -> Faces {
-    let included = || {
-        let faces: [&'static [u8]; 4] = [
-            include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
-            include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"),
-            include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf"),
-            include_bytes!("../assets/fonts/JetBrainsMonoNL-BoldItalic.ttf"),
-        ];
-        faces.map(|bytes| Some(FontData::from_static(bytes)))
-    };
+    let included = || [0, 1, 2, 3].map(|index| Some(FontData::from_static(bundled_face(index))));
     if name == INCLUDED {
         return included();
     }
@@ -318,7 +333,7 @@ mod tests {
         for pass in 0..4 {
             if pass == 2 {
                 let (tx, rx) = crossbeam_channel::bounded(1);
-                let bold = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"));
+                let bold = FontData::from_static(bundled_face(1));
                 tx.send(([Some(bold), None, None, None], None, None)).unwrap();
                 switch.loading = Some(rx);
             }
@@ -378,7 +393,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::bounded(1);
         switch.loading = Some(rx);
         assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "it is still being read");
-        let regular = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"));
+        let regular = FontData::from_static(bundled_face(0));
         tx.send(([Some(regular), None, None, None], None, None)).unwrap();
         assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default(), false));
         assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "only once");

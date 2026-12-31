@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::time::{Duration, Instant};
 
 pub mod effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod pcm;
+#[cfg(not(target_arch = "wasm32"))]
+mod pcm_codec;
 mod samples;
 mod sid;
 mod silk;

@@ -32,7 +32,7 @@ libc = "0.2.192"
 
 [dependencies]
 bytemuck = "1"
-egui = { version = "0.38.1", features = ["default_fonts"] }
+egui = "0.38.1"
 merman = { version = "0.14.0", features = ["parity-svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 base64 = "0.23.1"
@@ -137,10 +137,11 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(not(any(target_os = "ios", target_arch = "wasm32")))'.dependencies]
 arboard = { version = "3.7.0", features = ["wayland-data-control", "image-data"] }
-eframe = { version = "0.38.1", features = ["glow"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "links", "system_fonts", "wayland", "web_screen_reader", "wgpu", "x11", "glow"] }
+winit = "0.30.13"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "links", "system_fonts", "wgpu"] }
+eframe = { version = "0.38.1", default-features = false, features = ["links", "system_fonts", "wgpu"] }
 raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -161,11 +162,50 @@ wgpu-core = { path = "vendor/wgpu-core" }
 sctk-adwaita = { path = "vendor/sctk-adwaita" }
 
 [profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 16
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+# Keep default panic = "unwind" so worker-thread panics and GPU startup fallback degrade cleanly.
 # The names of functions stay, for the backtraces of crash logs.
 strip = "debuginfo"
+
+# Cold/heavy dependencies (e.g. merman, zbus, wgpu/naga, TLS, codecs, serde_json) build for size.
+# Frame-hot UI and fast inner-loop crates stay at opt-level = 3.
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.egui-wgpu]
+opt-level = 3
+
+[profile.release.package.egui_glow]
+opt-level = 3
+
+[profile.release.package.fastframe-fonts]
+opt-level = 3
+
+[profile.release.package.fastframe-text]
+opt-level = 3
+
+[profile.release.package.fastframe-scroll]
+opt-level = 3
+
+[profile.release.package.fastframe-icons]
+opt-level = 3
+
+[profile.release.package.fastframe-ui]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
 
 [profile.wasm-release]
 inherits = "release"
@@ -183,3 +223,9 @@ strip = false
 
 [build-dependencies]
 cc = "1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+# Keep egui's default fonts available to unit tests that use `egui::Context::default()` without
+# calling `load_fonts`; Cargo resolver 2 excludes dev-dependency features from the shipping binary.
+[dev-dependencies]
+egui = { version = "0.38.1", features = ["default_fonts"] }
