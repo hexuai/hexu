@@ -6,6 +6,7 @@ use crate::macos9;
 use crate::theme_list::ThemeGroup;
 use crate::tokyo_night;
 use crate::rose_pine;
+use crate::nextstep;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -121,11 +122,13 @@ pub enum ThemeKind {
     HighContrastDark,
     #[serde(alias = "high-contrast-light")]
     HighContrastLight,
+    #[serde(alias = "nextstep", alias = "next-step", alias = "next", alias = "openstep")]
+    NextStep,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 27] = [
         Self::Auto,
         Self::Light,
         Self::PaseoDark,
@@ -152,6 +155,7 @@ impl ThemeKind {
         Self::RosePineDawn,
         Self::HighContrastDark,
         Self::HighContrastLight,
+        Self::NextStep,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -182,6 +186,7 @@ impl ThemeKind {
             Self::RosePineDawn => "Rosé Pine Dawn",
             Self::HighContrastDark => "High Contrast Dark",
             Self::HighContrastLight => "High Contrast Light",
+            Self::NextStep => "NeXTSTEP",
         }
     }
 
@@ -232,6 +237,7 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
+            "nextstep" | "next-step" | "next" | "openstep" => Some(Self::NextStep),
             "high-contrast-dark" | "highcontrastdark" | "high contrast dark" | "high-contrast" | "high contrast" => {
                 Some(Self::HighContrastDark)
             }
@@ -280,6 +286,7 @@ impl ThemeKind {
             Self::RosePineDawn => Color32::from_rgb(0xD7, 0x82, 0x7E),
             Self::HighContrastDark => high_contrast::DARK_SWATCH,
             Self::HighContrastLight => high_contrast::LIGHT_SWATCH,
+            Self::NextStep => nextstep::DESKTOP,
         }
     }
 
@@ -311,6 +318,7 @@ impl ThemeKind {
                 | Self::GruvboxLight
                 | Self::RosePineDawn
                 | Self::HighContrastLight
+                | Self::NextStep
         )
     }
 
@@ -318,7 +326,12 @@ impl ThemeKind {
     pub const fn group(self) -> Option<ThemeGroup> {
         match self {
             Self::Auto => None,
-            Self::Light | Self::AntigravityLight | Self::LiquidGlass => Some(ThemeGroup::Light),
+            Self::Light
+            | Self::AntigravityLight
+            | Self::LiquidGlass
+            | Self::CatppuccinLatte
+            | Self::GruvboxLight
+            | Self::RosePineDawn => Some(ThemeGroup::Light),
             Self::PaseoDark
             | Self::Zinc
             | Self::Midnight
@@ -328,8 +341,14 @@ impl ThemeKind {
             | Self::PureBlack
             | Self::Antigravity
             | Self::Afterburner
-            | Self::TokyoNight => Some(ThemeGroup::Dark),
-            Self::VistaAero | Self::Windows2000 | Self::WinXp | Self::MacOs9 => Some(ThemeGroup::Retro),
+            | Self::TokyoNight
+            | Self::CatppuccinMocha
+            | Self::GruvboxDark
+            | Self::RosePine => Some(ThemeGroup::Dark),
+            Self::VistaAero | Self::Windows2000 | Self::WinXp | Self::MacOs9 | Self::NextStep => {
+                Some(ThemeGroup::Retro)
+            }
+            Self::HighContrastDark | Self::HighContrastLight => Some(ThemeGroup::Accessibility),
         }
     }
 }
@@ -445,6 +464,8 @@ pub struct Palette {
     pub rose_pine: bool,
     /// Keeps text at a contrast of 7 and draws lines around what is hovered or selected, see [`high_contrast`].
     pub high_contrast: bool,
+    /// Draws bevels in four grays, square corners and a black title bar, see [`nextstep`].
+    pub nextstep: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -668,6 +689,7 @@ impl Palette {
             ThemeKind::RosePineDawn => rose_pine::dawn(Self::light()),
             ThemeKind::HighContrastDark => high_contrast::dark(Self::dark_base()),
             ThemeKind::HighContrastLight => high_contrast::light(Self::light()),
+            ThemeKind::NextStep => Self::nextstep(),
         }
     }
 
@@ -679,6 +701,8 @@ impl Palette {
             Self { surface0: win2k::FACE, ..self }
         } else if self.winxp {
             Self { surface0: winxp::FACE, ..self }
+        } else if self.nextstep {
+            Self { surface0: nextstep::FACE, ..self }
         } else {
             self
         }
@@ -733,6 +757,9 @@ impl Palette {
                 ..self
             };
         }
+        if self.nextstep {
+            return Self { surface_sidebar: nextstep::PAPER, surface1: nextstep::PAPER, ..self };
+        }
         self
     }
 
@@ -750,20 +777,22 @@ impl Palette {
             Self::windows_2000()
         } else if self.winxp {
             Self::windows_xp()
+        } else if self.nextstep {
+            Self::nextstep()
         } else {
             self
         }
     }
 
-    /// The palette for Markdown and code on a card. In Windows 2000 the card is as gray as the fill
-    /// behind code, so that fill is white there.
+    /// The palette for Markdown and code on a card. In Windows 2000 and NeXTSTEP the card is as gray
+    /// as the fill behind code, so that fill is white there.
     pub const fn on_card(self) -> Self {
-        if self.win2k { Self { surface2: win2k::WINDOW, ..self } } else { self }
+        if self.win2k || self.nextstep { Self { surface2: win2k::WINDOW, ..self } } else { self }
     }
 
     /// What a block of code or a diagram is drawn on.
     pub const fn block_fill(&self) -> Color32 {
-        if self.win2k { win2k::WINDOW } else { self.surface1 }
+        if self.win2k || self.nextstep { win2k::WINDOW } else { self.surface1 }
     }
 
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
@@ -883,11 +912,12 @@ impl Palette {
     }
 
     pub const fn classic_controls(&self) -> bool {
-        self.win2k || self.winxp || self.macos9
+        self.win2k || self.winxp || self.macos9 || self.nextstep
     }
 
+    /// NeXTSTEP was set in Helvetica, which the standard interface font is closer to.
     pub const fn has_classic_font(&self) -> bool {
-        self.classic_controls()
+        self.classic_controls() && !self.nextstep
     }
 
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
@@ -928,7 +958,7 @@ impl Palette {
         let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
         Some(if self.high_contrast {
             self.status_text(if self.dark { dark } else { light }, self.surface1)
-        } else if self.macos9 { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
+        } else if self.macos9 || self.nextstep { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
     }
 
     /// Keeps small text readable against its painted background.
@@ -975,7 +1005,8 @@ impl Palette {
         if selected
             && ((self.macos9 && under == macos9::SELECTION)
                 || (self.win2k && under == win2k::SELECTION)
-                || (self.winxp && under == winxp::SELECTION))
+                || (self.winxp && under == winxp::SELECTION)
+                || (self.nextstep && under == nextstep::PAPER))
         {
             return self.on_selection();
         }
@@ -1013,6 +1044,7 @@ impl Palette {
             gruvbox: false,
             rose_pine: false,
             high_contrast: false,
+            nextstep: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1471,6 +1503,46 @@ impl Palette {
         }
     }
 
+    /// NeXTSTEP: the four grays of its display, with status colors dark enough for its panels.
+    const fn nextstep() -> Self {
+        Self {
+            nextstep: true,
+            win2k: false,
+            swatch: ThemeKind::NextStep.swatch(),
+            surface_sidebar: nextstep::FACE,
+            surface1: nextstep::FACE,
+            surface2: nextstep::FACE,
+            surface3: nextstep::RECESSED,
+            surface4: Color32::from_rgb(0x88, 0x88, 0x88),
+            surface_hover: nextstep::LIGHT,
+            surface_sidebar_hover: nextstep::LIGHT,
+            surface_selected: nextstep::PAPER,
+            surface_sidebar_selected: nextstep::PAPER,
+            foreground_muted: Color32::from_rgb(0x30, 0x30, 0x30),
+            foreground_extra_muted: Color32::from_rgb(0x3C, 0x3C, 0x3C),
+            accent: nextstep::ACCENT,
+            accent_hover: Color32::from_rgb(0x44, 0x44, 0x90),
+            accent_bright: nextstep::ACCENT,
+            destructive: Color32::from_rgb(0x84, 0x00, 0x00),
+            status_success: Color32::from_rgb(0x00, 0x4A, 0x00),
+            status_danger: Color32::from_rgb(0x84, 0x00, 0x00),
+            status_warning: Color32::from_rgb(0x56, 0x36, 0x00),
+            status_merged: Color32::from_rgb(0x70, 0x10, 0x6E),
+            dot_running: Color32::from_rgb(0x00, 0x40, 0xC0),
+            dot_rate_limit: Color32::from_rgb(0x6A, 0x30, 0xB0),
+            dot_warning: Color32::from_rgb(0x8A, 0x46, 0x00),
+            dot_danger: Color32::from_rgb(0xB0, 0x00, 0x00),
+            dot_success: Color32::from_rgb(0x00, 0x68, 0x18),
+            dot_idle: nextstep::DARK,
+            diff_add_text: Color32::from_rgb(0x00, 0x4A, 0x00),
+            diff_del_text: Color32::from_rgb(0x84, 0x00, 0x00),
+            // Lighter than the panels, so that text on them does not lose contrast.
+            diff_add_bg: rgba_translucent(0xC8, 0xF0, 0xC8, 160),
+            diff_del_bg: rgba_translucent(0xFF, 0xCC, 0xC8, 160),
+            ..Self::windows_2000()
+        }
+    }
+
     /// Windows XP Luna: warm cream chrome, crisp white panes, royal Luna blue accents, warm
     /// amber hover highlights, Luna green primary accents, and crisp blue-grey borders.
     const fn windows_xp() -> Self {
@@ -1528,6 +1600,7 @@ impl Palette {
             gruvbox: false,
             rose_pine: false,
             high_contrast: false,
+            nextstep: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1783,8 +1856,11 @@ pub fn apply_palette(
         // Overlays open opaque on frame 0; zero also prevents delayed_highlight
         // from resetting hovered scrollbars to 0 after retained frames.
         style.animation_time = 0.0;
-        if p.win2k || p.macos9 {
+        if p.win2k || p.macos9 || p.nextstep {
             apply_classic_style(style);
+            if p.nextstep {
+                nextstep::style(style);
+            }
             if p.macos9 {
                 macos9::style(style);
             }
@@ -2349,6 +2425,7 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
+            ThemeKind::NextStep,
         ]
         .into_iter()
         .chain(ThemeKind::ALL)
@@ -2394,6 +2471,7 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
+            ThemeKind::NextStep,
         ] {
             let app = Palette::for_theme(kind);
             for preset in TerminalTheme::ALL {

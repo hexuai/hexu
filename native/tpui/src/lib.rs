@@ -140,6 +140,7 @@ mod macos9;
 mod tokyo_night;
 mod catppuccin;
 mod high_contrast;
+mod nextstep;
 mod win2k;
 mod winxp;
 mod worktrees;

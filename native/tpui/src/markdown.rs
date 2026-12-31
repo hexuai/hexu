@@ -2955,6 +2955,8 @@ fn paint_interactive_task_checkbox(
         }
     } else if p.macos9 {
         crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
+    } else if p.nextstep {
+        crate::nextstep::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
@@ -3891,7 +3893,7 @@ fn build_inline_job(
                 font_id: inline_code_font(size),
                 background: p.surface2,
                 background_margin: Margin::symmetric(4, 1),
-                background_corner_radius: CornerRadius::same(if p.win2k { 0 } else { 4 }),
+                background_corner_radius: CornerRadius::same(if p.win2k || p.nextstep { 0 } else { 4 }),
                 expand_bg: 0.0,
                 ..base.clone()
             },

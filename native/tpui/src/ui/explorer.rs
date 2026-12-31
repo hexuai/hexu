@@ -156,6 +156,10 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let frame = sheet.shrink(4.0);
             crate::macos9::field(ui.painter(), frame, false, false);
             frame.shrink(2.0)
+        } else if p.nextstep {
+            let frame = sheet.shrink(4.0);
+            crate::nextstep::frame(ui.painter(), frame, p.surface_sidebar, crate::win2k::Edge::Sunken);
+            frame.shrink(2.0)
         } else if p.win2k {
             let frame = sheet.shrink(4.0);
             crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
@@ -635,7 +639,7 @@ fn tab_button(
     let hovered = resp.hovered() || resp.has_focus();
     if p.classic_controls() {
         super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
-        if p.winxp || p.macos9 {
+        if p.winxp || p.macos9 || p.nextstep {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {

@@ -50,7 +50,7 @@ const CLASSIC_DROP: f32 = 3.0;
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() { CLASSIC_DROP } else { 0.0 };
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() || crate::nextstep::is_active() { CLASSIC_DROP } else { 0.0 };
     ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
 }
 
@@ -227,6 +227,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         } else if p.macos9 {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::macos9::field(ui.painter(), well, false, false);
+            well.shrink(2.0)
+        } else if p.nextstep {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::nextstep::frame(ui.painter(), well, p.surface_sidebar, crate::win2k::Edge::Sunken);
             well.shrink(2.0)
         } else if p.winxp {
             let well = list.shrink2(Vec2::new(4.0, 0.0));

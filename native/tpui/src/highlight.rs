@@ -69,6 +69,8 @@ impl Token {
             return crate::gruvbox::code(self, p);
         if p.rose_pine {
             return crate::rose_pine::token_color(self, p.dark);
+        if p.nextstep {
+            return self.nextstep_color(p);
         }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
@@ -87,6 +89,22 @@ impl Token {
     }
 
     /// The colours of Visual C++ 6, whose code is mostly black.
+    /// Dark enough for the light gray panels of NeXTSTEP.
+    const fn nextstep_color(self, p: &Palette) -> Color32 {
+        rgb(match self {
+            Self::Plain => return p.foreground,
+            Self::Comment => return p.foreground_extra_muted,
+            Self::Added => return p.diff_add_text,
+            Self::Removed => return p.diff_del_text,
+            Self::Keyword => 0x6A_00_50,
+            Self::Text => 0x00_3A_6E,
+            Self::Constant => 0x1A_1A_90,
+            Self::Function => 0x4A_1A_8C,
+            Self::Class => 0x5E_30_00,
+            Self::Tag => 0x00_48_0F,
+        })
+    }
+
     const fn win2k_color(self, p: &Palette) -> Color32 {
         rgb(match self {
             Self::Plain | Self::Function => return p.foreground,

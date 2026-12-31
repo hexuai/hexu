@@ -527,6 +527,7 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | Light / Dark | `tpui --theme light` / `tpui --theme dark` |
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
+| NeXTSTEP (four grays, black title bar) | `tpui --theme nextstep` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |

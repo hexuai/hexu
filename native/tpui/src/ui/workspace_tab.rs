@@ -345,7 +345,7 @@ impl Tab<'_> {
         let hot = self.selected || lit;
         let fill = if palette.win2k {
             crate::win2k::FACE
-        } else if palette.macos9 {
+        } else if palette.macos9 || palette.nextstep {
             if lit { palette.surface_hover } else if self.selected { palette.surface1 } else { palette.surface3 }
         } else if palette.winxp {
             if self.selected { crate::winxp::WINDOW } else { crate::winxp::FACE }

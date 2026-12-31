@@ -25,7 +25,13 @@ const CLOSING: f32 = 0.45;
 const ACROSS: [(f32, f32); 6] =
     [(8.0, 0.0), (1.25, 0.3), (0.5, 1.0), (-0.5, 1.0), (-1.25, 0.3), (-8.0, 0.0)];
 
-/// Rounded border centerline, clockwise from the send button at bottom right.
+/// How thick the flat line of a square box is.
+const LINE: f32 = 2.0;
+/// The most pieces a flat line has: one on each side, and a second where it meets its own end.
+const PIECES: usize = 5;
+
+/// Rounded border centerline, clockwise from the send button at bottom right. Without a radius the
+/// light is a flat line, all in one color.
 #[derive(Clone, Copy)]
 struct Track {
     rect: Rect,
@@ -33,6 +39,17 @@ struct Track {
 }
 
 impl Track {
+    fn new(p: &Palette, rect: Rect, radius: u8) -> Self {
+        if p.nextstep {
+            return Self { rect: rect.expand(LINE * 0.5), radius: 0.0 };
+        }
+        Self { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 }
+    }
+
+    fn is_flat(&self) -> bool {
+        self.radius == 0.0
+    }
+
     fn length(&self) -> f32 {
         let size = self.rect.size();
         2.0 * (size.x + size.y) - (8.0 - TAU) * self.radius
@@ -65,8 +82,53 @@ impl Track {
         (inner.right_bottom() + Vec2::DOWN * radius, Vec2::DOWN)
     }
 
+    /// Puts the pieces of a flat line on the last `tail` points of the way to `head`. Each piece ends
+    /// in the corner it runs into, so none covers another. Those left over have no area.
+    fn place_line(&self, pieces: &mut [Vertex], head: f32, tail: f32) {
+        let size = self.rect.size();
+        let sides = [
+            (size.x, self.rect.right_bottom(), Vec2::LEFT, Vec2::DOWN),
+            (size.y, self.rect.left_bottom(), Vec2::UP, Vec2::LEFT),
+            (size.x, self.rect.left_top(), Vec2::RIGHT, Vec2::UP),
+            (size.y, self.rect.right_top(), Vec2::DOWN, Vec2::RIGHT),
+        ];
+        let from = (head - tail).rem_euclid(self.length());
+        let mut corner = 0.0;
+        let mut found = sides.iter().cycle().take(2 * sides.len()).filter_map(|&(side, at, toward, out)| {
+            let start = (from - corner).max(0.0);
+            let end = (from + tail - corner).min(side);
+            corner += side;
+            let on = |along: f32| at + toward * (along + LINE * 0.5);
+            (start < end).then(|| (on(start), on(end), out * (LINE * 0.5)))
+        });
+        let mut last = self.at(head).0;
+        for piece in pieces.as_chunks_mut::<4>().0 {
+            let (start, end, half) = found.next().unwrap_or((last, last, Vec2::ZERO));
+            last = end;
+            for (vertex, pos) in piece.iter_mut().zip([start + half, end + half, end - half, start - half]) {
+                vertex.pos = pos;
+            }
+        }
+    }
+
+    fn line(&self, head: f32, tail: f32, color: Color32) -> Mesh {
+        let mut mesh = Mesh::default();
+        for piece in 0..PIECES as u32 {
+            for _ in 0..4 {
+                mesh.colored_vertex(Pos2::ZERO, color);
+            }
+            mesh.add_triangle(piece * 4, piece * 4 + 1, piece * 4 + 2);
+            mesh.add_triangle(piece * 4, piece * 4 + 2, piece * 4 + 3);
+        }
+        self.place_line(&mut mesh.vertices, head, tail);
+        mesh
+    }
+
     /// Puts rows of vertices on the last `tail` points of the way to `head`.
     fn place(&self, rows: &mut [Vertex], head: f32, tail: f32) {
+        if self.is_flat() {
+            return self.place_line(rows, head, tail);
+        }
         let last = (rows.len() / ACROSS.len()).saturating_sub(1).max(1) as f32;
         for (i, row) in rows.as_chunks_mut::<{ ACROSS.len() }>().0.iter_mut().enumerate() {
             let (at, out) = self.at(head - tail * i as f32 / last);
@@ -120,6 +182,9 @@ impl Circling {
 
     pub fn mesh(&self, now: f64) -> Mesh {
         let (head, tail) = self.run(now);
+        if self.track.is_flat() {
+            return self.track.line(head, tail, self.color);
+        }
         let longest = TAIL * self.track.length();
         self.track.light(head, tail, steps(longest), |part| {
             let rise = (part * longest / HEAD).min(1.0);
@@ -142,6 +207,9 @@ impl Circling {
         let tail = egui::lerp(tail..=length, closed);
         let met = 1.0 - ((length - tail) / ENDS).min(1.0);
         let color = self.color.lerp_to_gamma(color, closed).gamma_multiply(left);
+        if self.track.is_flat() {
+            return self.track.line(head, tail, color);
+        }
         self.track.light(head, tail, steps(tail), |part| {
             let rise = (part * tail / HEAD).min(1.0);
             let ends = (part.min(1.0 - part) * tail / ENDS).min(1.0);
@@ -182,8 +250,8 @@ fn left_at(agent: &str, works: bool, now: f64) -> f64 {
     })
 }
 
-/// Paints the light of `agent` on the 1 point border of its message box `rect`. `now` is the clock
-/// that spinners share.
+/// Paints the light of `agent` on the 1 point border of its message box `rect`, or in NeXTSTEP as a
+/// flat line around it. `now` is the clock that spinners share.
 pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, radius: u8, now: f64) {
     let works = status == AgentStatus::Running;
     let since = left_at(agent, works, now);
@@ -191,7 +259,7 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
     if !motion::effect(motion::Effect::StatusMotion) {
         return;
     }
-    let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };
+    let track = Track::new(p, rect, radius);
     let light = Circling { track, color: p.dot_running.gamma_multiply(shown), since };
     let painter = ui.painter();
     if let Some((color, part)) = motion::outcome(p, agent).filter(|_| !works) {
@@ -209,8 +277,7 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
 
 /// The light of an agent that works, on the message box of a picture of the window.
 pub fn show_sample(painter: &egui::Painter, p: &Palette, rect: Rect, radius: u8) {
-    let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };
-    let light = Circling { track, color: p.dot_running, since: 0.0 };
+    let light = Circling { track: Track::new(p, rect, radius), color: p.dot_running, since: 0.0 };
     let now = painter.ctx().input(|i| i.time);
     let mesh = RefCell::new(light.mesh(now));
     pane::moving(painter, light.bounds(), now, move |painter, now| {
@@ -286,6 +353,119 @@ mod tests {
         let rows = open.vertices.len() / ACROSS.len();
         assert_eq!((line(0), line(rows - 1)), (0, 0), "the ends are soft until they meet");
         assert!(line(rows / 2) > 200);
+    }
+
+    /// The pieces of a flat line that have an area.
+    fn pieces(mesh: &Mesh) -> Vec<Rect> {
+        let rects = mesh.vertices.as_chunks::<4>().0.iter().map(|piece| {
+            let [a, _, c, _] = piece.map(|v| v.pos);
+            assert!(piece.iter().all(|v| [a.x, c.x].contains(&v.pos.x) && [a.y, c.y].contains(&v.pos.y)), "{piece:?}");
+            Rect::from_two_pos(a, c)
+        });
+        rects.filter(|piece| piece.is_positive()).collect()
+    }
+
+    #[test]
+    fn the_flat_line_keeps_to_the_square_edge_in_one_color() {
+        let edge = Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(900.0, 100.0));
+        let track = Track::new(&Palette::for_theme(crate::theme::ThemeKind::NextStep), edge, 18);
+        let light = Circling { track, color: Color32::BLUE, since: 0.0 };
+        let check = |mesh: &Mesh, tail: f32, color: Color32, at: f64| {
+            assert!(mesh.is_valid());
+            assert!(mesh.vertices.iter().all(|v| v.color == color), "one color at {at}");
+            let pieces = pieces(mesh);
+            for (i, piece) in pieces.iter().enumerate() {
+                assert!(edge.expand(LINE + 0.01).contains_rect(*piece), "{piece:?} at {at}");
+                assert!(!edge.shrink(0.01).intersects(*piece), "{piece:?} covers the box at {at}");
+                assert!(pieces[..i].iter().all(|other| !other.shrink(0.01).intersects(*piece)), "twice at {at}");
+            }
+            let area: f32 = pieces.iter().map(Rect::area).sum();
+            assert!((area - tail * LINE).abs() < 0.5, "{area} for a tail of {tail} at {at}");
+        };
+        let mut moved = light.mesh(0.0);
+        assert!(pieces(&moved).is_empty(), "it starts with nothing");
+        for i in 0..400 {
+            let now = f64::from(i) * 0.037;
+            light.advance(&mut moved, now);
+            assert!(moved == light.mesh(now), "at {now}");
+            check(&moved, light.run(now).1, Color32::BLUE, now);
+            // Closed, it is a full frame in the color of how the turn ended, and then goes out.
+            let closed = light.ring(now, Color32::GREEN, CLOSING);
+            check(&closed, track.length(), Color32::GREEN, now);
+            check(&light.ring(now, Color32::GREEN, 1.0), track.length(), Color32::TRANSPARENT, now);
+        }
+    }
+
+    #[test]
+    fn next_step_shows_work_and_how_it_ended_on_the_edge_of_the_text_field() {
+        use crate::theme::ThemeKind;
+        let colors = Palette::for_theme(ThemeKind::NextStep);
+        let ends = [
+            (AgentStatus::Idle, "idle", colors.dot_success),
+            (AgentStatus::NeedsInput, "idle", colors.dot_warning),
+            (AgentStatus::Failed, "error", colors.dot_danger),
+        ];
+        for (status, name, ended) in ends {
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            state.frame_stats.show_hud = false;
+            state.config.show_cpu_use = false;
+            state.theme = ThemeKind::NextStep;
+            state.config.theme = state.theme;
+            state.sync_theme(&ctx);
+            let frame = |state: &mut crate::state::AppState| -> Vec<Color32> {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+                    ..Default::default()
+                };
+                state.render_cache.invalidate();
+                let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                out.textures_delta.clear();
+                let near = |rect: Rect| -> Vec<Rect> {
+                    let all = out.shapes.iter().map(|s| s.shape.visual_bounding_rect());
+                    all.filter(|r| r.expand(9.0).contains_rect(rect) && rect.expand(9.0).contains_rect(*r)).collect()
+                };
+                // The light itself reaches `LINE` farther.
+                let is_drawn = |edge: Rect| near(edge).iter().any(|r| {
+                    r.expand(1.0).contains_rect(edge) && edge.expand(1.0).contains_rect(*r)
+                });
+                let line = |mesh: &Mesh| {
+                    if mesh.vertices.len() != PIECES * 4 || !mesh.indices.starts_with(&[0, 1, 2, 0, 2, 3]) {
+                        return None;
+                    }
+                    let color = mesh.vertices[0].color;
+                    let ring = mesh.calc_bounds().shrink(LINE);
+                    // A line on all sides shows where it runs.
+                    let whole = ring.is_positive()
+                        && pieces(mesh).iter().map(Rect::area).sum::<f32>() > 2.0 * LINE * (ring.width() + ring.height());
+                    assert!(!whole || is_drawn(ring), "{ring:?} is not the text field, among {:?}", near(ring));
+                    Some(color)
+                };
+                out.shapes.iter().filter_map(|s| match &s.shape {
+                    Shape::Mesh(mesh) => line(mesh),
+                    _ => None,
+                }).collect()
+            };
+            for _ in 0..3 {
+                frame(&mut state);
+            }
+            state.config.animate_interface = false;
+            assert_eq!(frame(&mut state), [], "motion is off");
+            state.config.animate_interface = true;
+            for _ in 0..60 {
+                frame(&mut state);
+            }
+            assert_eq!(frame(&mut state), [state.palette.dot_running], "it circles");
+            state.agents.get_mut("agent-0").unwrap().snapshot.status = name.into();
+            motion::status_changed("agent-0", None, AgentStatus::Running, status);
+            let near = |c: &Color32| c.to_array().iter().zip(ended.to_array()).all(|(a, b)| a.abs_diff(b) < 16);
+            let mut closed = false;
+            let ends = (0..200).any(|_| {
+                closed |= frame(&mut state).iter().any(near);
+                !motion::is_moving()
+            });
+            assert!(closed && ends, "{status:?}: closed {closed}, went out {ends}");
+            assert_eq!(frame(&mut state), [], "{status:?} leaves nothing behind");
+        }
     }
 
     #[test]

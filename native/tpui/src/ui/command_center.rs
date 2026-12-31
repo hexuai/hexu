@@ -2342,6 +2342,7 @@ fn theme_words(kind: ThemeKind) -> &'static str {
         ThemeKind::Auto => "dark light theme system",
         ThemeKind::VistaAero => "dark theme windows vista aero glass aurora",
         ThemeKind::LiquidGlass => "light theme macos liquid glass tahoe frosted",
+        ThemeKind::NextStep => "light theme nextstep next openstep retro classic",
         ThemeKind::HighContrastDark => "dark theme high contrast accessibility low vision readable",
         ThemeKind::HighContrastLight => "light theme high contrast accessibility low vision readable",
         ThemeKind::RosePine => "dark theme rose pine",

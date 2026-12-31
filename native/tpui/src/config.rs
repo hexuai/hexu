@@ -298,7 +298,7 @@ pub enum TerminalTheme {
 }
 
 impl TerminalTheme {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Dark,
         Self::ClassicConsole,
         Self::MatchApp,

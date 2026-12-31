@@ -486,7 +486,8 @@ impl Wizard {
             self.daemon.poll(ui.ctx(), state);
             self.tools.poll(ui.ctx(), state);
         }
-        let palette = state.palette;
+        // Steps are pages of controls, whose bevels need the gray of a panel in NeXTSTEP.
+        let palette = if state.palette.nextstep { state.palette.on_face() } else { state.palette };
         let p = &palette;
         let mut close = false;
         let prev_feature = self.feature;
