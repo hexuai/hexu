@@ -112,6 +112,10 @@ impl AppState {
         if had_local {
             self.changes.everything();
         }
+        if self.poll_git_ignore_events(ctx) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+            had_local = true;
+        }
         had_local |= self.poll_microvm_install(ctx);
         had_local |= self.poll_port_forward_events(ctx);
         had_local |= self.poll_timeline_cache(ctx, max_budget);

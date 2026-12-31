@@ -484,6 +484,8 @@ mod tests {
         assert!(GROUPS.iter().all(|item| item.level >= item.section.minimum()));
         for (query, heading, level) in [
             ("bubble WIDTH", "Reading width", Standard),
+            ("bubble width", "Reading width", Standard),
+            ("Your messages", "Reading width", Standard),
             ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
             ("mic delay", super::super::VOICE_INPUT, Standard),
             ("manager name", "Manager", Standard),

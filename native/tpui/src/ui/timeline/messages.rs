@@ -217,6 +217,158 @@ pub(super) fn user_bubble_width(column: f32, percent: u8) -> f32 {
     (column * f32::from(percent) / 100.0).max(LEAST).min(column)
 }
 
+/// Computes the clamped user bubble width percentage from a left-edge drag position.
+pub(super) fn user_bubble_percent_from_drag(
+    column_right: f32,
+    column_width: f32,
+    pointer_x: f32,
+) -> u8 {
+    let min = *crate::config::USER_BUBBLE_RANGE.start();
+    let max = *crate::config::USER_BUBBLE_RANGE.end();
+    if column_width <= 0.0 || !column_width.is_finite() || !pointer_x.is_finite() {
+        return crate::config::DEFAULT_USER_BUBBLE_PERCENT;
+    }
+    let raw = ((column_right - pointer_x) / column_width * 100.0).round();
+    if raw <= f32::from(min) {
+        min
+    } else if raw >= f32::from(max) {
+        max
+    } else {
+        raw as u8
+    }
+}
+
+fn show_user_bubble_resize_handle(
+    ui: &mut Ui,
+    row_id: u64,
+    bubble_rect: Rect,
+    column_left: f32,
+    column_right: f32,
+    column_width: f32,
+    ctx: &RowContext<'_>,
+) {
+    const HANDLE_HALF_W: f32 = 4.0;
+    const KEY_STEP: i16 = 5;
+    let p = ctx.p;
+    let current_percent = ctx.opts.user_bubble_percent;
+    let inset = 6.0_f32.min(bubble_rect.height() * 0.25);
+    let handle_top = bubble_rect.top() + inset;
+    let handle_bottom = (bubble_rect.bottom() - inset).max(handle_top + 1.0);
+    let handle_rect = Rect::from_min_max(
+        Pos2::new(bubble_rect.left() - HANDLE_HALF_W, handle_top),
+        Pos2::new(bubble_rect.left() + HANDLE_HALF_W, handle_bottom),
+    );
+    crate::pane::zone(handle_rect);
+    let handle_id = ui.scope_id().with(("user_bubble_resize", row_id));
+    let handle_resp = ui
+        .interact(handle_rect, handle_id, Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    handle_resp.widget_info(|| {
+        WidgetInfo::slider(
+            ui.is_enabled(),
+            f64::from(current_percent),
+            "Resize user message width",
+        )
+    });
+    ui.ctx().accesskit_node_builder(handle_resp.id, |node| {
+        node.set_min_numeric_value(f64::from(*crate::config::USER_BUBBLE_RANGE.start()));
+        node.set_max_numeric_value(f64::from(*crate::config::USER_BUBBLE_RANGE.end()));
+        node.set_numeric_value_step(1.0);
+    });
+
+    let drag_start_id = handle_id.with("drag_start");
+    let min = *crate::config::USER_BUBBLE_RANGE.start();
+    let max = *crate::config::USER_BUBBLE_RANGE.end();
+    if handle_resp.double_clicked() {
+        ui.data_mut(|d| d.remove_temp::<u8>(drag_start_id));
+        if current_percent != crate::config::DEFAULT_USER_BUBBLE_PERCENT {
+            *ctx.action.borrow_mut() = Some(TimelineAction::SetUserBubblePercent {
+                percent: crate::config::DEFAULT_USER_BUBBLE_PERCENT,
+                commit: true,
+            });
+        }
+    } else if handle_resp.drag_stopped() {
+        let start = ui.data_mut(|d| d.remove_temp::<u8>(drag_start_id));
+        let next = handle_resp
+            .interact_pointer_pos()
+            .map_or(current_percent, |pos| {
+                user_bubble_percent_from_drag(column_right, column_width, pos.x)
+            });
+        let changed = start.map_or(next != current_percent, |s| next != s);
+        if changed || next != current_percent {
+            *ctx.action.borrow_mut() = Some(TimelineAction::SetUserBubblePercent {
+                percent: next,
+                commit: changed,
+            });
+        }
+    } else if handle_resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        if handle_resp.drag_started() || ui.data(|d| d.get_temp::<u8>(drag_start_id)).is_none() {
+            ui.data_mut(|d| d.insert_temp(drag_start_id, current_percent));
+        }
+        if let Some(pos) = handle_resp.interact_pointer_pos() {
+            let next = user_bubble_percent_from_drag(column_right, column_width, pos.x);
+            if next != current_percent {
+                *ctx.action.borrow_mut() = Some(TimelineAction::SetUserBubblePercent {
+                    percent: next,
+                    commit: false,
+                });
+            }
+        }
+    } else if handle_resp.has_focus() {
+        ui.memory_mut(|mem| {
+            mem.set_focus_lock_filter(
+                handle_id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let delta = ui.input(|i| match (
+            i.key_pressed(egui::Key::ArrowLeft),
+            i.key_pressed(egui::Key::ArrowRight),
+        ) {
+            (true, false) => KEY_STEP,
+            (false, true) => -KEY_STEP,
+            _ => 0,
+        });
+        if delta != 0 {
+            let next = (i16::from(current_percent) + delta)
+                .clamp(i16::from(min), i16::from(max)) as u8;
+            if next != current_percent {
+                *ctx.action.borrow_mut() = Some(TimelineAction::SetUserBubblePercent {
+                    percent: next,
+                    commit: true,
+                });
+            }
+        }
+    }
+
+    if handle_resp.hovered() || handle_resp.dragged() || handle_resp.has_focus() {
+        let bar_color = if handle_resp.dragged() {
+            p.accent_bright
+        } else if handle_resp.has_focus() {
+            p.border_focus
+        } else {
+            p.border_accent
+        };
+        let bar_w = if handle_resp.dragged() { 2.5 } else { 2.0 };
+        let bar_x = bubble_rect.left().max(column_left + 1.5);
+        let bar_rect = Rect::from_center_size(
+            Pos2::new(bar_x, handle_rect.center().y),
+            Vec2::new(bar_w, handle_rect.height()),
+        );
+        ui.painter()
+            .rect_filled(bar_rect, CornerRadius::same(2), bar_color);
+    }
+
+    let tip = format!(
+        "Drag to resize message width ({current_percent}%) · Double-click to reset"
+    );
+    tooltip(handle_resp, p, &tip, None);
+}
+
 const TPUI_CONTEXT_OPEN: &str = "<tpui-context>";
 const TPUI_CONTEXT_CLOSE: &str = "</tpui-context>";
 
@@ -766,6 +918,8 @@ pub(super) fn show_user_message(
     if let Some(g) = p.glass {
         crate::ui::glass::paint_glass_overlay_chrome(bubble.painter(), shown.response.rect, 14.0, g, 0.72);
     }
+    let column_left = right - column;
+    show_user_bubble_resize_handle(ui, row_id, shown.response.rect, column_left, right, column, ctx);
 
     let row_h = shown.response.rect.bottom() - top + 4.0 + FOOTER_HEIGHT;
     let (row, _) = ui.allocate_exact_size(Vec2::new(column, row_h), Sense::hover());
@@ -1200,10 +1354,33 @@ mod tests {
     #[test]
     fn a_user_bubble_takes_its_share_of_the_column() {
         assert_eq!(user_bubble_width(1000.0, 60), 600.0);
+        assert_eq!(user_bubble_width(1000.0, 75), 750.0);
         assert_eq!(user_bubble_width(2000.0, 60), 1200.0);
         assert_eq!(user_bubble_width(1000.0, 100), 1000.0);
         assert_eq!(user_bubble_width(400.0, 60), 320.0);
         assert_eq!(user_bubble_width(240.0, 60), 240.0);
+    }
+
+    #[test]
+    fn user_bubble_percent_from_drag_clamps_to_range() {
+        let min = *crate::config::USER_BUBBLE_RANGE.start();
+        let max = *crate::config::USER_BUBBLE_RANGE.end();
+        // Column [200.0, 1000.0], width 800.0.
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 400.0), 75);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 320.0), 85);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 200.0), max);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 50.0), max);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 600.0), 50);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 680.0), min);
+        assert_eq!(user_bubble_percent_from_drag(1000.0, 800.0, 950.0), min);
+        assert_eq!(
+            user_bubble_percent_from_drag(1000.0, 0.0, 400.0),
+            crate::config::DEFAULT_USER_BUBBLE_PERCENT
+        );
+        assert_eq!(
+            user_bubble_percent_from_drag(1000.0, 800.0, f32::NAN),
+            crate::config::DEFAULT_USER_BUBBLE_PERCENT
+        );
     }
 
     #[test]
@@ -1887,5 +2064,296 @@ mod tests {
             }),
             "expected accessible Goal set group node"
         );
+    }
+
+    #[test]
+    fn dragging_user_bubble_left_edge_resizes_live_and_saves_once_on_release() {
+        super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.set(0));
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        assert_eq!(state.config.user_bubble_percent, crate::config::DEFAULT_USER_BUBBLE_PERCENT);
+
+        let long_msg = "This is a deliberately long user message so the bubble fills its full configured percentage of the conversation column width and wraps onto multiple lines cleanly.";
+        let mut tl = crate::state::AgentTimeline::new("agent-0");
+        tl.loaded = true;
+        tl.push_item(
+            crate::protocol::TimelineItem::UserMessage {
+                text: long_msg.into(),
+                images: Vec::new(),
+                message_id: None,
+                client_message_id: None,
+            },
+            "2026-12-31T01:00:00Z",
+            Some(1),
+        );
+        state.timelines.insert("agent-0".into(), tl);
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
+        let make_opts = |percent: u8| super::super::TimelineOpts {
+            content_width: crate::config::ContentWidthPreset::default(),
+            user_bubble_percent: percent,
+            content_font_size: 14.0,
+            code_font_size: 13.0,
+            auto_expand_reasoning: false,
+            display: crate::config::ChatDisplay::Full,
+            message_gap: 16.0,
+            tool_gap: 4.0,
+            agent_steps: Some(crate::config::AgentStepsLevel::Detailed),
+            tool_icons: true,
+            open_failed_calls: false,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+        let run_frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            let opts = make_opts(state.config.user_bubble_percent);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::show_timeline_for(ui, state, opts, "agent-0".into(), None, true);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let find_handle = |out: &egui::FullOutput| {
+            let tree = out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Slider
+                        && node.label() == Some("Resize user message width"))
+                    .then(|| (node.bounds().expect("slider bounds"), node.numeric_value()))
+                })
+                .expect("user bubble resize slider node")
+        };
+
+        // Initial idle frame at default 75%.
+        let initial = run_frame(&mut state, Vec::new());
+        let (handle_bounds, val) = find_handle(&initial);
+        assert_eq!(val, Some(75.0));
+        let edge_x = ((handle_bounds.x0 + handle_bounds.x1) * 0.5) as f32;
+        let mid_y = ((handle_bounds.y0 + handle_bounds.y1) * 0.5) as f32;
+
+        // Hovering shows ResizeHorizontal cursor and paints highlight bar using palette color.
+        let hovered = run_frame(&mut state, vec![egui::Event::PointerMoved(Pos2::new(edge_x, mid_y))]);
+        assert_eq!(hovered.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+        let p = state.palette;
+        assert!(
+            hovered.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.fill == p.border_accent)
+            }),
+            "expected palette border_accent highlight bar on hover"
+        );
+
+        // Press down on the left edge and drag left to widen (clamped at 100%).
+        state.changes = crate::pane::Changes::default();
+        let _ = run_frame(
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: Pos2::new(edge_x, mid_y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run_frame(&mut state, vec![egui::Event::PointerMoved(Pos2::new(edge_x - 80.0, mid_y))]);
+        let widened = state.config.user_bubble_percent;
+        assert!(widened > 75, "expected drag left to widen bubble, got {widened}");
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 0, "must not save mid-drag");
+        let mut expected_changes = crate::pane::Changes::default();
+        expected_changes.pane(crate::pane::Pane::Conversation);
+        assert_eq!(state.changes, expected_changes, "drag must mark Conversation pane dirty");
+
+        // Next frame renders the bubble wider at the new percentage.
+        let widened_frame = run_frame(&mut state, vec![egui::Event::PointerMoved(Pos2::new(edge_x - 80.0, mid_y))]);
+        let (widened_bounds, widened_val) = find_handle(&widened_frame);
+        let widened_x = ((widened_bounds.x0 + widened_bounds.x1) * 0.5) as f32;
+        assert!(widened_x < edge_x, "expected bubble left edge to move left: {widened_x} vs {edge_x}");
+        assert_eq!(widened_val, Some(f64::from(widened)));
+
+        // Drag far left -> clamps to 100%.
+        let _ = run_frame(&mut state, vec![egui::Event::PointerMoved(Pos2::new(0.0, mid_y))]);
+        assert_eq!(state.config.user_bubble_percent, 100);
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 0);
+
+        // Drag far right -> clamps to 40%.
+        let _ = run_frame(&mut state, vec![egui::Event::PointerMoved(Pos2::new(980.0, mid_y))]);
+        assert_eq!(state.config.user_bubble_percent, 40);
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 0);
+
+        // Release -> persists config exactly once.
+        let _ = run_frame(
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: Pos2::new(980.0, mid_y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.config.user_bubble_percent, 40);
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 1, "release must save once");
+
+        // Subsequent idle frame does not save again.
+        let after = run_frame(&mut state, Vec::new());
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 1);
+
+        // Double-click resets back to DEFAULT_USER_BUBBLE_PERCENT (75) and saves once more.
+        let (b40, _) = find_handle(&after);
+        let reset_pos = Pos2::new(((b40.x0 + b40.x1) * 0.5) as f32, ((b40.y0 + b40.y1) * 0.5) as f32);
+        for _ in 0..2 {
+            let _ = run_frame(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos: reset_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ = run_frame(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos: reset_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(state.config.user_bubble_percent, crate::config::DEFAULT_USER_BUBBLE_PERCENT);
+        assert_eq!(super::super::view::USER_BUBBLE_SAVE_COUNT.with(|c| c.get()), 2);
+    }
+
+    #[test]
+    fn user_bubble_edge_handle_does_not_block_text_or_context_disclosure() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let msg = "Select this message text freely.\n\n<tpui-context>\nUI note\n{\"active\":{\"activeView\":\"conversation\"}}\n</tpui-context>";
+        let mut tl = crate::state::AgentTimeline::new("agent-0");
+        tl.loaded = true;
+        tl.push_item(
+            crate::protocol::TimelineItem::UserMessage {
+                text: msg.into(),
+                images: Vec::new(),
+                message_id: None,
+                client_message_id: None,
+            },
+            "2026-12-31T01:00:00Z",
+            Some(1),
+        );
+        let row_id = tl.rows[0].id;
+        crate::session::forget(&context_open_key(row_id));
+        state.timelines.insert("agent-0".into(), tl);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
+        let run_frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            let opts = super::super::TimelineOpts {
+                content_width: crate::config::ContentWidthPreset::default(),
+                user_bubble_percent: state.config.user_bubble_percent,
+                content_font_size: 14.0,
+                code_font_size: 13.0,
+                auto_expand_reasoning: false,
+                display: crate::config::ChatDisplay::Full,
+                message_gap: 16.0,
+                tool_gap: 4.0,
+                agent_steps: Some(crate::config::AgentStepsLevel::Detailed),
+                tool_icons: true,
+                open_failed_calls: false,
+                block_details_panel: false,
+                rich_turn_footer: false,
+                quote_actions: false,
+            };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::show_timeline_for(ui, state, opts, "agent-0".into(), None, true);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+
+        let initial = run_frame(&mut state, Vec::new());
+        let tree = initial.platform_output.accesskit_update.as_ref().expect("accesskit update");
+        let handle_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Slider
+                    && node.label() == Some("Resize user message width"))
+                .then(|| node.bounds().expect("slider bounds"))
+            })
+            .expect("resize slider");
+        let toggle_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::DisclosureTriangle
+                    && node.label().is_some_and(|l| l.contains("UI context")))
+                .then(|| node.bounds().expect("disclosure bounds"))
+            })
+            .expect("context disclosure");
+        assert!(
+            handle_bounds.x1 < toggle_bounds.x0,
+            "resize handle ({handle_bounds:?}) must stay strictly left of context disclosure ({toggle_bounds:?})"
+        );
+
+        // Clicking inside the message text does not change bubble width.
+        let text_click = Pos2::new((toggle_bounds.x0 + 20.0) as f32, (toggle_bounds.y0 - 16.0) as f32);
+        let _ = run_frame(
+            &mut state,
+            vec![
+                egui::Event::PointerButton {
+                    pos: text_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: text_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(state.config.user_bubble_percent, crate::config::DEFAULT_USER_BUBBLE_PERCENT);
+
+        // Clicking the <tpui-context> disclosure expands it without altering bubble width.
+        let toggle_center = Pos2::new(
+            ((toggle_bounds.x0 + toggle_bounds.x1) * 0.5) as f32,
+            ((toggle_bounds.y0 + toggle_bounds.y1) * 0.5) as f32,
+        );
+        let _ = run_frame(
+            &mut state,
+            vec![
+                egui::Event::PointerButton {
+                    pos: toggle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: toggle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let expanded = run_frame(&mut state, Vec::new());
+        let (texts, _) = collect_text_and_colors(&expanded.shapes);
+        assert!(texts.iter().any(|t| t.contains("UI note")), "context should expand: {texts:?}");
+        assert_eq!(state.config.user_bubble_percent, crate::config::DEFAULT_USER_BUBBLE_PERCENT);
+        crate::session::forget(&context_open_key(row_id));
     }
 }
