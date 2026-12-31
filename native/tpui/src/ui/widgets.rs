@@ -37,8 +37,19 @@ pub(super) fn nav_category(
     p: &Palette,
     key: &str,
     title: &str,
-    (inset, left, right): (f32, f32, f32),
+    geometry: (f32, f32, f32),
 ) -> bool {
+    nav_category_with_response(ui, p, key, title, geometry).0
+}
+
+/// Like [`nav_category`], also returning the header's response so callers can attach a context menu.
+pub(super) fn nav_category_with_response(
+    ui: &mut Ui,
+    p: &Palette,
+    key: &str,
+    title: &str,
+    (inset, left, right): (f32, f32, f32),
+) -> (bool, Response) {
     let mut open = category_open(key);
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), category_height()));
     let resp = ui.interact(rect, ui.make_persistent_id(key), Sense::click());
@@ -52,7 +63,7 @@ pub(super) fn nav_category(
         let state = if open { "expanded" } else { "collapsed" };
         WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}, {state}"))
     });
-    let hot = resp.hovered() || resp.has_focus();
+    let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
     let row_rect = rect.shrink2(Vec2::new(inset, 0.0));
     paint_hover(ui, p, resp.id, row_rect, CONTROL_RADIUS, hot);
     super::ping::mark(ui, &format!("sidebar.section.{key}"), row_rect);
@@ -64,7 +75,7 @@ pub(super) fn nav_category(
     paint_icon(ui, arrow, arrow_at, 14.0, tint);
     let room = arrow_at.x - 12.0 - rect.left() - left;
     paint_truncated_text(ui.painter(), rect.left() + left, cy, room, title, ui_font(Weight::Medium, 12.0), tint);
-    open
+    (open, resp)
 }
 
 /// Height of buttons, fields, selects and segmented controls.

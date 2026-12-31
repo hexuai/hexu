@@ -524,19 +524,26 @@ pub fn open_adding(state: &mut AppState, family: String) {
     state.open_account_dialog(editor::first_step(&family), family, None);
 }
 
+/// Menu rows for every provider family that supports adding an account here.
+pub fn add_menu_rows(ui: &mut Ui, p: &Palette) -> Option<&'static str> {
+    let mut picked = None;
+    for family in SIGN_IN_FAMILIES.into_iter().chain(["pi"]) {
+        let label = provider_label(family);
+        let (icon, brand) = (Some(Icon::for_provider(family)), BrandIcon::for_provider(family));
+        if menu_row(ui, p, MenuRow { icon, brand, label: &label, ..Default::default() }).clicked() {
+            picked = Some(family);
+        }
+    }
+    picked
+}
+
 /// The button that adds an account, with a menu of the providers that sign in here.
 pub fn add_button(ui: &mut Ui, p: &Palette) -> Option<&'static str> {
     let button = TextButton::new(ButtonKind::Primary, "Add account").icon(Icon::Plus).show(ui, p);
     let mut picked = None;
     egui::Popup::menu(&button).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        for family in SIGN_IN_FAMILIES.into_iter().chain(["pi"]) {
-            let label = provider_label(family);
-            let (icon, brand) = (Some(Icon::for_provider(family)), BrandIcon::for_provider(family));
-            if menu_row(ui, p, MenuRow { icon, brand, label: &label, ..Default::default() }).clicked() {
-                picked = Some(family);
-            }
-        }
+        picked = add_menu_rows(ui, p);
     });
     picked
 }
