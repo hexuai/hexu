@@ -26,6 +26,34 @@ const RADIUS: u8 = 10;
 pub(super) const HEIGHT: f32 = 316.0;
 pub(super) const HEIGHT_ABOVE: f32 = 260.0;
 
+pub(super) const MANAGER_DICTATION_EXAMPLES: [&str; 4] = [
+    "Show me which agents are waiting on input",
+    "Turn on Vibe Mode",
+    "Check CPU and memory usage",
+    "Open Settings",
+];
+
+pub(super) const CHAT_DICTATION_EXAMPLES: [&str; 2] = [
+    "Explain why this test is flaky and fix it",
+    "Review the diff and check for edge cases",
+];
+
+pub(super) fn voice_toggle_key(keys: &KeybindingsConfig) -> Option<String> {
+    Some(keys.display_for(ShortcutAction::ToggleDictation)).filter(|key| !key.is_empty())
+}
+
+pub(super) fn voice_vibe_notes(keys: &KeybindingsConfig) -> Vec<Cow<'static, str>> {
+    let vibe = Some(keys.display_for(ShortcutAction::VibeMode)).filter(|key| !key.is_empty());
+    vec![
+        "Models on this computer keep your voice here".into(),
+        match vibe {
+            Some(key) => format!("Vibe mode ({key}) shows your agents as grooves of a record and plays their work"),
+            None => "Vibe mode shows your agents as grooves of a record and plays their work".to_owned(),
+        }
+        .into(),
+    ]
+}
+
 /// The cards of the tour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Feature {
@@ -111,8 +139,8 @@ impl Feature {
             Self::Orchestration => "Split a large task among agents, compare their answers and follow what they tell each other.",
             Self::ComputerUse => "Agents can click and type in a desktop of their own or in a Sortie cloud VM while you watch.",
             Self::VoiceVibe => match keys.display_for(ShortcutAction::ToggleDictation).as_str() {
-                "" => "Hold Space in the message box or press the microphone. Your words become the message.",
-                key => return format!("Hold Space in the message box, or press {key} or the microphone. Your words become the message.").into(),
+                "" => "Speak directly to an agent or Manager, or press the microphone to insert text for editing.",
+                key => return format!("Speak directly to an agent or Manager, or press {key} or the microphone to insert text for editing.").into(),
             },
             Self::Observability => "Two pages under Tools show the load on this computer and the use of your accounts.",
             Self::Manager => "A chat at the top of the sidebar that knows the app and remembers what you prefer.",
@@ -144,14 +172,21 @@ impl Feature {
                 "Watch the screen in a pane beside the conversation".into(),
                 "Take over the mouse and keyboard at any time, then hand them back".into(),
             ],
-            Self::VoiceVibe => vec![
-                "Models on this computer keep your voice here".into(),
-                match key(ShortcutAction::VibeMode) {
-                    Some(key) => format!("Vibe mode ({key}) shows your agents as grooves of a record and plays their work"),
-                    None => "Vibe mode shows your agents as grooves of a record and plays their work".to_owned(),
-                }
-                .into(),
-            ],
+            Self::VoiceVibe => {
+                let manager = crate::ui::manager_dictation::shortcut_label();
+                let mut points = vec![
+                    Cow::Borrowed("Hold Space in a normal chat with an empty draft to speak and release to send directly without pressing Enter"),
+                    format!("{manager} from anywhere, including Vibe Mode, to talk to Manager with current UI context attached; release to send automatically").into(),
+                    match voice_toggle_key(keys) {
+                        Some(key) => format!("{key} in a normal chat toggles dictation to insert text into the message box for editing before pressing Enter"),
+                        None => "Press the microphone button in a normal chat to insert text into the message box for editing before pressing Enter".to_owned(),
+                    }
+                    .into(),
+                    Cow::Borrowed("Esc cancels anytime before sending; Settings → Voice → Review before sending lets you inspect before auto-sending"),
+                ];
+                points.extend(voice_vibe_notes(keys));
+                points
+            }
             Self::Observability => vec![
                 "Resources has the CPU, memory, disk and network use of each agent".into(),
                 "Statistics counts tokens and cost from the transcripts on this computer".into(),
