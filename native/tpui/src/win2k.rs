@@ -1147,6 +1147,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Gpu | Icon::Monitor => W::Display,
         Icon::Group => W::Programs,
         Icon::HardDrive => W::Drive,
+        Icon::Hive => W::Workgroup,
         Icon::Hourglass => W::Hourglass,
         Icon::Image => W::Image,
         Icon::ImageOff => W::ImageMissing,

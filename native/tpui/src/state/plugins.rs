@@ -225,6 +225,7 @@ impl AppState {
             ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             ActiveView::ImportSessions => !self.config.builtin_plugin_uis.use_import_sessions(),
             ActiveView::BugReports => !self.config.builtin_plugin_uis.use_bug_reports(),
+            ActiveView::VisualAsk => !self.config.builtin_plugin_uis.enabled,
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -486,6 +487,10 @@ impl AppState {
                 crate::plugin_aot::PluginUiEvent::InputChanged { id, value } => {
                     json!({ "kind": "input", "id": id, "value": value, "gen": run })
                 }
+                crate::plugin_aot::PluginUiEvent::Describe { call } => json!({ "kind": "describe", "call": call }),
+                crate::plugin_aot::PluginUiEvent::Act { id, input, call } => {
+                    json!({ "kind": "act", "id": id, "input": input, "call": call })
+                }
                 crate::plugin_aot::PluginUiEvent::Command { id, args } => {
                     json!({ "kind": "command", "id": id, "value": args, "gen": run })
                 }
@@ -593,6 +598,9 @@ impl AppState {
                 continue;
             }
             match effect {
+                crate::plugin_aot::PluginEffect::Answer { call, output, error } => {
+                    self.answer_plugin_action(ctx, plugin_id, call, error.map_or(Ok(output), Err));
+                }
                 crate::plugin_aot::PluginEffect::Copy { text } => {
                     crate::clipboard::write_clipboard_text(ctx, &text);
                 }

@@ -40,9 +40,9 @@ use look::{Look, PILL};
 use web::{Card, Mode, Scene, Spider, Stage, plate};
 
 const PAGE_WIDTH: f32 = 740.0;
-const DRAFT_KEY: &str = "spydr/draft";
-const MODE_KEY: &str = "spydr/mode";
-const ACTIVITY_KEY: &str = "spydr/activity";
+const DRAFT_KEY: &str = "hive/draft";
+const MODE_KEY: &str = "hive/mode";
+const ACTIVITY_KEY: &str = "hive/activity";
 const MARGIN: f32 = 14.0;
 /// A view narrower than this shows a panel in the place of the web.
 const SPLIT_WIDTH: f32 = 760.0;
@@ -288,7 +288,7 @@ impl View {
 
 pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
     let mode = match mode_name.trim().to_ascii_lowercase().as_str() {
-        "web" => Mode::Web,
+        "hive" => Mode::Web,
         "tree" => Mode::Tree,
         _ => return false,
     };
@@ -324,7 +324,7 @@ pub(crate) fn apply_model_preset(
     let eligible = model_picker::eligible_providers(providers, &state.subscriptions);
     let eligible = eligible.providers.as_slice();
     if eligible.is_empty() {
-        return Err("No providers are available for Spydr presets.".into());
+        return Err("No providers are available for Hive presets.".into());
     }
 
     match key.as_str() {
@@ -373,7 +373,7 @@ pub(crate) fn apply_model_preset(
             });
             Ok("Independent review")
         }
-        _ => Err(format!("Unknown Spydr preset \"{preset}\".")),
+        _ => Err(format!("Unknown Hive preset \"{preset}\".")),
     }
 }
 
@@ -392,20 +392,20 @@ enum Action {
     Delete(TaskId),
 }
 
-const TAB_TITLE: &str = "Spydr";
-const TAB_ID: &str = "workspace_spydr_tab";
+const TAB_TITLE: &str = "Hive";
+const TAB_ID: &str = "workspace_hive_tab";
 
 fn workspace_tab(state: &AppState) -> super::workspace_tab::Tab<'static> {
     super::workspace_tab::Tab {
         id: TAB_ID,
         title: TAB_TITLE,
         tooltip: TAB_TITLE,
-        icon: Icon::GitFork,
+        icon: Icon::Hive,
         selected: state.active_view == ActiveView::Spydr,
         loading: false,
         command_status: Default::default(),
         pinned: true,
-        close_label: "Close Spydr",
+        close_label: "Close Hive",
         name: None,
         split_content: None,
         split_pane_id: None,
@@ -503,7 +503,7 @@ fn start_run(state: &mut AppState) {
             .filter(|word| !word.is_empty()).take(5).collect::<Vec<_>>().join("-").to_ascii_lowercase();
         // Keep the sequence within the daemon's 50-character worktree slug.
         let slug = if slug.is_empty() { "run" } else { slug[..slug.len().min(26)].trim_end_matches('-') };
-        let branch = format!("spydr/{slug}-{:x}", state.client_msg_seq);
+        let branch = format!("hive/{slug}-{:x}", state.client_msg_seq);
         state.client_msg_seq += 1;
         let cwd = ws.project_root_path.as_deref().filter(|path| !path.is_empty()).unwrap_or_else(|| ws.directory());
         let cmd = crate::client::UiCommand::Ask(crate::ask::Ask::SpydrWorktree {
@@ -590,17 +590,17 @@ impl Page<'_> {
     fn show(mut self, ui: &mut Ui) -> Option<Action> {
         let spydr = &self.state.spydr;
         if let Some(error) = &spydr.open_error {
-            let text = format!("Cannot open Spydr runs. Retrying in a few seconds. {error}");
+            let text = format!("Cannot open Hive runs. Retrying in a few seconds. {error}");
             notice(ui, &self.p, Icon::CircleAlert, Tone::Danger, &text);
             return None;
         }
         if spydr.opening() {
-            empty_state(ui, &self.p, Icon::Clock, "Opening Spydr", "Loading runs for this daemon.", None);
+            empty_state(ui, &self.p, Icon::Clock, "Opening Hive", "Loading runs for this daemon.", None);
             return None;
         }
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
-            empty_state(ui, &self.p, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);
+            empty_state(ui, &self.p, Icon::Lock, "Another window runs Hive for this daemon", detail, None);
             return None;
         }
         let tasks = spydr.tasks();
@@ -941,7 +941,7 @@ impl Page<'_> {
             if TextButton::new(ButtonKind::Primary, new).icon(Icon::Plus).show(ui, &p).clicked() {
                 self.view.open_new_screen();
             }
-            if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
+            if IconButton::new(Icon::Settings, "Hive settings").show(ui, &p).clicked() {
                 self.view.open_settings();
             }
             if IconButton::new(Icon::ChartColumn, "Timeline").active(self.view.timeline).show(ui, &p).clicked() {
@@ -1102,7 +1102,7 @@ impl Page<'_> {
         let builder = UiBuilder::new().max_rect(rect.shrink(6.0)).layout(Layout::left_to_right(Align::Center));
         let used = ui.scope_builder(builder, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if let Some(mode) = segmented_control(ui, &p, &[(Mode::Web, "Web"), (Mode::Tree, "Tree")], mode) {
+            if let Some(mode) = segmented_control(ui, &p, &[(Mode::Web, "Hive"), (Mode::Tree, "Tree")], mode) {
                 remember(MODE_KEY, mode);
                 self.view.stage.reset();
             }
@@ -1415,7 +1415,12 @@ impl Page<'_> {
         ui.horizontal_wrapped(|ui| {
             let role = role_style::task_role(task, spydr.calls(id).min_by_key(|call| call.is_queued()).map(|call| call.role));
             let style = self.look.task_role(role);
-            let text = style.badge_text(ui.painter(), role.label(), 1.0);
+            let badge_label = if task.parent.is_none() {
+                Cow::Owned(format!("Queen · {}", role.label()))
+            } else {
+                Cow::Borrowed(role.label())
+            };
+            let text = style.badge_text(ui.painter(), &badge_label, 1.0);
             let (badge, _) = ui.allocate_exact_size(Vec2::new(text.size().x + 26.0, ui_row(20.0)), Sense::hover());
             style.badge(ui, ui.painter(), p.surface1, badge, text, 1.0);
             pill(ui, &self.look, progress.tint, &progress.text);
@@ -1660,7 +1665,7 @@ impl Page<'_> {
             ui.horizontal(|ui| {
                 ui.set_min_height(ui_row(28.0));
                 if self.view.run.is_some()
-                    && TextButton::new(ButtonKind::Ghost, "Back to the web").icon(Icon::ArrowLeft).show(ui, &p).clicked()
+                    && TextButton::new(ButtonKind::Ghost, "Back to the hive").icon(Icon::ArrowLeft).show(ui, &p).clicked()
                 {
                     self.view.screen = Screen::Run;
                 }
@@ -1672,7 +1677,7 @@ impl Page<'_> {
             let size = if column < 480.0 { 21.0 } else { 26.0 };
             let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, size)).color(p.foreground);
             ui.label(headline);
-            let text = "Spydr splits work across agents, reviews subtasks and combines their results.";
+            let text = "The Queen splits your top-level task into cells, sends busy bees to work and review, and combines the results.";
             let right = ui.available_width() - if column < 480.0 { 0.0 } else { 110.0 };
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
@@ -1768,7 +1773,7 @@ impl Page<'_> {
         if self.view.options {
             ui.add_space(4.0);
             limit_label(ui, &p, "Split depth for this run",
-                "One level splits only the original task. Each extra level lets Spydr split its subtasks again.");
+                "One level splits only the original task. Each extra level lets Hive split its subtasks again.");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
             let text = depth.map(depth_label);
@@ -1853,7 +1858,7 @@ impl Page<'_> {
             for (name, help, value, default, range) in [
                 (
                     "Agents at once",
-                    "Maximum number of agents running at the same time across all Spydr runs.",
+                    "Maximum number of agents running at the same time across all Hive runs.",
                     &mut settings.concurrency,
                     defaults.concurrency,
                     AGENTS,
@@ -1939,7 +1944,7 @@ impl Page<'_> {
         model_picker::ensure_default_provider(&mut settings.model, &state.providers, 0);
         let mut retry = false;
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "Spydr settings", "Changes save automatically on this daemon and can affect active runs.", |ui| {
+            page_header(ui, &p, "Hive settings", "Changes save automatically on this daemon and can affect active runs.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
                     self.view.step_back();
                 }
@@ -1972,7 +1977,7 @@ impl Page<'_> {
                 return;
             }
             show_scale_warning(ui, &p, set, set.max_depth);
-            section_heading(ui, &p, "Splitting", "One level splits only the original task. Each extra level lets Spydr split its subtasks again.");
+            section_heading(ui, &p, "Splitting", "One level splits only the original task. Each extra level lets Hive split its subtasks again.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Depth", "Default for new runs. Override it in Run options.", |ui| {
                     reset(ui, &p, "Depth", &mut set.max_depth, defaults.max_depth, depth_label(defaults.max_depth));
@@ -1989,7 +1994,7 @@ impl Page<'_> {
                     set.min_subtasks = set.min_subtasks.min(set.max_subtasks);
                 });
                 row_rule(ui, &p);
-                setting_row(ui, &p, "Minimum subtasks", "Spydr keeps a task whole if it finds fewer subtasks.", |ui| {
+                setting_row(ui, &p, "Minimum subtasks", "Hive keeps a task whole if it finds fewer subtasks.", |ui| {
                     reset_number(ui, &p, "Minimum subtasks", &mut set.min_subtasks, defaults.min_subtasks);
                     stepper(ui, &p, "Minimum subtasks", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
                 });
@@ -2647,7 +2652,7 @@ mod tests {
 
     #[test]
     fn spydr_task_menus_inspect_and_confirm_stop_in_web_and_tree() {
-        for mode in ["web", "tree"] {
+        for mode in ["hive", "tree"] {
             let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
             let task = app.state.spydr.tasks()[&root].children[0];
             set_view_mode(&mut app.state.spydr.view, mode);
@@ -2846,7 +2851,7 @@ mod tests {
         state.spydr.view.open_run(Some(root));
         state.show_left_sidebar = false;
         app.settle();
-        let close = app.reset_button("Close Spydr", true);
+        let close = app.reset_button("Close Hive", true);
         app.click_at(close);
 
         let state = &mut app.state;
@@ -2918,7 +2923,7 @@ mod tests {
         assert_eq!(source["cwd"], "/project");
         assert!(source.get("refName").is_none());
         let branch = source["branchName"].as_str().unwrap();
-        assert!(branch.starts_with("spydr/write-a-guide-") && branch.len() <= 50 && !branch.contains("--"));
+        assert!(branch.starts_with("hive/write-a-guide-") && branch.len() <= 50 && !branch.contains("--"));
         app.state.take_answer(first.clone(), Err("permission denied".into()));
         assert!(app.settle().iter().any(|(text, _)| text.contains("permission denied")));
         assert_eq!(app.state.spydr.view.draft().unwrap().title, title);
@@ -3138,7 +3143,7 @@ mod tests {
         }
         let badge = |app: &mut App| {
             let texts = app.settle();
-            let row = find(&texts, "Spydr").expect("sidebar row");
+            let row = find(&texts, "Hive").expect("sidebar row");
             texts.into_iter().find_map(|(text, rect)| {
                 (rect.left() > row.right() && rect.left() < app.state.left_sidebar_width
                     && (rect.center().y - row.center().y).abs() < 4.0)
@@ -3206,14 +3211,14 @@ mod tests {
         if find(&app.settle(), "Agent arena").is_none() {
             app.click("Tools");
         }
-        app.click("Spydr");
+        app.click("Hive");
         assert_eq!(app.state.active_view, ActiveView::Spydr);
 
         app.state.config.builtin_plugin_uis.set_builtin_for(crate::spydr::PLUGIN_ID, false);
         app.state.enforce_active_view_enabled();
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
-        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Spydr").is_none(), "{texts:?}");
+        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Hive").is_none(), "{texts:?}");
     }
 
     #[test]
@@ -3651,6 +3656,35 @@ mod tests {
         assert_eq!(
             app.state.spydr.settings().model.thinking_option_id.as_deref(),
             Some("high")
+        );
+    }
+
+    #[test]
+    fn hive_root_task_presents_as_queen_in_cards_and_accessibility() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        let texts = app.settle();
+        assert!(
+            texts.iter().any(|(text, _)| text.starts_with("Queen · ")),
+            "root task card should show Queen badge: {texts:?}"
+        );
+        app.ctx.enable_accesskit();
+        let mut out = app.render(Vec::new());
+        let tree = out.platform_output.accesskit_update.take().unwrap();
+        let root_title = &app.state.spydr.tasks()[&root].title;
+        let child_id = app.state.spydr.tasks()[&root].children[0];
+        let child_title = &app.state.spydr.tasks()[&child_id].title;
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|l| l.starts_with(&format!("Queen, {root_title},")))
+            }),
+            "root task should include Queen in widget_info"
+        );
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|l| l.starts_with(&format!("{child_title},")) && !l.starts_with("Queen"))
+            }),
+            "child task should not be labeled Queen"
         );
     }
 }

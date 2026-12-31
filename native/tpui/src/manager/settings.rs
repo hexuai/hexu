@@ -513,7 +513,7 @@ impl AppState {
         id: &str,
     ) -> Result<Value, &'static str> {
         if action == "context" {
-            return self.request_manager_context(ctx, id, input["includeSpydr"] != false);
+            return self.request_manager_context(ctx, id, input["includeHive"] != false);
         }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
@@ -866,6 +866,30 @@ fn daemon_fallback(work: Work, effective: Option<bool>, error: String) -> Result
 mod tests {
     use super::*;
 
+    /// The Manager plugin tells the model these keys and values, so that it does not list them first.
+    #[test]
+    fn the_quick_settings_of_the_plugin_exist() {
+        let source = include_str!("../../../../plugins/paseo-manager/shared/quick-tools.ts");
+        let (_, list) = source.split_once("QUICK_SETTINGS").expect("the list");
+        let rows = local_rows(&local_document(&AppConfig::default(), false), &[], "");
+        let mut seen = 0;
+        for line in list.lines().filter(|line| line.starts_with("  \"")) {
+            let [_, key, _, values, _] = line.split('"').collect::<Vec<_>>()[..] else { panic!("{line}") };
+            let row = rows.iter().find(|row| row["key"] == key).unwrap_or_else(|| panic!("no setting {key}"));
+            if let "boolean" | "number" = values {
+                let kind = if row["type"] == "integer" { "number" } else { row["type"].as_str().unwrap() };
+                assert_eq!(kind, values, "{key}");
+            } else {
+                let valid = row["validValues"].as_array().expect("choices");
+                for value in values.split('|') {
+                    assert!(valid.iter().any(|v| v == value), "{key} has no {value}: {valid:?}");
+                }
+            }
+            seen += 1;
+        }
+        assert!(seen > 10, "{seen}");
+    }
+
     #[test]
     fn manager_warns_when_ugit_is_enabled() {
         let warning = json!(crate::ui::settings::UGIT_WARNING);
@@ -908,10 +932,13 @@ mod tests {
         }
         assert_eq!(
             local_rows(&doc, &[], "agent graph")[0]["validValues"],
-            json!(["classic", "guild", "platinum", "sortie", "spydr"])
+            json!(["classic", "guild", "platinum", "sortie", "hive"])
         );
         let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();
         assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
+        let hive_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("hive"), &[]).unwrap();
+        assert_eq!(hive_cfg.agent_graph_mode, config::GraphMode::Spydr);
+        assert!(change_config(&AppConfig::default(), "agentGraphMode", &json!("spydr"), &[]).is_err());
         assert!(change_config(&config, "agentGraphMode", &json!("invalid"), &[]).is_err());
         let items: Vec<ConfigSetting> =
             serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();

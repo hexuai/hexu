@@ -1,6 +1,7 @@
-//! The picture of a run. Its tasks hang in a spider web around the root, or stand in a tree, and
-//! each agent is a spider that walks down the silk to its task. Light runs along a thread while
-//! someone works at its end, and back up to the parent when a result is accepted.
+//! The picture of a Hive run. The top-level task is the Queen cell at the center of a honeycomb
+//! cluster (or at the top of a tree), and each spawned subtask is worked by busy bees that zip
+//! down the path to its cell. Nectar light travels along a path while a bee works at its end, and
+//! streaks back up to the parent when a result is accepted.
 
 use super::{Action, Group, look::Look, task_menu};
 use crate::agent_graph::chance;
@@ -32,8 +33,7 @@ const GAP: Vec2 = Vec2::new(COLUMN_GAP, 56.0);
 /// More subtasks than this that are not split stand in a column below their parent.
 const ROW_OF_LEAVES: usize = 2;
 const COLUMN_INDENT: f32 = 26.0;
-/// Wide enough for a spider on the edge of one task of a tree to stay off the next, down to
-/// zoom 0.6.
+/// Wide enough for a bee orbiting one task of a tree to stay off the next, down to zoom 0.6.
 const COLUMN_GAP: f32 = 26.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
 /// Zoom threshold below which cards show only readable title and icon.
@@ -47,6 +47,7 @@ const FLASH: f64 = 1.0;
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
+    #[serde(rename = "hive")]
     Web,
     Tree,
 }
@@ -215,9 +216,14 @@ impl Stage {
         let mut visible = Vec::new();
         for (slot, Node { id, rect, .. }) in nodes.rows.iter().enumerate() {
             let card = &scene.cards[id];
+            let is_queen = *id == scene.root;
             let node = ui.interact(*rect, ui.scope_id().with(("click", *id)), Sense::click());
             node.widget_info(|| {
-                let label = format!("{}, {}, {}", scene.tasks[id].title, card.role.label(), card.text);
+                let label = if is_queen {
+                    format!("Queen, {}, {}, {}", scene.tasks[id].title, card.role.label(), card.text)
+                } else {
+                    format!("{}, {}, {}", scene.tasks[id].title, card.role.label(), card.text)
+                };
                 WidgetInfo::selected(egui::Role::Button, true, scene.selected == Some(*id), label)
             });
             if node.gained_focus() && !scene.free.contains_rect(*rect) {
@@ -234,7 +240,11 @@ impl Stage {
                 action = task_menu::show(ui, &node, state, *id, task_menu::ChatTarget::Task).or(action);
             }
             let node = if node.hovered() && !resp.dragged() && !menu_open {
-                let more = format!("{} · {}  {}", card.role.label(), card.text, card.time);
+                let more = if is_queen {
+                    format!("Queen · {} · {}  {}", card.role.label(), card.text, card.time)
+                } else {
+                    format!("{} · {}  {}", card.role.label(), card.text, card.time)
+                };
                 lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), false), (more.trim_end().to_owned(), false)])
             } else {
                 node
@@ -280,19 +290,25 @@ impl Stage {
             let node = &nodes.rows[slot];
             sight.draw_card(ui, &painter, node, &response);
             if has_active_ping {
-                crate::ui::ping::mark_viewport(ui, &format!("spydr.task.{}", node.id), node.rect);
+                crate::ui::ping::mark_viewport(ui, &format!("hive.task.{}", node.id), node.rect);
             }
         }
         let mut lights = scene.texture.map(Canvas::new);
+        let any_worker_active = scene.cards.iter().any(|(id, card)| *id != scene.root && !card.spiders.is_empty());
         for node in &nodes.rows {
             let id = &node.id;
-            for spider in &scene.cards[id].spiders {
+            let is_queen = *id == scene.root;
+            let card = &scene.cards[id];
+            if card.spiders.is_empty() && is_queen && !card.status.is_terminal() {
+                sight.draw_presiding_queen(&painter, lights.as_mut(), node, card, any_worker_active);
+            }
+            for spider in &card.spiders {
                 let age = if scene.replay_time.is_some() {
                     time + 3.0
                 } else {
                     time - self.spiders.get(&(*id, spider.role, spider.seat)).copied().unwrap_or(time)
                 };
-                sight.draw_spider(&painter, lights.as_mut(), node, spider, age as f32);
+                sight.draw_bee(&painter, lights.as_mut(), node, spider, age as f32, is_queen);
             }
         }
         if let Some(lights) = lights {
@@ -709,43 +725,36 @@ impl Sight<'_> {
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
     }
 
-    /// The mist and dust behind everything, with a web that hangs in it.
+    /// The warm mist and drifting pollen behind everything, with a honeycomb lattice behind the hive.
     fn draw_backdrop(&self, canvas: &mut Canvas, camera: Camera, bounds: Option<Rect>) {
         let (view, look) = (self.scene.view, self.scene.look);
         let wide = view.size().max_elem();
         let middle = self.nodes.get(self.scene.root).map_or(view.center(), |node| node.rect.center());
-        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(look.p.accent_bright, 0.34));
-        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.p.dot_running, 0.32));
-        canvas.glow(middle, wide * 0.5, look.mist(look.p.accent_bright, 0.3));
+        let honey_mist = look.p.dot_warning.lerp_to_gamma(look.p.accent_bright, 0.35);
+        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(honey_mist, 0.34));
+        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.p.dot_running, 0.30));
+        canvas.glow(middle, wide * 0.5, look.mist(honey_mist, 0.28));
         for i in 0..150_u32 {
-            // Dust far behind moves less than the web.
+            // Distant pollen motes drift more slowly than the hive.
             let drift = camera.target.to_vec2() * camera.zoom * (0.05 + 0.1 * chance(i + 900));
             let x = (chance(i * 3 + 1) * view.width() - drift.x).rem_euclid(view.width());
             let y = (chance(i * 3 + 2) * view.height() - drift.y).rem_euclid(view.height());
             let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
-            canvas.glow(view.min + Vec2::new(x, y), size, look.light(look.silk, 0.2 + 0.5 * chance(i + 500)));
+            canvas.glow(view.min + Vec2::new(x, y), size, look.light(look.silk, 0.22 + 0.48 * chance(i + 500)));
         }
         match self.scene.mode {
             Mode::Web => {
                 let reach = bounds.map_or(RING, |bounds| bounds.height() * 0.5);
-                let ring = RING * 0.5 * self.zoom;
-                let rings = ((reach / (RING * 0.5)).ceil() as u16 + 3).min(14);
-                let shape = Cobweb { middle, ring, stretch: self.scene.stretch, rings, spokes: 22, from: 0.0, wide: TAU };
-                shape.draw(canvas, look, view, 0.13);
+                let cell = (46.0 * self.zoom).clamp(24.0, 68.0);
+                let rings = ((reach * self.zoom / (cell * 1.6)).ceil() as i32 + 2).clamp(4, 8);
+                let shape = Honeycomb { middle, cell, rings };
+                shape.draw(canvas, look, view, 0.16);
             }
-            // The web of a tree hangs in the corner.
+            // A honeycomb cluster tucked into the corner behind the tree.
             Mode::Tree => {
-                let ring = view.size().min_elem() * 0.075;
-                let shape = Cobweb {
-                    middle: view.right_top(),
-                    ring,
-                    stretch: 1.0,
-                    rings: 7,
-                    spokes: 7,
-                    from: FRAC_PI_2,
-                    wide: FRAC_PI_2,
-                };
-                shape.draw(canvas, look, view, 0.2);
+                let cell = (view.size().min_elem() * 0.048).clamp(24.0, 48.0);
+                let shape = Honeycomb { middle: view.right_top(), cell, rings: 5 };
+                shape.draw(canvas, look, view, 0.22);
             }
         }
     }
@@ -895,7 +904,7 @@ impl Sight<'_> {
         }
     }
 
-    /// A ring and sparks that fly out of a task. `part` goes from 0 to 1.
+    /// A hexagonal honeycomb pulse and pollen sparks radiating from a task. `part` goes from 0 to 1.
     fn draw_flash(&self, canvas: &mut Canvas, seed: TaskId, rect: Rect, tint: Color32, part: f64) {
         if !(0.0..1.0).contains(&part) {
             return;
@@ -904,13 +913,14 @@ impl Sight<'_> {
         let part = part as f32;
         let out = 1.0 - (1.0 - part).powi(3);
         let fade = (1.0 - part).powi(2);
-        let half = rect.size() * 0.5 + Vec2::splat(rect.height() * (0.15 + 1.1 * out));
-        let ring: Vec<_> = (0..=56_u16)
-            .map(|step| {
-                let way = Vec2::angled(TAU * f32::from(step) / 56.0);
-                (rect.center() + way * half, 1.0 + 3.0 * fade, look.light(tint, fade))
-            })
-            .collect();
+        let half = rect.size() * 0.5 + Vec2::splat(rect.height() * (0.18 + 1.1 * out));
+        let width = 1.0 + 3.0 * fade;
+        let color = look.light(tint, fade);
+        let ring = std::array::from_fn::<_, 7, _>(|step| {
+            let angle = -FRAC_PI_2 + TAU * (step % 6) as f32 / 6.0;
+            let dir = Vec2::angled(angle);
+            (rect.center() + dir * half, width, color)
+        });
         canvas.beam(&ring);
         canvas.glow(rect.center(), rect.width() * 0.9, look.light(tint, fade * 0.8));
         for i in 0..18_u32 {
@@ -940,14 +950,24 @@ impl Sight<'_> {
         let zoom = self.zoom;
         let mut painter = painter.clone();
         painter.set_opacity(node.clear);
+        let is_queen = id == self.scene.root;
         let role = look.task_role(card.role);
         let radius = role.radius(rect);
         let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
-        // The threads below shine through a little.
+        // The honey trails below shine through a little.
         let fill = if resp.hovered() { look.p.surface2 } else { look.p.surface1 }.gamma_multiply(0.94);
         let edge = role.ink;
-        painter.rect(rect, radius, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-        if !is_quiet {
+        let border_width = if is_queen { 1.5 } else { 1.0 };
+        painter.rect(rect, radius, fill, Stroke::new(border_width, edge), StrokeKind::Inside);
+        if is_queen {
+            painter.rect_filled(rect.shrink(1.5), radius, look.p.dot_warning.gamma_multiply(0.08));
+            painter.rect_stroke(
+                rect.shrink(2.5),
+                radius,
+                Stroke::new(1.0, look.p.dot_warning.gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
+        } else if !is_quiet {
             painter.rect_filled(rect.shrink(1.0), radius, card.tint.gamma_multiply(0.07));
         }
         if self.scene.selected == Some(id) || resp.has_focus() {
@@ -960,6 +980,12 @@ impl Sight<'_> {
             let has_title = rect.width() > 84.0;
             let icon = if has_title { Pos2::new(rect.left() + 13.0, rect.center().y) } else { rect.center() };
             if rect.height() > 9.0 {
+                if rect.height() > 20.0 {
+                    paint_hex_ring(&painter, icon, 9.5, Stroke::new(1.0, edge.gamma_multiply(0.35 * node.clear)));
+                    if is_queen {
+                        paint_hex_ring(&painter, icon, 12.0, Stroke::new(1.0, look.p.dot_warning.gamma_multiply(0.65 * node.clear)));
+                    }
+                }
                 paint_icon(ui, role.icon, icon, 13.0, edge.gamma_multiply(node.clear));
             }
             if has_title {
@@ -976,11 +1002,30 @@ impl Sight<'_> {
         // Whole half points, so that a zoom does not fill the font atlas with sizes.
         let size = |points: f32| (points * zoom * 2.0).round() * 0.5;
         let pad = 13.0 * zoom;
+        let crown_room = if is_queen { 18.0 * zoom } else { 0.0 };
         let font = ui_font(Weight::Medium, size(13.5));
-        let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&id].title.clone(), font, ink, rect.width() - 2.0 * pad);
+        let mut job = egui::text::LayoutJob::simple(
+            self.scene.tasks[&id].title.clone(),
+            font,
+            ink,
+            (rect.width() - 2.0 * pad - crown_room).max(20.0),
+        );
         job.wrap.max_rows = 1;
         painter.galley(rect.min + Vec2::new(pad, 7.0 * zoom), elided_galley(&painter, job), ink);
-        let badge_galley = role.badge_text(&painter, card.role.label(), zoom);
+        if is_queen {
+            paint_crown_emblem(
+                &painter,
+                Pos2::new(rect.right() - pad - 6.0 * zoom, rect.top() + 14.5 * zoom),
+                zoom,
+                look.honey_art(),
+            );
+        }
+        let badge_label = if is_queen {
+            std::borrow::Cow::Owned(format!("Queen · {}", card.role.label()))
+        } else {
+            std::borrow::Cow::Borrowed(card.role.label())
+        };
+        let badge_galley = role.badge_text(&painter, &badge_label, zoom);
         let badge = Rect::from_min_size(rect.min + Vec2::new(pad, 29.0 * zoom), Vec2::new(badge_galley.size().x + 26.0 * zoom, 17.0 * zoom));
         role.badge(ui, &painter, look.p.surface1, badge, badge_galley, zoom);
 
@@ -1016,113 +1061,186 @@ impl Sight<'_> {
         painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, look.done);
     }
 
-    /// Spider walking down thread, then circling task.
-    fn draw_spider(
+    /// The Queen Bee presiding at the top-level orchestrator cell while worker bees execute subtasks
+    /// or while the final result awaits approval.
+    fn draw_presiding_queen(
         &self,
         painter: &Painter,
         lights: Option<&mut Canvas>,
         node: &Node,
-        spider: &Spider,
-        age: f32,
+        card: &Card,
+        workers_busy: bool,
     ) {
         let look = self.scene.look;
-        let (id, rect) = (node.id, node.rect);
         let size = 1.25 * self.zoom.clamp(0.8, 1.3);
-        let tint = if spider.asks { look.asks } else { look.role(spider.role) };
-        let edge = rect.expand(2.0 * size);
+        let active_hover = self.moves && !card.is_paused && (workers_busy || card.status == Status::AwaitingApproval);
+        let sway = if active_hover {
+            Vec2::new((self.time * 1.4).sin() as f32 * 5.0 * size, (self.time * 2.8).sin() as f32 * 2.0 * size)
+        } else {
+            Vec2::ZERO
+        };
+        let at = Pos2::new(node.rect.center().x, node.rect.top() - 7.0 * size) + sway;
+        let heading = -FRAC_PI_2 + if active_hover { (self.time * 1.4).cos() as f32 * 0.14 } else { 0.0 };
+        let wing_phase = if active_hover { (self.time * 24.0) as f32 } else { 0.0 };
+        let tint = if card.status == Status::AwaitingApproval { look.asks } else { look.role(card.role) };
         let mut painter = painter.clone();
-        painter.set_opacity(node.clear.max(0.5));
+        painter.set_opacity(node.clear.max(0.65));
+        if let Some(lights) = lights {
+            lights.glow(at, 30.0 * size, look.light(tint, 0.52));
+        }
+        paint_bee(&painter, look, at, heading, size, wing_phase, card.role, tint, true);
+    }
+
+    /// Busy bee zipping along the edge to its cell, then orbiting while active. The top-level task
+    /// renders as the crowned Queen Bee.
+    fn draw_bee(
+        &self,
+        painter: &Painter,
+        lights: Option<&mut Canvas>,
+        node: &Node,
+        bee: &Spider,
+        age: f32,
+        is_queen: bool,
+    ) {
+        let look = self.scene.look;
+        let rect = node.rect;
+        let size = 1.22 * self.zoom.clamp(0.8, 1.3);
+        let tint = if bee.asks { look.asks } else { look.role(bee.role) };
+        let edge = rect.expand(3.0 * size);
+        let mut painter = painter.clone();
+        painter.set_opacity(node.clear.max(0.55));
         let way_in = self.thread(node).unwrap_or_else(|| {
-            // The first one lets itself down from above.
+            // The Queen Bee glides in from above the hive.
             let to = rect.center();
             let from = Pos2::new(to.x, self.scene.view.top() - 10.0);
             Thread([from, from.lerp(to, 0.33), from.lerp(to, 0.67), to])
         });
-        // Where the thread meets the task.
+        // Where the path meets the task cell.
         let steps = 40_u16;
         let entry = (0..=steps).map(|step| f32::from(step) / f32::from(steps));
         let entry = entry.into_iter().find(|way| edge.contains(way_in.at(*way))).unwrap_or(1.0);
         let door = way_in.at(entry);
         let long = way_in.0[0].distance(door);
         let trip = (long / 260.0).clamp(0.5, 2.0);
-        let walk = age.max(0.0) - trip - 0.35 * spider.seat as f32;
-        let (at, heading, gait) = if spider.asks {
-            let at = Pos2::new(edge.right() - 26.0 * size, edge.top());
-            (at, -FRAC_PI_2, (self.time * 7.0) as f32)
+        let flight = age.max(0.0) - trip - 0.35 * bee.seat as f32;
+        let wing_phase = if self.moves { (self.time * 28.0) as f32 + bee.seat as f32 * 1.7 } else { 0.0 };
+        let (at, heading) = if bee.asks {
+            let hover = if self.moves { Vec2::new(0.0, (self.time * 5.0).sin() as f32 * 2.0 * size) } else { Vec2::ZERO };
+            let at = Pos2::new(edge.right() - 26.0 * size, edge.top()) + hover;
+            (at, -FRAC_PI_2)
         } else if !self.moves {
-            let at = Pos2::new(edge.right() - (22.0 + 26.0 * spider.seat as f32) * size, edge.top());
-            (at, PI, 0.0)
-        } else if walk < 0.0 {
-            let part = ease((1.0 + walk / trip).clamp(0.0, 1.0)) * entry;
-            let at = way_in.at(part);
+            let at = Pos2::new(edge.right() - (22.0 + 26.0 * bee.seat as f32) * size, edge.top());
+            (at, PI)
+        } else if flight < 0.0 {
+            let part = ease((1.0 + flight / trip).clamp(0.0, 1.0)) * entry;
+            let base = way_in.at(part);
             let ahead = way_in.at((part + 0.02).min(1.0)) - way_in.at((part - 0.02).max(0.0));
-            if self.scene.tasks[&id].parent.is_none() {
-                painter.line_segment([way_in.at(0.0), at], Stroke::new(1.0, look.silk.gamma_multiply(0.7)));
-            }
-            (at, ahead.angle(), part * long * 0.22)
+            let dir = ahead.normalized();
+            let weave = dir.rot90() * ((part * TAU * 2.0 + bee.seat as f32).sin() * 4.0 * size * (1.0 - part));
+            let at = base + weave;
+            (at, ahead.angle())
         } else {
-            // It hurries and dawdles, and reviewers go the other way round.
-            let walk = walk + 0.45 * (walk * 0.9).sin();
-            let turn = if matches!(spider.role, Role::Reviewer | Role::Synthesizer) { -1.0 } else { 1.0 };
-            let pace = 30.0 * self.zoom.max(0.5);
-            let start = where_on(edge, door) + spider.seat as f32 * 31.0 * size;
-            let (at, heading) = around(edge, start + turn * walk * pace);
-            (at, if turn < 0.0 { heading + PI } else { heading }, walk * 9.0)
+            // Busy bees cruise briskly around their active cell; reviewers and synthesizers orbit counter-clockwise.
+            let cruise = flight + 0.42 * (flight * 0.95).sin();
+            let turn = if matches!(bee.role, Role::Reviewer | Role::Synthesizer) { -1.0 } else { 1.0 };
+            let pace = 34.0 * self.zoom.max(0.5);
+            let start = where_on(edge, door) + bee.seat as f32 * 31.0 * size;
+            let (base, heading) = around(edge, start + turn * cruise * pace);
+            let heading = if turn < 0.0 { heading + PI } else { heading };
+            let bob = Vec2::angled(heading).rot90() * ((flight * 5.4 + bee.seat as f32).sin() * 1.4 * size);
+            (base + bob, heading)
         };
         if let Some(lights) = lights {
-            lights.glow(at, 24.0 * size, look.light(tint, 0.5));
+            lights.glow(at, if is_queen { 30.0 } else { 22.0 } * size, look.light(tint, if is_queen { 0.56 } else { 0.48 }));
         }
-        paint_spider(&painter, look, at, heading, size, gait, tint);
-    }
-}
-
-/// Decoration: a web of straight spokes and sagging rings.
-struct Cobweb {
-    middle: Pos2,
-    ring: f32,
-    stretch: f32,
-    rings: u16,
-    spokes: u16,
-    from: f32,
-    wide: f32,
-}
-
-impl Cobweb {
-    fn at(&self, spoke: u16, ring: f32) -> Pos2 {
-        let turn = self.from + self.wide * f32::from(spoke) / f32::from(self.spokes);
-        self.middle + Vec2::new(turn.cos() * self.stretch, turn.sin()) * (ring * self.ring)
-    }
-
-    fn draw(&self, canvas: &mut Canvas, look: &Look, view: Rect, strength: f32) {
-        let most = f32::from(self.rings);
-        for spoke in 0..=self.spokes {
-            let line = [(0.0, strength), (most * 0.6, strength * 0.8), (most, 0.0)];
-            canvas.beam(&line.map(|(ring, strength)| (self.at(spoke, ring), 1.0, look.light(look.silk, strength))));
-        }
-        for ring in 1..self.rings {
-            // No web is even.
-            let ring = f32::from(ring);
-            let strength = strength * (1.0 - ring / most).sqrt();
-            for spoke in 0..self.spokes {
-                let uneven = |spoke: u16| {
-                    let same = u32::from(spoke % if self.wide == TAU { self.spokes } else { u16::MAX });
-                    ring + 0.3 * (chance(same * 7 + ring as u32 * 131) - 0.5)
-                };
-                let (from, to) = (self.at(spoke, uneven(spoke)), self.at(spoke + 1, uneven(spoke + 1)));
-                if !view.expand(20.0).intersects(Rect::from_two_pos(from, to)) {
-                    continue;
-                }
-                let middle = from + (to - from) * 0.5;
-                let pull = middle + (self.middle - middle) * 0.09;
-                let line: Vec<_> = (0..=5_u16)
-                    .map(|step| {
-                        let way = f32::from(step) / 5.0;
-                        (from.lerp(pull, way).lerp(pull.lerp(to, way), way), 0.9, look.light(look.silk, strength))
-                    })
-                    .collect();
-                canvas.beam(&line);
+        if self.moves && !bee.asks {
+            let ahead = Vec2::angled(heading);
+            let trail_color = look.silk;
+            for step in 1..=2_u8 {
+                let back = at - ahead * (8.5 + 4.2 * f32::from(step)) * size;
+                let alpha = 0.55 - 0.2 * f32::from(step);
+                painter.circle_filled(back, (1.4 - 0.3 * f32::from(step)) * size, trail_color.gamma_multiply(alpha));
             }
         }
+        paint_bee(&painter, look, at, heading, size, wing_phase, bee.role, tint, is_queen);
+    }
+}
+
+/// Decoration: a tessellated hexagonal honeycomb lattice fading radially from `middle`.
+struct Honeycomb {
+    middle: Pos2,
+    cell: f32,
+    rings: i32,
+}
+
+impl Honeycomb {
+    fn draw(&self, canvas: &mut Canvas, look: &Look, view: Rect, strength: f32) {
+        let sqrt3 = 3.0_f32.sqrt();
+        let dx = self.cell * sqrt3;
+        let dy = self.cell * 1.5;
+        let half_dx = dx * 0.5;
+        let half_r = self.cell * 0.5;
+        let max_rings = self.rings.max(1);
+        let bounds = view.expand(self.cell * 1.2);
+        let glow_bounds = view.expand(4.0);
+        for r_ax in -max_rings..=max_rings {
+            let q_min = (-max_rings).max(-r_ax - max_rings);
+            let q_max = max_rings.min(-r_ax + max_rings);
+            for q in q_min..=q_max {
+                let ring = q.abs().max(r_ax.abs()).max((q + r_ax).abs());
+                let center = self.middle + Vec2::new(dx * (q as f32 + r_ax as f32 * 0.5), dy * r_ax as f32);
+                if !bounds.contains(center) {
+                    continue;
+                }
+                let fade = (1.0 - ring as f32 / (max_rings as f32 + 1.0)).powf(1.25);
+                let color = look.light(look.silk, strength * fade);
+                let v0 = center + Vec2::new(0.0, -self.cell);
+                let v1 = center + Vec2::new(half_dx, -half_r);
+                let v2 = center + Vec2::new(half_dx, half_r);
+                let v3 = center + Vec2::new(0.0, self.cell);
+                // Drawing the three right-hand edges per cell covers every shared interior edge once.
+                canvas.beam(&[(v0, 1.0, color), (v1, 1.0, color), (v2, 1.0, color), (v3, 1.0, color)]);
+                // Close the left-hand rim on the outer border of the cluster.
+                if q == q_min || r_ax == max_rings || q + r_ax == -max_rings {
+                    let v4 = center + Vec2::new(-half_dx, half_r);
+                    let v5 = center + Vec2::new(-half_dx, -half_r);
+                    canvas.beam(&[(v3, 1.0, color), (v4, 1.0, color), (v5, 1.0, color), (v0, 1.0, color)]);
+                }
+                if glow_bounds.contains(v0) && (q + r_ax).rem_euclid(2) == 0 {
+                    canvas.glow(v0, 3.0, look.light(look.silk, strength * fade * 1.4));
+                }
+            }
+        }
+    }
+}
+
+fn paint_crown_emblem(painter: &Painter, center: Pos2, scale: f32, color: Color32) {
+    let s = scale.clamp(0.7, 1.4);
+    let stroke = Stroke::new((1.35 * s).max(1.0), color);
+    let bl = center + Vec2::new(-5.2 * s, 3.0 * s);
+    let br = center + Vec2::new(5.2 * s, 3.0 * s);
+    let tl = center + Vec2::new(-6.0 * s, -2.2 * s);
+    let vl = center + Vec2::new(-2.4 * s, 0.6 * s);
+    let tm = center + Vec2::new(0.0, -3.6 * s);
+    let vr = center + Vec2::new(2.4 * s, 0.6 * s);
+    let tr = center + Vec2::new(6.0 * s, -2.2 * s);
+    painter.line_segment([bl, tl], stroke);
+    painter.line_segment([tl, vl], stroke);
+    painter.line_segment([vl, tm], stroke);
+    painter.line_segment([tm, vr], stroke);
+    painter.line_segment([vr, tr], stroke);
+    painter.line_segment([tr, br], stroke);
+    painter.line_segment([br, bl], stroke);
+    painter.circle_filled(tm, 1.15 * s, color);
+}
+
+fn paint_hex_ring(painter: &Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    let mut prev = center + Vec2::new(0.0, -radius);
+    for k in 1..=6_u8 {
+        let a = -FRAC_PI_2 + TAU * f32::from(k % 6) / 6.0;
+        let next = center + Vec2::new(a.cos() * radius, a.sin() * radius);
+        painter.line_segment([prev, next], stroke);
+        prev = next;
     }
 }
 
@@ -1163,66 +1281,209 @@ fn where_on(rect: Rect, at: Pos2) -> f32 {
     sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |(_, way)| way)
 }
 
-/// A spider that looks towards `heading`. Its legs move with `gait`.
-pub fn paint_spider(painter: &Painter, look: &Look, at: Pos2, heading: f32, size: f32, gait: f32, tint: Color32) {
+/// A busy bee flying towards `heading`. Its wings flutter with `wing_phase`. When `is_queen` is
+/// true (the root high-level orchestrator task), she paints larger with a golden royal crown and
+/// elongated 3-stripe abdomen; spawned subtask bees paint with distinct role silhouettes.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_bee(
+    painter: &Painter,
+    look: &Look,
+    at: Pos2,
+    heading: f32,
+    size: f32,
+    wing_phase: f32,
+    role: Role,
+    tint: Color32,
+    is_queen: bool,
+) {
+    let s = if is_queen {
+        size * 1.28
+    } else if role == Role::Decomposer {
+        size * 1.12
+    } else {
+        size
+    };
     let ahead = Vec2::angled(heading);
-    let leg = Stroke::new((1.25 * size).max(0.8), tint);
+    let right = ahead.rot90();
+    let honey = look.honey_art();
+    let ink = look.bee_ink();
+    let (wing_fill, wing_edge) = look.bee_wings();
+    let wing_stroke = Stroke::new((0.8 * s).max(0.6), wing_edge);
+    let flap = wing_phase.sin();
+    let wing_scale = if is_queen { 1.15 } else { 1.0 };
+
+    // Translucent forewings and hindwings flutter while motion is on, fold calmly when off.
     for side in [-1.0_f32, 1.0] {
-        // How far each leg points away from the head, and how its lower half bends.
-        let legs = [(0.72_f32, -0.42_f32), (1.24, -0.12), (1.86, 0.22), (2.38, 0.46)];
-        for (i, (spread, bend)) in legs.into_iter().enumerate() {
-            // Neighbouring legs, and those across from each other, take turns.
-            let turn = if (i % 2 == 0) == (side > 0.0) { 0.0 } else { PI };
-            let swing = (gait + turn).sin();
-            let hip = at + ahead * size * (2.6 - 1.5 * i as f32);
-            let knee = hip + Vec2::angled(heading + side * (spread + 0.10 * swing)) * 7.0 * size;
-            let foot = knee + Vec2::angled(heading + side * (spread + 0.22 * swing + bend)) * 7.5 * size;
-            painter.add(Shape::line(vec![hip, knee, foot], leg));
+        let fore_dir = Vec2::angled(heading + side * (1.26 + 0.28 * flap));
+        let fore_center = at + ahead * 0.4 * s + fore_dir * 3.7 * s * wing_scale;
+        painter.circle(fore_center, 2.55 * s * wing_scale, wing_fill, wing_stroke);
+        let hind_dir = Vec2::angled(heading + side * (1.88 + 0.20 * flap));
+        let hind_center = at - ahead * 0.9 * s + hind_dir * 2.8 * s * wing_scale;
+        painter.circle(hind_center, 1.75 * s * wing_scale, wing_fill, wing_stroke);
+    }
+
+    // Tail stinger tip.
+    let tail_end = if is_queen { 9.2 } else { 8.0 };
+    painter.line_segment(
+        [at - ahead * (tail_end - 1.8) * s, at - ahead * tail_end * s],
+        Stroke::new((1.15 * s).max(0.8), ink),
+    );
+
+    // Plump honey-gold striped abdomen (elongated 3-stripe regal abdomen for the Queen Bee).
+    let outline = Stroke::new((0.95 * s).max(0.7), ink);
+    if is_queen {
+        painter.circle(at - ahead * 5.6 * s, 2.65 * s, honey, outline);
+    }
+    painter.circle(at - ahead * 4.2 * s, 3.0 * s, honey, outline);
+    painter.circle(at - ahead * 2.3 * s, 3.55 * s, honey, outline);
+    let stripe1 = Stroke::new((1.4 * s).max(1.0), ink);
+    let stripe2 = Stroke::new((1.25 * s).max(0.9), ink);
+    painter.line_segment(
+        [at - ahead * 2.0 * s - right * 3.1 * s, at - ahead * 2.0 * s + right * 3.1 * s],
+        stripe1,
+    );
+    painter.line_segment(
+        [at - ahead * 4.1 * s - right * 2.55 * s, at - ahead * 4.1 * s + right * 2.55 * s],
+        stripe2,
+    );
+    if is_queen {
+        painter.line_segment(
+            [at - ahead * 5.8 * s - right * 2.0 * s, at - ahead * 5.8 * s + right * 2.0 * s],
+            stripe2,
+        );
+    }
+
+    // Role-colored thorax collar so each role reads clearly alongside its silhouette.
+    let thorax = at + ahead * 1.3 * s;
+    painter.circle(thorax, 2.7 * s, ink, Stroke::new((1.4 * s).max(0.9), tint));
+    painter.circle_filled(thorax, 1.2 * s, tint);
+
+    // Head and eyes.
+    let head = at + ahead * 4.3 * s;
+    painter.circle_filled(head, 2.05 * s, ink);
+    for side in [-1.0_f32, 1.0] {
+        let eye = head + ahead * 0.75 * s + right * side * 1.05 * s;
+        painter.circle_filled(eye, 0.65 * s, Color32::WHITE);
+    }
+
+    // Antennae (longer forward-swept scout feelers for Reviewer).
+    let ant_len = if role == Role::Reviewer { 4.2 * s } else { 3.0 * s };
+    let ant_bob = (wing_phase * 0.25).sin() * 0.08;
+    let ant_stroke = Stroke::new((0.95 * s).max(0.7), ink);
+    for side in [-1.0_f32, 1.0] {
+        let root = head + ahead * 1.3 * s + right * side * 0.8 * s;
+        let tip = root + Vec2::angled(heading + side * (0.48 + ant_bob)) * ant_len;
+        painter.line_segment([root, tip], ant_stroke);
+        if role == Role::Reviewer {
+            painter.circle_filled(tip, 0.8 * s, tint);
         }
     }
-    let line = Stroke::new((1.4 * size).max(0.9), tint);
-    painter.circle(at - ahead * 5.0 * size, 5.4 * size, look.p.surface0, line);
-    painter.circle(at + ahead * 2.0 * size, 3.4 * size, look.p.surface0, line);
-    painter.circle_filled(at - ahead * 5.0 * size, 2.1 * size, tint);
-    for side in [-1.0, 1.0] {
-        let eye = at + ahead * 3.6 * size + ahead.rot90() * side * 1.3 * size;
-        painter.circle_filled(eye, 0.8 * size, look.p.foreground);
+
+    // Royal golden crown for the Queen Bee (root task), plus role-distinct accents for busy bees.
+    if is_queen {
+        let base = head - ahead * 0.1 * s;
+        let crown_stroke = Stroke::new((1.35 * s).max(1.0), honey);
+        let bl = base - right * 1.7 * s;
+        let br = base + right * 1.7 * s;
+        let left_pt = base - right * 2.3 * s + ahead * 2.0 * s;
+        let vl = base - right * 0.9 * s + ahead * 0.8 * s;
+        let mid_pt = base + ahead * 2.9 * s;
+        let vr = base + right * 0.9 * s + ahead * 0.8 * s;
+        let right_pt = base + right * 2.3 * s + ahead * 2.0 * s;
+        painter.line_segment([bl, left_pt], crown_stroke);
+        painter.line_segment([left_pt, vl], crown_stroke);
+        painter.line_segment([vl, mid_pt], crown_stroke);
+        painter.line_segment([mid_pt, vr], crown_stroke);
+        painter.line_segment([vr, right_pt], crown_stroke);
+        painter.line_segment([right_pt, br], crown_stroke);
+        painter.line_segment([br, bl], crown_stroke);
+        painter.circle_filled(mid_pt, 0.95 * s, Color32::WHITE);
+    } else {
+        match role {
+            Role::Decomposer => {
+                // Small chevron crest for a sub-branch splitter bee.
+                let base = head + ahead * 0.4 * s;
+                let crest = Stroke::new((1.05 * s).max(0.8), honey);
+                let mid = base + ahead * 1.8 * s;
+                painter.line_segment([base - right * 1.4 * s, mid], crest);
+                painter.line_segment([mid, base + right * 1.4 * s], crest);
+            }
+            Role::Worker => {
+                // Golden pollen baskets on the worker's hind sides.
+                for side in [-1.0_f32, 1.0] {
+                    let pollen = at - ahead * 1.6 * s + right * side * 3.6 * s;
+                    painter.circle_filled(pollen, 1.05 * s, honey);
+                }
+            }
+            Role::Synthesizer => {
+                // Twin comb-builder spark dots beside the thorax.
+                for side in [-1.0_f32, 1.0] {
+                    let spark = thorax + right * side * 3.6 * s;
+                    painter.circle_filled(spark, 0.9 * s, tint);
+                }
+            }
+            Role::Aggregator => {
+                // Twin nectar orbs carried near the abdomen.
+                for side in [-1.0_f32, 1.0] {
+                    let orb = at - ahead * 5.0 * s + right * side * 3.1 * s;
+                    painter.circle_filled(orb, 1.0 * s, tint);
+                }
+            }
+            Role::Reviewer => {}
+        }
     }
 }
 
-/// The backdrop of the form: a web in the corner, and a spider that waits on its
-/// thread. It climbs up as `ready` goes to 1.
-pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>, spider: Pos2, ready: f32) {
+/// The backdrop of the form: honeycomb clusters in the corners, and a Queen bee hovering above the
+/// form. It rises eagerly as `ready` goes to 1.
+pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>, anchor: Pos2, ready: f32) {
     let painter = ui.painter();
     painter.rect_filled(view, crate::ui::CARD_RADIUS, look.p.surface0);
     if view.width() < crate::theme::ui_row(520.0) {
         return;
     }
-    let time = if motion::is_on() { ui.input(|i| i.time) } else { 0.0 };
-    let sway = Vec2::new((time * 0.9).sin() as f32 * 7.0, (time * 1.7).sin() as f32 * 3.0 - 26.0 * ready);
-    let at = spider + sway;
-    let tint = look.silk.lerp_to_gamma(look.done, ready);
+    let moves = motion::is_on();
+    let time = if moves { ui.input(|i| i.time) } else { 0.0 };
+    let sway = if moves {
+        Vec2::new((time * 1.1).sin() as f32 * 9.0, (time * 2.2).sin() as f32 * 4.0 - 22.0 * ready)
+    } else {
+        Vec2::new(0.0, -22.0 * ready)
+    };
+    let at = anchor + sway;
+    let tint = look.role(Role::Decomposer).lerp_to_gamma(look.done, ready);
     if let Some(texture) = texture {
         let mut canvas = Canvas::new(texture);
         let wide = view.size().max_elem();
-        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, look.mist(look.p.accent_bright, 0.42));
-        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, look.mist(look.p.dot_running, 0.36));
+        let honey_mist = look.p.dot_warning.lerp_to_gamma(look.p.accent_bright, 0.35);
+        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, look.mist(honey_mist, 0.42));
+        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, look.mist(look.p.dot_running, 0.34));
         for i in 0..130_u32 {
             let place = Vec2::new(chance(i * 3 + 1) * view.width(), chance(i * 3 + 2) * view.height());
             let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
-            canvas.glow(view.min + place, size, look.light(look.silk, 0.2 + 0.5 * chance(i + 500)));
+            canvas.glow(view.min + place, size, look.light(look.silk, 0.22 + 0.48 * chance(i + 500)));
         }
-        let ring = view.size().min_elem() * 0.085;
-        for (middle, from) in [(view.right_top(), FRAC_PI_2), (view.left_top(), 0.0)] {
-            let shape = Cobweb { middle, ring, stretch: 1.0, rings: 8, spokes: 7, from, wide: FRAC_PI_2 };
-            shape.draw(&mut canvas, look, view, 0.3);
+        let cell = (view.size().min_elem() * 0.052).clamp(24.0, 48.0);
+        for middle in [view.right_top(), view.left_top()] {
+            let shape = Honeycomb { middle, cell, rings: 5 };
+            shape.draw(&mut canvas, look, view, 0.28);
         }
-        canvas.glow(at, 90.0, look.light(tint, 0.35));
+        canvas.glow(at, 86.0, look.light(tint, 0.35));
         painter.add(Shape::mesh(canvas.mesh));
     }
-    painter.line_segment([Pos2::new(spider.x, view.top()), at], Stroke::new(1.0, look.silk.gamma_multiply(0.6)));
-    paint_spider(painter, look, at, FRAC_PI_2 + (time * 0.7).sin() as f32 * 0.12, 1.9, (time * 1.3) as f32, tint);
-    if motion::is_on() {
+    // Gentle dotted flight arc behind the hovering bee.
+    for step in 1..=4_u8 {
+        let t = f32::from(step) * 0.32;
+        let back = Pos2::new(
+            at.x + 14.0 * t + (t * 2.0).sin() * 4.0,
+            at.y + 8.0 * t + (time as f32 - t).sin() * if moves { 2.5 } else { 0.0 },
+        );
+        let alpha = (0.55 - 0.11 * f32::from(step)).max(0.1);
+        painter.circle_filled(back, 2.0 - 0.25 * f32::from(step), look.silk.gamma_multiply(alpha));
+    }
+    let heading = PI - 0.28 + if moves { (time * 1.1).cos() as f32 * 0.16 } else { 0.0 };
+    let wing_phase = if moves { (time * 26.0) as f32 } else { 0.0 };
+    paint_bee(painter, look, at, heading, 1.85, wing_phase, Role::Decomposer, tint, true);
+    if moves {
         motion::next_frame(ui.ctx());
     }
 }
@@ -1390,12 +1651,59 @@ mod tests {
     }
 
     #[test]
-    fn a_spider_stays_on_the_edge_and_starts_where_it_came_in() {
+    fn a_bee_stays_on_the_edge_and_starts_where_it_came_in() {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 80.0));
         for i in 0..60 {
             let (at, _) = around(rect, i as f32 * 23.0 - 500.0);
             assert!(rect.expand(0.1).contains(at) && !rect.shrink(0.1).contains(at), "{at:?}");
             assert!((around(rect, where_on(rect, at)).0 - at).length() < 0.1, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn hive_mode_and_state_deserialize_cleanly_and_bees_paint_in_dark_and_light() {
+        assert_eq!(serde_json::from_str::<Mode>("\"hive\"").unwrap(), Mode::Web);
+        assert_eq!(serde_json::from_str::<Mode>("\"tree\"").unwrap(), Mode::Tree);
+        assert!(serde_json::from_str::<Mode>("\"web\"").is_err());
+        assert_eq!(
+            serde_json::from_str::<crate::config::GraphMode>("\"hive\"").unwrap(),
+            crate::config::GraphMode::Spydr
+        );
+        assert_eq!(
+            serde_json::from_str::<crate::config::GraphMode>("\"spydr\"").unwrap(),
+            crate::config::GraphMode::Classic
+        );
+        assert_eq!(
+            serde_json::from_str::<crate::state::ActiveView>("\"Hive\"").unwrap(),
+            crate::state::ActiveView::Spydr
+        );
+        assert!(serde_json::from_str::<crate::state::ActiveView>("\"Spydr\"").is_err());
+
+        let ctx = egui::Context::default();
+        for theme in [crate::theme::ThemeKind::PaseoDark, crate::theme::ThemeKind::Light] {
+            let look = Look::new(Palette::for_theme_resolved(theme, false));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for (idx, role) in Role::ALL.into_iter().enumerate() {
+                    paint_bee(
+                        ui.painter(),
+                        &look,
+                        pos2(80.0 + idx as f32 * 40.0, 80.0),
+                        0.4,
+                        1.4,
+                        0.7,
+                        role,
+                        look.role(role),
+                        idx == 0,
+                    );
+                }
+                let mut canvas = Canvas::new(TextureId::default());
+                let view = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+                Honeycomb { middle: view.center(), cell: 40.0, rings: 5 }.draw(&mut canvas, &look, view, 0.2);
+                assert!(!canvas.mesh.vertices.is_empty());
+            });
+            out.textures_delta.clear();
+            assert!(!out.shapes.is_empty());
+            ctx.tessellate(out.shapes, out.pixels_per_point);
         }
     }
 }
