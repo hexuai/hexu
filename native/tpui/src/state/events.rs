@@ -2759,6 +2759,7 @@ impl AppState {
         if pending_manager && rx.is_empty() {
             self.poll_manager_bundle();
         }
+        self.drain_pending_isolated_browser_open(ctx);
         true
     }
 
