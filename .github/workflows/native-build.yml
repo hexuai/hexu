@@ -777,6 +777,7 @@ jobs:
           fi
           make "${side_by_side[@]}" dist UI= PASEO_IS_BUILT=1
           make tp-check
+          if [ "$RUNNER_OS" = Linux ]; then make porffor-plugin-error-check; fi
           if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
       - name: Verify the installed archive
         id: archive_verification
