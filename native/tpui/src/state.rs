@@ -1551,6 +1551,7 @@ impl AppState {
         self.spydr.disconnected();
         self.spydr_tabs.clear();
         self.bug_reports.disconnected();
+        self.abort_dictation_on_connection_change(None, None);
         self.unanswered.clear();
         self.optimistic_goals.clear();
         self.pending_goal_requests.clear();

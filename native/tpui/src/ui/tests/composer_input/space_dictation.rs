@@ -608,3 +608,312 @@ fn toggle_dictation_shortcut_only_inserts_even_with_review_off() {
     f.assert_no_send();
     assert_eq!(f.state.composer_text, TRANSCRIPT);
 }
+
+#[test]
+fn disconnect_reconnect_and_host_switch_clear_transcribing_and_unblock_send() {
+    // 1. DaemonEvent::Disconnected clears Transcribing, preserves partial as draft, and unblocks send.
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.events
+        .send(DaemonEvent::DictationFinishAccepted {
+            dictation_id: id.clone(),
+            timeout_ms: 90_000,
+        })
+        .unwrap();
+    f.events
+        .send(DaemonEvent::DictationPartial {
+            dictation_id: id,
+            text: "hi".into(),
+        })
+        .unwrap();
+    f.frame(raw_input(vec![]));
+    assert!(f.state.dictation.is_transcribing());
+
+    f.events
+        .send(DaemonEvent::Disconnected {
+            reason: "connection dropped".into(),
+        })
+        .unwrap();
+    f.frame(raw_input(vec![]));
+    assert!(!f.state.dictation.is_transcribing());
+    assert!(!f.state.dictation.is_active());
+    assert!(f.state.space_dictation.is_none());
+    assert_eq!(f.state.composer_text, "hi");
+
+    // Reconnect and send the preserved draft.
+    f.state.connection = ConnectionState::Connected(Default::default());
+    f.state.focus_composer = true;
+    f.frame(raw_input(vec![]));
+    f.frame(raw_input(press_with(Key::Enter, Modifiers::NONE)));
+    let messages = f.messages();
+    assert!(matches!(
+        messages.as_slice(),
+        [UiCommand::SendMessage { text, .. }] if text == "hi"
+    ));
+
+    // 2. DaemonEvent::Connected (when Disconnected was missed) also clears stale Transcribing.
+    let mut f = Fixture::new();
+    let _id = f.release();
+    assert!(f.state.dictation.is_transcribing());
+    f.events
+        .send(DaemonEvent::Connected(Default::default()))
+        .unwrap();
+    f.frame(raw_input(vec![]));
+    assert!(!f.state.dictation.is_transcribing());
+    assert!(f.state.space_dictation.is_none());
+
+    // 3. Host switch (clear_host_state) clears Transcribing cleanly.
+    let mut f = Fixture::new();
+    let _id = f.release();
+    assert!(f.state.dictation.is_transcribing());
+    f.state.clear_host_state();
+    assert!(!f.state.dictation.is_transcribing());
+    assert!(!f.state.dictation.is_active());
+    assert!(f.state.space_dictation.is_none());
+}
+
+#[test]
+fn cancel_x_button_and_escape_clear_transcribing_in_conversation_and_new_workspace() {
+    for is_new_workspace in [false, true] {
+        for orphan_stream in [false, true] {
+            let mut f = Fixture::new();
+            f.ctx.enable_accesskit();
+            if is_new_workspace {
+                f.state.open_new_agent_in_workspace(None);
+                f.state.new_workspace.cwd = "/tmp/repo".into();
+            }
+            if orphan_stream {
+                f.state.dictation.phase = crate::dictation::DictationPhase::Transcribing;
+            } else {
+                let _ = f.release();
+            }
+            if is_new_workspace {
+                f.state.new_workspace.prompt = "hi".into();
+            } else {
+                f.state.composer_text = "hi".into();
+            }
+            assert!(f.state.dictation.is_transcribing());
+
+            // Settle bottom-panel height before reading hit-test bounds.
+            f.frame(raw_input(vec![]));
+            let mut out = f
+                .ctx
+                .run_ui(raw_input(vec![]), |ui| render_app(ui, &mut f.state));
+            let update = out.platform_output.accesskit_update.take().unwrap();
+            out.drop_without_applying_deltas();
+            let (cancel_node, node_data) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Cancel dictation"))
+                .expect("Cancel dictation X button must be present while transcribing");
+            let bounds = node_data.bounds().expect("cancel button has bounds");
+            let center = egui::Pos2::new(
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            );
+
+            // Real pointer click on X clears Transcribing in both Conversation and NewWorkspace.
+            f.frame(raw_input(vec![
+                Event::PointerMoved(center),
+                Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]));
+            let _ = cancel_node;
+            assert!(
+                !f.state.dictation.is_transcribing(),
+                "X click must clear Transcribing (new_workspace={is_new_workspace}, orphan={orphan_stream})"
+            );
+            assert!(!f.state.dictation.is_active());
+            assert!(f.state.space_dictation.is_none());
+
+            // Escape also clears Transcribing when composer is focused with text already typed.
+            if orphan_stream {
+                f.state.dictation.phase = crate::dictation::DictationPhase::Transcribing;
+            } else {
+                f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+                let _ = f.record_audio();
+                f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+            }
+            assert!(f.state.dictation.is_transcribing());
+            f.state.focus_composer = true;
+            f.frame(raw_input(vec![]));
+            f.frame(raw_input(press_with(Key::Escape, Modifiers::NONE)));
+            assert!(
+                !f.state.dictation.is_transcribing(),
+                "Escape must clear Transcribing (new_workspace={is_new_workspace}, orphan={orphan_stream})"
+            );
+            assert!(!f.state.dictation.is_active());
+        }
+    }
+}
+
+#[test]
+fn clicking_send_while_transcribing_cancels_dictation_and_sends_in_both_composers() {
+    // 1. Conversation composer with typed text + pasted image while Transcribing.
+    let mut f = Fixture::new();
+    f.ctx.enable_accesskit();
+    let id = f.release();
+    f.state.composer_text = "hi".into();
+    let image = ColorImage::filled([2, 1], f.state.palette.foreground);
+    f.state
+        .pasted_images
+        .push(crate::clipboard::pasted_image_from_color_image(1, &image).unwrap());
+    f.state.focus_composer = true;
+    f.frame(raw_input(vec![]));
+
+    // Pressing Enter while transcribing gives feedback instead of silently swallowing.
+    f.frame(raw_input(press_with(Key::Enter, Modifiers::NONE)));
+    assert!(f.state.dictation.is_transcribing());
+    assert!(
+        f.state
+            .toast_text()
+            .is_some_and(|t| t.contains("Waiting for transcription")),
+        "expected waiting toast, got {:?}",
+        f.state.toast_text()
+    );
+
+    // Clicking the green Send button cancels dictation and sends the message immediately.
+    let mut out = f
+        .ctx
+        .run_ui(raw_input(vec![]), |ui| render_app(ui, &mut f.state));
+    let update = out.platform_output.accesskit_update.take().unwrap();
+    out.drop_without_applying_deltas();
+    let (send_node, _) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Send into the current turn") || node.label() == Some("Send"))
+        .expect("Send button present");
+    f.frame(raw_input(vec![Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *send_node,
+            data: None,
+        },
+    )]));
+    assert!(!f.state.dictation.is_transcribing());
+    let mut saw_cancel = false;
+    let mut saw_send = false;
+    while let Ok(cmd) = f.commands.try_recv() {
+        match cmd {
+            UiCommand::DictationStreamCancel { dictation_id } if dictation_id == id => {
+                saw_cancel = true;
+            }
+            UiCommand::SendMessage { text, images, .. } if text == "hi" && images.len() == 1 => {
+                saw_send = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_cancel, "clicking Send while transcribing must cancel the pending stream");
+    assert!(saw_send, "clicking Send while transcribing must send the typed message and image");
+
+    // 2. NewWorkspace composer: empty send is disabled while transcribing; clicking Send with text sends.
+    let mut f = Fixture::new();
+    f.ctx.enable_accesskit();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/tmp/repo".into();
+    let id = f.release();
+    let mut out = f
+        .ctx
+        .run_ui(raw_input(vec![]), |ui| render_app(ui, &mut f.state));
+    let update = out.platform_output.accesskit_update.take().unwrap();
+    out.drop_without_applying_deltas();
+    let waiting_btn = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Waiting for transcription"));
+    assert!(
+        waiting_btn.is_some_and(|(_, node)| node.is_disabled()),
+        "empty NewWorkspace send button should show disabled Waiting for transcription"
+    );
+
+    f.state.new_workspace.prompt = "hi".into();
+    let mut out = f
+        .ctx
+        .run_ui(raw_input(vec![]), |ui| render_app(ui, &mut f.state));
+    let update = out.platform_output.accesskit_update.take().unwrap();
+    out.drop_without_applying_deltas();
+    let (create_node, _) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Create workspace"))
+        .expect("Create workspace button present with text");
+    f.frame(raw_input(vec![Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *create_node,
+            data: None,
+        },
+    )]));
+    assert!(!f.state.dictation.is_transcribing());
+    let mut saw_cancel = false;
+    let mut saw_create = false;
+    while let Ok(cmd) = f.commands.try_recv() {
+        match cmd {
+            UiCommand::DictationStreamCancel { dictation_id } if dictation_id == id => {
+                saw_cancel = true;
+            }
+            UiCommand::CreateWorkspace(params)
+                if params
+                    .agent
+                    .as_ref()
+                    .and_then(|a| a.initial_prompt.as_deref())
+                    == Some("hi") =>
+            {
+                saw_create = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_cancel);
+    assert!(saw_create);
+}
+
+#[test]
+fn space_dictation_for_other_chat_does_not_block_sending_in_active_composer() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.switch_tab();
+    f.state.composer_text = "Message for other tab".into();
+    f.state.focus_composer = true;
+    f.frame(raw_input(vec![]));
+    f.frame(raw_input(press_with(Key::Enter, Modifiers::NONE)));
+
+    let messages = f.messages();
+    assert!(matches!(
+        messages.as_slice(),
+        [UiCommand::SendMessage { agent_id, text, .. }]
+            if agent_id == OTHER && text == "Message for other tab"
+    ));
+    // Original chat's dictation is still intact and delivers when final arrives.
+    assert!(f.state.dictation.is_transcribing());
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_sent("steer");
+}
+
+#[test]
+fn closed_command_channel_on_finish_does_not_leave_transcribing_stuck() {
+    let mut f = Fixture::new();
+    f.hold();
+    let id = f.record_audio();
+    f.state.dictation.on_partial(&id, "hi".into());
+    f.commands.close();
+    f.state.finish_dictation(&f.ctx);
+    assert!(!f.state.dictation.is_transcribing());
+    assert!(!f.state.dictation.is_active());
+    f.frame(raw_input(vec![]));
+    assert!(f.state.space_dictation.is_none());
+    assert_eq!(f.state.composer_text, "hi");
+}
