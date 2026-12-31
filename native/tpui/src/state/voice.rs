@@ -206,6 +206,22 @@ impl AppState {
         }
     }
 
+    /// Applies optional contextual rescoring to a finalized or fallback dictation transcript.
+    pub(crate) fn apply_dictation_context_bias(&self, text: String) -> String {
+        if !self.config.dictation_context_biasing || text.trim().is_empty() {
+            return text;
+        }
+        let owned;
+        let ctx = match self.dictation_bias_context.as_ref() {
+            Some(snapshot) => snapshot,
+            None => {
+                owned = crate::dictation::context_bias::extract_from_state(self);
+                &owned
+            }
+        };
+        crate::dictation::context_bias::ContextBiaser::from_context(ctx).rescore(&text)
+    }
+
     /// Executes commands or delivers finalized transcripts from `DictationController`.
     pub fn apply_dictation_actions(
         &mut self,
@@ -214,7 +230,21 @@ impl AppState {
     ) {
         for action in actions {
             match action {
-                crate::dictation::DictationAction::SendCommand(cmd) => {
+                crate::dictation::DictationAction::SendCommand(mut cmd) => {
+                    if let UiCommand::DictationStreamStart {
+                        ref mut context_terms,
+                        ..
+                    } = cmd
+                    {
+                        if self.config.dictation_context_biasing {
+                            let bias_ctx = crate::dictation::context_bias::extract_from_state(self);
+                            *context_terms = bias_ctx.wire_terms();
+                            self.dictation_bias_context = Some(bias_ctx);
+                        } else {
+                            context_terms.clear();
+                            self.dictation_bias_context = None;
+                        }
+                    }
                     let is_lifecycle = matches!(
                         cmd,
                         UiCommand::DictationStreamStart { .. }
@@ -230,6 +260,7 @@ impl AppState {
                     self.show_toast(Toast::warning("Dictation stopped after 30 minutes").detail("Check the text before you send it"));
                 }
                 crate::dictation::DictationAction::DraftTranscript(text) => {
+                    let text = self.apply_dictation_context_bias(text);
                     if self.manager.dictation.open {
                         self.manager.dictation.auto_send_on_final = false;
                         self.handle_manager_dictation_final(ctx, text);
@@ -243,6 +274,7 @@ impl AppState {
                     }
                 }
                 crate::dictation::DictationAction::FinalTranscript(text) => {
+                    let text = self.apply_dictation_context_bias(text);
                     if self.manager.dictation.open {
                         self.handle_manager_dictation_final(ctx, text);
                     } else if self.vibe.active {
@@ -256,8 +288,11 @@ impl AppState {
                 }
             }
         }
-        if self.dictation.stream_id().is_none() && !self.has_space_transcript() {
-            self.space_dictation = None;
+        if self.dictation.stream_id().is_none() {
+            self.dictation_bias_context = None;
+            if !self.has_space_transcript() {
+                self.space_dictation = None;
+            }
         }
     }
 

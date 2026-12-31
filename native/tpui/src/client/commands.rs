@@ -381,6 +381,7 @@ pub enum UiCommand {
     DictationStreamStart {
         dictation_id: String,
         format: String,
+        context_terms: Vec<String>,
     },
     DictationStreamChunk {
         dictation_id: String,
@@ -859,7 +860,12 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::DictationStreamStart {
             dictation_id,
             format,
-        } => Some(build_dictation_stream_start(&dictation_id, &format)),
+            context_terms,
+        } => Some(build_dictation_stream_start(
+            &dictation_id,
+            &format,
+            &context_terms,
+        )),
         UiCommand::DictationStreamChunk {
             dictation_id,
             seq,

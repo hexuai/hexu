@@ -1022,6 +1022,10 @@ fn show_section_body(
                 action.config_changed = true;
             }
             section_gap(ui);
+            if voice_settings::show_context_biasing_settings(ui, config, voice.drafts, p) {
+                action.config_changed = true;
+            }
+            section_gap(ui);
             let before = (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
             let outcome = voice_settings::show(
                 ui,

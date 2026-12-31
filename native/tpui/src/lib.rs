@@ -966,6 +966,15 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
                 bench::voice::run(&args.next().expect("--bench-voice needs the file of voice-command-bench.mts"));
                 std::process::exit(0);
             }
+            #[cfg(all(feature = "bench", not(target_arch = "wasm32")))]
+            "--bench-dictation-bias" => {
+                dictation::context_bias::run_bench_cli(
+                    &args
+                        .next()
+                        .expect("--bench-dictation-bias needs a corpus JSON path"),
+                );
+                std::process::exit(0);
+            }
             #[cfg(feature = "bench")]
             "--bench-render" => {
                 bench::render::run();
