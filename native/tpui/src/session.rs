@@ -1531,7 +1531,7 @@ mod tests {
         before.spydr_tabs.insert("w".into());
         before.arena.open_in_workspace(Some("w"));
         let arena = before.arena.session_mut(Some("w"));
-        arena.choices[2] = crate::arena::ModelChoice { provider: "claude".into(), model: Some("opus".into()) };
+        arena.choices[2] = crate::arena::ModelChoice { provider: "claude".into(), model: Some("opus".into()), thinking_option_id: None };
         arena.sound_enabled = true;
         arena.remember_setup();
         let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
