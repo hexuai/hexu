@@ -6,18 +6,26 @@
 //! Active forwards survive network drops, sleep/wake, and IP roaming by keeping local listeners
 //! bound and automatically re-establishing the tunnel once the daemon connection resumes.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::connection::Connection;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::relay;
 use crate::toast::Toast;
 use crossbeam_channel::{Receiver, Sender, unbounded};
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::{TcpListener, TcpStream};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc as tokio_mpsc;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::task::JoinHandle;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
@@ -521,9 +529,16 @@ pub enum PortForwardEvent {
     Toast(Toast),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct PortForwardHandle {
     cmd_tx: tokio_mpsc::UnboundedSender<PortForwardCommand>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub struct PortForwardHandle {
+    cmd_tx: Sender<PortForwardCommand>,
 }
 
 impl PortForwardHandle {
@@ -549,6 +564,7 @@ impl PortForwardState {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_port_forward_manager(
     egui_ctx: egui::Context,
 ) -> (PortForwardHandle, Receiver<PortForwardEvent>) {
@@ -562,16 +578,29 @@ pub fn spawn_port_forward_manager(
                 .enable_all()
                 .build()
                 .expect("tpui port-forward tokio runtime");
-            rt.block_on(run_manager(cmd_rx, event_tx, Some(egui_ctx)));
+            rt.block_on(native_tunnel::run_manager(cmd_rx, event_tx, Some(egui_ctx)));
         })
         .expect("spawn tpui-port-forward");
 
     (PortForwardHandle { cmd_tx }, event_rx)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_port_forward_manager(
+    _egui_ctx: egui::Context,
+) -> (PortForwardHandle, Receiver<PortForwardEvent>) {
+    let (cmd_tx, _cmd_rx) = unbounded();
+    let (_event_tx, event_rx) = unbounded();
+    (PortForwardHandle { cmd_tx }, event_rx)
+}
+
 // ---------------------------------------------------------------------------
 // Encrypted / Direct WebSocket Tunnel Transport
 // ---------------------------------------------------------------------------
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native_tunnel {
+use super::*;
 
 struct TunnelTransport {
     socket: relay::Socket,
@@ -1939,7 +1968,7 @@ async fn flush_stream_outbound(session: &mut ActiveSession, stream_id: u32) -> R
     Ok(should_remove)
 }
 
-async fn run_manager(
+pub(super) async fn run_manager(
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<PortForwardCommand>,
     event_tx: Sender<PortForwardEvent>,
     egui_ctx: Option<egui::Context>,
@@ -2059,6 +2088,10 @@ async fn run_manager(
         }
     }
 }
+} // mod native_tunnel
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use native_tunnel::*;
 
 #[cfg(test)]
 mod tests {

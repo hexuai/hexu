@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::time::{SystemTime, UNIX_EPOCH};
 
 /// Stable unique origin identifier for this TPUI process so synced copies never echo back.
 pub fn process_origin_id() -> &'static str {
@@ -19,8 +19,12 @@ pub fn process_origin_id() -> &'static str {
             .map_or(0, |d| d.as_nanos() as u64);
         let mut h = RandomState::new().build_hasher();
         h.write_u64(nanos);
-        h.write_u32(std::process::id());
-        format!("tpui-{}-{:016x}", std::process::id(), nanos ^ h.finish())
+        #[cfg(not(target_arch = "wasm32"))]
+        let pid = std::process::id();
+        #[cfg(target_arch = "wasm32")]
+        let pid = 0_u32;
+        h.write_u32(pid);
+        format!("tpui-{pid}-{:016x}", nanos ^ h.finish())
     })
 }
 

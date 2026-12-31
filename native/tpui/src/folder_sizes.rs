@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use crate::time::Instant;
 
 const KEY: &str = "folder-sizes";
 /// A size is measured again after this long, or after [`REST`] times what measuring it took.

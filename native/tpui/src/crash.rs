@@ -12,7 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use crate::time::Instant;
 
 pub const FOLDER: &str = "crashes";
 const CLI_FOLDER: &str = "tp";
@@ -400,11 +400,15 @@ fn write_panic(info: &std::panic::PanicHookInfo<'_>) {
     PANICKED.store(signals::thread_id(), Relaxed);
     let thread = std::thread::current();
     let thread = thread.name().unwrap_or("unnamed").to_owned();
+    let mut frames = read_backtrace(&std::backtrace::Backtrace::force_capture().to_string());
+    if frames.is_empty() {
+        frames = signals::capture_own_frames();
+    }
     let log = CrashLog {
         kind: Kind::Panic,
         message: info.payload_as_str().unwrap_or("The panic has no message").chars().take(MOST_MESSAGE).collect(),
         location: info.location().map(ToString::to_string).unwrap_or_default(),
-        frames: read_backtrace(&std::backtrace::Backtrace::force_capture().to_string()),
+        frames,
         // The thread that panics may hold the lock.
         gpu: GPU.try_lock().map(|gpu| gpu.clone()).unwrap_or_default(),
         page: page().to_owned(),
@@ -520,22 +524,8 @@ pub fn load(state: &Path) -> Vec<(String, CrashLog)> {
     logs.into_iter().map(|(id, log, _)| (id, log)).collect()
 }
 
-/// The frames of a backtrace of the standard library, without those of the panic itself.
-fn read_backtrace(text: &str) -> Vec<String> {
-    let mut frames: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(place) = line.strip_prefix("at ") {
-            if let Some(frame) = frames.last_mut() {
-                frame.push_str(" at ");
-                frame.push_str(place);
-            }
-        } else if let Some((number, name)) = line.split_once(": ")
-            && number.bytes().all(|b| b.is_ascii_digit())
-        {
-            frames.push(name.to_owned());
-        }
-    }
+/// Trims panic-hook and thread-start wrappers from resolved frames.
+fn trim_frames(mut frames: Vec<String>) -> Vec<String> {
     // The standard library marks where the panic begins and where the thread did.
     if let Some(end) = frames.iter().position(|frame| frame.contains("__rust_end_short_backtrace")) {
         let is_report = |frame: &String| {
@@ -553,9 +543,30 @@ fn read_backtrace(text: &str) -> Vec<String> {
     if frames.iter().all(|frame| frame.contains("<unknown>")) { Vec::new() } else { frames }
 }
 
+/// The frames of a backtrace of the standard library, without those of the panic itself.
+fn read_backtrace(text: &str) -> Vec<String> {
+    let mut frames: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(place) = line.strip_prefix("at ") {
+            if let Some(frame) = frames.last_mut() {
+                frame.push_str(" at ");
+                frame.push_str(place);
+            }
+        } else if let Some((number, name)) = line.split_once(": ")
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            frames.push(name.to_owned());
+        }
+    }
+    trim_frames(frames)
+}
+
 pub mod daemon;
 #[cfg(unix)]
 mod signals;
+#[cfg(unix)]
+pub(crate) mod symbols;
 
 #[cfg(not(unix))]
 mod signals {
@@ -567,6 +578,9 @@ mod signals {
     }
     pub fn note(_: &str, _: &str) {}
     pub fn collect(_: &Path, _: Option<&str>) {}
+    pub fn capture_own_frames() -> Vec<String> {
+        Vec::new()
+    }
     pub const fn thread_id() -> i32 {
         0
     }

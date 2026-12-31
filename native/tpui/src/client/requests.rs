@@ -17,7 +17,7 @@ use crossbeam_channel::Sender;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]

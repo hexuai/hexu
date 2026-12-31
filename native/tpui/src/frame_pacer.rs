@@ -2,7 +2,7 @@
 
 use crate::config::clamp_max_fps;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Deterministic frame-pacing state driven by an `f64` monotonic clock in seconds.
 #[derive(Clone, Debug)]

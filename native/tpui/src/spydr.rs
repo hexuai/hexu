@@ -2068,7 +2068,7 @@ mod tests {
     #[ignore = "release microbenchmark"]
     fn bench_call_lookup() {
         use std::hint::black_box;
-        use std::time::Instant;
+        use crate::time::Instant;
 
         let (sizes, strides): (&[TaskId], &[TaskId]) = if std::env::var("TPUI_SPYDR_STRESS").as_deref() == Ok("1") {
             (&[65_536, 131_072, 262_144], &[1])
@@ -2246,7 +2246,7 @@ mod tests {
     #[ignore = "release microbenchmark"]
     fn bench_task_budget() {
         use std::hint::black_box;
-        use std::time::Instant;
+        use crate::time::Instant;
 
         for n in [5, 40, 100, 500] {
             let mut s = Spydr::default();
@@ -2392,7 +2392,7 @@ mod tests {
             assert_eq!(distill(&result), full_summary(&result));
             for (name, summarize) in [("full", full_summary as fn(&str) -> String), ("bounded", distill)] {
                 let n = if copies == 1 || name == "bounded" { 10000 } else { 50 };
-                let start = std::time::Instant::now();
+                let start = crate::time::Instant::now();
                 for _ in 0..n {
                     black_box(summarize(black_box(&result)));
                 }
@@ -2603,7 +2603,7 @@ mod tests {
     #[ignore = "release microbenchmark"]
     fn bench_drop_calls() {
         use std::hint::black_box;
-        use std::time::Instant;
+        use crate::time::Instant;
 
         for n in [40, 400, 4000, 40000] {
             let mut s = Spydr::default();
@@ -2992,7 +2992,7 @@ mod tests {
             append_candidates(&mut listing, &texts);
             assert_eq!(listing, original_listing(&texts));
             for direct in [false, true] {
-                let start = std::time::Instant::now();
+                let start = crate::time::Instant::now();
                 for _ in 0..100 {
                     if direct {
                         let mut out = String::new();
@@ -3045,7 +3045,7 @@ mod tests {
             let body = "x".repeat(bytes);
             let mut history = page(&vec![("assistant_message", body.as_str()); count]);
             for forward in [true, false] {
-                let start = std::time::Instant::now();
+                let start = crate::time::Instant::now();
                 for _ in 0..2000 {
                     if forward {
                         let mut answer = String::new();

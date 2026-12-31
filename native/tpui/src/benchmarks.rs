@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub use builtin::{BUILTIN_SOURCE_LABEL, GDPVAL_URL, TERMINAL_URL};
 
@@ -692,6 +692,7 @@ impl Benchmarks {
 
     /// Downloads `https://models.dev/models.json` with HTTPS-only transport, timeout,
     /// and size cap. Sends no usage or telemetry data. Disabled under `cfg!(test)`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn download(date: String, old: &Self) -> Result<Self, &'static str> {
         if cfg!(test) {
             return Err("Benchmark downloads are disabled during tests.");
@@ -717,6 +718,11 @@ impl Benchmarks {
         let fetched_at = Some(jiff::Timestamp::now().to_string());
         let dir = state_dir();
         Self::apply_models_dev_download(&bytes, dir.as_deref(), date, fetched_at, old)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn download(_date: String, _old: &Self) -> Result<Self, &'static str> {
+        Err("Benchmark downloads are unavailable in the browser.")
     }
 
     /// Finds benchmark data for `(provider, id, label)` using strict normalized matching.

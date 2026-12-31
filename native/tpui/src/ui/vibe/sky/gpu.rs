@@ -294,7 +294,7 @@ mod tests {
     use super::*;
     use crate::ui::shader::offscreen;
     use egui::{Mesh, Pos2, Rect, Shape, TextureOptions, pos2};
-    use std::time::{Duration, Instant};
+    use crate::time::{Duration, Instant};
 
     const SIZE: Vec2 = Vec2::new(1280.0, 800.0);
 

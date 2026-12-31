@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Minimum execution time before a finished command in an unfocused terminal tab notifies.
 pub const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
@@ -531,6 +531,7 @@ fn classify_osc8_uri(
     if lower.starts_with("mailto:") {
         return Some(TerminalLinkKind::Url(trimmed.to_owned()));
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if lower.starts_with("file://") {
         let (path_part, line, col) = split_location_suffix(trimmed);
         let parsed = url::Url::parse(path_part).ok()?;
@@ -969,7 +970,10 @@ pub fn resolve_local_file_path(raw_path: &str, cwd: Option<&Path>) -> Option<Pat
         .get(..7)
         .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
     {
+        #[cfg(not(target_arch = "wasm32"))]
         return url::Url::parse(raw_path).ok()?.to_file_path().ok();
+        #[cfg(target_arch = "wasm32")]
+        return None;
     }
     if let Some(rest) = raw_path.strip_prefix("~/") {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;

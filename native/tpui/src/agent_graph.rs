@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::cell::Cell;
 use std::ops::{Add, Mul, Sub};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use store::{Kept, Memory, Recalled};
 
 mod store;

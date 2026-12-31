@@ -204,6 +204,8 @@ impl Feature {
 /// The part of the window that the choices of a step are about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scene {
+    /// Sidebar tool density and telemetry preview for onboarding feature presets.
+    Presets,
     Conversation,
     /// The new conversation screen, with its animation.
     Home,
@@ -240,8 +242,55 @@ fn scaled(name: &str, height: f32) -> f32 {
     flow::toward(Id::unique("setup_preview").with(name), ui_row(height * SCALE), 0.1)
 }
 
+/// The 17 built-in sidebar tools shown in the onboarding preset density preview.
+const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
+    ("better-paseo", "Tasks"),
+    ("tpui-schedules", "Schedules"),
+    ("tpui-skills", "Skills"),
+    ("paseo-subscriptions", "Subscriptions"),
+    ("paseo-alias", "Aliases"),
+    ("tpui-resources", "Resources"),
+    ("paseo-statistics", "Statistics"),
+    ("tpui-agent-graph", "Agent graph"),
+    ("tpui-agent-arena", "Agent arena"),
+    ("hive", "Hive"),
+    ("tpui-map", "Map"),
+    ("tpui-sweep", "Sweep"),
+    ("paseo-cleanup", "Cleanup"),
+    ("paseo-yolo", "YOLO mode"),
+    ("tpui-import-sessions", "Import"),
+    ("tpui-bug-reports", "Bug reports"),
+    ("paseo-visual-ask", "Visual Ask"),
+];
+
+fn preview_tool_counts(d: &AppConfig) -> (usize, usize) {
+    let shown = PREVIEW_SIDEBAR_TOOLS
+        .iter()
+        .filter(|(id, _)| d.builtin_plugin_uis.uses_builtin_for(id))
+        .count();
+    (shown, PREVIEW_SIDEBAR_TOOLS.len() - shown)
+}
+
 /// What a screen reader says of the preview.
 fn description(d: &AppConfig, scene: Scene) -> String {
+    if scene == Scene::Presets {
+        let (shown, hidden) = preview_tool_counts(d);
+        let mut parts = vec![
+            format!("{} workflow", d.onboarding_preset.label()),
+            format!("{shown} tools shown"),
+            format!("{hidden} hidden"),
+        ];
+        if d.show_cpu_use {
+            parts.push("CPU activity".to_owned());
+        }
+        if d.show_fps_hud {
+            parts.push("FPS HUD".to_owned());
+        }
+        if d.onboarding_preset.enables_experimental() {
+            parts.push("experimental features".to_owned());
+        }
+        return format!("Preview of the sidebar with {}", parts.join(", "));
+    }
     if let Scene::Feature(feature) = scene {
         return match feature {
             Feature::Themes => {
@@ -335,6 +384,7 @@ pub(in crate::ui) fn paint_windows_bar(painter: &Painter, p: &Palette, bar: Rect
 
 fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     match scene {
+        Scene::Presets => return paint_presets(ui, p, d, rect),
         Scene::Feature(Feature::Themes) | Scene::Conversation | Scene::Home | Scene::Messages => {}
         Scene::Feature(feature) => return paint_feature(ui, p, d, feature, rect),
     }
@@ -718,6 +768,117 @@ fn paint_alert(painter: &Painter, p: &Palette, d: &AppConfig, area: Rect) {
 
 fn feature_animate(d: &AppConfig) -> bool {
     motion::is_on() && d.animate_interface && !motion::is_calm()
+}
+
+fn paint_presets(ui: &mut Ui, p: &Palette, d: &AppConfig, rect: Rect) {
+    let painter = &ui.painter().clone();
+    let rect = rect.with_min_y(paint_titlebar(painter, p, rect));
+    let area = rect.shrink(10.0);
+    let (shown_count, hidden_count) = preview_tool_counts(d);
+
+    let side_w = (area.width() * 0.45).clamp(176.0, 224.0).round();
+    let sidebar = area.with_max_x(area.left() + side_w);
+    let main = area.with_min_x(sidebar.right() + PANEL_GAP);
+
+    // Sidebar showing workspaces plus the active preset's visible Tools list.
+    paint_panel(painter, p, sidebar);
+    let pad = 9.0;
+    let mut y = sidebar.top() + ui_row(13.0);
+    let left = sidebar.left() + pad;
+    let right = sidebar.right() - pad;
+    text(painter, left, y, right - left - 60.0, "Workspaces", Weight::SemiBold, p.foreground);
+    let count_text = format!("{shown_count} shown");
+    text_right(painter, right, y, &count_text, p.accent_text());
+    y += ui_row(15.0);
+    for (name, dot) in [("acme-web", p.dot_running), ("Dark mode", p.dot_success)] {
+        painter.circle_filled(Pos2::new(left + 4.0, y), 2.5, dot);
+        text(painter, left + 12.0, y, right - left - 12.0, name, Weight::Regular, p.foreground_muted);
+        y += ui_row(14.0);
+    }
+
+    y += 2.0;
+    painter.hline(left..=right, y, Stroke::new(1.0, p.border));
+    y += ui_row(11.0);
+    text(painter, left, y, right - left - 50.0, "Tools", Weight::SemiBold, p.foreground);
+    if hidden_count > 0 {
+        let hidden_text = format!("{hidden_count} hidden");
+        text_right(painter, right, y, &hidden_text, p.foreground_extra_muted);
+    }
+    y += ui_row(12.0);
+
+    let col_gap = 6.0;
+    let col_w = ((right - left - col_gap) * 0.5).floor();
+    let row_h = ui_row(15.5);
+    let mut visible_idx = 0usize;
+    for (id, label) in PREVIEW_SIDEBAR_TOOLS {
+        if !d.builtin_plugin_uis.uses_builtin_for(id) {
+            continue;
+        }
+        let col = visible_idx % 2;
+        let row = visible_idx / 2;
+        let chip_x = left + col as f32 * (col_w + col_gap);
+        let chip_y = y + row as f32 * row_h;
+        if chip_y + row_h > sidebar.bottom() - 4.0 {
+            break;
+        }
+        let chip = Rect::from_min_size(Pos2::new(chip_x, chip_y), Vec2::new(col_w, row_h - 2.0));
+        painter.rect(chip, 4, p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        text(painter, chip.left() + 5.0, chip.center().y, chip.width() - 8.0, label, Weight::Regular, p.foreground);
+        visible_idx += 1;
+    }
+
+    // Main conversation + telemetry preview.
+    let body = paint_titled_panel(painter, p, main, Icon::MessageSquare, "Dark mode");
+    let header_cy = main.top() + ui_row(12.0);
+    let mut badge_right = main.right() - PANEL_PAD;
+    if d.show_fps_hud {
+        let badge_w = 34.0;
+        let badge = Rect::from_center_size(
+            Pos2::new(badge_right - badge_w * 0.5, header_cy),
+            Vec2::new(badge_w, ui_row(14.0)),
+        );
+        painter.rect(badge, 3, p.surface2, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+        text(painter, badge.left() + 5.0, badge.center().y, badge.width() - 6.0, "FPS", Weight::Medium, p.accent_text());
+        badge_right -= badge_w + 4.0;
+    }
+    if d.show_cpu_use {
+        let badge_w = 36.0;
+        let badge = Rect::from_center_size(
+            Pos2::new(badge_right - badge_w * 0.5, header_cy),
+            Vec2::new(badge_w, ui_row(14.0)),
+        );
+        painter.rect(badge, 3, p.surface2, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+        text(painter, badge.left() + 5.0, badge.center().y, badge.width() - 6.0, "CPU", Weight::Medium, p.status_warning);
+        badge_right -= badge_w + 4.0;
+    }
+    if d.onboarding_preset.enables_experimental() {
+        let badge_w = 34.0;
+        let badge = Rect::from_center_size(
+            Pos2::new(badge_right - badge_w * 0.5, header_cy),
+            Vec2::new(badge_w, ui_row(14.0)),
+        );
+        painter.rect(badge, 3, p.surface2, Stroke::new(1.0, p.status_warning), StrokeKind::Inside);
+        text(painter, badge.left() + 5.0, badge.center().y, badge.width() - 6.0, "EXP", Weight::Medium, p.status_warning);
+    }
+
+    let mut cy = paint_sent(painter, p, body.right(), body.top() + 8.0, "Clean up the sidebar") + 10.0;
+    let reply = "Core chat, workspaces, and Files/Changes stay ready.";
+    cy += wrapped(painter, Pos2::new(body.left(), cy), body.width(), reply, p.foreground) + 10.0;
+
+    let explorer = Rect::from_min_size(Pos2::new(body.left(), cy), Vec2::new(body.width(), ui_row(20.0)));
+    if explorer.bottom() < body.bottom() - ui_row(30.0) {
+        painter.rect(explorer, 4, p.surface1, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        let tx = leading_icon(painter, p, Icon::FileText, explorer.left() + 6.0, explorer.center().y);
+        text(painter, tx, explorer.center().y, explorer.right() - tx - 6.0, "Files & Changes", Weight::Medium, p.foreground_muted);
+    }
+
+    let footer = Rect::from_min_max(Pos2::new(body.left(), body.bottom() - ui_row(24.0)), body.max);
+    let summary = format!(
+        "{} · {} settings",
+        d.onboarding_preset.label(),
+        d.settings_level.label()
+    );
+    paint_field(painter, p, footer, &summary);
 }
 
 fn paint_feature(ui: &mut Ui, p: &Palette, d: &AppConfig, feature: Feature, rect: Rect) {

@@ -256,8 +256,8 @@ fn hashes(dir: &Path, files: &Files) -> io::Result<Vec<Option<[u8; 32]>>> {
 impl Change {
     fn install(&self) -> io::Result<()> {
         let dir = &self.dir;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let nonce = crate::time::SystemTime::now()
+            .duration_since(crate::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
         let name = dir.file_name().unwrap().to_string_lossy();

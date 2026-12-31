@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Display mode for diff lines (Unified vs side-by-side Split).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -225,7 +225,7 @@ pub fn ctx_uid(ctx: &egui::Context) -> u64 {
 }
 
 fn rasterize_svg(svg_bytes: &[u8], px: u32) -> Option<ColorImage> {
-    let t0 = crate::startup_perf::is_enabled().then(std::time::Instant::now);
+    let t0 = crate::startup_perf::is_enabled().then(crate::time::Instant::now);
     let hint = egui::SizeHint::Size {
         width: px,
         height: px,

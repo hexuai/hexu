@@ -25,7 +25,7 @@ use crate::ui::explorer;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, Option<usize>)> {
     let TimelineItem::ToolCall {

@@ -13,7 +13,7 @@ use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 mod net_io;

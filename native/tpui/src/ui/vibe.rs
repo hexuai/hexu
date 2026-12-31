@@ -5,6 +5,7 @@
 
 mod menu;
 mod panel;
+mod random;
 mod sky;
 mod speech;
 
@@ -39,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const BANK_SIZE: usize = 10;
 /// Max/min groove spacing (pt).
@@ -201,6 +202,8 @@ struct Taste {
     mood: Mood,
     #[serde(default)]
     style: SoundStyle,
+    #[serde(default)]
+    random_style: bool,
     #[serde(default = "sync_default")]
     sync_resources: bool,
     layout: VibeLayout,
@@ -245,6 +248,7 @@ pub struct VibeState {
     panel: Option<panel::Hardware>,
     held_dump: Option<(Groove, f64)>,
     sync_resources: bool,
+    random: random::RandomStyle,
     next_sample: f64,
     last_frame: Option<Instant>,
     pointer: Option<Pos2>,
@@ -298,6 +302,7 @@ impl VibeState {
             panel: None,
             held_dump: None,
             sync_resources: sync_default(),
+            random: random::RandomStyle::new(),
             next_sample: 0.0,
             last_frame: None,
             pointer: None,
@@ -414,6 +419,9 @@ impl VibeState {
             self.potato = taste.potato;
             self.band.set_mood(taste.mood);
             self.band.set_style(taste.style);
+            if taste.random_style {
+                self.random.enable();
+            }
             self.sync_resources = taste.sync_resources;
             self.band.set_volume(taste.volume);
         }
@@ -528,6 +536,8 @@ impl VibeState {
         }
 
         let current_progress = self.audio_fade.map_or(1.0, |f| f.progress);
+        self.random.disable();
+        self.band.clear_pending_style();
         let fading_out = if (self.audio_enabled || self.player.is_some()) && current_progress > 0.0 {
             let band = Arc::clone(&self.band);
             let player = self.player.take();
@@ -601,8 +611,45 @@ impl VibeState {
                 self.player = Some(Player::start(Arc::clone(&self.band)));
             }
         } else {
+            self.random.pause();
+            self.band.clear_pending_style();
             self.player = None;
             self.audio_fade = None;
+        }
+    }
+
+    /// Advances Random style rotation when Vibe Mode is running and audio is active.
+    /// Returns `(switched, next_wakeup_secs)`.
+    fn tick_random(&mut self, now: f64) -> (bool, Option<f64>) {
+        let playing = self.is_running() && self.is_sound_on() && self.band.volume() > 0;
+        if !playing {
+            if self.random.pause() {
+                self.band.clear_pending_style();
+            }
+            return (false, None);
+        }
+        if !self.random.is_enabled() {
+            return (false, None);
+        }
+        if let Some((target, _)) = self.random.pending()
+            && self.band.style() == target
+        {
+            let next_secs = self.random.finish_pending(now);
+            self.next_sample = 0.0;
+            return (true, Some(next_secs));
+        }
+        let current = self.band.style();
+        let band = Arc::clone(&self.band);
+        match self.random.tick(now, true, current, |target| band.schedule_style(target)) {
+            random::RandomTick::Idle => (false, None),
+            random::RandomTick::Wait(secs) => (false, Some(secs)),
+            random::RandomTick::Switch { style, next_secs } => {
+                if self.band.style() != style {
+                    self.band.set_style(style);
+                }
+                self.next_sample = 0.0;
+                (true, Some(next_secs))
+            }
         }
     }
 
@@ -683,6 +730,7 @@ enum VoiceCommand {
     Record,
     Stream,
     NextMood,
+    RandomStyle,
     Sound(bool),
     NextAgent,
     Answer(bool),
@@ -698,6 +746,8 @@ fn voice_command(text: &str, has_request: bool) -> Option<VoiceCommand> {
         "show the record" | "show record" => VoiceCommand::Record,
         "show the conversation" | "show conversation" => VoiceCommand::Stream,
         "next mood" | "change the mood" => VoiceCommand::NextMood,
+        "random music" | "random style" | "random sound style" | "shuffle music" | "shuffle style"
+        | "shuffle sound style" => VoiceCommand::RandomStyle,
         "music off" | "stop the music" => VoiceCommand::Sound(false),
         "music on" | "play the music" => VoiceCommand::Sound(true),
         "next agent" => VoiceCommand::NextAgent,
@@ -731,6 +781,10 @@ pub fn handle_final_transcript(ctx: &egui::Context, state: &mut AppState, text: 
         VoiceCommand::Record => set_layout(state, VibeLayout::Record),
         VoiceCommand::Stream => set_layout(state, VibeLayout::Stream),
         VoiceCommand::NextMood => next_mood(state),
+        VoiceCommand::RandomStyle => {
+            choose_random_style(state, now);
+            state.vibe.show_sent(format!("Random · {}", state.vibe.band.style().label()), now);
+        }
         VoiceCommand::Sound(on) => set_sound(state, on),
         VoiceCommand::NextAgent => step_agent(state, 1),
         VoiceCommand::Answer(allow) => {
@@ -759,6 +813,7 @@ fn current_taste(state: &AppState) -> Taste {
     Taste {
         mood: vibe.band.mood(),
         style: vibe.band.style(),
+        random_style: vibe.random.is_enabled(),
         sync_resources: vibe.sync_resources,
         layout: vibe.layout,
         potato: vibe.potato,
@@ -804,10 +859,29 @@ fn next_mood(state: &mut AppState) {
 }
 
 fn choose_style(state: &mut AppState, style: SoundStyle, now: f64) {
+    state.vibe.random.disable();
     state.vibe.band.set_style(style);
     state.vibe.next_sample = 0.0;
     state.vibe.pointer_moved = now;
     keep_taste(state);
+}
+
+fn choose_random_style(state: &mut AppState, now: f64) {
+    state.vibe.band.clear_pending_style();
+    state.vibe.random.enable();
+    state.vibe.pointer_moved = now;
+    keep_taste(state);
+}
+
+fn tick_random_style(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    let (switched, wait) = state.vibe.tick_random(now);
+    if switched {
+        keep_taste(state);
+        ctx.request_repaint();
+    }
+    if let Some(secs) = wait {
+        ctx.request_repaint_after(Duration::from_secs_f64(secs.max(0.05)));
+    }
 }
 
 pub(crate) fn manager_options(
@@ -818,19 +892,31 @@ pub(crate) fn manager_options(
     if !state.vibe.active && !state.vibe.minimized {
         return Err("Open Vibe Mode first.");
     }
-    let style = options["musicStyle"].as_str().map(|name| {
-        SoundStyle::ALL.into_iter().find(|style| style.label() == name).ok_or("Unknown music style.")
-    }).transpose()?;
+    let music_style = match options["musicStyle"].as_str() {
+        Some("Random") => Some(None),
+        Some(name) => Some(Some(
+            SoundStyle::ALL.into_iter().find(|style| style.label() == name).ok_or("Unknown music style.")?,
+        )),
+        None => None,
+    };
     let sync = options["syncResources"].as_bool();
     let potato = options["potato"].as_bool();
     if potato == Some(false) && motion::is_calm() {
         return Err("Zen Mode keeps Potato view on.");
     }
-    if sync == Some(true) && style.unwrap_or_else(|| state.vibe.band.style()) == SoundStyle::Classic {
+    let is_classic_target = match music_style {
+        Some(None) => false,
+        Some(Some(style)) => style == SoundStyle::Classic,
+        None => !state.vibe.random.is_enabled() && state.vibe.band.style() == SoundStyle::Classic,
+    };
+    if sync == Some(true) && is_classic_target {
         return Err("Classic style uses the original mix.");
     }
-    if let Some(style) = style {
-        choose_style(state, style, ctx.input(|input| input.time));
+    let now = ctx.input(|input| input.time);
+    match music_style {
+        Some(None) => choose_random_style(state, now),
+        Some(Some(style)) => choose_style(state, style, now),
+        None => {}
     }
     if let Some(sync) = sync {
         state.vibe.sync_resources = sync;
@@ -840,10 +926,13 @@ pub(crate) fn manager_options(
     if potato.is_some_and(|potato| potato != state.vibe.potato) && !motion::is_calm() {
         toggle_potato(state);
     }
+    let current = state.vibe.band.style().label();
+    let selected = if state.vibe.random.is_enabled() { "Random" } else { current };
     Ok(serde_json::json!({
-        "musicStyle":state.vibe.band.style().label(),
-        "syncResources":state.vibe.sync_resources,
-        "potato":state.vibe.is_potato()
+        "musicStyle": selected,
+        "currentStyle": current,
+        "syncResources": state.vibe.sync_resources,
+        "potato": state.vibe.is_potato()
     }))
 }
 
@@ -866,6 +955,10 @@ fn set_sound(state: &mut AppState, on: bool) {
 fn change_volume(state: &mut AppState, by: i8, now: f64) {
     let volume = state.vibe.band.volume().saturating_add_signed(by).min(MAX_VOLUME);
     state.vibe.band.set_volume(volume);
+    if volume == 0 {
+        state.vibe.random.pause();
+        state.vibe.band.clear_pending_style();
+    }
     state.vibe.show_sent(format!("Volume {volume} of {MAX_VOLUME}"), now);
     keep_taste(state);
 }
@@ -1172,6 +1265,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         echo.started = now;
     }
     follow_working(state);
+    tick_random_style(&ctx, state, now);
     if now >= state.vibe.next_sample || state.processes.has_pending() {
         state.vibe.next_sample = now + 1.0;
         state.poll_processes(&ctx);
@@ -2315,13 +2409,31 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
 
 fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     let current = state.vibe.band.style();
-    let width = if ui.ctx().viewport_rect().width() < 770.0 { 78.0 } else { 108.0 };
+    let is_random = state.vibe.random.is_enabled();
+    let narrow = ui.ctx().viewport_rect().width() < 770.0;
+    let label = if is_random {
+        if narrow { "Random".to_owned() } else { format!("Random · {}", current.label()) }
+    } else {
+        current.label().to_owned()
+    };
+    let font = ui_font(Weight::Medium, 13.0);
+    let text_w = ui.painter().layout_no_wrap(label.clone(), font.clone(), c.text).size().x;
+    let min_width = if narrow { 78.0 } else { 108.0 };
+    let pad = if narrow { 28.0 } else { 52.0 };
+    let width = (text_w + pad).max(min_width);
     let rect = Rect::from_center_size(right - Vec2::new(width * 0.5, 0.0), Vec2::new(width, 30.0));
     let resp =
         ui.interact(rect, Id::unique("vibe_style_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
+    resp.widget_info(|| {
+        let accessible = if is_random {
+            format!("Random, playing {}", current.label())
+        } else {
+            current.label().to_owned()
+        };
+        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, accessible)
+    });
     let ink = if resp.hovered() { c.label } else { c.text };
-    if width > 80.0 {
+    if !narrow {
         for (i, h) in [3.0, 6.0, 4.0, 7.0, 2.5].into_iter().enumerate() {
             ui.painter().vline(
                 rect.left() + 6.0 + i as f32 * 3.5,
@@ -2331,19 +2443,78 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
         }
     }
     let at = right - Vec2::new(19.0, 0.0);
-    ui.painter().text(at, Align2::RIGHT_CENTER, current.label(), ui_font(Weight::Medium, 13.0), ink);
+    ui.painter().text(at, Align2::RIGHT_CENTER, label, font, ink);
     paint_icon(ui, Icon::ChevronDown, right - Vec2::new(9.0, 0.0), 13.0, ink);
-    let resp = tooltip(resp, &state.palette, "Sound style", Some("S"));
+    let tip = if is_random {
+        format!("Sound style (Random · {})", current.label())
+    } else {
+        "Sound style".to_owned()
+    };
+    let resp = tooltip(resp, &state.palette, &tip, Some("S"));
     egui::Popup::menu(&resp).id(Id::unique("vibe_styles")).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        ui.set_width(250.0);
+        ui.set_width(272.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let room = (ui.ctx().viewport_rect().height() - 160.0).max(96.0);
         egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            let p = state.palette;
+            let (rand_rect, rand_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
+            let rand_resp = rand_resp.on_hover_cursor(CursorIcon::PointingHand);
+            rand_resp.widget_info(|| {
+                let rand_accessible = if is_random {
+                    format!("Random, playing {}", current.label())
+                } else {
+                    "Random".to_owned()
+                };
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_random, rand_accessible)
+            });
+            if is_random || rand_resp.hovered() {
+                ui.painter().rect_filled(
+                    rand_rect,
+                    4,
+                    p.foreground.gamma_multiply(if rand_resp.hovered() { 0.13 } else { 0.07 }),
+                );
+            }
+            let rand_at = rand_rect.left_center() + Vec2::new(10.0, 0.0);
+            let rand_desc = if is_random {
+                format!("Playing {} · every 8–12 min", current.label())
+            } else {
+                "Switch style every 8–12 minutes".to_owned()
+            };
+            ui.painter().text(
+                rand_at - Vec2::new(0.0, 9.0),
+                Align2::LEFT_CENTER,
+                "Random",
+                ui_font(Weight::SemiBold, 13.5),
+                p.foreground,
+            );
+            ui.painter().text(
+                rand_at + Vec2::new(0.0, 10.0),
+                Align2::LEFT_CENTER,
+                rand_desc,
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_muted,
+            );
+            if is_random {
+                paint_icon(ui, Icon::Check, rand_rect.right_center() - Vec2::new(15.0, 0.0), 14.0, p.accent_bright);
+            }
+            if rand_resp.clicked() {
+                choose_random_style(state, ui.input(|i| i.time));
+                ui.close();
+            }
+            menu_separator(ui, &p);
             for style in SoundStyle::ALL {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                let selected = style == current;
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, style.label()));
+                let is_playing = style == current;
+                let selected = !is_random && is_playing;
+                resp.widget_info(|| {
+                    let row_accessible = if is_random && is_playing {
+                        format!("{}, playing", style.label())
+                    } else {
+                        style.label().to_owned()
+                    };
+                    egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, row_accessible)
+                });
                 let p = &state.palette;
                 if selected || resp.hovered() {
                     ui.painter().rect_filled(
@@ -2365,6 +2536,14 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
                 );
                 if selected {
                     paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 0.0), 14.0, p.accent_bright);
+                } else if is_random && is_playing {
+                    ui.painter().text(
+                        Pos2::new(rect.right() - 10.0, title.y),
+                        Align2::RIGHT_CENTER,
+                        "Playing",
+                        ui_font(Weight::Medium, 11.0),
+                        p.accent_bright,
+                    );
                 }
                 if resp.clicked() {
                     choose_style(state, style, ui.input(|i| i.time));
@@ -2424,6 +2603,7 @@ pub fn tick_minimized(ctx: &egui::Context, state: &mut AppState, now: f64) {
     }
     state.vibe.band.hush(state.dictation.is_recording());
     follow_working(state);
+    tick_random_style(ctx, state, now);
     if now >= state.vibe.next_sample || state.processes.has_pending() {
         state.vibe.next_sample = now + 1.0;
         state.poll_processes(ctx);
@@ -2752,6 +2932,171 @@ mod tests {
         assert_eq!(voice_command("approve", false), None, "nothing waits");
         assert_eq!(voice_command("Approve.", true), Some(VoiceCommand::Answer(true)));
         assert_eq!(voice_command("deny", true), Some(VoiceCommand::Answer(false)));
+        assert_eq!(voice_command("Random sound style.", false), Some(VoiceCommand::RandomStyle));
+        assert_eq!(voice_command("Shuffle music!", false), Some(VoiceCommand::RandomStyle));
+        assert_eq!(voice_command("enable random music later", false), None);
+    }
+
+    #[test]
+    fn random_style_persists_switches_on_fake_clock_and_respects_mute_and_close() {
+        // Backward compatibility: older saved Taste JSON without `random_style` defaults to false.
+        let legacy: Taste = serde_json::from_value(json!({
+            "mood": "Ember",
+            "style": "Focus",
+            "layout": "Record",
+            "muted": false,
+            "volume": 6,
+            "hands_free": false
+        }))
+        .unwrap();
+        assert!(!legacy.random_style);
+        assert_eq!(legacy.style, SoundStyle::Focus);
+
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = false;
+        state.enter_vibe_mode(&ctx);
+        state.vibe.band.set_style(SoundStyle::Orbit);
+        state.vibe.random = random::RandomStyle::with_seed(2026);
+        choose_random_style(&mut state, 1.0);
+        assert!(state.vibe.random.is_enabled());
+        assert!(recall::<Taste>(TASTE).unwrap().random_style);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+
+        // First tick records baseline time without switching.
+        let interval = state.vibe.random.next_after();
+        assert!((random::MIN_SECS..=random::MAX_SECS).contains(&interval));
+        let (switched, wait) = state.vibe.tick_random(10.0);
+        assert!(!switched);
+        assert!((wait.unwrap() - interval).abs() < 1e-6);
+
+        // Before 8-12 min elapses, style must stay Orbit.
+        let (switched, _) = state.vibe.tick_random(10.0 + interval - 1.0);
+        assert!(!switched);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+        assert!(state.vibe.random.pending().is_none());
+
+        // Muting pauses elapsed time and cancels queued boundary switches.
+        set_sound(&mut state, false);
+        assert_eq!(state.vibe.tick_random(10.0 + interval + 500.0), (false, None));
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+        set_sound(&mut state, true);
+
+        // Resume: remaining ~1.0s must elapse before queuing the boundary switch.
+        let (switched, _) = state.vibe.tick_random(10.0 + interval + 500.0);
+        assert!(!switched);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+        let due = 10.0 + interval + 501.0;
+        let (switched, boundary_wait) = state.vibe.tick_random(due);
+        assert!(!switched, "must wait for musical boundary instead of cutting mid-phrase");
+        let boundary_wait = boundary_wait.expect("boundary wait returned");
+        assert!(boundary_wait > 0.0 && boundary_wait <= Mood::Aurora.key_for(SoundStyle::Orbit).chord_secs());
+        let (target, _) = state.vibe.random.pending().expect("pending transition queued");
+        assert_ne!(target, SoundStyle::Orbit);
+        assert!(state.vibe.band.pending_style().is_some());
+
+        // Setting volume to 0 pauses and cancels the pending musical boundary switch.
+        change_volume(&mut state, -(MAX_VOLUME as i8), due + 0.1);
+        assert_eq!(state.vibe.band.volume(), 0);
+        assert!(state.vibe.random.pending().is_none());
+        assert!(state.vibe.band.pending_style().is_none());
+        assert_eq!(state.vibe.tick_random(due + 60.0), (false, None));
+        assert_eq!(state.vibe.band.style(), SoundStyle::Orbit);
+
+        // Restore volume, finish the interval and cross the musical boundary cleanly.
+        change_volume(&mut state, 6, due + 60.0);
+        let (switched, _) = state.vibe.tick_random(due + 60.0);
+        assert!(!switched);
+        let (switched, boundary_wait) = state.vibe.tick_random(due + 60.0);
+        assert!(!switched);
+        let (target, switch_at) = state.vibe.random.pending().expect("pending transition re-queued");
+        assert!(boundary_wait.unwrap() > 0.0);
+        let (switched, next_wait) = state.vibe.tick_random(switch_at);
+        assert!(switched);
+        assert_eq!(state.vibe.band.style(), target);
+        assert_ne!(target, SoundStyle::Orbit);
+        assert!((random::MIN_SECS..=random::MAX_SECS).contains(&next_wait.unwrap()));
+
+        // Persists across exit/re-enter (simulated restart), and does not fire while closed.
+        keep_taste(&state);
+        state.exit_vibe_mode(&ctx);
+        assert!(!state.vibe.is_running());
+        assert!(!state.vibe.random.is_enabled());
+        assert_eq!(state.vibe.tick_random(switch_at + 10_000.0), (false, None));
+        state.enter_vibe_mode(&ctx);
+        assert!(state.vibe.random.is_enabled());
+        assert_eq!(state.vibe.band.style(), target);
+
+        // Also advances when minimized (dock orb).
+        state.minimize_vibe_mode(&ctx);
+        assert!(state.vibe.minimized);
+        state.vibe.random = random::RandomStyle::with_seed(99);
+        state.vibe.random.enable();
+        let min_interval = state.vibe.random.next_after();
+        frame(&ctx, &mut state, 50.0, &[]);
+        frame(&ctx, &mut state, 50.0 + min_interval, &[]);
+        let (min_target, min_at) = state.vibe.random.pending().expect("minimized tick should queue boundary");
+        assert_ne!(min_target, target);
+        frame(&ctx, &mut state, min_at, &[]);
+        assert_eq!(state.vibe.band.style(), min_target);
+
+        // Picking any named style disables Random immediately and cancels pending transitions.
+        state.enter_vibe_mode(&ctx);
+        choose_style(&mut state, SoundStyle::Jazz, min_at + 1.0);
+        assert!(!state.vibe.random.is_enabled());
+        assert!(state.vibe.band.pending_style().is_none());
+        assert_eq!(state.vibe.band.style(), SoundStyle::Jazz);
+        assert!(!recall::<Taste>(TASTE).unwrap().random_style);
+    }
+
+    #[test]
+    fn random_style_menu_shows_playing_style_and_manager_options_toggles_it() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = false;
+        state.enter_vibe_mode(&ctx);
+        state.vibe.band.set_style(SoundStyle::Erhu);
+        frame(&ctx, &mut state, 1.0, &[]);
+
+        // Open Sound style popup menu and select Random.
+        let button = ctx.read_response(Id::unique("vibe_style_button")).unwrap().rect;
+        click_at(&ctx, &mut state, 1.1, button.center());
+        let shapes = frame(&ctx, &mut state, 1.15, &[]);
+        assert!(egui::Popup::is_id_open(&ctx, Id::unique("vibe_styles")));
+        let random_pos = find_text(&shapes, "Random").expect("Random row missing in Sound style menu");
+        click_at(&ctx, &mut state, 1.2, random_pos);
+        assert!(state.vibe.random.is_enabled());
+        assert_eq!(state.vibe.band.style(), SoundStyle::Erhu);
+
+        // Re-open menu and confirm button + menu clearly show the playing style.
+        let shapes = frame(&ctx, &mut state, 1.3, &[]);
+        assert!(find_text(&shapes, "Random · Erhu").is_some(), "HUD button should show current playing style");
+        let button = ctx.read_response(Id::unique("vibe_style_button")).unwrap().rect;
+        click_at(&ctx, &mut state, 1.4, button.center());
+        let shapes = frame(&ctx, &mut state, 1.45, &[]);
+        assert!(find_text(&shapes, "Playing Erhu · every 8–12 min").is_some());
+        assert!(find_text(&shapes, "Playing").is_some());
+
+        // Clicking a named style turns Random off immediately.
+        let drive_pos = find_text(&shapes, "Drive").expect("Drive row missing");
+        click_at(&ctx, &mut state, 1.5, drive_pos);
+        assert!(!state.vibe.random.is_enabled());
+        assert_eq!(state.vibe.band.style(), SoundStyle::Drive);
+
+        // Manager API accepts "Random", returns both selected and playing style, and allows syncResources.
+        let reply = manager_options(&mut state, &ctx, &json!({"musicStyle": "Random", "syncResources": true}))
+            .expect("manager_options should accept Random");
+        assert_eq!(reply["musicStyle"], "Random");
+        assert_eq!(reply["currentStyle"], "Drive");
+        assert!(state.vibe.random.is_enabled());
+
+        // Manager API picking a named style disables Random.
+        let reply = manager_options(&mut state, &ctx, &json!({"musicStyle": "Classic"}))
+            .expect("manager_options should accept Classic");
+        assert_eq!(reply["musicStyle"], "Classic");
+        assert_eq!(reply["currentStyle"], "Classic");
+        assert!(!state.vibe.random.is_enabled());
+        assert!(manager_options(&mut state, &ctx, &json!({"syncResources": true})).is_err());
     }
 
     #[test]
