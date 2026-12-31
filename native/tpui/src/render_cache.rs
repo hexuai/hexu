@@ -1155,7 +1155,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
         | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13)
         | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
-        | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15);
+        | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15)
+        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.graph.revision());
     let badge = state.spydr.badge();

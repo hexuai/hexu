@@ -4,7 +4,7 @@ use crate::tp::{ConfigSetting, TpCli};
 use serde::Serialize;
 
 const SECTIONS: &[(&str, &str)] = &[
-    ("General", "settingsLevel"),
+    ("General", "settingsLevel onboardingPreset"),
     (
         "Appearance",
         "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
@@ -125,6 +125,7 @@ fn choices(key: &str, plugin_themes: &[String]) -> Value {
         "titlebarStyle" => encode(TitlebarStyle::ALL),
         "terminalTheme" => encode(TerminalTheme::ALL),
         "settingsLevel" => encode(SettingsLevel::ALL),
+        "onboardingPreset" => encode(config::OnboardingPreset::ALL),
         "density" => encode(DensityPreset::ALL),
         "sidebarSort" => encode(SidebarSort::ALL),
         "sidebarTrailing" => encode(SidebarTrailing::ALL),

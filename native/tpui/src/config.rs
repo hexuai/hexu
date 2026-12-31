@@ -764,6 +764,8 @@ pub struct BuiltinPluginUisConfig {
     #[serde(default = "default_true")]
     pub import_sessions: bool,
     pub bug_reports: bool,
+    #[serde(default = "default_true")]
+    pub visual_ask: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -789,6 +791,7 @@ impl Default for BuiltinPluginUisConfig {
             sweep: true,
             import_sessions: true,
             bug_reports: true,
+            visual_ask: true,
         }
     }
 }
@@ -866,6 +869,10 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.bug_reports
     }
 
+    pub const fn use_visual_ask(&self) -> bool {
+        self.enabled && self.visual_ask
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -888,6 +895,7 @@ impl BuiltinPluginUisConfig {
                 | "tpui-sweep"
                 | "tpui-import-sessions"
                 | "tpui-bug-reports"
+                | "paseo-visual-ask"
         )
     }
 
@@ -912,6 +920,7 @@ impl BuiltinPluginUisConfig {
             "tpui-sweep" => self.use_sweep(),
             "tpui-import-sessions" => self.use_import_sessions(),
             "tpui-bug-reports" => self.use_bug_reports(),
+            "paseo-visual-ask" => self.use_visual_ask(),
             _ => false,
         }
     }
@@ -937,6 +946,7 @@ impl BuiltinPluginUisConfig {
             "tpui-sweep" => self.sweep = enabled,
             "tpui-import-sessions" => self.import_sessions = enabled,
             "tpui-bug-reports" => self.bug_reports = enabled,
+            "paseo-visual-ask" => self.visual_ask = enabled,
             _ => return false,
         }
         true
@@ -1049,6 +1059,140 @@ impl SettingsLevel {
     }
 }
 
+/// Starting feature visibility preset offered during onboarding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "OnboardingPresetWire")]
+pub enum OnboardingPreset {
+    /// Calm, uncluttered setup with core chat, workspaces, files, and tasks.
+    Focused,
+    /// Balanced setup for everyday coding and agent workflows.
+    #[default]
+    Standard,
+    /// Full toolkit with every stable sidebar tool, graph, and telemetry panel enabled.
+    Everything,
+    /// Everything in `Everything` plus all opt-in experimental feature flags (never arms YOLO mode).
+    Daredevil,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum OnboardingPresetWire {
+    Focused,
+    Everything,
+    Daredevil,
+    #[serde(other)]
+    Standard,
+}
+
+impl From<OnboardingPresetWire> for OnboardingPreset {
+    fn from(wire: OnboardingPresetWire) -> Self {
+        match wire {
+            OnboardingPresetWire::Focused => Self::Focused,
+            OnboardingPresetWire::Standard => Self::Standard,
+            OnboardingPresetWire::Everything => Self::Everything,
+            OnboardingPresetWire::Daredevil => Self::Daredevil,
+        }
+    }
+}
+
+impl OnboardingPreset {
+    pub const ALL: [Self; 4] = [Self::Focused, Self::Standard, Self::Everything, Self::Daredevil];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Focused => "Just getting started",
+            Self::Standard => "Daily builder",
+            Self::Everything => "Orchestrating a fleet",
+            Self::Daredevil => "Daredevil",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Focused => "One conversation at a time — calm workspace with chat, files, and tasks",
+            Self::Standard => "Shipping code every day with schedules, skills, subscriptions, and resources",
+            Self::Everything => "Running parallel agents & automation with every stable tool, graph, and telemetry panel",
+            Self::Daredevil => "Living on the bleeding edge — all tools plus every experimental feature turned on",
+        }
+    }
+
+    pub const fn settings_level(self) -> SettingsLevel {
+        match self {
+            Self::Focused => SettingsLevel::Simple,
+            Self::Standard => SettingsLevel::Standard,
+            Self::Everything => SettingsLevel::Expert,
+            Self::Daredevil => SettingsLevel::Experimental,
+        }
+    }
+
+    /// `(show_cpu_use, show_fps_hud)` defaults for this preset.
+    pub const fn telemetry_flags(self) -> (bool, bool) {
+        match self {
+            Self::Focused => (false, false),
+            Self::Standard => (true, false),
+            Self::Everything | Self::Daredevil => (true, true),
+        }
+    }
+
+    /// Whether this preset enables all opt-in experimental feature flags.
+    pub const fn enables_experimental(self) -> bool {
+        matches!(self, Self::Daredevil)
+    }
+
+    /// Short human-readable summary chips for included tools.
+    pub const fn included_labels(self) -> &'static [&'static str] {
+        match self {
+            Self::Focused => &["Chat", "Files & Changes", "Tasks", "Quick terminal"],
+            Self::Standard => &["Tasks", "Schedules", "Skills", "Subscriptions", "Aliases", "Resources"],
+            Self::Everything => &["All 20 tools", "CPU activity", "FPS HUD", "Expert settings"],
+            Self::Daredevil => &[
+                "All 20 tools",
+                "AOT plugins",
+                "Plugin catalog",
+                "Auto-optimize",
+                "microVMs",
+            ],
+        }
+    }
+
+    /// Short human-readable summary chips for tucked-away tools.
+    pub const fn hidden_labels(self) -> &'static [&'static str] {
+        match self {
+            Self::Focused => &["Hive", "Agent arena", "Agent graph", "Resources", "Statistics", "YOLO mode"],
+            Self::Standard => &["Hive", "Agent arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
+            Self::Everything | Self::Daredevil => &[],
+        }
+    }
+
+    /// Built-in plugin UI visibility for this preset as `(plugin_id, enabled)`.
+    pub const fn builtin_tool_states(self) -> [(&'static str, bool); 20] {
+        let standard = matches!(self, Self::Standard | Self::Everything | Self::Daredevil);
+        let power = matches!(self, Self::Everything | Self::Daredevil);
+        [
+            ("better-paseo", true),
+            ("quick-terminal", true),
+            ("nested-workspaces", true),
+            ("paseo-daybreak", true),
+            ("tpui-schedules", standard),
+            ("tpui-skills", standard),
+            ("paseo-subscriptions", standard),
+            ("paseo-alias", standard),
+            ("tpui-resources", standard),
+            ("paseo-statistics", power),
+            ("tpui-agent-graph", power),
+            ("tpui-agent-arena", power),
+            ("hive", power),
+            ("tpui-map", power),
+            ("tpui-sweep", power),
+            ("paseo-cleanup", power),
+            ("paseo-yolo", power),
+            ("tpui-import-sessions", power),
+            ("tpui-bug-reports", power),
+            ("paseo-visual-ask", power),
+        ]
+    }
+}
+
 /// How the window titlebar and frame decorations are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1132,6 +1276,8 @@ impl Default for AnimationEffects {
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
     pub settings_level: SettingsLevel,
+    #[serde(default)]
+    pub onboarding_preset: OnboardingPreset,
     pub setup_pending: bool,
     pub dismiss_self_install: bool,
     /// The notices about updates that the user closed, by the names that `ui::update_toast` gives them.
@@ -1397,6 +1543,7 @@ impl Default for AppConfig {
             content_width: ContentWidthPreset::Default,
             user_bubble_percent: DEFAULT_USER_BUBBLE_PERCENT,
             settings_level: SettingsLevel::default(),
+            onboarding_preset: OnboardingPreset::default(),
             density: DensityPreset::Compact,
             nested_workspaces: true,
             sidebar_sort: SidebarSort::StatusPriority,
@@ -1476,8 +1623,42 @@ impl AppConfig {
         self.download_updates && self.restart_on_update
     }
 
+    /// Enables or disables all opt-in experimental feature flags (never arms YOLO mode).
+    pub fn set_experimental_features(&mut self, enabled: bool) {
+        self.experimental_aot_plugins = enabled;
+        self.experimental_plugin_catalog = enabled;
+        self.experimental_resource_qos = enabled;
+        if !enabled {
+            self.auto_optimize = false;
+        }
+        self.microvm.enabled = enabled;
+    }
+
+    /// Applies an onboarding feature preset, updating settings level, telemetry, experimental flags, and tool UI modes.
+    pub fn apply_onboarding_preset(&mut self, preset: OnboardingPreset) {
+        self.onboarding_preset = preset;
+        self.settings_level = preset.settings_level();
+        let (show_cpu_use, show_fps_hud) = preset.telemetry_flags();
+        self.show_cpu_use = show_cpu_use;
+        self.show_fps_hud = show_fps_hud;
+        self.set_experimental_features(preset.enables_experimental());
+        for (plugin_id, enabled) in preset.builtin_tool_states() {
+            let mode = if enabled {
+                PluginUiMode::BuiltIn
+            } else {
+                PluginUiMode::Off
+            };
+            self.set_plugin_ui_mode(plugin_id, mode);
+        }
+    }
+
     /// Apply only the preferences edited in setup so background updates survive.
     pub(crate) fn apply_setup(&mut self, draft: &Self) {
+        self.apply_setup_with_preset(draft, false);
+    }
+
+    /// Apply setup preferences, copying preset-owned tool, telemetry, and experimental fields only when `preset_changed`.
+    pub(crate) fn apply_setup_with_preset(&mut self, draft: &Self, preset_changed: bool) {
         self.settings_level = draft.settings_level;
         self.density = draft.density;
         self.tabs_on_left = draft.tabs_on_left;
@@ -1492,6 +1673,17 @@ impl AppConfig {
         self.send_shortcut = draft.send_shortcut;
         self.set_alert_mode(draft.alert_mode());
         self.alerts.sound = draft.alerts.sound;
+        if preset_changed {
+            self.onboarding_preset = draft.onboarding_preset;
+            self.show_fps_hud = draft.show_fps_hud;
+            self.builtin_plugin_uis = draft.builtin_plugin_uis.clone();
+            self.disabled_plugin_uis = draft.disabled_plugin_uis.clone();
+            self.experimental_aot_plugins = draft.experimental_aot_plugins;
+            self.experimental_plugin_catalog = draft.experimental_plugin_catalog;
+            self.experimental_resource_qos = draft.experimental_resource_qos;
+            self.auto_optimize = draft.auto_optimize;
+            self.microvm.enabled = draft.microvm.enabled;
+        }
     }
 
     /// Whether the interface moves: Zen mode overrides the setting without changing it.
@@ -1608,6 +1800,7 @@ impl AppConfig {
                         sweep: false,
                         import_sessions: false,
                         bug_reports: false,
+                        visual_ask: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
@@ -3104,5 +3297,78 @@ mod tests {
         assert!(json.contains("\"muteOutputWhileDictating\":false"));
         let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(!reloaded.mute_output_while_dictating);
+    }
+
+    #[test]
+    fn onboarding_preset_serde_and_apply_exact_defaults() {
+        // Legacy configs missing onboardingPreset default cleanly to Standard.
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.onboarding_preset, OnboardingPreset::Standard);
+        assert!(legacy.builtin_plugin_uis.use_visual_ask());
+
+        // Unknown future variant falls back cleanly to Standard.
+        let future: OnboardingPreset = serde_json::from_str("\"futureUnknownPreset\"").unwrap();
+        assert_eq!(future, OnboardingPreset::Standard);
+
+        for preset in OnboardingPreset::ALL {
+            let mut cfg = AppConfig::default();
+            cfg.apply_onboarding_preset(preset);
+            assert_eq!(cfg.onboarding_preset, preset);
+            assert_eq!(cfg.settings_level, preset.settings_level());
+            let (cpu, fps) = preset.telemetry_flags();
+            assert_eq!(cfg.show_cpu_use, cpu, "{preset:?}");
+            assert_eq!(cfg.show_fps_hud, fps, "{preset:?}");
+            let exp = preset.enables_experimental();
+            assert_eq!(cfg.experimental_aot_plugins, exp, "{preset:?}");
+            assert_eq!(cfg.experimental_plugin_catalog, exp, "{preset:?}");
+            assert_eq!(cfg.experimental_resource_qos, exp, "{preset:?}");
+            assert_eq!(cfg.microvm.enabled, exp, "{preset:?}");
+            for (plugin_id, expected_on) in preset.builtin_tool_states() {
+                let expected = if expected_on {
+                    PluginUiMode::BuiltIn
+                } else {
+                    PluginUiMode::Off
+                };
+                assert_eq!(cfg.plugin_ui_mode(plugin_id), expected, "{preset:?} {plugin_id}");
+            }
+            let encoded = serde_json::to_string(&cfg).unwrap();
+            let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.onboarding_preset, preset);
+        }
+
+        // Switching Focused -> Everything -> Daredevil -> Standard updates experimental flags cleanly.
+        let mut cfg = AppConfig::default();
+        cfg.apply_onboarding_preset(OnboardingPreset::Focused);
+        assert_eq!(cfg.settings_level, SettingsLevel::Simple);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
+        assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
+
+        cfg.apply_onboarding_preset(OnboardingPreset::Everything);
+        assert_eq!(cfg.settings_level, SettingsLevel::Expert);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::BuiltIn);
+        assert_eq!(cfg.plugin_ui_mode("paseo-yolo"), PluginUiMode::BuiltIn);
+        assert_eq!(cfg.plugin_ui_mode("paseo-visual-ask"), PluginUiMode::BuiltIn);
+        assert!(!cfg.experimental_aot_plugins);
+
+        cfg.apply_onboarding_preset(OnboardingPreset::Daredevil);
+        assert_eq!(cfg.settings_level, SettingsLevel::Experimental);
+        assert!(cfg.experimental_aot_plugins);
+        assert!(cfg.experimental_plugin_catalog);
+        assert!(cfg.experimental_resource_qos);
+        assert!(cfg.microvm.enabled);
+        cfg.auto_optimize = true;
+
+        cfg.apply_onboarding_preset(OnboardingPreset::Standard);
+        assert_eq!(cfg.settings_level, SettingsLevel::Standard);
+        assert!(!cfg.experimental_aot_plugins);
+        assert!(!cfg.experimental_plugin_catalog);
+        assert!(!cfg.experimental_resource_qos);
+        assert!(!cfg.auto_optimize);
+        assert!(!cfg.microvm.enabled);
+
+        cfg.apply_onboarding_preset(OnboardingPreset::Focused);
+        assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
+        assert_eq!(cfg.plugin_ui_mode("paseo-visual-ask"), PluginUiMode::Off);
+        assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
     }
 }

@@ -225,7 +225,7 @@ impl AppState {
             ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             ActiveView::ImportSessions => !self.config.builtin_plugin_uis.use_import_sessions(),
             ActiveView::BugReports => !self.config.builtin_plugin_uis.use_bug_reports(),
-            ActiveView::VisualAsk => !self.config.builtin_plugin_uis.enabled,
+            ActiveView::VisualAsk => !self.config.builtin_plugin_uis.use_visual_ask(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
