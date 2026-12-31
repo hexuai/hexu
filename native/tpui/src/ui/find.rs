@@ -13,7 +13,7 @@ use egui::layers::ShapeIdx;
 use egui::{Color32, CornerRadius, Galley, Id, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Room above the first message, which the bar would cover otherwise.
 pub const BAR_ROOM: f32 = 44.0;

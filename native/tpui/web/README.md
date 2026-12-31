@@ -1,14 +1,14 @@
 # TPUI Web (Experimental)
 
 > [!WARNING]
-> **Experimental:** TPUI Web is an early WebAssembly browser client for Paseo. It is not part of the default desktop build or release packages.
+> **Experimental:** TPUI Web compiles the full desktop `native/tpui` interface to WebAssembly. It is not part of the default desktop build or release packages.
 
-TPUI Web compiles an `egui`/`eframe` workspace client to `wasm32-unknown-unknown`, renders on an HTML `<canvas>` using an opaque high-performance WebGL2 context by default (with `?renderer=webgpu` override and automatic fallback), and connects over WebSocket to a Paseo server on the same origin.
+TPUI Web builds `native/tpui` (`--example tpui_web`) for `wasm32-unknown-unknown`, rendering the desktop `AppState`, `ui::render_app`, icons, widgets, and all built-in themes onto an HTML `<canvas>` using an opaque high-performance WebGL2 context by default (with `?renderer=webgpu` override and fallback), and connecting over WebSocket to a Paseo server or running an in-page `?demo` backend.
 
 ## Prerequisites
 
 - Rust 1.98 or newer with the `wasm32-unknown-unknown` target installed (`rustup target add wasm32-unknown-unknown` when using rustup).
-- `wasm-bindgen` CLI matching the `wasm-bindgen` version in [Cargo.lock](Cargo.lock).
+- `wasm-bindgen` CLI matching the `wasm-bindgen` version in [../Cargo.lock](../Cargo.lock).
 - `bun` to run [build.ts](build.ts).
 - Optional: `wasm-opt` (from Binaryen) to shrink the release `.wasm` bundle.
 
@@ -33,14 +33,12 @@ Query parameters:
 - `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL.
 - `?renderer=webgpu` requires WebGPU without falling back to WebGL2.
 - `?renderer=webgl2` skips WebGPU fallback and runs on WebGL2 only.
-- `?theme=light|dark` sets the initial theme (defaults to Light).
+- `?theme=<name>` sets the initial theme using any desktop theme name (`light`, `dark`, `midnight`, `liquid-glass`, `vista-aero`, `win2k`, `winxp`, `macos9`, etc.; defaults to Light).
 - `?demo` starts the [demo](#demo) and ignores `?url`.
 
 ## Demo
 
-`?demo` runs the client without a Paseo server. [src/demo.rs](src/demo.rs) answers the client's frames inside the page with two sample workspaces, four agents, and sample workspace files and diffs for the right-side Explorer panel, and no WebSocket is opened. The agents follow fixed scripts: they stream Markdown replies, call tools, ask for permission, and react to **Stop** and to new messages. They don't read what the visitor types, and the first reply says so. Reloading the page starts the demo again.
-
-Click **Demo** in the top tab bar or **Connect to server** in the sidebar footer to switch to a live Paseo daemon.
+`?demo` runs the full desktop UI without a Paseo server. [../src/web/demo.rs](../src/web/demo.rs) drives `AppState` through `UiCommand` and `DaemonEvent` with sample workspaces, agents, conversations, pending permission prompts, Explorer files and diffs, and Workspace Board posts without opening a WebSocket. Reloading the page resets the demo.
 
 ## Same-origin deployment
 
@@ -51,7 +49,7 @@ Serve the files in `builds/tpui-web/` (`index.html`, `tpui_web.js`, `tpui_web_bg
 
 ## Verification
 
-Run host unit tests (URL derivation, Paseo JSON protocol framing, timeline streaming, permission state, draft preservation on send failure/disconnect, the demo, and `egui` frame rendering):
+Run host unit tests for the browser module (`url_util`, demo backend):
 
 ```sh
 make tpui-web-check
@@ -60,11 +58,11 @@ make tpui-web-check
 Or directly:
 
 ```sh
-cargo test --manifest-path native/tpui/web/Cargo.toml --locked
+cargo test --manifest-path native/tpui/Cargo.toml --locked web::
 ```
 
 ## Current limitations
 
-- Speaks Paseo's JSON WebSocket protocol (`clientType: "browser"`); binary Turbopaseo (`tp1`/`tp3`) framing is not enabled yet.
-- Covers core workspace and agent flows (workspace/agent listing, timeline history and live streaming, messaging with draft recovery, turn cancellation, permission responses, and creating new agents). Desktop-only features such as embedded terminals, local dictation, file explorer, and plugin UI panels are not included.
-- Daemon passwords entered in the Connection dialog stay in memory for the current browser tab only and are never written to storage or logged.
+- Connects over Paseo's JSON WebSocket protocol; binary Turbopaseo (`tp1`/`tp3`) framing and relay Noise tunnels are native-only.
+- Desktop OS subsystems (local SQLite caches, PTY/Ghostty terminals, embedded Chromium CDP browser, local MicroVMs, native dictation/audio, compiled AOT plugins, and self-updates) are stubbed in the browser build.
+- Daemon passwords entered in the browser stay in memory for the current tab only and are never persisted or logged.

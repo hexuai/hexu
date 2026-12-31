@@ -19,7 +19,7 @@ use egui::{Align, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_OPENAI_OFFICIAL_STT_MODEL: &str = "gpt-transcribe";

@@ -13,7 +13,7 @@ use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::icons::Icon;
 use crate::ui::widgets::{Tone, busy_button, confirm_dialog, notice, toggle_switch};
 use crossbeam_channel::Receiver;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// How long the first check waits after the start, so that it does not slow it down.
 const FIRST_CHECK: Duration = Duration::from_secs(15);

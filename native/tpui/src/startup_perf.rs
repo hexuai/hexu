@@ -37,8 +37,8 @@ pub fn monotonic_ns() -> u64 {
                 .saturating_add(ts.tv_nsec as u64);
         }
     }
-    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-    let start = EPOCH.get_or_init(std::time::Instant::now);
+    static EPOCH: OnceLock<crate::time::Instant> = OnceLock::new();
+    let start = EPOCH.get_or_init(crate::time::Instant::now);
     start.elapsed().as_nanos() as u64
 }
 

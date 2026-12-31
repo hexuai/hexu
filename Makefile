@@ -645,7 +645,7 @@ tpui-web:
 	CARGO_TARGET_DIR="$(TPUI_TARGET)/web" bun "$(ROOT)/native/tpui/web/build.ts" --out "$(BUILD_DIR)/tpui-web"
 
 tpui-web-check:
-	cd "$(ROOT)/native/tpui/web" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)/web" $(CARGO) test --locked web::
 
 site: tpui-web
 	REQUIRE_WEB_APP=1 bun "$(ROOT)/site/build.ts"

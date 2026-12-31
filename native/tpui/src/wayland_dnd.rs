@@ -91,7 +91,7 @@ mod imp {
     use std::io::Read;
     use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
     use std::sync::OnceLock;
-    use std::time::{Duration, Instant};
+    use crate::time::{Duration, Instant};
     use wayland_backend::client::ObjectId;
     use wayland_backend::sys::client::Backend;
     use wayland_client::protocol::{

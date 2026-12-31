@@ -6,7 +6,7 @@ use crate::client::{DaemonEvent, TerminalSlot, UiCommand, now_millis, receive};
 use crate::protocol::SwitchProviderParams;
 use crossbeam_channel::unbounded;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 

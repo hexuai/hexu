@@ -4,7 +4,7 @@ use super::{BLOCK, Player, RATE, play, samples, write_block};
 use crossbeam_channel::{Receiver, Sender};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 pub struct Sample {
     pub pcm: &'static [u8],

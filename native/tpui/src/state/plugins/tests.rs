@@ -10,7 +10,7 @@ use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState, TimelineRo
 use crate::theme::ThemeKind;
 use serde_json::json;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[test]
 fn the_plugins_see_the_app_again_only_after_a_change() {

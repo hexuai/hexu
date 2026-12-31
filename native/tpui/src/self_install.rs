@@ -818,14 +818,14 @@ mod tests {
                 let bin = plan.bin.clone();
                 installer.start_cli_job(&ctx, move || install_cli(&bin, &base));
                 assert_eq!(installer.progress, Some(CLI_DOWNLOAD_PROGRESS));
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                let deadline = crate::time::Instant::now() + std::time::Duration::from_secs(15);
                 loop {
                     let (changed, refresh) = installer.poll(&ctx);
                     if changed {
                         assert_eq!(refresh, expected_success);
                         break;
                     }
-                    assert!(std::time::Instant::now() < deadline, "CLI worker did not reply");
+                    assert!(crate::time::Instant::now() < deadline, "CLI worker did not reply");
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 assert!(installer.progress.is_none());

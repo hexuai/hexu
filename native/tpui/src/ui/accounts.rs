@@ -15,7 +15,7 @@ use crate::ui::widgets::{
 };
 use egui::{Label, RichText, Ui};
 use fastframe_fonts::Weight;
-use std::time::Instant;
+use crate::time::Instant;
 
 const WIDTH: f32 = 460.0;
 /// The height at which a form starts to scroll.

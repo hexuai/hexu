@@ -130,7 +130,7 @@ pub(super) fn show_rows(
     let estimates = Estimates::new(avail_w, turn_header_h, &ctx.opts);
     const COLD_ROWS_PER_FRAME: usize = if cfg!(test) { 16 } else { 8 };
     const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
-    let cold_start = std::time::Instant::now();
+    let cold_start = crate::time::Instant::now();
     // A corrective layout pass reuses offscreen estimates to keep its scroll offset valid.
     let measure_offscreen = ui.ctx().current_pass_index() == 0 && !ctx.anchor.glides;
     let aside = measure_offscreen && ctx.anchor.aside.get();
@@ -391,7 +391,7 @@ pub(super) fn show_rows(
     // From the view outwards, so that scrolling meets known heights.
     let above = cold.iter().rev().filter(|(.., estimate)| estimate.is_some());
     let below = cold.iter().filter(|(.., estimate)| estimate.is_none());
-    let start = std::time::Instant::now();
+    let start = crate::time::Instant::now();
     for &(i, turn, estimate) in above.chain(below) {
         let is_late = !is_untimed() && start.elapsed() >= COLD_ROW_BUDGET;
         if is_late || ctx.execution_jump.get().is_some() {

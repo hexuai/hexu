@@ -182,7 +182,7 @@ fn socket_dir() -> io::Result<PathBuf> {
 struct Job {
     request: Request,
     reply: crossbeam_channel::Sender<Result<Value, String>>,
-    expires: std::time::Instant,
+    expires: crate::time::Instant,
 }
 
 pub struct Server {
@@ -223,7 +223,7 @@ impl Server {
 
     pub fn poll(&self, state: &mut AppState) {
         while let Ok(job) = self.jobs.try_recv() {
-            if std::time::Instant::now() < job.expires {
+            if crate::time::Instant::now() < job.expires {
                 let _ = job.reply.send(apply(state, job.request));
             }
         }
@@ -262,7 +262,7 @@ fn serve(
                 jobs.try_send(Job {
                     request,
                     reply,
-                    expires: std::time::Instant::now() + TIMEOUT,
+                    expires: crate::time::Instant::now() + TIMEOUT,
                 })
                 .map_err(|_| "Tab bar is unavailable".to_owned())?;
                 ctx.request_repaint();

@@ -1403,6 +1403,15 @@ fn split_ligatures(font: &mut [u8]) -> Option<()> {
 
 /// The interface fonts of this theme and of Windows XP: Tahoma in front of those of the other themes.
 pub fn fonts() -> FontDefinitions {
+    #[cfg(target_arch = "wasm32")]
+    {
+        fastframe_fonts::FontSetup::default()
+            .primary(fastframe_fonts::Primary::Inter)
+            .system_fallbacks(false)
+            .definitions()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     use fastframe_fonts::Weight;
     let mut fonts = fastframe_fonts::FontSetup::default().definitions();
     let read = |file: &PathBuf| {
@@ -1424,6 +1433,7 @@ pub fn fonts() -> FontDefinitions {
         }
     }
     fonts
+    }
 }
 
 /// How text is drawn in this theme: sharp along the lines of text and evenly spaced in them.

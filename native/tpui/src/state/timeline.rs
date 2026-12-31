@@ -24,7 +24,7 @@ use crate::protocol::{AgentMetric, TimelineCursor, TimelineItem, TodoItem, ToolC
 use crate::session::recall;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub enum TimelineRowKind {

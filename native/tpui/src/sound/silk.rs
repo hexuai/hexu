@@ -3,16 +3,30 @@
 use super::{RATE, Synth, Tone, Voice, grain, sine};
 use crate::band::Key;
 
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! pcm_string {
+    ($path:expr) => {
+        include_bytes!($path) as &[u8]
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+macro_rules! pcm_string {
+    ($path:expr) => {
+        &[] as &[u8]
+    };
+}
+
 impl Voice {
     pub(super) fn erhu(&mut self, t: f32, left: f32, from: f32) -> f32 {
         let (pcm, root): (&[u8], _) = if self.hz < 338.0 {
-            (include_bytes!("../../assets/strings/erhu-d4.pcm"), 291.0)
+            (pcm_string!("../../assets/strings/erhu-d4.pcm"), 291.0)
         } else if self.hz < 416.0 {
-            (include_bytes!("../../assets/strings/erhu-g4.pcm"), 393.0)
+            (pcm_string!("../../assets/strings/erhu-g4.pcm"), 393.0)
         } else if self.hz < 480.0 {
-            (include_bytes!("../../assets/strings/erhu-a4.pcm"), 441.5)
+            (pcm_string!("../../assets/strings/erhu-a4.pcm"), 441.5)
         } else {
-            (include_bytes!("../../assets/strings/erhu-c5.pcm"), 526.0)
+            (pcm_string!("../../assets/strings/erhu-c5.pcm"), 526.0)
         };
         // Slide from the preceding finger position, then widen the vibrato as the bow settles.
         let u = (t / (0.085 + 0.52 * (from - 1.0).abs())).min(1.0);
@@ -24,9 +38,9 @@ impl Voice {
 
     pub(super) fn guzheng(&mut self, t: f32) -> f32 {
         let (pcm, root): (&[u8], _) = if self.hz < 170.0 {
-            (include_bytes!("../../assets/strings/guzheng-c3.pcm"), 130.3)
+            (pcm_string!("../../assets/strings/guzheng-c3.pcm"), 130.3)
         } else {
-            (include_bytes!("../../assets/strings/guzheng-a3.pcm"), 218.9)
+            (pcm_string!("../../assets/strings/guzheng-a3.pcm"), 218.9)
         };
         // Left-hand pressure rises after the nail strike.
         let pressure = ((t - 0.12) / 0.22).clamp(0.0, 1.0);

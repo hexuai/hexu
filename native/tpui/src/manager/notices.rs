@@ -7,7 +7,7 @@ use crate::protocol::{
 use crate::state::{ActiveView, AppState, TimelineRowKind};
 use crate::toast::Toast;
 use std::collections::{HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const PREVIEW_BYTES: usize = 152;
 const MANUAL_TOAST_GRACE: Duration = Duration::from_secs(5);

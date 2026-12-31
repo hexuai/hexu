@@ -1947,7 +1947,7 @@ mod tests {
             assert_eq!(take_animated(), on);
             assert!(section.right <= 330.5, "{}", section.right);
         }
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         while section.aot.poll_compiles(true).is_empty() {
             assert!(start.elapsed().as_secs() < 5, "missing client check did not finish");
             std::thread::yield_now();

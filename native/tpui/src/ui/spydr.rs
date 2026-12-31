@@ -3339,9 +3339,9 @@ mod tests {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         app.state.spydr.on_listed();
         // A thread draws the lights, which takes over 10 s in a debug build that has the processor alone.
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let give_up = crate::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.state.graph.view.texture(&app.ctx).is_none() {
-            assert!(std::time::Instant::now() < give_up, "the lights are never drawn");
+            assert!(crate::time::Instant::now() < give_up, "the lights are never drawn");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         for mode in [Mode::Web, Mode::Tree] {

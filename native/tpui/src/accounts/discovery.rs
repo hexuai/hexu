@@ -2,6 +2,7 @@
 
 mod locations;
 use locations::{Installation, Locations};
+#[cfg(not(target_arch = "wasm32"))]
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use std::fs;
@@ -293,7 +294,10 @@ fn stage(tool: &Tool, root: &Path) -> Option<(String, PathBuf)> {
     }
     let bytes = credential(tool.id, &tool.source)?;
     let mut nonce = [0_u8; 16];
+    #[cfg(not(target_arch = "wasm32"))]
     SystemRandom::new().fill(&mut nonce).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    return None;
     let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let ticket = format!("setup-{}-{suffix}", tool.family());
     let mut parent = root.to_owned();

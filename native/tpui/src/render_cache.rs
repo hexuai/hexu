@@ -2063,7 +2063,7 @@ fn try_retained_frame_in_place(
     raw_input: &egui::RawInput,
     state: &mut AppState,
 ) -> bool {
-    let frame_start = std::time::Instant::now();
+    let frame_start = crate::time::Instant::now();
     let Some(ret_ref) = state.render_cache.retained.as_ref() else {
         return false;
     };

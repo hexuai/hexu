@@ -738,7 +738,7 @@ mod tests {
         let ctx = egui::Context::default();
         assert!(is_ready("no such language", "a", &ctx));
         assert!(!is_ready("lua", "local a = 1", &ctx));
-        let start = std::time::Instant::now();
+        let start = crate::time::Instant::now();
         while !is_ready("lua", "", &ctx) {
             assert!(start.elapsed().as_secs() < 30);
             std::thread::sleep(std::time::Duration::from_millis(5));

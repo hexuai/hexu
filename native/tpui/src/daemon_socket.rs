@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use futures_util::{SinkExt, StreamExt};
-use std::time::Instant;
+use crate::time::Instant;
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
 const TP3_UNIX_FRAME_TEXT: u8 = 0x01;

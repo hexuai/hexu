@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// How long a change of the view may stay unsaved.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);

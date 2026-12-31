@@ -927,8 +927,8 @@ fn target_stamp_path(path: &Path) -> Option<FileStamp> {
 }
 
 fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    crate::time::SystemTime::now()
+        .duration_since(crate::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
 }
@@ -1932,12 +1932,12 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> io::Res
         }
         buf
     });
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = crate::time::Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if std::time::Instant::now() >= deadline {
+        if crate::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             let _ = out_thread.join();
@@ -3284,7 +3284,7 @@ fn apply_scoped_events(
 }
 
 pub fn bench_cli(workspace: Option<&Path>) {
-    use std::time::Instant;
+    use crate::time::Instant;
     load_disk_cache_once();
     let t0 = Instant::now();
     let inv = scan_inner(workspace, true);
@@ -3676,6 +3676,7 @@ fn valid_digest(value: &str) -> bool {
         .is_some_and(|hex| is_hex(hex, 64))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_json(agent: &ureq::Agent, url: &str) -> Option<Value> {
     let cached = with_cache(|cache| cache.etags.get(url).cloned());
     let mut request = agent.get(url);
@@ -3753,6 +3754,10 @@ fn index_revision<'a>(
     valid_digest(revision).then_some(revision)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn check_updates(_skills: &mut [Skill]) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn check_updates(skills: &mut [Skill]) {
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()

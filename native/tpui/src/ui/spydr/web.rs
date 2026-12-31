@@ -1325,7 +1325,7 @@ mod tests {
     #[ignore = "release microbenchmark"]
     fn bench_radial_layout() {
         use std::hint::black_box;
-        use std::time::Instant;
+        use crate::time::Instant;
 
         for n in [7, 40, 100, 500, 4000] {
             let order: Vec<TaskId> = (0..n).collect();
