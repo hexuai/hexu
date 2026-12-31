@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use crate::time::Instant;
 
 /// Seconds the record takes for one turn, and so how long a note stays on it.
 pub const TURN: f64 = 32.0;

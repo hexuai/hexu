@@ -4,17 +4,20 @@
 //! without spawning subprocesses, and stays completely idle (zero threads, zero syscalls) while
 //! the Resources Filesystem/Suggestions views are not shown.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::paseo_tables;
 use crate::places::{self, Places};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const FAST_INTERVAL: Duration = Duration::from_secs(2);
 const SLOW_INTERVAL: Duration = Duration::from_secs(10);
@@ -1479,8 +1482,8 @@ impl PortableFsCollector {
                 ..KernelStorage::default()
             },
             overall_health,
-            sampled_secs: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+            sampled_secs: crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs() as i64),
             ..FsSnapshot::default()
         }
@@ -1558,8 +1561,8 @@ impl FsCollector {
 
     fn sample(&mut self) -> FsSnapshot {
         let now_ms = self.now_ms();
-        let sampled_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let sampled_secs = crate::time::SystemTime::now()
+            .duration_since(crate::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
 
         let psi_io = parse_psi_io(&read_text(&self.proc_root.join("pressure/io")));
@@ -3503,6 +3506,10 @@ impl WorktreeCatalog {
             .or_insert(Some(link));
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn load_from_db(&mut self, _server_id: Option<&str>) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn load_from_db(&mut self, server_id: Option<&str>) {
         let Some(home) = places::paseo_home() else { return };
         if let Some(expected) = server_id {
@@ -3519,6 +3526,7 @@ impl WorktreeCatalog {
         self.read_db(&db);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn read_db(&mut self, db: &Connection) {
         if let Err(error) = paseo_tables::create_views(db) {
             log::warn!("cannot read the agents of the daemon: {error}");
@@ -4064,8 +4072,8 @@ fn collect_worktrees_in(
     shared: &[PathBuf],
 ) -> WorktreeSummary {
     let t0 = Instant::now();
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now_secs = crate::time::SystemTime::now()
+        .duration_since(crate::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let catalog = WorktreeCatalog::build(ctx);
     let repo_map = discover_worktree_repos(home, &ctx.places, shared);

@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How many versions before the current one stay on disk.
 const KEEP: usize = 3;
@@ -468,6 +468,8 @@ pub fn begin() {
                 Ok(_) => std::process::exit(0),
                 Err(err) => err,
             };
+            #[cfg(not(any(unix, windows)))]
+            let err = io::Error::other("restarts are unsupported in the browser");
             log::error!("could not start the earlier version: {err}");
         }
         Err(err) => {

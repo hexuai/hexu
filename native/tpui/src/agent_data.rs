@@ -5,7 +5,9 @@ use crate::display::single_line_summary;
 use crate::folder_sizes::Measured;
 use crate::perf;
 use crate::places::{self, Places};
-use crate::scratch::{History, encode_claude_cwd, own_use, size_of, spread, unix_secs};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::scratch::History;
+use crate::scratch::{encode_claude_cwd, own_use, size_of, spread, unix_secs};
 use crate::session::{state_dir, write_private};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
@@ -19,7 +21,7 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const INDEX_FILE: &str = "agent-data.json";
 /// Raised when more is taken from files, so that they are read again.
@@ -352,6 +354,7 @@ pub(crate) fn session_id(handle: &str) -> Option<String> {
 impl Known {
     pub(crate) fn load(places: Places, server: Option<&str>) -> Self {
         let mut known = Self { projects: places::with_worktrees(places), ..Self::default() };
+        #[cfg(not(target_arch = "wasm32"))]
         if server.is_some() {
             known.history_issue = History::open(server)
                 .and_then(|history| {
@@ -359,12 +362,15 @@ impl Known {
                 })
                 .err();
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = server;
         if let Some(home) = places::paseo_home() {
             known.adopt_siblings(&home.join("worktrees"));
         }
         known
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn read(&mut self, history: &History) -> rusqlite::Result<()> {
         let tx = history.db.unchecked_transaction()?;
         // Removed worktrees remain in the registry.
@@ -601,6 +607,16 @@ type Rows = HashMap<String, Row>;
 
 /// Reads id, title, folder and parent of sessions with the first of `queries` that the database
 /// knows. Their layout differs between versions.
+#[cfg(target_arch = "wasm32")]
+fn read_rows(
+    _file: &Path,
+    _queries: &[&str],
+    _folder: impl Fn(String) -> Option<String>,
+) -> Option<Rows> {
+    Some(Rows::new())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_rows(
     file: &Path,
     queries: &[&str],
@@ -664,9 +680,15 @@ fn read_microagent_session_head(
     let Ok(head) = serde_json::from_slice::<Head>(&buf) else {
         return (None, None);
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let folder = (!head.cwd.is_empty()).then(|| {
         crate::statistics::readers::expand_tilde(&head.cwd, home_root).into_owned()
     });
+    #[cfg(target_arch = "wasm32")]
+    let folder = {
+        let _ = home_root;
+        (!head.cwd.is_empty()).then_some(head.cwd)
+    };
     let model = (!head.model.is_empty()).then_some(head.model);
     (folder, model)
 }
@@ -1092,6 +1114,11 @@ impl<'a> Collector<'a> {
     }
 
     /// Every session is in one database, so what each takes is not known.
+    #[cfg(target_arch = "wasm32")]
+    fn opencode(&mut self, _home: &Path) {}
+
+    /// Every session is in one database, so what each takes is not known.
+    #[cfg(not(target_arch = "wasm32"))]
     fn opencode(&mut self, home: &Path) {
         let file = home.join("opencode.db");
         let columns = "id, title, directory, parent_id";

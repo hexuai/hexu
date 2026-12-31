@@ -2534,7 +2534,7 @@ mod tests {
     fn config_selections_send_cli_values_and_roll_back_on_failure() {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let dir = std::env::temp_dir().join(format!("tpui-config-ui-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -2864,13 +2864,13 @@ esac
     fn confirmed_runtime_switch_invokes_fake_binaries_off_thread() {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let dir = std::env::temp_dir().join(format!(
             "tpui-runtime-switch-ui-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2969,13 +2969,13 @@ exit 0
     fn confirmed_stop_invokes_fake_tp_off_thread_and_updates_status() {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
+        use crate::time::{Duration, Instant};
 
         let dir = std::env::temp_dir().join(format!(
             "tpui-daemon-ctrl-ui-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));

@@ -375,9 +375,9 @@ mod tests {
         open(Path::new(dir), &CrashLog { version: "test".into(), ..CrashLog::default() }).expect("a file");
         #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
         {
-            let ready_by = std::time::Instant::now() + Duration::from_secs(5);
+            let ready_by = crate::time::Instant::now() + Duration::from_secs(5);
             while !BACKTRACE_READY.load(std::sync::atomic::Ordering::Acquire)
-                && std::time::Instant::now() < ready_by
+                && crate::time::Instant::now() < ready_by
             {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -428,12 +428,12 @@ mod tests {
             child.args(["--exact", "crash::signals::tests::child_that_crashes", "--test-threads=1"]);
             let mut child = child.env(CHILD, format!("{way}:{}", dir.display())).stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null()).spawn().expect("a child");
-            let end = std::time::Instant::now() + Duration::from_secs(30);
+            let end = crate::time::Instant::now() + Duration::from_secs(30);
             let status = loop {
                 if let Some(status) = child.try_wait().expect("a status") {
                     break status;
                 }
-                if std::time::Instant::now() > end {
+                if crate::time::Instant::now() > end {
                     let _ = child.kill();
                     let _ = child.wait();
                     panic!("the child does not end after {way}");

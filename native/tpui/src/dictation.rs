@@ -12,7 +12,7 @@ use std::process::Child;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// PCM capture sample rate required by Paseo dictation.
 pub const SAMPLE_RATE: f32 = 16_000.0;
@@ -544,6 +544,14 @@ fn candidate_backends() -> &'static [BackendSpec] {
 /// Measures three seconds of local input without opening a dictation stream.
 pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32, String>>> {
     let result = Arc::new(std::sync::OnceLock::new());
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let _ = result.set(Err("Microphone capture is unavailable in the browser.".into()));
+        return result;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     if cfg!(test) {
         let _ = result.set(Err("Microphone capture is disabled in tests.".into()));
         return result;
@@ -551,7 +559,7 @@ pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32
     let reply = result.clone();
     let worker = std::thread::Builder::new().name("mic-check".into()).spawn(move || {
         let mic = MicCapture::start(None);
-        let end = Instant::now() + std::time::Duration::from_secs(3);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut peak: Option<f32> = None;
         let measured = loop {
             match mic.rx.recv_deadline(end) {
@@ -569,6 +577,7 @@ pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32
         let _ = result.set(Err(err.to_string()));
     }
     result
+    }
 }
 
 /// The thread that reads the microphone.

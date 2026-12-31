@@ -492,7 +492,7 @@ fn sample_daemon_memory(target: &DaemonTarget) -> Option<DaemonMemory> {
 #[derive(Default)]
 struct CachedPopupUsage {
     sampled: bool,
-    sampled_at: Option<std::time::Instant>,
+    sampled_at: Option<crate::time::Instant>,
     tpui: Option<ProcessUsage>,
     daemon_target: Option<DaemonTarget>,
     daemon_sampled: bool,
@@ -550,7 +550,7 @@ fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         cached.sampled = true;
-                        cached.sampled_at = Some(std::time::Instant::now());
+                        cached.sampled_at = Some(crate::time::Instant::now());
                         cached.tpui = tpui;
                         cached.daemon_target = target;
                         cached.daemon_sampled = true;
@@ -758,8 +758,8 @@ mod tests {
             }
         }
 
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let unique = crate::time::SystemTime::now()
+            .duration_since(crate::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         for with_task_children in [true, false] {

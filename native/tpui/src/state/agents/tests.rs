@@ -10,7 +10,7 @@ use crate::state::test_support::item;
 use crate::state::{ActiveView, AgentEntry, AgentTimeline, AppState, ConnectionState};
 use crate::theme::ThemeKind;
 use serde_json::json;
-use std::time::Instant;
+use crate::time::Instant;
 
 #[test]
 fn quota_errors_set_status_across_providers() {

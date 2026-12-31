@@ -24,12 +24,30 @@ struct Endpoint {
     token: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Pending {
     ready: Arc<OnceLock<Endpoint>>,
     pub result: Job<i32>,
     _cancel: tokio::sync::oneshot::Sender<()>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Pending {
+    pub result: Job<i32>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Pending {
+    pub fn start(_ctx: egui::Context) -> Self {
+        Self { result: unavailable() }
+    }
+
+    pub fn command(&self, _install: &Install) -> Option<TerminalCommand> {
+        None
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Pending {
     pub fn start(ctx: egui::Context) -> Self {
         let ready = Arc::new(OnceLock::new());
@@ -60,6 +78,7 @@ impl Pending {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn receive(listener: tokio::net::TcpListener, prefix: &str) -> Result<i32, String> {
     use tokio::io::AsyncReadExt;
     loop {

@@ -153,6 +153,7 @@ fn monospaced(db: &Database) -> Vec<Installed> {
                 let fits = |face: &&&FaceInfo| weights.contains(&face.weight.0) && (face.style != Style::Normal) == italic;
                 let face = faces.iter().filter(fits).min_by_key(|face| face.weight.0.abs_diff(goal))?;
                 match &face.source {
+                    #[cfg(not(target_arch = "wasm32"))]
                     Source::File(path) | Source::SharedFile(path, _) => Some((path.clone(), face.index)),
                     Source::Binary(_) => None,
                 }

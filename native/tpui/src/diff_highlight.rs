@@ -19,7 +19,7 @@ use egui::{Color32, FontId, Galley, TextFormat, Ui, text::LayoutJob};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// Cap wrapped diff line shaping so minified/base64 lines never freeze text layout.
 pub const MAX_WRAPPED_DIFF_LINE_BYTES: usize = 4_096;

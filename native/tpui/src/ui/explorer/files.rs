@@ -2415,9 +2415,9 @@ mod tests {
         local.request_git_ignore_for_dir("");
         assert!(local.has_git_ignore_worker());
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = crate::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut resolved = false;
-        while std::time::Instant::now() < deadline {
+        while crate::time::Instant::now() < deadline {
             if local.poll_git_ignore_events(&ctx) {
                 resolved = true;
                 break;

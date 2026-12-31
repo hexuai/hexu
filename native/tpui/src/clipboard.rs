@@ -460,7 +460,7 @@ fn wl_paste_read_mime(mime: &str) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 fn read_arboard_image(next_id: u64, cb: &mut arboard::Clipboard) -> Option<PastedImage> {
     let img = cb.get_image().ok()?;
     let width = u32::try_from(img.width).ok()?;
@@ -473,7 +473,7 @@ fn read_arboard_image(next_id: u64, cb: &mut arboard::Clipboard) -> Option<Paste
 /// Prefers clipboard images (including browser "Copy Image" with `text/html`, KDE Spectacle
 /// with `text/uri-list`, non-PNG formats, and copied local image files) while preserving
 /// normal plain-text paste.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -526,7 +526,7 @@ pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
 
 /// Reads the system clipboard for pasting into a terminal (plain text first unless the clipboard
 /// holds copied local files or a standalone image).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn read_clipboard_for_terminal(next_id: u64) -> Option<ClipboardTerminalPaste> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -576,7 +576,7 @@ pub fn read_clipboard_for_terminal(next_id: u64) -> Option<ClipboardTerminalPast
 
 /// Reads an image from the system clipboard and encodes it to PNG + base64 for Paseo
 /// `ImageAttachment`.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -624,7 +624,7 @@ pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
 }
 
 /// Reads plain text from the system clipboard (Wayland/X11/macOS/Windows).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn read_clipboard_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -661,7 +661,7 @@ pub fn read_clipboard_text() -> Option<String> {
 }
 
 /// Writes plain text to the system clipboard (and egui's clipboard).
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
     record_local_copy(text);
     ctx.copy_text(text.to_owned());
@@ -673,7 +673,7 @@ pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
 }
 
 /// Writes plain text only to the OS clipboard without notifying local clipboard-sync hooks.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn write_system_clipboard_only(text: &str) {
     if !cfg!(test)
         && let Ok(mut cb) = arboard::Clipboard::new()
@@ -683,7 +683,7 @@ pub fn write_system_clipboard_only(text: &str) {
 }
 
 /// Copies raw unpremultiplied RGBA8 pixels to the system clipboard.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool {
     if width == 0 || height == 0 || rgba.len() != width * height * 4 {
         return false;
@@ -745,6 +745,40 @@ pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool 
     };
     pasted_image_from_rgba(0, width, height, rgba)
         .is_some_and(|image| crate::ios_host::copy_to_pasteboard(&image.png_bytes, true))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_clipboard_for_chat(_next_id: u64) -> Option<ClipboardPaste> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_clipboard_for_terminal(_next_id: u64) -> Option<ClipboardTerminalPaste> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_clipboard_image(_next_id: u64) -> Option<PastedImage> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_clipboard_text() -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
+    record_local_copy(text);
+    ctx.copy_text(text.to_owned());
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_system_clipboard_only(_text: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_clipboard_rgba(_width: usize, _height: usize, _rgba: Vec<u8>) -> bool {
+    false
 }
 
 #[cfg(test)]

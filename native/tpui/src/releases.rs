@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The tag that this build was released with. Only the release workflow sets it, so that a build of
 /// one's own is never replaced.
@@ -702,6 +702,7 @@ pub(crate) fn run(command: &mut Command) -> Result<()> {
     Err(format!("{name}: {status} {}", line.chars().take(200).collect::<String>()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn agent(base: &str, redirects: u32) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .https_only(base.starts_with("https://"))
@@ -716,6 +717,7 @@ fn agent(base: &str, redirects: u32) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn api_agent(base: &str, redirects: u32) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .https_only(base.starts_with("https://"))
@@ -813,6 +815,7 @@ fn retry_delay_from_headers(
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn header_str<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
@@ -835,6 +838,20 @@ fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> 
     best.map(str::to_owned)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn fetch_releases_list_cached<'a>(
+    _base: &str,
+    _count: usize,
+    _cache: &'a mut ApiCache,
+) -> std::result::Result<&'a [ApiRelease], ApiError> {
+    Err(ApiError {
+        message: "Release checks are unavailable in the browser.".to_owned(),
+        retry_after: None,
+        rate_limited: false,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_releases_list_cached<'a>(
     base: &str,
     count: usize,
@@ -921,6 +938,12 @@ fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
 }
 
 /// The tag of the newest release. Its page redirects there, without the request limit of the API.
+#[cfg(target_arch = "wasm32")]
+pub fn latest_tag(_base: &str) -> Result<String> {
+    Err("Release checks are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn latest_tag(base: &str) -> Result<String> {
     let url = format!("{base}/{REPO}/releases/latest");
     let response = api_agent(base, 0).get(&url).call().map_err(failed(&url))?;
@@ -1084,6 +1107,12 @@ fn parse_checksum(text: &str, asset: &str, manifest: bool) -> Option<String> {
     None
 }
 
+#[cfg(target_arch = "wasm32")]
+fn fetch_expected_sha256(_base: &str, _tag: &str, _asset: &str) -> Result<String> {
+    Err("Release downloads are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
     let meta = api_agent(base, 10);
     let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}.sha256");
@@ -1124,6 +1153,12 @@ fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
 
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
 /// and returns the verified SHA-256 hex digest.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn download(_base: &str, _tag: &str, _asset: &str, _to: &Path) -> Result<String> {
+    Err("Release downloads are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
     // Fetch and validate the expected checksum before creating `to` or downloading the payload.
     let expected = fetch_expected_sha256(base, tag, asset)?;

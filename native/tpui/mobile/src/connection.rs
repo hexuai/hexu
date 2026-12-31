@@ -4,7 +4,9 @@ use base64::{
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{
@@ -51,9 +53,11 @@ struct RelayOffer {
     route_id: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const TURBOPASEO_WS_PROTOCOL: &str = "turbopaseo";
 
 impl Connection {
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_socket(
         &self,
         config: Option<WebSocketConfig>,

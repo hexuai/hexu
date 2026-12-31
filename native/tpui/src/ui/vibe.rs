@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const BANK_SIZE: usize = 10;
 /// Max/min groove spacing (pt).

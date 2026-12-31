@@ -21,11 +21,12 @@ use crate::ui::widgets::{
 use crossbeam_channel::{Receiver, bounded};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 const OPEN_INTERVAL: Duration = Duration::from_secs(5);
 const CLOSED_INTERVAL: Duration = Duration::from_secs(15);
@@ -342,6 +343,7 @@ fn db_file_footprint(path: &Path) -> (u64, u64) {
     (main.saturating_add(wal).saturating_add(shm), wal)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_schema_versions(conn: &rusqlite::Transaction<'_>) -> Vec<(String, i64)> {
     let exists: bool = conn
         .query_row(
@@ -389,6 +391,7 @@ fn read_schema_versions(conn: &rusqlite::Transaction<'_>) -> Vec<(String, i64)> 
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_cache_details(conn: &rusqlite::Transaction<'_>) -> rusqlite::Result<CacheDbDetails> {
     let has_payload_bytes = conn
         .prepare("PRAGMA table_info(cached_timelines)")
@@ -488,6 +491,12 @@ fn read_cache_details(conn: &rusqlite::Transaction<'_>) -> rusqlite::Result<Cach
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn sqlite_stats(_path: &Path, _cache: bool) -> Result<SqliteStats, String> {
+    Err("Local SQLite storage stats are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sqlite_stats(path: &Path, cache: bool) -> rusqlite::Result<SqliteStats> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_millis(50))?;
@@ -532,6 +541,12 @@ fn sqlite_stats(path: &Path, cache: bool) -> rusqlite::Result<SqliteStats> {
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn scan_tables(_path: &Path) -> Result<TableScan, String> {
+    Err("Local SQLite table scans are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn scan_tables(path: &Path) -> rusqlite::Result<TableScan> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
@@ -698,6 +713,12 @@ fn group(title: &'static str, root: PathBuf, name: &str, writable_cache: bool) -
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn compact_cache(_path: &Path) -> Result<bool, String> {
+    Err("Local SQLite compaction is unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn compact_cache(path: &Path) -> rusqlite::Result<bool> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_secs(2))?;

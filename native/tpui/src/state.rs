@@ -106,7 +106,7 @@ use plugins::AotFeed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 
 /// What happens when the daemon has listed its agents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
