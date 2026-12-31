@@ -32,6 +32,10 @@ fn pack_files() {
     println!("cargo:rustc-check-cfg=cfg(tpui_keyboard_libraries)");
     println!("cargo:rerun-if-env-changed=TPUI_KEYBOARD_LIBRARIES");
     println!("cargo:rerun-if-env-changed=TPUI_LICENSES");
+    println!("cargo:rerun-if-env-changed=TPUI_PGO_BENCH");
+    if env::var_os("TPUI_PGO_BENCH").is_some_and(|v| !v.is_empty() && v != "0") {
+        println!("cargo:rustc-cfg=feature=\"bench\"");
+    }
     if env::var_os("TPUI_KEYBOARD_LIBRARIES").is_some() {
         println!("cargo:rustc-cfg=tpui_keyboard_libraries");
     }
