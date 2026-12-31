@@ -2928,7 +2928,7 @@ mod tests {
         app.settle();
         for (label, mode) in [
             ("Guild Hall", GraphMode::Guild), ("Platinum", GraphMode::Platinum),
-            ("Sortie", GraphMode::Sortie), ("Spydr", GraphMode::Spydr), ("Classic", GraphMode::Classic),
+            ("Sortie", GraphMode::Sortie), ("Hive", GraphMode::Spydr), ("Classic", GraphMode::Classic),
         ] {
             let rect = app.state.graph.view.rect;
             let classic = app.state.config.agent_graph_mode == GraphMode::Classic;

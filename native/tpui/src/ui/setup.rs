@@ -39,7 +39,7 @@ impl QuickLaunch {
     const fn label(self) -> &'static str {
         match self {
             Self::AgentGraph => "Agent graph",
-            Self::Spydr => "Spydr",
+            Self::Spydr => "Hive",
             Self::Arena => "Agent arena",
             Self::Browser => "Browser",
             Self::Sortie => "Sortie VMs",
@@ -54,7 +54,7 @@ impl QuickLaunch {
     const fn icon(self) -> Icon {
         match self {
             Self::AgentGraph => Icon::Waypoints,
-            Self::Spydr => Icon::GitFork,
+            Self::Spydr => Icon::Hive,
             Self::Arena => Icon::Swords,
             Self::Browser => Icon::Globe,
             Self::Sortie => Icon::Server,

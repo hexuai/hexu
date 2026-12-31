@@ -16,7 +16,7 @@ pub(super) fn icon(id: &str) -> Icon {
         "tpui-schedules" => Icon::CalendarDays,
         "tpui-agent-graph" => Icon::Waypoints,
         "tpui-agent-arena" => Icon::Swords,
-        "spydr" => Icon::Network,
+        "spydr" => Icon::Hive,
         "tpui-resources" => Icon::Gauge,
         "tpui-map" => Icon::LayoutGrid,
         "tpui-sweep" => Icon::Archive,

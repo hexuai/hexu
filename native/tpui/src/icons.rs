@@ -89,6 +89,7 @@ fastframe_icons::icons! {
         GripVertical => "lucide/grip-vertical",
         Group => "lucide/group",
         HardDrive => "lucide/hard-drive",
+        Hive => "hive",
         Hourglass => "lucide/hourglass",
         Image => "lucide/image",
         ImageOff => "lucide/image-off",

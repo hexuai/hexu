@@ -75,14 +75,14 @@ export const tour: Chapter[] = [
     ],
   },
   {
-    label: "Spydr",
-    slug: "spydr",
-    title: "Trace a Spydr run",
+    label: "Hive",
+    slug: "hive",
+    title: "Trace a Hive run",
     summary: "Open the workspace tab and switch from Activity to Execution Timeline. Compare nested tasks and the time spent on each worker and review attempt. Right-click a task to inspect the result or open its chat.",
-    guide: "tpui.md#spydr",
+    guide: "tpui.md#hive",
     steps: [
       { label: "Timeline and task menus", slug: "execution-timeline", seconds: 16, demo: "spydr-timeline" },
-      { label: "Run options and vertical tabs", slug: "run-options", seconds: 5, shot: "tpui-spydr-launch", alt: "The compact Spydr form beside the vertical tabs, with split depth, worker counts and task limits expanded" },
+      { label: "Run options and vertical tabs", slug: "run-options", seconds: 5, shot: "tpui-spydr-launch", alt: "The compact Hive form beside the vertical tabs, with split depth, worker counts and task limits expanded" },
     ],
   },
   {
@@ -129,7 +129,7 @@ export const tour: Chapter[] = [
     steps: [
       { label: "Agent Graph", slug: "agent-graph", seconds: 5, demo: "graph" },
       { label: "Agent Arena", slug: "agent-arena", seconds: 10, demo: "arena" },
-      { label: "Spydr", slug: "spydr", seconds: 18, demo: "spydr" },
+      { label: "Hive", slug: "hive", seconds: 18, demo: "spydr" },
       { label: "Workspace Board", slug: "workspace-board", seconds: 9, demo: "board" },
       { label: "Stroll", slug: "stroll", seconds: 7, demo: "stroll" },
     ],

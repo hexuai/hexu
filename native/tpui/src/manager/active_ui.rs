@@ -119,7 +119,7 @@ fn spydr_tab(workspace: Option<&str>) -> Tab {
     let mut tab = Tab::new(
         &format!("spydr:{}", workspace.unwrap_or_default()),
         "spydr",
-        "Spydr",
+        "Hive",
     );
     tab.workspace_id = workspace.map(str::to_owned);
     tab

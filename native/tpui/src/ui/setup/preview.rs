@@ -124,7 +124,7 @@ impl Feature {
         match self {
             Self::Themes => "Glass, classic Windows, light and dark",
             Self::SplitPanes => "Agents, terminals and web pages side by side",
-            Self::Orchestration => "Agent graph, Spydr, arena and board",
+            Self::Orchestration => "Agent graph, Hive, arena and board",
             Self::ComputerUse => "A desktop or a cloud VM for your agents",
             Self::VoiceVibe => "Speak your prompts and watch agents play",
             Self::Observability => "What agents use and what they cost",
@@ -164,7 +164,7 @@ impl Feature {
                 },
             ],
             Self::Orchestration => vec![
-                "Spydr splits work across agents and combines the reviewed results".into(),
+                "Hive splits work across agents and combines the reviewed results".into(),
                 "In the arena two agents answer the same question and a third is the judge".into(),
                 "The agent graph shows who works on what".into(),
             ],
@@ -842,7 +842,7 @@ fn paint_agents(painter: &Painter, p: &Palette, area: Rect, time: Option<f64>) {
     let strip = area.with_min_y(graph.bottom() + PANEL_GAP);
     let width = ((strip.width() - 2.0 * PANEL_GAP) / 3.0).floor();
     for (i, (mark, title, detail)) in [
-        (Icon::GitFork, "Spydr", "4 of 6 tasks done"),
+        (Icon::Hive, "Hive", "4 of 6 tasks done"),
         (Icon::Swords, "Agent arena", "Agent B has won"),
         (Icon::MessageSquare, "Board", "3 new messages"),
     ]

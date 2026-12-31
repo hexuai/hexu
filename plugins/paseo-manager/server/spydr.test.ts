@@ -629,5 +629,36 @@ describe("paseo-manager Spydr awareness and control", () => {
 
     const guide = searchSettingsGuide({ query: "spydr" });
     expect(guide.entries.some((e) => e.id === "spydr")).toBe(true);
+    const hiveGuide = searchSettingsGuide({ query: "hive" });
+    expect(hiveGuide.entries.some((e) => e.id === "spydr" && e.title.startsWith("Hive"))).toBe(true);
+
+    const openedHive = await spydrActionHandler(paseo, bridge, {
+      action: "open_hive",
+      workspace: "docs",
+    });
+    expect(openedHive.ok).toBe(true);
+    expect(openedHive.workspace?.id).toBe("ws-docs");
+
+    const hiveMode = await spydrActionHandler(paseo, bridge, {
+      action: "set_view_mode",
+      mode: "hive",
+    });
+    expect(hiveMode.ok).toBe(true);
+
+    const fallbackBridge = new UiBridge();
+    const fallbackPaseo = createFakePaseo({
+      agents: [
+        {
+          id: "agent-hive-1",
+          title: "Hive worker: Build honeycomb",
+          workspaceId: "ws-tp",
+          status: "running",
+          provider: "claude",
+        },
+      ],
+    });
+    const fallbackRes = await listSpydrAction(fallbackPaseo, fallbackBridge);
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.fallbackAgents.map((a) => a.agentId)).toEqual(["agent-hive-1"]);
   });
 });

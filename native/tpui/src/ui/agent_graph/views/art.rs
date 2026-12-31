@@ -303,34 +303,52 @@ pub(super) fn meter(p: &Painter, r: Rect, value: Option<f32>, pal: Palette) {
     p.add(Shape::mesh(translated_mesh(&base, r.min.to_vec2())));
 }
 
-pub(super) fn silk(p: &Painter, l: &Layout, pal: Palette) {
-    type Key = ([u32; 4], Color32, Color32, (u32, bool));
+pub(super) fn honeycomb(p: &Painter, l: &Layout, pal: Palette) {
+    type Key = ([u32; 4], Color32, Color32, Color32, (u32, bool));
     thread_local! {
         static CACHE: RefCell<Option<(Key, Arc<Mesh>)>> = const { RefCell::new(None) };
     }
-    let key = (rect_bits(l.field), pal.surface0, pal.accent_bright, tess_key(p));
+    let key = (rect_bits(l.field), pal.surface0, pal.accent_bright, pal.dot_warning, tess_key(p));
     let mesh = CACHE.with_borrow_mut(|slot| {
         if let Some((k, m)) = slot.as_ref()
             && *k == key
         {
             return Arc::clone(m);
         }
-        let center = l.field.center();
-        let mut shapes = Vec::with_capacity(140);
+        let mut shapes = Vec::with_capacity(220);
         shapes.push(Shape::rect_filled(l.field, 0, pal.surface0));
         let mut dots = Mesh::default();
-        let tint = pal.accent_bright;
-        let reach = l.field.height().max(l.field.width());
-        for i in 0..12 {
-            let a = i as f32 * TAU / 12.0;
-            let dir = Vec2::angled(a);
-            let next = Vec2::angled(a + TAU / 12.0);
-            shapes.push(Shape::line_segment([center, center + dir * reach], Stroke::new(1.0, tint.gamma_multiply(0.12))));
-            for j in 1..=10 {
-                let d = j as f32 * reach * 0.07;
-                let at = center + dir * d;
-                shapes.push(Shape::line_segment([at, center + next * d], Stroke::new(1.0, tint.gamma_multiply(0.085))));
-                dots.add_colored_rect(Rect::from_center_size(at, Vec2::splat(3.0)), tint.gamma_multiply(0.23));
+        let tint = pal.accent_bright.lerp_to_gamma(pal.dot_warning, 0.52);
+        let r = 34.0_f32;
+        let dx = r * 3.0_f32.sqrt();
+        let dy = r * 1.5;
+        let cols = (l.field.width() / dx).ceil() as i32 + 2;
+        let rows = (l.field.height() / dy).ceil() as i32 + 2;
+        let stroke = Stroke::new(1.0, tint.gamma_multiply(0.11));
+        let dot_color = tint.gamma_multiply(0.22);
+        let center = l.field.center();
+        let max_dist = (l.field.width().hypot(l.field.height()) * 0.5).max(1.0);
+        for row in -1..=rows {
+            let y = l.field.top() + row as f32 * dy;
+            let row_shift = if row.rem_euclid(2) == 1 { dx * 0.5 } else { 0.0 };
+            for col in -1..=cols {
+                let c = pos2(l.field.left() + col as f32 * dx + row_shift, y);
+                if !l.field.expand(r).contains(c) {
+                    continue;
+                }
+                let verts = [
+                    c + vec2(0.0, -r),
+                    c + vec2(dx * 0.5, -r * 0.5),
+                    c + vec2(dx * 0.5, r * 0.5),
+                    c + vec2(0.0, r),
+                ];
+                let edge_fade = (1.0 - (c.distance(center) / max_dist) * 0.45).clamp(0.35, 1.0);
+                let edge_stroke = Stroke::new(stroke.width, tint.gamma_multiply(0.12 * edge_fade));
+                shapes.push(Shape::line(verts.to_vec(), edge_stroke));
+                dots.add_colored_rect(
+                    Rect::from_center_size(verts[0], Vec2::splat(2.5)),
+                    dot_color.gamma_multiply(edge_fade),
+                );
             }
         }
         shapes.push(Shape::mesh(dots));
@@ -362,8 +380,16 @@ pub(super) fn cable(p: &Painter, a: Pos2, b: Pos2, gap: f32, tint: Color32, runn
     }
     if running {
         let at = b + vec2(back * 20.0, 0.0);
-        p.circle_filled(at, 6.0, tint.gamma_multiply(0.20));
-        p.circle_filled(at, 3.0, tint);
+        let ahead = vec2(-back, 0.0);
+        let honey = Color32::from_rgb(245, 190, 44);
+        let ink = Color32::from_rgb(32, 24, 16);
+        let wing = Color32::from_rgba_unmultiplied(238, 247, 255, 185);
+        p.circle_filled(at, 8.0, tint.gamma_multiply(0.18));
+        p.circle_filled(at + vec2(0.0, -3.5), 2.4, wing);
+        p.circle_filled(at + vec2(0.0, 3.5), 2.4, wing);
+        p.circle_filled(at - ahead * 2.0, 3.0, honey);
+        p.line_segment([at - ahead * 2.0 + vec2(0.0, -2.5), at - ahead * 2.0 + vec2(0.0, 2.5)], Stroke::new(1.3, ink));
+        p.circle_filled(at + ahead * 2.2, 2.0, ink);
     }
 }
 
@@ -399,12 +425,12 @@ mod tests {
 
         let layout = Layout::new(rect_a, GraphMode::Spydr);
         let before = ART_BUILDS.with(std::cell::Cell::get);
-        let _ = run(&|p| silk(p, &layout, pal_dark));
+        let _ = run(&|p| honeycomb(p, &layout, pal_dark));
         assert_eq!(ART_BUILDS.with(std::cell::Cell::get), before + 1);
-        let _ = run(&|p| silk(p, &layout, pal_dark));
-        assert_eq!(ART_BUILDS.with(std::cell::Cell::get), before + 1, "silk cache must hit");
-        let _ = run(&|p| silk(p, &layout, pal_light));
-        assert_eq!(ART_BUILDS.with(std::cell::Cell::get), before + 2, "silk cache must rebuild on palette change");
+        let _ = run(&|p| honeycomb(p, &layout, pal_dark));
+        assert_eq!(ART_BUILDS.with(std::cell::Cell::get), before + 1, "honeycomb cache must hit");
+        let _ = run(&|p| honeycomb(p, &layout, pal_light));
+        assert_eq!(ART_BUILDS.with(std::cell::Cell::get), before + 2, "honeycomb cache must rebuild on palette change");
 
         let meter_r = Rect::from_min_size(pos2(20.0, 40.0), vec2(120.0, 11.0));
         let m1 = run(&|p| meter(p, meter_r, Some(0.5), pal_dark));

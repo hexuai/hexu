@@ -329,7 +329,7 @@ pub struct Session {
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     sweep_later: crate::navigate::SweepLater,
     tabs: Vec<String>,
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeSet::is_empty", alias = "hive_tabs")]
     spydr_tabs: BTreeSet<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,

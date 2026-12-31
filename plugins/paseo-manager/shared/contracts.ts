@@ -1037,6 +1037,7 @@ export const spydrList = defineRpc({
 
 export const spydrActionKindSchema = z.enum([
   "open_spydr",
+  "open_hive",
   "new_run",
   "open_settings",
   "start_run",
@@ -1116,7 +1117,7 @@ export const spydrAction = defineRpc({
     agentId: z.string().optional(),
     role: spydrRoleSchema.optional(),
     openBeside: z.boolean().default(false),
-    mode: z.enum(["web", "tree"]).optional(),
+    mode: z.enum(["hive", "web", "comb", "honeycomb", "tree"]).optional(),
     followAgents: z.boolean().optional(),
     fitView: z.boolean().optional(),
     showActivity: z.boolean().optional(),

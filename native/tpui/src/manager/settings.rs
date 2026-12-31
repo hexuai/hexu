@@ -898,10 +898,14 @@ mod tests {
         }
         assert_eq!(
             local_rows(&doc, &[], "agent graph")[0]["validValues"],
-            json!(["classic", "guild", "platinum", "sortie", "spydr"])
+            json!(["classic", "guild", "platinum", "sortie", "hive"])
         );
         let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();
         assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
+        let hive_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("hive"), &[]).unwrap();
+        assert_eq!(hive_cfg.agent_graph_mode, config::GraphMode::Spydr);
+        let legacy_cfg = change_config(&AppConfig::default(), "agentGraphMode", &json!("spydr"), &[]).unwrap();
+        assert_eq!(legacy_cfg.agent_graph_mode, config::GraphMode::Spydr);
         assert!(change_config(&config, "agentGraphMode", &json!("invalid"), &[]).is_err());
         let items: Vec<ConfigSetting> =
             serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();

@@ -171,6 +171,7 @@ pub enum ActiveView {
     Settings,
     AgentGraph,
     Arena,
+    #[serde(alias = "Hive", alias = "hive")]
     Spydr,
     Terminal,
     Browser,

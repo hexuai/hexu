@@ -111,7 +111,7 @@ test("the showcase and tour share HD video and poster pairs", async () => {
 test("every featured recording opens its chapter on a video", () => {
   const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   const links = [...html.matchAll(/href="#tour\/([\w-]+)"/g)].map(match => match[1]);
-  expect(links).toEqual(["themes", "spydr", "sortie", "resources", "native-speed"]);
+  expect(links).toEqual(["themes", "hive", "sortie", "resources", "native-speed"]);
   const recordings = links.map(slug => tour.find(chapter => chapter.slug === slug)?.steps[0]);
   expect(recordings.map(step => step && "demo" in step && step.demo)).toEqual([
     "themes", "spydr-timeline", "sortie", "resources", "frame-timing",
@@ -358,7 +358,7 @@ test("the documentation index links every page and local links resolve", () => {
 });
 
 test("a missing guide or heading fails", () => {
-  expect(docUrl("tpui.md#spydr")).toMatch(/\/blob\/main\/docs\/.*tpui\.md#spydr$/);
+  expect(docUrl("tpui.md#hive")).toMatch(/\/blob\/main\/docs\/.*tpui\.md#hive$/);
   expect(() => docUrl("tpui.md#no-such-heading")).toThrow("no heading");
   expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
 });
