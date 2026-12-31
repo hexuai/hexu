@@ -4,6 +4,7 @@
 
 pub mod render;
 pub mod interactions;
+pub mod voice;
 
 use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
@@ -486,6 +487,7 @@ pub struct Script {
 const ACTS_AT: u32 = 4;
 
 /// Does what the name of a part says, as in `key.ctrl+shift+k`, `text.word`, `view.Settings`,
+/// `manager.next tab`,
 /// `click.0.5.0.9`, `rclick.0.1.0.3`, `point.0.5.0.5`, `notch.0.5.0.5` and `drag.0.2.0.5.0.4.0.5`.
 /// Places are shares of the window. Returns whether the name is one of these.
 fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, state: &mut AppState) -> bool {
@@ -527,6 +529,11 @@ fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, stat
             add_workspaces(state, n);
             populate_graph(state, n);
             crate::pane::changed();
+        }
+        // The Manager prompt with these words in it, as if they had just been said.
+        "manager" if acts => {
+            state.manager.dictation.open = true;
+            state.manager.dictation.text = rest.to_owned();
         }
         "view" if acts => {
             let view = serde_json::from_value(json!(rest)).unwrap_or_else(|_| panic!("no page {rest}"));

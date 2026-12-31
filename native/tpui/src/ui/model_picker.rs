@@ -12,10 +12,10 @@ use crate::toast::Toast;
 use crate::ui::composer::{Pill, fit_pills};
 use crate::ui::new_workspace::provider_menu;
 use crate::ui::widgets::{
-    MenuRow, SelectStyle, cached_no_wrap_galley, menu_row, model_menu, model_menu_width, muted,
+    MenuRow, SelectStyle, Tone, badge, badge_width, cached_no_wrap_galley, menu_row, model_menu, model_menu_width, muted,
     select, text_tooltip, thinking_menu, thinking_menu_width,
 };
-use egui::{Align, CornerRadius, Layout, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
+use egui::{Align, Align2, Layout, Pos2, Role, Ui, UiBuilder, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::hash::Hash;
@@ -56,34 +56,46 @@ pub(crate) fn benchmark_hint(
     }
     let [terminal, work] = store.candidates(provider, model_id, model_label, false);
     let short = match (terminal, work) {
-        (Some(t), _) => format!("TB {:.0}%", t.score),
-        (None, Some(w)) => format!("{:.0} Elo", w.score),
+        (Some(t), _) => format!("Terminal-Bench {:.0}%", t.score),
+        (None, Some(w)) => format!("GDPval {:.0} Elo", w.score),
         (None, None) => return None,
     };
-    let tooltip = store.picker_note(provider, model_id, model_label).unwrap_or_else(|| short.clone());
+    let mut tooltip = store.picker_note(provider, model_id, model_label).unwrap_or_else(|| short.clone());
+    if !model_label.is_empty() {
+        tooltip = format!("{model_label}\n{tooltip}");
+    }
     Some(BenchmarkHint { short, tooltip })
 }
 
-/// Renders a compact benchmark score badge using `Palette` colors only, with full
-/// version/source/date provenance in the hover tooltip and accessible label.
+/// The score of a model. Its tooltip tells where the score comes from.
 pub(crate) fn show_benchmark_badge(ui: &mut Ui, p: &Palette, hint: &BenchmarkHint) {
-    let font = ui_font(Weight::Medium, 11.0);
-    let ink = p.foreground_muted;
-    let galley = cached_no_wrap_galley(ui.painter(), &hint.short, font.clone(), ink);
-    let size = Vec2::new((galley.size().x + 12.0).ceil(), ui_row(18.0));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(9),
-        p.surface2,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, ink);
+    let resp = badge(ui, p, Tone::Neutral, &hint.short);
     resp.widget_info(|| {
         WidgetInfo::labeled(Role::Label, true, format!("Benchmark {}", hint.short))
     });
-    text_tooltip(resp, p, &hint.tooltip, font);
+    text_tooltip(resp, p, &hint.tooltip, ui_font(Weight::Regular, 12.0));
+}
+
+/// The name of a field that `label` draws, and at the right end of its line the score of the model.
+fn field_head(
+    ui: &mut Ui,
+    p: &Palette,
+    text: &str,
+    hint: Option<&BenchmarkHint>,
+    label: &dyn Fn(&mut Ui, &str),
+) {
+    let top = ui.cursor().top();
+    label(ui, text);
+    let Some(hint) = hint else { return };
+    let name = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 13.0), p.foreground);
+    let size = Vec2::new(badge_width(ui, &hint.short), ui_row(18.0));
+    if name.size().x + 8.0 + size.x > ui.available_width() {
+        return;
+    }
+    // Beside the name instead of in a row with it, which would be taller than those without a badge.
+    let end = Pos2::new(ui.max_rect().right(), (top + name.size().y * 0.5).round());
+    let rect = Align2::RIGHT_CENTER.anchor_size(end, size);
+    show_benchmark_badge(&mut ui.new_child(UiBuilder::new().max_rect(rect)), p, hint);
 }
 
 /// Resolved display metadata for a [`ModelChoice`].
@@ -278,7 +290,7 @@ pub(crate) fn show_fields(
     let (layout, width) = if room < 460.0 {
         (Layout::top_down(Align::Min), room)
     } else {
-        (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
+        (Layout::left_to_right(Align::Min), ((room - 12.0) * 0.5).floor())
     };
     ui.push_id(id, |ui| {
         let resolved = resolve_choice(providers, choice);
@@ -287,7 +299,7 @@ pub(crate) fn show_fields(
             let line_gap = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let provider_text = if choice.provider.is_empty() {
-                "Choose a provider"
+                "Choose provider"
             } else {
                 &resolved.provider_label
             };
@@ -326,18 +338,7 @@ pub(crate) fn show_fields(
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = line_gap;
-                if let Some(hint) = &resolved.benchmark {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| label(ui, "Model"));
-                        if ui.available_width() >= 56.0 {
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                show_benchmark_badge(ui, p, hint);
-                            });
-                        }
-                    });
-                } else {
-                    label(ui, "Model");
-                }
+                field_head(ui, p, "Model", resolved.benchmark.as_ref(), label);
                 let resp = select(ui, p, "model", &resolved.model_label, model_style, |ui| {
                     picked_model = model_menu(
                         ui,
@@ -362,15 +363,14 @@ pub(crate) fn show_fields(
         let has_thinking = !resolved.thinking_options.is_empty();
         if has_thinking {
             ui.add_space(8.0);
-            let thinking_w = if room < 460.0 { room } else { (room - 12.0) * 0.5 };
             let thinking_style = SelectStyle {
                 icon: Some(Icon::Brain),
-                width: Some(thinking_w),
+                width: Some(width),
                 menu_width: thinking_menu_width(),
                 ..Default::default()
             };
             ui.vertical(|ui| {
-                ui.set_width(thinking_w);
+                ui.set_width(width);
                 label(ui, "Thinking");
                 let resp = select(ui, p, "thinking", &resolved.thinking_text, thinking_style, |ui| {
                     picked_thinking = thinking_popup(
@@ -525,7 +525,7 @@ pub(crate) fn show_inline(
         }
         if show_benchmark
             && let Some(hint) = &resolved.benchmark
-            && ui.available_width() >= 68.0
+            && ui.available_width() >= 4.0 + badge_width(ui, &hint.short)
         {
             ui.add_space(4.0);
             show_benchmark_badge(ui, p, hint);
@@ -669,7 +669,8 @@ pub(crate) fn ranked_pools<'a>(
     pools
 }
 
-/// Human-readable summary of a benchmark candidate with provenance metadata.
+/// The provider, model, score and price of a candidate. [`benchmarks::Candidate::origin`] tells
+/// how it was measured.
 pub(crate) fn describe_candidate(
     providers: &[ProviderSnapshotEntry],
     m: benchmarks::Candidate<'_>,
@@ -678,32 +679,21 @@ pub(crate) fn describe_candidate(
     let price = if m.cost.is_finite() {
         format!("${:.2} per task", m.cost)
     } else {
-        "unpriced".into()
+        "no known price".into()
     };
     let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
-    let harness = m.harness.unwrap_or("unknown harness");
-    let variant = m.variant.unwrap_or("unknown variant");
-    let effort = m.effort.unwrap_or("unknown effort");
-    let source = if m.source_kind == benchmarks::SourceKind::Builtin {
-        benchmarks::BUILTIN_SOURCE_LABEL
-    } else {
-        m.source_kind.label()
-    };
-    let date = m.date.unwrap_or("unknown date");
-    format!(
-        "{provider} · {model} ({:.0}{unit}, {price}, {harness}, {variant}, effort {effort}, {source}, {date})",
-        m.score
-    )
+    format!("{provider} · {model} ({:.0}{unit}, {price})", m.score)
 }
 
 /// Snapshot attribution line and source links for benchmark-ranked presets.
 pub(crate) fn show_benchmark_note(ui: &mut Ui, p: &Palette) {
     let store = benchmarks::current();
+    let builtin = benchmarks::BUILTIN_SOURCE_LABEL;
+    let source = if store.source == builtin { String::new() } else { format!(" and {builtin}") };
+    let date = crate::display::calendar_date(&store.date, jiff::Timestamp::now().as_second());
     let note = format!(
-        "Latest snapshot: {}, {}. Built-in source: {}. Best value uses measured task costs within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
+        "Scores from {}{source}, {date}. Best value picks the lowest cost per task within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
         store.source,
-        store.date,
-        benchmarks::BUILTIN_SOURCE_LABEL,
     );
     ui.label(muted(p, &note));
     ui.add_space(4.0);
@@ -733,7 +723,7 @@ pub(crate) fn show_benchmark_note(ui: &mut Ui, p: &Palette) {
 mod tests {
     use super::*;
     use crate::protocol::AgentModelDefinition;
-    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape, vec2};
+    use egui::{Event, Modifiers, PointerButton, Rect, Shape, vec2};
 
     fn sample_providers() -> Vec<ProviderSnapshotEntry> {
         vec![
@@ -791,8 +781,8 @@ mod tests {
         let store = benchmarks::Benchmarks::builtin();
         let hint = benchmark_hint(&store, "claude", "claude-opus-5-6", "Opus 5.6")
             .expect("built-in benchmark hint for claude-opus-5-6");
-        assert!(hint.short.starts_with("TB ") || hint.short.ends_with(" Elo"), "{}", hint.short);
-        assert!(!hint.short.starts_with("TB 0%"));
+        assert!(hint.short.starts_with("Terminal-Bench ") || hint.short.ends_with(" Elo"), "{}", hint.short);
+        assert!(!hint.short.starts_with("Terminal-Bench 0%"));
         assert!(!hint.tooltip.is_empty());
         assert!(benchmark_hint(&store, "unknown", "no-such-model-xyz", "").is_none());
         assert!(benchmark_hint(&store, "", "claude-opus-5-6", "").is_none());
@@ -912,6 +902,9 @@ mod tests {
             for (text, rect) in &texts {
                 assert!(rect.right() <= width + 1.0, "{text} overflows {width}: {rect:?}");
             }
+            let at = |name: &str| texts.iter().find(|(text, _)| text == name).unwrap().1;
+            let gap = |field: &str, value: &str| at(value).center().y - at(field).center().y;
+            assert_eq!(gap("Provider", "Claude"), gap("Model", "Opus 5.6"), "the badge moves no field");
         }
 
         // Open Thinking menu in fields mode and select "High".

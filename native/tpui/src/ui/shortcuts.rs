@@ -5,8 +5,8 @@ use crate::state::{ActiveView, AppState, CommandScope};
 use crate::toast::Toast;
 use crate::ui::widgets::ScrollKey;
 use crate::ui::{
-    better_paseo, browser, bug_reports, completions, explorer, find, quick_terminal, settings,
-    sidebar, stroll, tabs,
+    better_paseo, browser, bug_reports, completions, explorer, find, input, quick_terminal, settings,
+    sidebar, stroll, tabs, widgets,
 };
 use crate::{media, mermaid};
 use egui::{Key, Modifiers};
@@ -585,6 +585,21 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     } else {
         None
     };
+    // The message box, the find bar and the filter of the sidebar leave Escape to the rest of the
+    // window. Every other field, and what is open in the Explorer, takes it first. A reply on the
+    // board closes below.
+    let left_field = was_editing && !editing && !state.dictation.is_active() && {
+        let shared = [
+            input::chat_input_field(ctx, state),
+            Some(find::field_id()),
+            sidebar::filter_field(ctx).filter(|_| !state.sidebar_filter.is_empty()),
+        ];
+        !ctx.memory(|m| shared.into_iter().flatten().any(|field| m.had_focus_last_frame(field)))
+    };
+    let escape_is_taken =
+        focused_reply.is_none() && (left_field || (!editing && explorer::has_open_part(state)));
+    let open_question = widgets::open_question(ctx);
+    let mut kept_question = None;
     let mut close_reply = None;
     let mut triggered_actions = Vec::new();
     let mut armed_prefix = false;
@@ -677,12 +692,15 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         if !state.command_center.open
             && !overlay_open
             && !search_escape
+            && !escape_is_taken
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
                 cancel_dictation = true;
             } else if focused_reply.is_some() {
                 close_reply = focused_reply.take();
+            } else if open_question.is_some() {
+                kept_question = open_question;
             } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
@@ -768,6 +786,9 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_secs_f64(
             crate::keybindings::CHORD_TIMEOUT_SECS,
         ));
+    }
+    if let Some(question) = kept_question {
+        widgets::keep_question(ctx, question);
     }
     if let Some(workspace) = close_reply {
         explorer::board::close_reply(ctx, state, workspace);

@@ -776,13 +776,13 @@ impl AppState {
             }
         }
         if let Some(res) = prune_done {
-            let removed = format!("Removed {}", plural(res.pruned, "ghost worktree"));
+            let removed = format!("Removed {}", plural(res.pruned, "missing worktree"));
             self.show_toast(if let Some(error) = res.errors.first() {
                 Toast::failed(format!("{removed}, {} failed", res.errors.len())).detail(error)
             } else if res.pruned > 0 {
                 Toast::done(removed)
             } else {
-                Toast::note("No ghost worktrees to remove")
+                Toast::note("No missing worktrees to remove")
             });
             let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
             self.fs_stats.request_refresh(wt_ctx);

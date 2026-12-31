@@ -71,6 +71,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         if waiting {
             loading_row(ui, &p, &format!("Opening {}. Press Esc to cancel.", state.manager_display_name()));
         }
+        show_instant_command(ui, state);
         let draft = &mut state.manager.dictation;
         show_context(ui, &p, &mut draft.context, &mut draft.preview);
         entered = !waiting && ui.memory(|mem| mem.has_focus(input_id()))
@@ -119,6 +120,26 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     ctx.request_repaint();
+}
+
+/// The command understood so far, which runs as soon as the user is done.
+fn show_instant_command(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let Some(label) = state.instant_manager_command().map(|plan| plan.label.clone()) else {
+        return;
+    };
+    let text = cached_no_wrap_galley(ui.painter(), &label, ui_font(Weight::Medium, 12.5), p.foreground);
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), ui_row(22.0)),
+        Sense::hover(),
+    );
+    let spoken = format!("Ready: {label}");
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+    let middle = rect.center().y;
+    paint_icon(ui, Icon::Zap, Pos2::new(rect.left() + 9.0, middle), 14.0, p.accent_bright);
+    let top = row_galley_top(ui.painter(), middle, &text);
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(rect.left() + 24.0, top), text, p.foreground);
+    ui.add_space(4.0);
 }
 
 enum ContextAction {

@@ -173,8 +173,8 @@ fn split_path(node: &SplitNode, pane: u64, path: &mut Vec<bool>) -> bool {
 }
 
 impl AppState {
-    pub(super) fn manager_group_order(&self) -> Vec<String> {
-        let (strip, _) = self.tab_groups.strip_with_pins(self.workspace_tab_ids());
+    pub(super) fn manager_group_order(&self, tabs: &[String]) -> Vec<String> {
+        let (strip, _) = self.tab_groups.strip_with_pins(tabs);
         group_ids(&strip).map(str::to_owned).collect()
     }
 

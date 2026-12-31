@@ -293,14 +293,15 @@ fn show_filters(ui: &mut Ui, state: &AppState, p: &Palette, import: &mut Session
             }
         }
         if has_temporary {
-            let label = format!("Temporary folders ({})", import.temporary());
-            let text = cached_no_wrap_galley(ui.painter(), &label, ui_font(Weight::Regular, 13.0), p.foreground);
-            if ui.available_width() < text.size().x + 32.0 {
+            let label = "Temporary folders";
+            let text = cached_no_wrap_galley(ui.painter(), label, ui_font(Weight::Regular, 13.0), p.foreground);
+            if ui.available_width() < text.size().x + 60.0 {
                 ui.end_row();
             } else {
                 ui.add_space(6.0);
             }
-            checkbox(ui, p, &mut with_temporary, &label);
+            checkbox(ui, p, &mut with_temporary, label);
+            ui.label(muted(p, &import.temporary().to_string()));
         }
     });
     if chosen != import.provider {
@@ -754,10 +755,10 @@ mod tests {
         let shows = |page: &mut Page, text: &str| page.frame(Vec::new()).iter().any(|(shown, _)| shown == text);
         assert!(shows(&mut page, "Only sessions in temporary folders"));
         assert!(!shows(&mut page, "Session script"));
-        page.click("Temporary folders (1)");
+        page.click("Temporary folders");
         assert!(shows(&mut page, "Session script"));
         assert!(page.state.config.import_temporary);
-        page.click("Temporary folders (1)");
+        page.click("Temporary folders");
         assert!(!shows(&mut page, "Session script"));
     }
 

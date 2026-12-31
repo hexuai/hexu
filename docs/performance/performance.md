@@ -328,6 +328,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
+| Manager | [Spoken commands](#spoken-manager-commands) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
 | Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
@@ -1462,6 +1463,41 @@ In the Linux [sidebar hover tests](../../native/tpui/src/state/sidebar_prefetch/
 ## Spoken words in Vibe Mode
 
 2026-12-29, Xvfb 1440×900 software Vulkan, 6 mock agents, mock mic, `bench-fast`, 2 overlapping runs @ load ~65 (per-0.5 s p50 ins / layout): music `3.80-3.83M / 0.50-0.67 ms`, Space held `3.84-4.05M / 0.56-0.82`, fly+pulse `4.06-4.37M / 0.61-0.86`, >=2 s after `4.07-4.25M / 0.48-0.68` (rises with record notes). UI CPU 1.5-2.8 ms/f (>1 ms); baseline & GPU unmeasured.
+
+## Spoken Manager commands
+
+2026-12-31. The words of a `Ctrl+Space` request appear while the user speaks, and TPUI carries out interface commands itself. A request to the Manager model took p50 7.0 s and p95 20.0 s from message to first window action (144 requests on the default host, tool result times).
+
+**Method:** `scripts/voice-command-bench.mts` says the 60 phrases of `native/tpui/testdata/voice-commands.json` to the daemon's dictation code at speaking speed and records each text with its time. `tpui --bench-voice FILE` (feature `bench`) replays the recording into the Manager prompt, draws each frame without a window, and checks the action. Clips come from Kokoro (one voice, no noise), so real speech will be misheard more often. Network, window system and GPU time are excluded. Profile `bench-fast`.
+
+```sh
+(cd paseo && npx tsx ../scripts/voice-command-bench.mts --out DIR --device cpu --model parakeet-tdt-0.6b-v2-int8)
+tpui --bench-voice DIR/parakeet-tdt-0.6b-v2-int8-cpu.json
+```
+
+Milliseconds, p50 / p95 / max, with the keys released as the last word ends, or 200 ms later:
+
+| Model | Host load | Release | First word after first sound | Command known after last word | Action on screen after release | Right |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cohere Nano, GPU | 30-45 | 0 | 264 / 295 / 499 | -76 / 54 / 62 | 32 / 62 / 491 | 60 of 60 |
+| Cohere Nano, GPU | 30-45 | 200 | 266 / 322 / 523 | -81 / 143 / 236 | 5 / 18 / 36 | 60 of 60 |
+| Parakeet v2, CPU | 30-45 | 0 | 283 / 444 / 493 | -52 / 272 / 349 | 86 / 350 / 426 | 59 of 60 |
+| Parakeet v2, CPU | 30-45 | 200 | 302 / 444 / 502 | 39 / 462 / 620 | 74 / 394 / 600 | 59 of 60 |
+
+TPUI's own part is p50 3-4 ms and at most 22 ms. A negative time means the command was understood before the phrase ended.
+
+**CPU:** other programs decide the result. Parakeet v2 at load ~16 had the final text p50 88 / p95 264 ms after a release with the last word. Cohere Nano on the CPU had it at p50 69 / p95 164 / max 392 ms at load ~25, but p50 1.6 s and up to 28 s at load 65-80. No run had an idle host.
+
+`transcribe.cpp` threads wait for each other, so one thread that gets no core holds up all. Time to transcribe a clip with Cohere Nano, by thread count (p50 / p95 / max ms):
+
+| Load | 1 | 2 | 3 | 4 | 6 | 8 | 16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 41-60 | 366 / 682 / 712 | 226 / 599 / 976 | 180 / 1,373 / 2,276 | 175 / 1,573 / 11,368 | 148 / 1,669 / 13,680 | | |
+| 33-48 | | | | | 133 / 204 / 212 | 122 / 198 / 243 | 157 / 26,058 / 41,460 |
+
+The daemon therefore uses the free cores, at least 2 and at most 6.
+
+**Rejected:** a fixed 6 or 16 threads (stalls above); a fixed 160 ms wait for quiet before the final run (now 80-160 ms, by model speed); a `minimized` parameter for the Manager's Vibe tool (`minimize_vibe` already does it).
 
 ## Agent graph label placement
 

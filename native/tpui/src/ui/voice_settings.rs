@@ -341,7 +341,7 @@ pub fn show_audio_settings(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> 
 pub fn show(
     ui: &mut Ui,
     p: &Palette,
-    review_manager_dictation_before_send: &mut bool,
+    config: &mut AppConfig,
     voice: VoiceView<'_>,
 ) -> VoiceOutcome {
     dictation_heading(ui, p);
@@ -350,9 +350,29 @@ pub fn show(
             ui,
             p,
             "Review before sending",
-            "Keep dictation from Manager Ctrl+Space and chat hold-Space as a draft until you send it.",
+            "Keep what you say to the Manager (Ctrl+Space) or while holding Space as a draft.",
             |ui| {
-                toggle_switch(ui, p, review_manager_dictation_before_send, "Review before sending");
+                toggle_switch(ui, p, &mut config.review_manager_dictation_before_send, "Review before sending");
+            },
+        );
+        row_rule(ui, p);
+        setting_row(
+            ui,
+            p,
+            "Instant commands",
+            "Ctrl+Space carries out interface commands like “turn on Vibe mode, but not fullscreen” right away. Everything else goes to the Manager.",
+            |ui| {
+                toggle_switch(ui, p, &mut config.instant_manager_commands, "Instant commands");
+            },
+        );
+        row_rule(ui, p);
+        setting_row(
+            ui,
+            p,
+            "Log Manager requests",
+            "Keeps what you ask the Manager and how long each step took in a private file on this computer. “tpui --manager-log” lists slow and failed requests.",
+            |ui| {
+                toggle_switch(ui, p, &mut config.log_manager_requests, "Log Manager requests");
             },
         );
     });
@@ -361,7 +381,7 @@ pub fn show(
 }
 
 fn dictation_heading(ui: &mut Ui, p: &Palette) {
-    section_heading(ui, p, "Dictation", "Speech to text for the message box, Manager, and Vibe mode.");
+    section_heading(ui, p, "Dictation", "Speech to text for the message box, the Manager and Vibe mode.");
 }
 
 /// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the
@@ -1974,7 +1994,7 @@ mod tests {
                 outcome = show(
                     ui,
                     &Palette::for_theme(ThemeKind::Light),
-                    &mut false,
+                    &mut AppConfig::default(),
                     VoiceView {
                         connected: true,
                         supported: true,
@@ -2093,7 +2113,7 @@ mod tests {
                 outcome = show(
                     ui,
                     &Palette::for_theme(ThemeKind::Light),
-                    &mut false,
+                    &mut AppConfig::default(),
                     VoiceView {
                         connected: true,
                         supported: true,

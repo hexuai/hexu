@@ -38,7 +38,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive` (quiet workspaces; native archive confirm). | `archive` |
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
-| (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. | |
+| (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. `minimize_vibe` also starts Vibe mode, without fullscreen. | |
 | (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `spydr_timeline` for the focused Spydr run. | |
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
@@ -83,7 +83,7 @@ Every mutation accepts `dryRun: true`, which previews the operation without exec
 
 ### Organize the interface
 
-Use `manager_layout_action` with `list` to find IDs in `pinnedWorkspaces`, `tabs`, `groupOrder`, and `layout`. Workspace-scoped organization uses the active workspace by default. Pass `workspaceId` or `workspace` to organize tabs and groups in another workspace.
+Use `manager_layout_action` with `list` to find IDs in `pinnedWorkspaces`, `tabs`, `groupOrder`, and `layout`. Workspace-scoped organization uses the active workspace by default. Pass `workspaceId` or `workspace` to organize tabs and groups in another workspace. `list`, `group`, `ungroup`, `rename_group` and the organization actions below leave the window on its current workspace and tab. For another workspace, `list` returns `null` for `active` and `layout`, which describe the open one.
 
 Use `order_pinned_workspaces` for the connected daemon's sidebar, `order_tabs` for tabs, or `order_groups` for group chips. Choose one ordering input.
 

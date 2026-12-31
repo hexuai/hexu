@@ -1799,7 +1799,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     // Escape cancels any open inline termination confirmation.
     let escape_pressed = ui.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ui.ctx())
-        && ui.input(|i| i.key_pressed(Key::Escape));
+        && with_explorer_state(view_id(), |view| view.process_confirming.is_some())
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
     let spawned = state.workspace_spawned_processes();
     let spawned_count = spawned.len();
@@ -1813,7 +1814,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         filter_snapshot,
         is_filtered,
     ) = with_explorer_state(view_id(), |view| {
-        if escape_pressed && view.process_confirming.is_some() {
+        if escape_pressed {
             view.process_confirming = None;
         }
         // Search bar.

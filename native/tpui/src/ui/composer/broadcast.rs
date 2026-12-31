@@ -8,7 +8,7 @@ use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::subagents::pill_frame;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, MenuRow, hover_fill, menu_caption, menu_row, menu_row_height, menu_separator,
+    CONTROL_HEIGHT, MenuRow, hover_fill, menu_caption, menu_row, menu_row_height, menu_separator, name_button,
     paint_checkbox, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text,
     pointer_in, row_galley_top, tooltip,
 };
@@ -110,6 +110,7 @@ pub(super) fn show_broadcast_bar(
             .min(120.0);
         let chip_w = 16.0 + title_w + 18.0;
         let (crect, resp, _) = pill_frame(&mut row, p, chip_w, is_active);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_active, title));
         let ccy = crect.center().y;
         if status != AgentStatus::Idle {
             paint_status_indicator(
@@ -145,6 +146,7 @@ pub(super) fn show_broadcast_bar(
             p.foreground_muted
         };
         paint_icon(&row, Icon::X, close_center, 11.0, close_tint);
+        name_button(&row, p, &close_resp, &format!("Remove {title} from multi-send"));
         if tooltip(close_resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
             action = Some(BroadcastAction::Remove(id.to_owned()));
         } else if tooltip(resp, p, &format!("Focus {title}"), None).clicked() {

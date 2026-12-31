@@ -191,12 +191,52 @@ export function race(start: number): string {
   return `<table class="bars race"><tbody>${row("blink", longest, "Eye blink", [longest, shortest], BLINK.join("–"))}${row("tpui", start, "TPUI", [start], String(start))}</tbody></table>`;
 }
 
-/** Where visitors can try TPUI in the browser. The page has no such button while this is empty. The client in
- *  native/tpui/web needs a daemon or sample data at that address first. */
-const WEB_APP = "";
+/** Relative address of the bundled WebAssembly TPUI app, opened in simulated demo mode. */
+export const WEB_APP = "app/?demo";
+
+export const WEB_APP_FILES = ["index.html", "tpui_web.js", "tpui_web_bg.wasm"] as const;
 
 export function tryInBrowser(url = WEB_APP): string {
   return url && `<a class="button second" href="${escapeHtml(url)}">Try in your browser</a>`;
+}
+
+export function findWebAppDir(root: string = ROOT, env: Record<string, string | undefined> = process.env): string | undefined {
+  if (env.TPUI_WEB_DIR) return env.TPUI_WEB_DIR;
+  for (const candidate of [join(root, "builds/tpui-web"), join(root, "native/tpui/web/dist")]) {
+    if (WEB_APP_FILES.every((name) => existsSync(join(candidate, name)))) return candidate;
+  }
+  return undefined;
+}
+
+/** Copies the prebuilt TPUI Web (WASM) bundle into `<out>/app/`. */
+export function copyWebApp(
+  outDir: string = OUT,
+  sourceDir?: string | null,
+  {
+    required = false,
+    root = ROOT,
+    env = process.env,
+  }: {
+    required?: boolean;
+    root?: string;
+    env?: Record<string, string | undefined>;
+  } = {},
+): boolean {
+  const resolved = sourceDir === undefined ? findWebAppDir(root, env) : (sourceDir ?? undefined);
+  if (!resolved) {
+    if (required) throw new Error("Missing TPUI Web bundle. Run `make tpui-web` before building the site.");
+    return false;
+  }
+  for (const name of WEB_APP_FILES) {
+    const file = join(resolved, name);
+    if (!existsSync(file)) throw new Error(`Missing TPUI Web asset: ${file}`);
+  }
+  const destDir = join(outDir, "app");
+  mkdirSync(destDir, { recursive: true });
+  for (const name of WEB_APP_FILES) {
+    cpSync(join(resolved, name), join(destDir, name));
+  }
+  return true;
 }
 
 export function validateTour(chapters: Chapter[]) {
@@ -467,6 +507,9 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   cpSync(join(import.meta.dir, "assets"), join(OUT, "assets"), { recursive: true });
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
   copyBadges(OUT);
+  if (!copyWebApp(OUT, undefined, { required: process.env.REQUIRE_WEB_APP === "1" })) {
+    console.warn("Skipping builds/site/app (run `make tpui-web` to bundle the browser app)");
+  }
 
   const ready = medians(readme, "UI ready and connected");
   const wholeMs = (stack: number) => `${Math.round(ready.numbers[stack]).toLocaleString("en-US")} ${ready.unit}`;
@@ -515,10 +558,19 @@ if (import.meta.main) {
       port: Number(process.env.PORT ?? 8080),
       async fetch(request) {
         // The path below which GitHub Pages serves the site.
-        const path = new URL(request.url).pathname;
-        if (!path.startsWith("/turbopaseo/")) return Response.redirect("/turbopaseo/");
-        const file = Bun.file(join(OUT, path.slice("/turbopaseo/".length) || "index.html"));
-        return (await file.exists()) ? new Response(file) : new Response("Not found", { status: 404 });
+        const url = new URL(request.url);
+        if (!url.pathname.startsWith("/turbopaseo/")) return Response.redirect("/turbopaseo/");
+        const rel = url.pathname.slice("/turbopaseo/".length);
+        const target = !rel || rel.endsWith("/") ? `${rel}index.html` : rel;
+        const file = Bun.file(join(OUT, target));
+        if (await file.exists()) {
+          const headers = target.endsWith(".wasm") ? { "Content-Type": "application/wasm" } : undefined;
+          return new Response(file, { headers });
+        }
+        if (rel && !rel.endsWith("/") && existsSync(join(OUT, rel, "index.html"))) {
+          return Response.redirect(`/turbopaseo/${rel}/${url.search}`);
+        }
+        return new Response("Not found", { status: 404 });
       },
     });
     console.log(`http://127.0.0.1:${server.port}/turbopaseo/`);

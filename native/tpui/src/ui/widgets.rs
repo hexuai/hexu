@@ -929,12 +929,33 @@ pub fn clicked_alone(resp: &Response) -> bool {
 }
 
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
+/// Escape keeps it, see [`open_question`].
 pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     ui.spacing_mut().item_spacing.x = 6.0;
     let remove = TextButton::new(ButtonKind::Danger, remove).show(ui, p);
     let keep = TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p);
     let remove = clicked_alone(&remove);
-    (remove || keep.clicked()).then_some(remove)
+    let is_kept = ui.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("open_question"), keep.id);
+        let kept = egui::Id::unique("kept_question");
+        let is_kept = d.get_temp(kept) == Some(keep.id);
+        if is_kept {
+            d.remove::<egui::Id>(kept);
+        }
+        is_kept
+    });
+    (remove || keep.clicked() || is_kept).then_some(remove)
+}
+
+/// The last question of [`confirm_removal`] while it is on the screen.
+pub fn open_question(ctx: &egui::Context) -> Option<egui::Id> {
+    let keep = ctx.data(|d| d.get_temp(egui::Id::unique("open_question")))?;
+    ctx.read_response(keep).map(|_| keep)
+}
+
+/// Answers a question from [`open_question`] like its "Keep" button.
+pub fn keep_question(ctx: &egui::Context, question: egui::Id) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("kept_question"), question));
 }
 
 /// The fill of an active button or a selected row on any surface. What is on such a row takes
@@ -1068,6 +1089,12 @@ pub fn paint_focus_ring(ui: &Ui, p: &Palette, rect: Rect, resp: &Response) {
     }
 }
 
+/// Names a hand-painted button for screen readers and frames it while it has the keyboard focus.
+pub fn name_button(ui: &Ui, p: &Palette, resp: &Response, name: &str) {
+    paint_focus_ring(ui, p, resp.rect, resp);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+}
+
 /// Space inside a tooltip, on top of the margin every popup has.
 pub const TOOLTIP_PAD: egui::Margin = egui::Margin::symmetric(4, 0);
 
@@ -1129,14 +1156,15 @@ pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Re
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
-    let ink = p.on_own_surface().foreground;
-    resp.on_hover_ui(|ui| {
-        ui.set_max_width(520.0);
-        egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
-            let galley = wrapped_galley(ui, text, font, ink, ui.available_width());
-            ui.label(galley);
-        });
-    })
+    resp.on_hover_ui(|ui| tooltip_paragraphs(ui, p, text, font))
+}
+
+fn tooltip_paragraphs(ui: &mut Ui, p: &Palette, text: &str, font: FontId) {
+    ui.set_max_width(520.0);
+    egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
+        let galley = wrapped_galley(ui, text, font, p.on_own_surface().foreground, ui.available_width());
+        ui.label(galley);
+    });
 }
 
 /// A tooltip of prose lines and lines of code.
@@ -2735,8 +2763,7 @@ pub fn select(
         // A row closes the menu when it is picked, and a filter in it stays open.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            // Less the frame's margin and stroke.
-            ui.set_width(menu_width - 10.0);
+            ui.set_width(menu_width - egui::Frame::menu(ui.style()).total_margin().sum().x);
             ui.spacing_mut().item_spacing.y = 0.0;
             let menu_style = ui.style().clone();
             // Less the gap, the frame and some space at the edge of the window.
@@ -3184,7 +3211,11 @@ fn menu_row_with_note(
         whole.push('\n');
         whole.push_str(&note);
     }
-    text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
+    // Beside the menu, whose other rows stay in view.
+    let mut tip = egui::Tooltip::for_enabled(&resp).gap(8.0);
+    tip.popup = tip.popup.align(egui::RectAlign::RIGHT_START);
+    tip.show(|ui| tooltip_paragraphs(ui, p, &whole, ui_font(Weight::Regular, 12.0)));
+    resp
 }
 
 /// Clamped menu width fitting `(label, detail)` rows.
@@ -5758,6 +5789,31 @@ mod tests {
         }
         let (visible, all) = heights[heights.len() - 1];
         assert!(all > 200.0 && visible >= all, "{heights:?}");
+    }
+
+    #[test]
+    fn a_menu_is_as_wide_as_its_field_in_every_theme() {
+        for kind in [ThemeKind::Light, ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::MacOs9] {
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, kind, &fastframe_text::detect());
+            let p = Palette::for_theme(kind);
+            let mut widths = (0.0, 0.0);
+            for pass in 0..3 {
+                frame(&ctx, Vec::new(), |ui| {
+                    let id = ui.make_persistent_id("menu");
+                    if pass == 0 {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    let style = SelectStyle { width: Some(300.0), ..Default::default() };
+                    let field = select(ui, &p, "menu", "Menu", style, |ui| {
+                        menu_row(ui, &p, MenuRow { label: "Row", ..Default::default() });
+                    });
+                    let menu = ui.ctx().memory(|m| m.area_rect(id));
+                    widths = (field.rect.width(), menu.map_or(0.0, |menu| menu.width()));
+                });
+            }
+            assert_eq!(widths.0, widths.1, "{kind:?}");
+        }
     }
 
     #[test]

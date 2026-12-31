@@ -128,6 +128,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             drafts: &mut state.voice_drafts,
         },
         settings::PluginsView {
+            connected: tone == ConnectionTone::Connected,
             manager_install,
             gallery: &state.gallery,
             features,

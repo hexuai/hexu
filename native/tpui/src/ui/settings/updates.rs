@@ -88,9 +88,13 @@ impl TpUpdatesState {
                 Ok(snap) => matches!(snap.check, Some(Err(_))),
                 Err(trouble) => matches!(trouble, Trouble::Failed(_)),
             };
+            let now = Instant::now();
             if has_failed {
-                let retry = Instant::now() + RETRY;
-                self.next_check = self.next_check.map(|next| next.min(retry));
+                let retry = now + RETRY;
+                self.next_check = Some(self.next_check.map_or(retry, |next| next.min(retry)));
+            } else {
+                let next_interval = now + INTERVAL;
+                self.next_check = Some(self.next_check.map_or(next_interval, |next| next.max(next_interval)));
             }
             self.snapshot = Some(result);
             changed = true;
@@ -204,11 +208,17 @@ impl TpUpdatesState {
         }
     }
 
+    /// Allows automatic `tpui` installs to retry after a manual check or toggle.
+    pub(crate) fn reset_tried(&mut self) {
+        self.tried = None;
+    }
+
     /// Checks `tp doctor` and the latest GitHub release on a background thread.
     pub fn check_now(&mut self, ctx: &egui::Context) {
         if self.is_checking() || self.is_updating() || self.is_restarting_daemon() || cfg!(test) {
             return;
         }
+        self.tried = None;
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.check_rx = Some(rx);
         let ctx = ctx.clone();
@@ -548,6 +558,9 @@ fn show_tpui_card(
                 let mut on = config.updates_automatically();
                 if toggle_switch(ui, p, &mut on, AUTOMATIC) {
                     (config.download_updates, config.restart_on_update) = (on, on);
+                    if on {
+                        tp_updates.reset_tried();
+                    }
                     action.config_changed = true;
                 }
             });
@@ -654,17 +667,17 @@ fn show_tpui_card(
             if !build.updates_itself || build.update_ready {
                 return;
             }
+            let own_busy = build.status.is_busy();
             if matches!(build.status, ReleaseStatus::Available { .. }) {
                 action.install_tpui_update |=
                     TextButton::new(ButtonKind::Primary, "Install update").show(ui, p).clicked();
-                return;
             }
             let check = match build.status {
                 ReleaseStatus::Downloading(_) => TextButton::new(ButtonKind::Secondary, "Downloading").busy(),
-                _ if any_checking => TextButton::new(ButtonKind::Secondary, "Checking").busy(),
+                ReleaseStatus::Checking => TextButton::new(ButtonKind::Secondary, "Checking").busy(),
                 _ => TextButton::new(ButtonKind::Secondary, "Check for updates"),
             };
-            if ui.add_enabled_ui(!any_checking, |ui| check.show(ui, p)).inner.clicked() {
+            if ui.add_enabled_ui(!own_busy, |ui| check.show(ui, p)).inner.clicked() {
                 action.check_updates = true;
                 tp_updates.check_now(ui.ctx());
             }
@@ -1430,5 +1443,66 @@ pub(crate) mod tests {
         }
         let local = texts(false, ReleaseStatus::Idle);
         assert!(!local.iter().any(|text| text == "Check for updates"), "a local build has no releases: {local:?}");
+    }
+
+    #[test]
+    fn poll_schedules_next_check_from_none_and_avoids_duplicate_recheck() {
+        let ctx = egui::Context::default();
+        let mut updates = TpUpdatesState::default();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        updates.check_rx = Some(rx);
+        tx.send(Err(Trouble::Failed("offline".into()))).unwrap();
+        let before = Instant::now();
+        updates.poll(&ctx);
+        let due = updates.next_check.expect("failed check from None must schedule a retry");
+        assert!(due >= before + RETRY - Duration::from_secs(1) && due <= Instant::now() + RETRY);
+
+        // A completed check must advance next_check by INTERVAL so keep_checking does not
+        // immediately fire a duplicate check when FIRST_CHECK has elapsed.
+        let mut updates2 = TpUpdatesState::default();
+        let (tx2, rx2) = crossbeam_channel::bounded(1);
+        updates2.check_rx = Some(rx2);
+        tx2.send(Ok(snapshot_running("v1", "v1", false))).unwrap();
+        let done_at = Instant::now();
+        updates2.poll(&ctx);
+        let due2 = updates2.next_check.expect("completed check must schedule next interval");
+        assert!(due2 >= done_at + INTERVAL - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn available_status_still_offers_check_for_updates_and_ignores_daemon_check_busy() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let build = Build {
+            time: None,
+            update_ready: false,
+            updates_itself: true,
+            managed_by_tp: false,
+            package_label: "standalone",
+            skipped: None,
+            status: &ReleaseStatus::Available { latest: "tpui-v1.4.0".into() },
+        };
+        let mut tp_updates = TpUpdatesState::default();
+        let mut action = SettingsAction::default();
+        let shown = texts(&ctx, Vec::new(), |ui| {
+            show_tpui_card(ui, &mut state.config, &p, build, &mut tp_updates, &mut action);
+        });
+        assert!(shown.iter().any(|(t, _)| t == "Install update"), "{shown:?}");
+        assert!(
+            shown.iter().any(|(t, _)| t == "Check for updates"),
+            "Check for updates must stay available alongside Install update: {shown:?}"
+        );
+
+        // Standalone check button must not be blocked by daemon check_rx being in flight.
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        tp_updates.check_rx = Some(rx);
+        let idle_build = Build { status: &ReleaseStatus::Idle, ..build };
+        let shown_idle = texts(&ctx, Vec::new(), |ui| {
+            show_tpui_card(ui, &mut state.config, &p, idle_build, &mut tp_updates, &mut action);
+        });
+        assert!(
+            shown_idle.iter().any(|(t, _)| t == "Check for updates"),
+            "standalone Check for updates must not show Checking just because tp_updates is busy: {shown_idle:?}"
+        );
     }
 }

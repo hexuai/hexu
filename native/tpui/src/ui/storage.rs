@@ -1760,10 +1760,10 @@ impl StoragePage {
                         tip: None,
                     },
                     KpiCell {
-                        label: "Queue U/P/W/E",
+                        label: "Queued work",
                         value: &queue_s,
                         color: p.foreground,
-                        tip: Some("Urgent / Prefetch / Writes / Evictions queued"),
+                        tip: Some("Urgent reads / prefetches / writes / evictions"),
                     },
                 ],
             );

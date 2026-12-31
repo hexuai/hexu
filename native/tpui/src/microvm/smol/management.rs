@@ -193,7 +193,7 @@ pub(crate) async fn manager_task(
     cancel: watch::Receiver<bool>,
 ) -> Result<Option<i32>, String> {
     if !rt.smol.sessions {
-        return Err("Update smolvm for Manager tasks.".into());
+        return Err("Update smolvm to run tasks of the Manager.".into());
     }
     rt.policy(cfg)?;
     let (canonical, key) =
