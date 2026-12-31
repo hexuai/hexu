@@ -63,6 +63,8 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 ## Architecture and research
 
+[TPUI backends](reference/backends.md) describes how TPUI connects to an agent server and how to add another kind.
+
 Findings/proposals for specific revisions; see guides above for current behavior.
 
 - [Atomicity audit](research/atomicity-audit.md): failures, recovery, fixes

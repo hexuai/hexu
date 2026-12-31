@@ -181,6 +181,38 @@ fn paseo_addresses_are_checked_and_shown() {
     assert_eq!(check_address("ws://127.0.0.1:6767/ws?token=x"), Ok(Address::Secret));
     assert_eq!(check_address(&relay), Ok(Address::Secret));
     assert!(check_address(ADDRESS).is_err(), "no backend of this build takes it");
+    assert!(!crate::local_diff::is_local_daemon("scripted://127.0.0.1:1"), "no Paseo files are read for it");
     assert_eq!(shown_address(&relay), "Paseo relay");
     assert_eq!(shown_address("ws://host:1/ws"), "ws://host:1/ws");
+}
+
+/// The window has to work with every backend, so only `client` and the wire modules build messages.
+#[test]
+fn only_the_client_builds_paseo_messages() {
+    fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                if !matches!(name, "client" | "turbopaseo" | "tests") {
+                    scan(&path, found);
+                }
+                continue;
+            }
+            // `diff_stream` reads and ends a stream of the Paseo connection.
+            if path.extension().is_none_or(|kind| kind != "rs")
+                || matches!(name, "protocol.rs" | "turbopaseo.rs" | "diff_stream.rs" | "tests.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            let code = source.split("\nmod tests {").next().unwrap();
+            if code.contains("protocol::build_") || code.contains("wrap_session") {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+    assert!(found.is_empty(), "these build Paseo messages: {found:?}");
 }
