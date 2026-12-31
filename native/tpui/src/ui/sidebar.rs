@@ -1473,6 +1473,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Sweep => "tpui-sweep",
         Page::ImportSessions => "tpui-import-sessions",
         Page::BugReports => "tpui-bug-reports",
+        Page::VisualAsk => "paseo-visual-ask",
     }
 }
 
@@ -1796,6 +1797,7 @@ fn show_nav_menu(
                             }
                         }
                     }
+                    Page::VisualAsk => {}
                     Page::BugReports => {
                         let report_row = MenuRow {
                             icon: Some(Icon::Bug),
