@@ -483,17 +483,19 @@ pub fn paint_status_indicator(
     }
 }
 
-/// A state as a dot of 5 points, for a row of them. Where colors are faint a failure is a cross, and
+/// A state as a dot of 5 points, for a row of them. Where a color alone is not enough, a failure is a cross, and
 /// what waits for an answer is a ring.
 pub fn paint_status_pip(painter: &egui::Painter, center: Pos2, status: AgentStatus, p: &Palette, color: Color32) {
+    let has_shapes = p.has_shaped_states() || p.high_contrast;
+    let ink = if p.has_shaped_states() { p.foreground } else { color };
     match status {
-        AgentStatus::Failed if p.has_shaped_states() => {
+        AgentStatus::Failed if has_shapes => {
             for reach in [Vec2::splat(2.0), Vec2::new(2.0, -2.0)] {
-                painter.line_segment([center - reach, center + reach], Stroke::new(1.5, p.foreground));
+                painter.line_segment([center - reach, center + reach], Stroke::new(1.5, ink));
             }
         }
-        AgentStatus::NeedsInput if p.has_shaped_states() => {
-            painter.circle_stroke(center, 2.0, Stroke::new(1.0, p.foreground));
+        AgentStatus::NeedsInput if has_shapes => {
+            painter.circle_stroke(center, 2.0, Stroke::new(1.0, ink));
         }
         _ => {
             painter.circle_filled(center, 2.5, color);

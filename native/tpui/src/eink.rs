@@ -257,7 +257,7 @@ mod tests {
                 egui::Shape::Circle(_) => "dot",
                 egui::Shape::Rect(_) => "bar",
                 egui::Shape::LineSegment { .. } => "line",
-                egui::Shape::Mesh(_) => "arc",
+                egui::Shape::Mesh(_) | egui::Shape::Path(_) => "arc",
                 _ => "",
             };
             out.shapes.iter().map(|shape| kind(&shape.shape)).filter(|kind| !kind.is_empty()).collect::<Vec<_>>()

@@ -2260,9 +2260,9 @@ mod tests {
             ThemeKind::Nikus,
             ThemeKind::Windows2000,
             ThemeKind::RosePineDawn,
-            ThemeKind::EInk,
             ThemeKind::HighContrastDark,
             ThemeKind::HighContrastLight,
+            ThemeKind::EInk,
         ]);
     }
 

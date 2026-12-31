@@ -285,6 +285,6 @@ impl AppState {
         self.config.active_plugin_theme = Some(id);
         self.config.save();
         self.sync_theme(ctx);
-        self.tell_zen_keeps_theme(&name);
+        self.tell_zen_keeps_theme(&crate::theme_list::plugin_theme_name(&name));
     }
 }
