@@ -892,6 +892,12 @@ struct RawChoice {
     label: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default, rename = "colorTier")]
+    color_tier: Option<String>,
+    #[serde(default, rename = "permissionTier")]
+    permission_tier: Option<String>,
     #[serde(default, rename = "isUnattended")]
     is_unattended: bool,
 }
@@ -902,6 +908,9 @@ pub struct AgentMode {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color_tier: Option<String>,
+    pub permission_tier: Option<String>,
     /// Whether the agent does everything without asking.
     pub is_unattended: bool,
 }
@@ -912,13 +921,27 @@ impl AgentMode {
             Some(label) => sentence_label(label, false),
             None => sentence_label(&id, true),
         };
-        Self { id, label, description, is_unattended: false }
+        Self {
+            id,
+            label,
+            description,
+            icon: None,
+            color_tier: None,
+            permission_tier: None,
+            is_unattended: false,
+        }
     }
 }
 
 impl From<RawChoice> for AgentMode {
     fn from(raw: RawChoice) -> Self {
-        Self { is_unattended: raw.is_unattended, ..Self::from_raw(raw.id, raw.label, raw.description) }
+        Self {
+            icon: raw.icon.filter(|s| !s.trim().is_empty()),
+            color_tier: raw.color_tier.filter(|s| !s.trim().is_empty()),
+            permission_tier: raw.permission_tier.filter(|s| !s.trim().is_empty()),
+            is_unattended: raw.is_unattended,
+            ..Self::from_raw(raw.id, raw.label, raw.description)
+        }
     }
 }
 
@@ -5081,6 +5104,24 @@ mod tests {
             mode(json!({"id": "bypassPermissions"})),
             "Bypass permissions"
         );
+        let rich: AgentMode = serde_json::from_value(json!({
+            "id": "auto",
+            "label": "Auto",
+            "description": "Writes outside workspace",
+            "icon": "ShieldAlert",
+            "colorTier": "moderate",
+            "permissionTier": "dangerous",
+            "isUnattended": false
+        }))
+        .unwrap();
+        assert_eq!(rich.icon.as_deref(), Some("ShieldAlert"));
+        assert_eq!(rich.color_tier.as_deref(), Some("moderate"));
+        assert_eq!(rich.permission_tier.as_deref(), Some("dangerous"));
+        assert!(!rich.is_unattended);
+        let legacy: AgentMode = serde_json::from_value(json!({"id": "default", "icon": "  "})).unwrap();
+        assert_eq!(legacy.icon, None);
+        assert_eq!(legacy.color_tier, None);
+        assert_eq!(legacy.permission_tier, None);
         let level = |value: Value| {
             serde_json::from_value::<ThinkingOption>(value)
                 .unwrap()

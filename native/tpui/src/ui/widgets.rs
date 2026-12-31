@@ -2859,6 +2859,8 @@ pub struct MenuRow<'a> {
     pub selected: bool,
     /// Shows a trailing chevron and keeps the parent menu open when clicked.
     pub submenu: bool,
+    /// Optional tint for the leading icon/bars when not hovered as danger.
+    pub icon_tint: Option<Color32>,
     pub danger: bool,
 }
 
@@ -3012,8 +3014,15 @@ fn menu_row_with_note(
     let mut left = first;
     let mut right = rect.right() - 8.0;
     let p = &if p.classic_controls() && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
+    let row_bg = ui.stack().bg_color().blend(hover_fill(p));
     let icon_tint = if row.danger && hot {
         p.status_danger
+    } else if let Some(tint) = row.icon_tint {
+        if p.classic_controls() && hot {
+            p.foreground
+        } else {
+            p.status_text(tint, row_bg)
+        }
     } else {
         p.foreground_muted
     };
@@ -3264,13 +3273,188 @@ pub fn thinking_menu(
     picked
 }
 
-pub fn permission_mode_icon(id: &str) -> Icon {
-    match id {
-        "auto-review" => Icon::ShieldQuestionMark,
-        "full-access" | "bypassPermissions" => Icon::KeyRound,
-        "plan" | "read-only" => Icon::Eye,
-        _ => Icon::ShieldCheck,
+fn normalize_mode_id(id: &str) -> String {
+    let base = id.rsplit('#').next().unwrap_or(id);
+    base.trim()
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn normalize_meta_token(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
     }
+    Some(
+        raw.chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect(),
+    )
+}
+
+fn is_planning_mode_id(norm: &str) -> bool {
+    matches!(norm, "plan" | "planmode" | "planning" | "readonly" | "research")
+}
+
+fn is_dangerous_mode_id(norm: &str) -> bool {
+    matches!(
+        norm,
+        "fullaccess"
+            | "dangerfullaccess"
+            | "bypasspermissions"
+            | "bypass"
+            | "allowall"
+            | "autoapprove"
+            | "yolo"
+            | "full"
+            | "unrestricted"
+            | "loadtest"
+    )
+}
+
+/// Visual tone bucket for a harness permission mode.
+pub fn permission_mode_tone(mode: &crate::protocol::AgentMode) -> Tone {
+    let norm = normalize_mode_id(&mode.id);
+    let color_tier = normalize_meta_token(mode.color_tier.as_deref());
+    let perm_tier = normalize_meta_token(mode.permission_tier.as_deref());
+    if mode.is_unattended
+        || color_tier.as_deref() == Some("dangerous")
+        || is_dangerous_mode_id(&norm)
+    {
+        Tone::Danger
+    } else if perm_tier.as_deref() == Some("dangerous") {
+        Tone::Warning
+    } else if is_planning_mode_id(&norm)
+        || perm_tier.as_deref() == Some("planning")
+        || color_tier.as_deref() == Some("planning")
+    {
+        Tone::Info
+    } else {
+        Tone::Neutral
+    }
+}
+
+/// Contrast-safe tint for a mode selector pill in the composer toolbar.
+/// Keeps attended dangerous modes neutral so warning/danger color stays focused on unattended access.
+pub fn permission_mode_pill_tint(p: &Palette, mode: &crate::protocol::AgentMode) -> Option<Color32> {
+    match permission_mode_tone(mode) {
+        Tone::Danger => Some(p.status_text(p.status_danger, p.surface1)),
+        Tone::Info => Some(p.status_text(p.dot_running, p.surface1)),
+        _ => None,
+    }
+}
+
+/// Contrast-safe tint for a mode row icon inside the dropdown menu.
+pub fn permission_mode_menu_tint(p: &Palette, mode: &crate::protocol::AgentMode) -> Option<Color32> {
+    match permission_mode_tone(mode) {
+        Tone::Danger => Some(p.status_text(p.status_danger, p.surface1)),
+        Tone::Warning => Some(p.status_text(p.status_warning, p.surface1)),
+        Tone::Info => Some(p.status_text(p.dot_running, p.surface1)),
+        _ => None,
+    }
+}
+
+pub fn permission_mode_icon(id: &str) -> Icon {
+    permission_mode_icon_from_parts(id, None, None, None, false)
+}
+
+pub fn permission_mode_icon_for(mode: &crate::protocol::AgentMode) -> Icon {
+    permission_mode_icon_from_parts(
+        &mode.id,
+        mode.icon.as_deref(),
+        mode.permission_tier.as_deref(),
+        mode.color_tier.as_deref(),
+        mode.is_unattended,
+    )
+}
+
+fn permission_mode_icon_from_parts(
+    id: &str,
+    icon: Option<&str>,
+    permission_tier: Option<&str>,
+    color_tier: Option<&str>,
+    is_unattended: bool,
+) -> Icon {
+    let norm = normalize_mode_id(id);
+    let icon_norm = normalize_meta_token(icon);
+    let perm_tier = normalize_meta_token(permission_tier);
+    let color_tier = normalize_meta_token(color_tier);
+
+    if is_planning_mode_id(&norm)
+        || perm_tier.as_deref() == Some("planning")
+        || color_tier.as_deref() == Some("planning")
+        || matches!(
+            icon_norm.as_deref(),
+            Some("eye" | "shieldellipsis" | "listtodo" | "listchecks")
+        )
+    {
+        return Icon::Eye;
+    }
+
+    if is_unattended
+        || is_dangerous_mode_id(&norm)
+        || color_tier.as_deref() == Some("dangerous")
+        || matches!(icon_norm.as_deref(), Some("shieldoff" | "key" | "keyround"))
+    {
+        return Icon::KeyRound;
+    }
+
+    if matches!(
+        norm.as_str(),
+        "acceptedits" | "write" | "writeapproval" | "edit" | "edits"
+    ) || icon_norm.as_deref() == Some("shieldplus")
+    {
+        return Icon::FolderPen;
+    }
+
+    if matches!(norm.as_str(), "build" | "code") {
+        return Icon::Wrench;
+    }
+
+    if matches!(norm.as_str(), "strict" | "denyunmatched" | "locked")
+        || icon_norm.as_deref() == Some("lock")
+    {
+        return Icon::Lock;
+    }
+
+    if matches!(norm.as_str(), "autoreview" | "smartapprove" | "promptunmatched")
+        || icon_norm.as_deref() == Some("shieldquestionmark")
+    {
+        return Icon::ShieldQuestionMark;
+    }
+
+    if perm_tier.as_deref() == Some("dangerous")
+        || matches!(icon_norm.as_deref(), Some("shieldalert" | "trianglealert"))
+    {
+        return Icon::TriangleAlert;
+    }
+
+    if norm == "auto" && icon_norm.as_deref() == Some("shield") {
+        return Icon::ShieldCheck;
+    }
+
+    if norm == "auto" {
+        return Icon::ShieldQuestionMark;
+    }
+
+    if matches!(
+        norm.as_str(),
+        "default" | "ask" | "askforpermission" | "alwaysask" | "onrequest" | "agent" | "approvaltest"
+    ) || perm_tier.as_deref() == Some("safe")
+        || color_tier.as_deref() == Some("safe")
+        || matches!(icon_norm.as_deref(), Some("shield" | "shieldcheck"))
+    {
+        return Icon::ShieldCheck;
+    }
+
+    if perm_tier.as_deref() == Some("moderate") || color_tier.as_deref() == Some("moderate") {
+        return Icon::ShieldQuestionMark;
+    }
+
+    Icon::ShieldCheck
 }
 
 #[derive(Clone, Copy)]
@@ -6351,5 +6535,170 @@ mod tests {
 
         right_click_with_wiggle(&ctx, &mut time, filter_rect.get().center(), render);
         assert!(menu_visible.get(), "right-clicking menu_filter must not close parent menu");
+    }
+
+    #[test]
+    fn permission_mode_icons_and_tones_normalize_across_all_harnesses() {
+        use crate::protocol::AgentMode;
+        use std::collections::HashSet;
+
+        let mode = |id: &str,
+                    label: &str,
+                    icon: Option<&str>,
+                    perm: Option<&str>,
+                    color: Option<&str>,
+                    unattended: bool| AgentMode {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            icon: icon.map(str::to_owned),
+            permission_tier: perm.map(str::to_owned),
+            color_tier: color.map(str::to_owned),
+            is_unattended: unattended,
+        };
+
+        // Claude
+        let claude = [
+            mode("plan", "Plan Mode", Some("ShieldEllipsis"), Some("planning"), Some("planning"), false),
+            mode("default", "Always Ask", Some("Shield"), Some("safe"), Some("safe"), false),
+            mode("acceptEdits", "Accept File Edits", Some("ShieldPlus"), Some("moderate"), Some("moderate"), false),
+            mode("auto", "Auto mode", Some("ShieldCheck"), Some("moderate"), Some("moderate"), false),
+            mode("bypassPermissions", "Bypass", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            claude.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::Eye, Icon::ShieldCheck, Icon::FolderPen, Icon::ShieldQuestionMark, Icon::KeyRound]
+        );
+        assert_eq!(permission_mode_tone(&claude[0]), Tone::Info);
+        assert_eq!(permission_mode_tone(&claude[1]), Tone::Neutral);
+        assert_eq!(permission_mode_tone(&claude[4]), Tone::Danger);
+
+        // Codex
+        let codex = [
+            mode("auto", "Default permissions", Some("Shield"), Some("moderate"), Some("moderate"), false),
+            mode("auto-review", "Auto-review", Some("ShieldCheck"), Some("moderate"), Some("moderate"), false),
+            mode("full-access", "Full access", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            codex.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::ShieldQuestionMark, Icon::KeyRound]
+        );
+
+        // Antigravity
+        let antigravity = [
+            mode("default", "Default", Some("Shield"), Some("safe"), None, false),
+            mode("accept-edits", "Accept edits", Some("ShieldPlus"), Some("moderate"), None, false),
+            mode("auto", "Auto", Some("ShieldAlert"), Some("dangerous"), None, false),
+            mode("plan", "Plan", Some("ShieldEllipsis"), Some("safe"), None, false),
+            mode("full-access", "Full access", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            antigravity.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::FolderPen, Icon::TriangleAlert, Icon::Eye, Icon::KeyRound]
+        );
+        // Attended dangerous "auto" stays neutral in the toolbar pill and warns in the menu.
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        assert_eq!(permission_mode_tone(&antigravity[2]), Tone::Warning);
+        assert_eq!(permission_mode_pill_tint(&p, &antigravity[2]), None);
+        assert_eq!(
+            permission_mode_menu_tint(&p, &antigravity[2]),
+            Some(p.status_text(p.status_warning, p.surface1))
+        );
+        assert_eq!(
+            permission_mode_pill_tint(&p, &antigravity[4]),
+            Some(p.status_text(p.status_danger, p.surface1))
+        );
+
+        // OpenCode, Copilot, OMP, Mistral Vibe, Muse, GLM/ACP
+        let opencode = [
+            mode("build", "Build", Some("Shield"), Some("moderate"), Some("moderate"), false),
+            mode("plan", "Plan", Some("ShieldEllipsis"), Some("planning"), Some("planning"), false),
+        ];
+        assert_eq!(
+            opencode.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::Wrench, Icon::Eye]
+        );
+
+        let copilot = [
+            mode("https://agentclientprotocol.com/protocol/session-modes#agent", "Agent", Some("Shield"), Some("moderate"), Some("moderate"), false),
+            mode("https://agentclientprotocol.com/protocol/session-modes#plan", "Plan", Some("ShieldEllipsis"), Some("planning"), Some("planning"), false),
+            mode("allow-all", "Allow all", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            copilot.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::Eye, Icon::KeyRound]
+        );
+
+        let omp = [
+            mode("ask", "Always ask", Some("ShieldCheck"), Some("safe"), Some("safe"), false),
+            mode("write", "Write approval", Some("ShieldAlert"), Some("moderate"), Some("moderate"), false),
+            mode("full", "Full access", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            omp.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::FolderPen, Icon::KeyRound]
+        );
+
+        let vibe = [
+            mode("ask", "Ask", Some("Shield"), Some("safe"), Some("safe"), false),
+            mode("accept-edits", "Accept edits", Some("ShieldPlus"), Some("moderate"), Some("moderate"), false),
+            mode("smart-approve", "Smart approve", Some("ShieldCheck"), Some("moderate"), Some("moderate"), false),
+            mode("auto-approve", "Auto approve", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            vibe.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::FolderPen, Icon::ShieldQuestionMark, Icon::KeyRound]
+        );
+
+        let muse = [
+            mode("onRequest", "Default", Some("ShieldCheck"), Some("safe"), Some("safe"), false),
+            mode("promptUnmatched", "Ask", Some("ShieldAlert"), Some("moderate"), Some("moderate"), false),
+            mode("denyUnmatched", "Strict", Some("ShieldCheck"), Some("safe"), Some("safe"), false),
+            mode("allowAll", "Full access", Some("ShieldOff"), Some("dangerous"), Some("dangerous"), true),
+        ];
+        assert_eq!(
+            muse.iter().map(permission_mode_icon_for).collect::<Vec<_>>(),
+            vec![Icon::ShieldCheck, Icon::ShieldQuestionMark, Icon::Lock, Icon::KeyRound]
+        );
+
+        // Pi / custom metadata-only modes and legacy ID-only fallbacks
+        let custom_danger = mode("custom-mode", "Custom", None, None, Some("dangerous"), false);
+        assert_eq!(permission_mode_icon_for(&custom_danger), Icon::KeyRound);
+        assert_eq!(permission_mode_tone(&custom_danger), Tone::Danger);
+        let custom_plan = mode("explore", "Explore", None, Some("planning"), None, false);
+        assert_eq!(permission_mode_icon_for(&custom_plan), Icon::Eye);
+        assert_eq!(permission_mode_tone(&custom_plan), Tone::Info);
+        assert_eq!(permission_mode_icon("ask-for-permission"), Icon::ShieldCheck);
+        assert_eq!(permission_mode_icon("read-only"), Icon::Eye);
+        assert_eq!(permission_mode_icon("yolo"), Icon::KeyRound);
+        assert_eq!(permission_mode_icon("bypassPermissions"), Icon::KeyRound);
+
+        // Every harness above has 100% distinct icons across its own modes.
+        for modes in [
+            claude.as_slice(),
+            codex.as_slice(),
+            antigravity.as_slice(),
+            opencode.as_slice(),
+            copilot.as_slice(),
+            omp.as_slice(),
+            vibe.as_slice(),
+            muse.as_slice(),
+        ] {
+            let unique: HashSet<_> = modes.iter().map(permission_mode_icon_for).collect();
+            assert_eq!(unique.len(), modes.len(), "duplicate icons in mode set {modes:?}");
+        }
+
+        // All tints come strictly from Palette contrast-checked helpers across themes.
+        for kind in ThemeKind::ALL {
+            let palette = Palette::for_theme(kind);
+            assert_eq!(
+                permission_mode_pill_tint(&palette, &antigravity[4]),
+                Some(palette.status_text(palette.status_danger, palette.surface1))
+            );
+            assert_eq!(
+                permission_mode_menu_tint(&palette, &antigravity[3]),
+                Some(palette.status_text(palette.dot_running, palette.surface1))
+            );
+        }
     }
 }
