@@ -518,9 +518,9 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** stands above them.
 
-**Auto** follows the system between one light and one dark theme, **Light** and **Paseo Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
+**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
 
-Flags for some themes:
+TPUI has 27 themes + **Auto**. Flags for some of them:
 
 | Look | Flag |
 | --- | --- |
@@ -531,6 +531,7 @@ Flags for some themes:
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |
 | macOS Liquid Glass (frosted, capsule) | `tpui --theme liquid-glass` |
+| Tokyo Night ([folke](https://github.com/folke/tokyonight.nvim)'s dark "Night" colors) | `tpui --theme tokyo-night` |
 
 | Windows 2000 | Windows XP |
 | --- | --- |

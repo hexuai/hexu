@@ -533,7 +533,7 @@ const QUOTED: [string, string][] = [
   ["README.md", "`43.25–43.31` ms native vs `436.7–438.8` ms Node"],
   ["README.md", "Node led concurrent `fetchAgents` and median `checkoutStatus`"],
   ["README.md", "3 alternating rounds, 1200×800 Xvfb with software rendering"],
-  ["tpui.md", "16 themes + **Auto**"],
+  ["tpui.md", "27 themes + **Auto**"],
   ["tpui.md", "default 50 ms, 0 ms for instant start"],
   ["performance-network.md", "| Full session payload | 377,452 B | 7,842 B |"],
   ["performance.md", "| OpenTabs | 960 | 704/843/1,081 → 412/493/582 | 16/17/17 → 16/17/17 |"],

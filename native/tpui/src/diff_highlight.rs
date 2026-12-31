@@ -503,6 +503,7 @@ pub struct DiffGalleyKey {
     win2k: bool,
     winxp: bool,
     macos9: bool,
+    tokyo_night: bool,
     surface: [u8; 4],
     foreground: [u8; 4],
     foreground_extra_muted: [u8; 4],
@@ -657,6 +658,7 @@ pub fn cached_diff_galley(
         win2k: p.win2k,
         winxp: p.winxp,
         macos9: p.macos9,
+        tokyo_night: p.tokyo_night,
         surface: surface.to_array(),
         foreground: p.foreground.to_array(),
         foreground_extra_muted: p.foreground_extra_muted.to_array(),
@@ -1744,6 +1746,8 @@ mod tests {
             check("winxp_theme", &winxp, winxp.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             let vista = Palette::for_theme(ThemeKind::VistaAero);
             check("vista_theme", &vista, vista.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
+            let tokyo_night = Palette { tokyo_night: true, ..base_p };
+            check("tokyo_night", &tokyo_night, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("surface", &base_p, base_p.surface0, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("font_size", &base_p, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &FontId::monospace(14.0), 240.0);
             check("wrap_width", &base_p, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 120.0);
