@@ -486,7 +486,7 @@ fn tour(driver: &mut Driver<'_>) {
     driver.settle();
     driver.fixture.monitoring();
     driver.idle();
-    driver.view("tour.conversation_to_spydr", "Spydr", ActiveView::Spydr);
+    driver.view("tour.conversation_to_spydr", "Hive", ActiveView::Spydr);
     driver.view(
         "tour.spydr_to_resources",
         "Resources",

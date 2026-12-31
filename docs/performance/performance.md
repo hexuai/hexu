@@ -1466,7 +1466,7 @@ In the Linux [sidebar hover tests](../../native/tpui/src/state/sidebar_prefetch/
 
 ## Spoken Manager commands
 
-2026-12-31. The words of a `Ctrl+Space` request appear while the user speaks, and TPUI carries out interface commands itself. A request to the Manager model took p50 7.0 s and p95 20.0 s from message to first window action (144 requests on the default host, tool result times).
+2026-12-31. The words of a `Ctrl+Space` request appear while the user speaks, and TPUI carries out interface commands itself. A request to the Manager model took p50 7.8 s, min 3.3 s and max 20.0 s from message to first window action (13 requests in the stored chats of the default host).
 
 **Method:** `scripts/voice-command-bench.mts` says the 60 phrases of `native/tpui/testdata/voice-commands.json` to the daemon's dictation code at speaking speed and records each text with its time. `tpui --bench-voice FILE` (feature `bench`) replays the recording into the Manager prompt, draws each frame without a window, and checks the action. Clips come from Kokoro (one voice, no noise), so real speech will be misheard more often. Network, window system and GPU time are excluded. Profile `bench-fast`.
 
@@ -1498,6 +1498,22 @@ TPUI's own part is p50 3-4 ms and at most 22 ms. A negative time means the comma
 The daemon therefore uses the free cores, at least 2 and at most 6.
 
 **Rejected:** a fixed 6 or 16 threads (stalls above); a fixed 160 ms wait for quiet before the final run (now 80-160 ms, by model speed); a `minimized` parameter for the Manager's Vibe tool (`minimize_vibe` already does it).
+
+### Requests that go to the Manager model
+
+7 of those 13 requests began with a tool search, and others listed the settings before changing one. The model now has 13 window tools from the start (`plugins/paseo-manager/shared/quick-tools.ts`), and `manager_set_setting` names common keys with their values.
+
+**Method:** a session with the Manager's prompt and tools, warmed by one message, gets one request. Time runs until the model asks for an action, not a listing or dry run. A stand-in answers every tool call at once, so tool and window time are excluded. Opus 5.6, default effort, 10 requests twice, before and after at the same time.
+
+| | Before | After |
+| --- | --- | --- |
+| Six requests that finished in both, p50 / max | 6.2 / 10.7 s | 1.8 / 6.1 s |
+| All ten, p50 / max | not comparable | 1.7 / 6.1 s |
+| Requests that took one model step | 0 of 20 | 18 of 20 |
+
+Four requests change a setting. Before, the model gave up on them, as the stand-in has no settings to list. Sessions were short. A long Manager chat answers more slowly: the first reply in the stored chats took p50 2.4 s at p50 321,000 tokens.
+
+Low effort gained little (p50 2.4 against 2.5 s over six requests, with every tool loaded and no settings named). Haiku 5.5 had p50 1.7 s in that setup but did not finish one request.
 
 ## Agent graph label placement
 

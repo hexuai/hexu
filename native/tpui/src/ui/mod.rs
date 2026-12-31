@@ -76,6 +76,7 @@ pub mod turn_rail;
 pub mod units;
 pub mod update_toast;
 pub mod vibe;
+pub mod visual_ask;
 pub mod voice_settings;
 pub mod widgets;
 pub mod yolo;

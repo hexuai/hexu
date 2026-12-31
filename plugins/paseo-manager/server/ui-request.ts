@@ -51,7 +51,7 @@ export class UiRequests {
           ok: false,
           message: "TPUI disconnected or timed out. Check state before retrying.",
         });
-      const timeoutMs = domain === "microvm" ? 660_000 : domain === "settings" ? 95_000 : 10_000;
+      const timeoutMs = domain === "microvm" ? 660_000 : domain === "settings" || domain === "plugins" ? 95_000 : 10_000;
       const timer = setTimeout(failed, timeoutMs);
       const finish = (result: SurfaceResult) => {
         if (!this.pending.delete(id)) return;
