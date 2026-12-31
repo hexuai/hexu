@@ -409,7 +409,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             "Compare two answers to the same question."
         };
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
-        let seen = if show_viz {
+        let seen = if state.config.show_arena_visualizations() {
             let seen = show_stage(ui, state, stage_height);
             ui.add_space(16.);
             Some(seen)
