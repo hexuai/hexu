@@ -215,23 +215,23 @@ fn manager_orders_group_chips_in_place_and_previews_without_mutation() {
     assert_eq!(plan["data"]["groupOrder"], json!([second, first]));
     assert_eq!(plan["data"]["tabs"], json!(["a", "b", "d", "e", "c", "f"]));
     assert_eq!(state.tab_order, before);
-    assert_eq!(state.manager_group_order(), [first.clone(), second.clone()]);
+    assert_eq!(state.manager_group_order(&state.visual_workspace_tabs()), [first.clone(), second.clone()]);
 
     assert_eq!(
         act(&mut state, json!({"order":[second, first]}))["data"],
         plan["data"]
     );
-    assert_eq!(state.manager_group_order(), [second.clone(), first.clone()]);
+    assert_eq!(state.manager_group_order(&state.visual_workspace_tabs()), [second.clone(), first.clone()]);
     assert_eq!(
         act(&mut state, json!({"groupId":second,"moveAfter":first}))["ok"],
         true
     );
-    assert_eq!(state.manager_group_order(), [first.clone(), second.clone()]);
+    assert_eq!(state.manager_group_order(&state.visual_workspace_tabs()), [first.clone(), second.clone()]);
     assert_eq!(
         act(&mut state, json!({"sortBy":"activity","direction":"asc"}))["ok"],
         true
     );
-    assert_eq!(state.manager_group_order(), [second, first]);
+    assert_eq!(state.manager_group_order(&state.visual_workspace_tabs()), [second, first]);
     assert_eq!(
         state.visual_workspace_tabs(),
         ["a", "b", "d", "e", "c", "f"]
@@ -313,4 +313,51 @@ fn manager_resizes_root_and_nested_splits_with_clamping() {
     };
     assert!((ratio - 0.15).abs() < 1e-6);
     assert_eq!(layout.active_pane, pane);
+}
+
+#[test]
+fn manager_edits_groups_of_another_workspace_without_leaving_this_one() {
+    use crate::tabs_layout::{SplitLayout, TabGroupColor};
+    let (mut state, mut rx) = connected_state_with_manager();
+    let (zulu, alpha) = organization_tabs(&mut state);
+    state.selected_workspace_id = Some("elsewhere".into());
+    state.selected_agent_id = Some("other".into());
+    state.split_layout = Some(SplitLayout::new_split(None, None, SplitAxis::Horizontal));
+    let mut act = |state: &mut AppState, mut p: Value| {
+        p["workspaceId"] = json!("ws");
+        let action = p["action"].as_str().unwrap().to_owned();
+        let reply = organize(state, &mut rx, p);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("elsewhere"), "{action}");
+        assert_eq!(state.selected_agent_id.as_deref(), Some("other"), "{action}");
+        reply
+    };
+
+    let list = act(&mut state, json!({"action":"list"}));
+    assert_eq!(list["data"]["tabs"], json!(["a", "b", "c", "f", "e", "d"]));
+    assert_eq!(list["data"]["groupOrder"], json!([zulu, alpha]));
+    assert_eq!(list["data"]["active"], Value::Null, "the open tab is in the other workspace");
+    assert_eq!(list["data"]["layout"], Value::Null, "the panes show the other workspace");
+
+    let made = act(&mut state, json!({"action":"group","agentIds":["e","f"],"name":"Docs"}));
+    let docs = made["data"]["groupId"].as_str().unwrap().to_owned();
+    assert_eq!(state.tab_groups.get(&docs).unwrap().members, ["e", "f"]);
+    assert_eq!(state.tab_groups.get(&docs).unwrap().name, "Docs");
+    let refused = act(&mut state, json!({"action":"group","agentIds":["other"],"name":"No"}));
+    assert_eq!(refused["ok"], false, "a tab of the open workspace is not one of ws");
+
+    let named = act(&mut state, json!({"action":"rename_group","groupId":docs,"name":"Guides"}));
+    assert_eq!(named["ok"], true);
+    assert_eq!(state.tab_groups.get(&docs).unwrap().name, "Guides");
+    act(&mut state, json!({"action":"set_group_color","groupId":docs,"color":"cyan"}));
+    assert_eq!(state.tab_groups.get(&docs).unwrap().color, TabGroupColor::Cyan);
+
+    assert_eq!(act(&mut state, json!({"action":"ungroup","agentId":"f"}))["ok"], true);
+    assert_eq!(state.tab_groups.get(&docs).unwrap().members, ["e"]);
+    assert_eq!(act(&mut state, json!({"action":"ungroup","groupId":docs}))["ok"], true);
+    assert!(state.tab_groups.get(&docs).is_none());
+
+    // Going to a tab is what switch_tab is for.
+    organize(&mut state, &mut rx, json!({"action":"switch_tab","workspaceId":"ws","agentId":"c"}));
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("ws"));
+    assert_eq!(state.selected_agent_id.as_deref(), Some("c"));
 }
