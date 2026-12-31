@@ -22,7 +22,7 @@ use crate::ui::{
     CARD_MARGIN, CARD_RADIUS, accounts, across, add_project, arena, browser, bug_reports,
     command_center, curtain, explorer, frame_stats, glass, link_card, manager_dictation, ping,
     quick_terminal, settings, sidebar, stroll, switcher, sync_window_title, tab_drag, tabs,
-    timeline, titlebar, vibe, widgets, win2k_window, winxp_window,
+    timeline, titlebar, vibe, visual_ask, widgets, win2k_window, winxp_window,
 };
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
@@ -137,6 +137,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.changes.everything();
     }
     state.sync_manager(&ctx);
+    visual_ask::sync(state);
     state.sync_resource_qos(&ctx);
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
@@ -585,9 +586,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_goal_clear_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
     let sortie_modal = state.confirm_sortie(&ctx);
+    let visual_ask_modal = visual_ask::show_modal(&ctx, state);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
     let is_covered = sortie_modal
+        || visual_ask_modal
         || state.loss_question.is_some()
         || state.manager.resources.confirming()
         || state.account_dialog.is_some()

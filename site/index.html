@@ -24,6 +24,7 @@
 <script src="assets/copy.js" defer></script>
 <script src="assets/tour.js" defer></script>
 <script src="assets/showcase.js" defer></script>
+<script src="assets/visual-ask.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -100,6 +101,14 @@
     <div><h3>Control the workspace</h3><p>Ask Manager to change live settings, split a chat, launch a Sortie VM or open <a href="#spydr">Execution Timeline</a> or <a href="#resources">Auto-optimize</a>. On a local daemon managed by <code>tp</code>, it can inspect <code>tp config</code> and set <a href="doc:daemon.md#git-executable">experimental <code>ugit</code></a>. Git is the default.</p></div>
     <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Rename the chat, edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
   </div>
+</section>
+
+<section id="visual-ask" class="pane visual-ask" aria-labelledby="visual-ask-title">
+  <div class="va-intro">
+    <h2 id="visual-ask-title">Visual Ask</h2>
+    <p>Let coding agents ask questions visually instead of plain text lists. The bundled <code>paseo-visual-ask</code> plugin exposes the <code>visual_ask</code> tool for seven native TPUI widgets, each returning structured JSON. Open the Command Palette (<kbd>Ctrl+K</kbd>) and choose <strong>Visual Ask Playground</strong> to try all seven with sample data, or <a href="doc:plugins/paseo-visual-ask/README.md#supported-widgets">read the Visual Ask guide</a>.</p>
+  </div>
+  {{visual-ask}}
 </section>
 
 <section id="tour" class="pane" aria-labelledby="tour-title" tabindex="0" hidden>

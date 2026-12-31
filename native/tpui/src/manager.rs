@@ -695,6 +695,7 @@ pub const fn active_view_key(view: ActiveView) -> &'static str {
         ActiveView::Sweep => "sweep",
         ActiveView::ImportSessions => "import_sessions",
         ActiveView::BugReports => "bug_reports",
+        ActiveView::VisualAsk => "visual_ask",
     }
 }
 
@@ -721,6 +722,7 @@ fn parse_active_view(name: &str) -> Option<ActiveView> {
         "sweep" => Some(ActiveView::Sweep),
         "import_sessions" | "import-sessions" | "import" => Some(ActiveView::ImportSessions),
         "bug_reports" | "bug-reports" => Some(ActiveView::BugReports),
+        "visual_ask" | "visual-ask" => Some(ActiveView::VisualAsk),
         _ => None,
     }
 }

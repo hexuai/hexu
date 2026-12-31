@@ -1442,6 +1442,276 @@ figcaption { margin-top: .75rem }
   color: var(--quiet);
 }
 
+/* Visual Ask showcase (Liquid Glass, Dark, Light, and reduced motion) */
+.visual-ask {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.va-intro p {
+  margin-top: 0.75rem;
+  color: var(--quiet);
+}
+
+.va-themes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 1.15rem;
+}
+
+.va-themes[hidden] {
+  display: none;
+}
+
+.va-themes button {
+  padding: 0.45rem 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 540;
+}
+
+.va-themes [aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--page);
+  border-color: var(--ink);
+}
+
+.va-showcase {
+  padding: clamp(1rem, 2.5vw, 1.75rem);
+  border-radius: var(--round);
+  border: 1px solid var(--line);
+}
+
+.va-theme-glass {
+  --va-card-bg: rgb(255 255 255 / 0.56);
+  --va-card-border: rgb(255 255 255 / 0.65);
+  --va-card-ink: #0d1425;
+  --va-card-quiet: #3d4a66;
+  --va-surface: rgb(255 255 255 / 0.68);
+  --va-accent: #1d74f5;
+  background:
+    radial-gradient(40% 60% at 15% 20%, rgb(255 255 255 / 0.9), transparent 72%),
+    radial-gradient(45% 80% at 85% 85%, rgb(148 175 242 / 0.85), transparent 74%),
+    #c6d8f2;
+  color: var(--va-card-ink);
+}
+
+.va-theme-dark {
+  --va-card-bg: #111b31;
+  --va-card-border: #2a3654;
+  --va-card-ink: #edf1fa;
+  --va-card-quiet: #a3afc8;
+  --va-surface: #0a1122;
+  --va-accent: #38bdf8;
+  background: #070d1c;
+  color: var(--va-card-ink);
+}
+
+.va-theme-light {
+  --va-card-bg: #ffffff;
+  --va-card-border: #d3dae7;
+  --va-card-ink: #0d1425;
+  --va-card-quiet: #55607a;
+  --va-surface: #f4f6fa;
+  --va-accent: #0f62fe;
+  background: #edf0f6;
+  color: var(--va-card-ink);
+}
+
+.va-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: 0.9rem;
+}
+
+.va-grid-compact {
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.65rem;
+}
+
+.va-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 1rem;
+  border-radius: 0.9rem;
+  background: var(--va-card-bg);
+  border: 1px solid var(--va-card-border);
+  backdrop-filter: blur(14px);
+  color: var(--va-card-ink);
+}
+
+.va-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.va-num {
+  display: grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 999px;
+  background: var(--va-accent);
+  color: #ffffff;
+  font: 650 0.84rem/1 var(--mono);
+  flex: none;
+}
+
+.va-card h3 {
+  font-size: 1.05rem;
+  color: var(--va-card-ink);
+}
+
+.va-sub,
+.va-desc {
+  color: var(--va-card-quiet);
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+.va-preview {
+  border-radius: 0.6rem;
+  overflow: hidden;
+}
+
+.va-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.va-surface { fill: var(--va-surface); stroke: var(--va-card-border); stroke-width: 1 }
+.va-muted-bar { fill: var(--va-card-border) }
+.va-card-bar { fill: var(--va-card-bg); stroke: var(--va-card-border); stroke-width: 1 }
+.va-accent-box { fill: color-mix(in srgb, var(--va-accent) 18%, transparent); stroke: var(--va-accent); stroke-width: 1.5 }
+.va-accent-fill { fill: color-mix(in srgb, var(--va-accent) 16%, var(--va-surface)); stroke: var(--va-accent); stroke-width: 1 }
+.va-stroke-coral { fill: none; stroke: #ff4d4f; stroke-width: 2.2; stroke-linecap: round }
+.va-pin { fill: #ff4d4f }
+.va-pin-text { fill: #ffffff; font: 700 11px var(--mono) }
+.va-grid-line { stroke: var(--va-card-border); stroke-width: 1 }
+.va-cross { stroke: var(--va-accent); stroke-width: 1; stroke-dasharray: 3 3 }
+.va-puck { fill: var(--va-accent); stroke: #ffffff; stroke-width: 1.5 }
+.va-divider { stroke: var(--va-accent); stroke-width: 2 }
+.va-wire { fill: none; stroke: var(--va-accent); stroke-width: 2.2 }
+.va-node { fill: var(--va-card-bg); stroke: var(--va-card-border); stroke-width: 1.2 }
+.va-node-active { stroke: var(--va-accent); stroke-width: 2 }
+.va-node-crossed { opacity: 0.65 }
+.va-sticky { fill: #fbbf24 }
+
+.va-mini-nudger,
+.va-mini-pad,
+.va-mini-swipe,
+.va-mini-motion {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.va-nudger-stage {
+  display: grid;
+  place-items: center;
+  min-height: 5.5rem;
+  padding: 0.5rem;
+  border-radius: 0.5rem;
+  background: var(--va-surface);
+  border: 1px solid var(--va-card-border);
+}
+
+.va-nudger-card {
+  display: grid;
+  gap: 0.15rem;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--va-accent);
+  background: var(--va-card-bg);
+  font-size: 0.82rem;
+}
+
+.va-slider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--va-card-quiet);
+}
+
+.va-readout,
+.va-json {
+  display: block;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.45rem;
+  background: var(--va-surface);
+  color: var(--va-card-quiet);
+  font: 500 0.76rem/1.35 var(--mono);
+  overflow-x: auto;
+}
+
+.va-mini-board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.va-col {
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+  padding: 0.4rem;
+  border-radius: 0.45rem;
+  background: var(--va-surface);
+  border: 1px solid var(--va-card-border);
+  font-size: 0.72rem;
+}
+
+.va-col span {
+  padding: 0.2rem 0.35rem;
+  border-radius: 0.3rem;
+  background: var(--va-card-bg);
+  border: 1px solid var(--va-card-border);
+}
+
+.va-motion-track {
+  position: relative;
+  height: 1.4rem;
+  border-radius: 999px;
+  background: var(--va-surface);
+  border: 1px solid var(--va-card-border);
+}
+
+.va-motion-dot {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  width: 0.95rem;
+  height: 0.95rem;
+  border-radius: 999px;
+  background: var(--va-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .va-motion-dot {
+    animation: va-glide 2.2s cubic-bezier(0.2, 0.9, 0.25, 1) infinite alternate;
+  }
+}
+
+@keyframes va-glide {
+  from { transform: translateX(0); }
+  to { transform: translateX(9rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .va-motion-dot {
+    animation: none;
+    transform: translateX(4.5rem);
+  }
+}
+
 /* The page ends on the promenade of Stroll. */
 .closing {
   position: relative;
