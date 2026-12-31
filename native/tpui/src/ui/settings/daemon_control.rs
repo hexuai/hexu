@@ -1404,8 +1404,9 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             if !primary.is_empty() {
                 row_rule(ui, p);
             }
-            let label = format!("Mounts and daemon settings ({})", more.len());
-            fold_row(ui, p, &label, &mut state.show_more_config, |_| {});
+            fold_row(ui, p, "Mounts and daemon settings", &mut state.show_more_config, |ui| {
+                ui.label(muted(p, &more.len().to_string()));
+            });
             if state.show_more_config {
                 for setting in &more {
                     row_rule(ui, p);
