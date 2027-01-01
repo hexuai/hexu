@@ -31,7 +31,7 @@ Files in `scripts/plugin-host`:
 
 With no client entry, hexu-ui can compile a Manager bridge for a server-only plugin that opts in through its manifest.
 
-Every plugin requires `paseo-plugin.json` and installs on the Paseo daemon (which runs `index.server.ts`).
+The Paseo daemon reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts a hexu manifest.
 
 ### DSH plugins
 

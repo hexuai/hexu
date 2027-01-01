@@ -60,7 +60,7 @@ Treat action inputs as untrusted and validate them in the server handler. Return
 
 Put an independent plugin root inside your existing tool checkout. For example, `gust/hexu-plugin/` can sit alongside the tool's source, with its own manifest, server entry, native entry, and README. Copy the [external repo starter](../../examples/plugins/external-repo-starter/hexu-plugin/README.md) and point your server probe at your tool. Keep tool commands fixed or validate allowed arguments before running them. Set a short timeout and return only the fields the UI or Manager needs.
 
-Install the subfolder by absolute path during development. For a managed Git install, use `paseo plugin install github:owner/tool:hexu-plugin --ref v1.0.0` with your repository and ref. The daemon loads the manifest in the selected subfolder.
+Install the subfolder by absolute path during development. For a managed Git install, use `paseo plugin install github:owner/tool:hexu-plugin --ref v1.0.0` with your repository and ref. The daemon loads the manifest in the selected subfolder. For discovery and installation through hexu, see [Install a plugin from a repository](external-plugins.md).
 
 ## Verify both halves
 

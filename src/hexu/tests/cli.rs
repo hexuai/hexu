@@ -88,7 +88,7 @@ fn schema_help_and_aliases() {
     assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
     expected["version"] = json!(version.trim());
     let commands = expected["commands"].as_array_mut().unwrap();
-    assert_eq!(commands.len(), 34);
+    assert_eq!(commands.len(), 39);
     for item in commands {
         item.as_object_mut().unwrap().shift_remove("examples");
         let name = item["name"].as_str().unwrap();
@@ -1193,3 +1193,6 @@ fn migration_moves_turbopaseo_to_hexu() {
     let again = plain(&["migrate", "--fix"]);
     assert_eq!(again["changed"], false, "{}", again["applied"]);
 }
+
+#[path = "cli/repositories.rs"]
+mod repositories;

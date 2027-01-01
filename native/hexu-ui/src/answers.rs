@@ -165,6 +165,14 @@ impl AppState {
             }
             Ask::EnablePluginsForManager(path) => self.manager_plugins_enabled(path, output),
             Ask::InstallManager(_) => self.manager_install_finished(output),
+            Ask::EnablePluginsForRepo(path) => {
+                if self.gallery.installing.as_ref() == Some(&path) {
+                    match output {
+                        Ok(_) => self.ask(Ask::InstallPlugin(path)),
+                        Err(error) => self.take_answer(Ask::InstallPlugin(path), Err(error)),
+                    }
+                }
+            }
             Ask::InstallPlugin(source) => {
                 if self.gallery.installing.as_ref() != Some(&source) {
                     return;
@@ -1221,6 +1229,22 @@ mod tests {
         assert!(sent.try_recv().is_err());
         let errors = state.gallery.error.as_deref().unwrap();
         assert!(errors.contains("update Plugin one. offline") && errors.contains("update Plugin two. The daemon"));
+    }
+
+    #[test]
+    fn repo_install_only_follows_successful_enable_for_the_pending_path() {
+        let (mut state, mut sent, _events) = state();
+        let enable = Ask::EnablePluginsForRepo("/plugins/gust".into());
+        state.gallery.installing = Some("/plugins/other".into());
+        state.take_answer(enable.clone(), Ok(Value::Null));
+        assert!(sent.try_recv().is_err());
+        state.gallery.installing = Some("/plugins/gust".into());
+        state.take_answer(enable.clone(), Err("denied".into()));
+        assert!(sent.try_recv().is_err() && !state.gallery.busy());
+        assert!(state.gallery.error.as_deref().unwrap().contains("denied"));
+        state.gallery.installing = Some("/plugins/gust".into());
+        state.take_answer(enable, Ok(Value::Null));
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(Ask::InstallPlugin(path))) if path == "/plugins/gust"));
     }
 
     #[test]

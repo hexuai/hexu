@@ -50,7 +50,7 @@ See the shared [connection offer schema](../../paseo/packages/protocol/src/conne
 
 | Item | Interoperability |
 | --- | --- |
-| Manifest | Both daemons load `paseo-plugin.json`. The repository does not implement a separate `hexu-plugin.json` manifest. The `hexu-plugin/` folder name is a convention for packaging an [external tool plugin](../../examples/plugins/external-repo-starter/hexu-plugin/README.md). |
+| Manifest | Both daemons load `paseo-plugin.json`. The [hexu repository installer](../guides/external-plugins.md#repository-layout) also accepts `hexu-plugin.json` and supplies a Paseo-compatible manifest during installation. The `hexu-plugin/` folder name is a convention for packaging an [external tool plugin](../../examples/plugins/external-repo-starter/hexu-plugin/README.md). |
 | Dual client | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) uses `index.hexu.tsx` in hexu and `index.client.tsx` in Paseo web, desktop, and mobile. Both call the same `index.server.ts` handlers through shared contracts. See the [adapter rules](plugin-interface.md#adapters) and [authoring guide](../guides/writing-plugins.md). |
 | Plugin RPCs and data | Daemons own installation, settings, and RPC execution. Version requirements and permissions still apply. For hexud server-side compilation and its cache, see [external plugins without Node.js](../guides/porffor-port.md#external-plugins-without-nodejs). |
 | CLI | `hexu` installs, starts, and manages hexud. The upstream `paseo` CLI can target a compatible running hexud with `--host`. Some hexu installs place a `paseo` launcher on PATH, so check which executable you invoke when comparing runtimes. |

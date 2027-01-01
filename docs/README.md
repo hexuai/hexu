@@ -46,6 +46,7 @@ Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from
 Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/hexu-ui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/hexu-ui.md#plugin-controls) in hexu.
 
 - [Write and ship a plugin](guides/writing-plugins.md): first install, adapter selection, Manager actions, and tests
+- [Install from a repository or folder](guides/external-plugins.md) with Settings, the CLI or Manager
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
 - [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
