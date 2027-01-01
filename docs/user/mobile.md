@@ -25,6 +25,10 @@ Enter a WebSocket address the device can reach, such as
 **Connect**. The default `127.0.0.1:6767` listener is local to the host. On a
 physical phone, `127.0.0.1` refers to the phone itself.
 
+The apps remember a direct address without a query after a successful
+connection. Pairing links and query-bearing addresses stay in the current
+app session.
+
 An iOS Simulator on the daemon’s Mac can use `ws://127.0.0.1:6767/ws`. An
 Android emulator can use a loopback URL when its app checkout’s test guide
 sets up an ADB port forward. Use the URL and port from that guide.
