@@ -194,7 +194,7 @@ hexu term attach review
 - `hexu releases`: retained, active, rollback releases.
 - `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
 - `hexu prune [--dry-run] [--keep <N>]`: preview/delete older releases (default keep 3, min 1).
-- `hexu remove`: remove release/links (stop daemon first; keeps launcher, `~/.hexu`, `~/.paseo`).
+- `hexu remove` or `hexu uninstall`: run `hexu stop` first, then remove managed releases and launchers. The `hexu` command, daemon home and saved settings stay in place. On macOS, the app in Applications also stays installed. Run `hexu install` with the same daemon home to reuse its saved data. If the daemon home is inside the managed release directory, removal stops to protect it.
 
 Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu status`. `hexu` <= v0.22.4-13: run `hexu update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
 
