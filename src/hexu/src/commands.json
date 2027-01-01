@@ -1583,6 +1583,238 @@
       ]
     },
     {
+      "name": "skills list",
+      "description": "List installed and available bundled Hexu skills. Use skills update --check to check Git sources for changes.",
+      "effects": "read_only",
+      "mutating": false,
+      "args": [],
+      "errors": [
+        "io",
+        "usage"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "skills",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "status",
+                "type": "string",
+                "enum": [
+                  "installed",
+                  "update-available",
+                  "modified",
+                  "available"
+                ]
+              },
+              {
+                "name": "source",
+                "type": "string",
+                "enum": [
+                  "bundled",
+                  "local",
+                  "git"
+                ]
+              },
+              {
+                "name": "path",
+                "type": "string"
+              }
+            ]
+          }
+        }
+      ],
+      "examples": [
+        "hexu skills list --json"
+      ]
+    },
+    {
+      "name": "skills install",
+      "description": "Install a named skill or use --all to install every skill from the selected source. Bundled skills are available offline. Use --force to replace a modified skill directory.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "skill name"
+        },
+        {
+          "name": "--all",
+          "type": "boolean",
+          "description": "select all skills"
+        },
+        {
+          "name": "--from",
+          "type": "string",
+          "description": "local skill folder or Git repository URL"
+        },
+        {
+          "name": "--dir",
+          "type": "path",
+          "description": "destination skills directory (default: ~/.agents/skills)"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "allow replacing or removing a locally modified skill"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "timeout",
+        "io",
+        "locked",
+        "usage"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "installed",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "unchanged",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skipped_user",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "examples": [
+        "hexu skills install hexu-ui-plugin",
+        "hexu skills install --all --from ./skills"
+      ]
+    },
+    {
+      "name": "skills update",
+      "description": "Refresh installed skills from their recorded sources. With no name, update all installed skills. Locally modified copies are listed in skipped_user unless you pass --force.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "skill name"
+        },
+        {
+          "name": "--all",
+          "type": "boolean",
+          "description": "select all skills"
+        },
+        {
+          "name": "--check",
+          "type": "boolean",
+          "description": "report pending updates without writing"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "allow replacing or removing a locally modified skill"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "timeout",
+        "io",
+        "locked",
+        "usage"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "updated",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "update_available",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "unchanged",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skipped_user",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "examples": [
+        "hexu skills update --check",
+        "hexu skills update hexu-ui-plugin"
+      ]
+    },
+    {
+      "name": "skills remove",
+      "description": "Remove installed copies of a named skill. Pass --force to remove directories containing local changes.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "skill name",
+          "required": true
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "allow replacing or removing a locally modified skill"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "removed",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "examples": [
+        "hexu skills remove hexu-ui-plugin"
+      ]
+    },
+    {
       "name": "start",
       "description": "Start the daemon within the limits of hexu config. A daemon that runs already keeps its limits. The limits cover its agents, terminals and scripts too. They need Linux.",
       "effects": "idempotent",

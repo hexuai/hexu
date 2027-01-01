@@ -66,7 +66,7 @@ jobs:
           porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision hexu/VERSION src/hexu
             native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
             native/transcribe native/xterm native/hexu-ui/src/protocol.rs native/hexu-ui/src/turbopaseo.rs
-            native/hexu-ui/standard-paseo.ts native/hexu-ui/skills native/hexu-ui/testdata
+            native/hexu-ui/standard-paseo.ts native/hexu-ui/skills native/hexu-ui/src/skills/catalog.rs native/hexu-ui/testdata
             scripts/build-porffor-plugin-so.mjs scripts/plugin-host scripts/build-tp3-native.mjs scripts/install.test.ts
             ':(glob)scripts/porffor-*check.*' scripts/porffor-replay.py scripts/precompile-bundled-plugins.ts
             scripts/single-licenses.ts scripts/stage-bundled-plugins.ts scripts/static-libs.sh

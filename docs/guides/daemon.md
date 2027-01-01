@@ -44,6 +44,17 @@ Verify port 6770; [connect the app](hexu-ui.md#connect-to-a-daemon) to `ws://127
 
 If Manager is missing on a compatible local daemon, `hexu-ui` installs/enables `<PASEO_HOME>/plugins/.hexu-ui/paseo-manager/` live, sets `pluginsEnabled` only if unset and no other plugin would start, keeps disabled plugins off, remembers per-daemon removals, reloads only unmodified own copies. `hexu plugins sync` does not reload running daemons; run [`hexu restart`](#commands) on hexu.
 
+## Manage local skills
+
+Use `hexu skills` to manage local `SKILL.md` directories. The launcher includes the [desktop skills](hexu-ui.md#skills) and the built-in Paseo skills for offline installation.
+
+- `hexu skills list --json` reports each installed copy and each available bundled skill with its source, path, and status. Status is `installed`, `update-available`, `modified`, or `available`. Listing checks bundled and local sources offline. Use `update --check` to check a Git source.
+- `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. Hexu takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. Hexu remembers custom directories across commands.
+- `hexu skills update --check` reports pending updates without changing installed copies. Drop `--check` to apply updates. Pass a name to select one skill across the supported agent directories and registered custom directories. Use `--all` or omit the name to select all installed skills.
+- `hexu skills remove <name>` removes the named skill from those directories. Review the paths with `list` first.
+
+Hexu records installed file hashes in `.paseo-managed-files.json`. Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. Hexu rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
+
 ## Use `hexu-ui` with an existing Paseo or Paseo Bun daemon
 
 Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install `hexu-ui` alone](hexu-ui.md#install-or-build), [connect](hexu-ui.md#connect-to-a-daemon). Check [compatibility](hexu-ui.md#daemon-compatibility) before switching.
@@ -135,7 +146,7 @@ Agents, sessions and workspaces stay in `~/.paseo`.
 - `hexu restart`: replace supervisor+worker with saved [limits](#memory-and-cpu-limits).
 - `hexu stop`: stop daemon, agents, terminals.
 - `hexu config [list|get|set|unset]`: list/edit `<name> [<value>]`. `hexu config list --json` returns `items` + shared launcher `path` ([limits](#memory-and-cpu-limits), [mounts](#temporary-filesystem)). Home `config.json` stores [workspace containment](#per-workspace-containment), [ugit](#git-executable), [worktree dir](#workspace-folders).
-- [`hexu migrate`](#migrate-from-paseo-or-paseo-bun), [`hexu plugins sync`](#bundled-plugins), [`hexu pair`](#pair-another-device), [`hexu ssh <host>`](#connect-over-ssh-hexu-ssh) (`--list`), [`hexu term`](#scriptable-terminals-and-events), [`hexu events`](#scriptable-terminals-and-events) (text/NDJSON).
+- [`hexu migrate`](#migrate-from-paseo-or-paseo-bun), [`hexu plugins sync`](#bundled-plugins), [`hexu skills`](#manage-local-skills), [`hexu pair`](#pair-another-device), [`hexu ssh <host>`](#connect-over-ssh-hexu-ssh) (`--list`), [`hexu term`](#scriptable-terminals-and-events), [`hexu events`](#scriptable-terminals-and-events) (text/NDJSON).
 
 **Verify target before `--force`** (`stop`/`reload`/`restart` across installs).
 

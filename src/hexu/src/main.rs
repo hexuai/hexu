@@ -9,6 +9,9 @@ mod migrate;
 mod plugins;
 mod service;
 mod settings;
+#[path = "../../../native/hexu-ui/src/skills/catalog.rs"]
+mod skill_catalog;
+mod skills;
 mod ssh;
 mod status;
 mod term;
@@ -237,6 +240,9 @@ fn run(c: &Cli) -> Result<i32> {
         "install" | "update" => updates::run(c, &p)?,
         "remove" | "prune" | "rollback" | "releases" => install::manage(c, &p)?,
         "plugins sync" => plugins::command(c, &p)?,
+        "skills list" | "skills install" | "skills update" | "skills remove" => {
+            skills::command(c, &p)?
+        }
         "doctor" | "status" | "logs" => status::run(c, &p)?,
         "computer-use" => computer_use::command(c)?,
         "service" => service::command(c, &p)?,
