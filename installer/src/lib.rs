@@ -706,13 +706,14 @@ fn link_ui_launcher(
 fn seed_plugins_and_skills(
     hexu_exe: &Path,
     config: &InstallConfig,
+    home: &Path,
     daemon_installed: bool,
     warnings: &mut Vec<String>,
 ) {
-    if daemon_installed && !fs_ops::preserve_existing_paseo(&config.paseo_home) {
+    if daemon_installed && !fs_ops::preserve_existing_paseo(home) {
         let mut cmd = Command::new(hexu_exe);
         cmd.args(["plugins", "sync", "--home"])
-            .arg(&config.paseo_home)
+            .arg(home)
             .env("HEXU_PREFIX", &config.prefix);
         match fs_ops::run_command(&mut cmd, 30) {
             Ok(out) if out.status.success() => {}
@@ -730,7 +731,7 @@ fn seed_plugins_and_skills(
     skills_cmd
         .args(["skills", "install", "--all"])
         .env("HEXU_PREFIX", &config.prefix)
-        .env("PASEO_HOME", &config.paseo_home);
+        .env("PASEO_HOME", home);
     match fs_ops::run_command(&mut skills_cmd, 30) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
@@ -823,13 +824,21 @@ pub fn run_install(
     });
     on_event(ProgressEvent::OverallPercent(0.90));
 
-    if !config.skip_system_integration && fs_ops::env_non_empty("PASEO_HOME").is_none() {
-        if let Err(err) = fs_ops::paseo_home::link(&fs_ops::user_home()) {
-            warnings.push(format!("could not link ~/.hexu/paseo: {err}"));
+    let user = fs_ops::user_home();
+    let layout = fs_ops::paseo_home::Layout::new(&user);
+    if !config.skip_system_integration && fs_ops::paseo_home::named(&user).is_none() {
+        if let Err(err) = layout.link() {
+            warnings.push(format!(
+                "could not link {} and {}: {err}",
+                layout.home.display(),
+                layout.upstream.display()
+            ));
         }
     }
+    // The link may be new, and hexu uses its own name for the home.
+    let home = layout.rebase(&config.paseo_home);
 
-    seed_plugins_and_skills(&hexu_exe, config, daemon_exe.is_some(), &mut warnings);
+    seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
 
     let path_updated = match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
         Ok(changed) => changed,

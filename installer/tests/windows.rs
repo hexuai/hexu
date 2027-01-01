@@ -1,5 +1,5 @@
-//! Runs the built installer on Windows: launchers, replacing a running program, the junction to the
-//! Paseo home and, when `HEXU_TEST_WINDOWS_SYSTEM` is set, the `Path` of the user, the Start Menu
+//! Runs the built installer on Windows: launchers, replacing a running program, the junction for
+//! upstream Paseo and, when `HEXU_TEST_WINDOWS_SYSTEM` is set, the `Path` of the user, the Start Menu
 //! shortcut and the URL handlers. Those three stay in the account that runs the test, so only set the
 //! variable on a throwaway machine.
 #![cfg(windows)]
@@ -254,14 +254,14 @@ fn installs_and_reinstalls_on_windows() {
     if !system {
         return;
     }
-    let bridge = home.join(".hexu").join("paseo");
-    assert!(
-        fs::read_link(&bridge).is_ok(),
-        "no junction at {}",
-        bridge.display()
-    );
-    fs::write(home.join(".paseo").join("marker"), "shared").unwrap();
-    assert_eq!(fs::read_to_string(bridge.join("marker")).unwrap(), "shared");
+    // A new home is a folder of hexu, and a later Paseo finds it through the junction.
+    let server = home.join(".hexu").join("server").join("paseo");
+    let paseo = home.join(".paseo");
+    assert!(fs::read_link(&server).is_err(), "{} is a link", server.display());
+    assert!(fs::read_link(&paseo).is_ok(), "no junction at {}", paseo.display());
+    fs::write(paseo.join("marker"), "shared").unwrap();
+    assert_eq!(fs::read_to_string(server.join("marker")).unwrap(), "shared");
+    assert!(calls.contains(&server.display().to_string()), "{calls}");
 
     let path = registry(r"HKCU\Environment", &["/v", "Path"]);
     assert_eq!(

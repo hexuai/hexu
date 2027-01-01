@@ -27,6 +27,7 @@ Static Linux resolves `/etc/hosts` and DNS only (no Avahi `.local`). Install Git
 Launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no hexu markers), skips `paseo`, leaves existing commands/daemons/units untouched ([plugins](#bundled-plugins)). **Released installers may pull older launchers that write plugins to existing homes.** Use an unused prefix, home, and port in a separate shell (keep trial `bin` off `PATH`, Linux x64/macOS):
 
 ```sh
+unset HEXU_HOME
 export HEXU_PREFIX="$HOME/.local/hexu-trial" PASEO_HOME="$HOME/.paseo-trial" PASEO_LISTEN=127.0.0.1:6770
 curl -fsSL https://hexu.ai/install.sh | sh
 "$HEXU_PREFIX/bin/hexu" start
@@ -63,20 +64,21 @@ Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; 
 
 ## Shared Paseo home
 
-`~/.hexu` (`HEXU_HOME`) holds shared state and `~/.hexu/<backend>` backend data. `hexu-paseo` shares sessions and workspaces with upstream Paseo by default.
+`~/.hexu` (`HEXU_HOME`) holds shared state and `~/.hexu/server/<backend>` backend data. `hexu-paseo` shares sessions and workspaces with upstream Paseo by default.
 
 | Path | Holds |
 | --- | --- |
-| `~/.hexu/paseo` | Link to `~/.paseo`: `paseo.db`, agents, sessions, workspaces, plugins, daemon settings |
+| `~/.hexu/server/paseo` | One folder with `~/.paseo`: `paseo.db`, agents, sessions, workspaces, plugins, daemon settings |
 | `~/.hexu/config.json` | [Settings of the `hexu` CLI](#memory-and-cpu-limits) |
 | `~/.hexu/ui/` | Settings and state of the app |
 
-Daemon home precedence is `--home <path>` → `PASEO_HOME` → `~/.hexu/paseo` target → `~/.paseo`. Explicit overrides skip link creation. Standalone server and upstream `paseo` use `--home`, `PASEO_HOME` or `~/.paseo`.
+Daemon home precedence is `--home <path>` → `$HEXU_HOME/server/paseo` → `PASEO_HOME` → `~/.hexu/server/paseo`. With both variables set, `$HEXU_HOME/server/paseo` shares the folder that `PASEO_HOME` names. `--home` or `PASEO_HOME` alone skips link creation. Standalone server and upstream `paseo` use `--home`, `PASEO_HOME` or `~/.paseo`.
 
-Without an override, `hexu install`, `start`, `restart`, `service install` and `migrate --fix` create missing home and link without moving or copying data. Windows uses a junction without symlink privileges.
+Without an override, `hexu install`, `update`, `start`, `restart`, `plugins sync`, `plugin add`, `service install` and `migrate --fix` create missing home and link without moving or copying data. An existing `~/.paseo` stays and `~/.hexu/server/paseo` links to it. Otherwise `~/.hexu/server/paseo` is the folder and `~/.paseo` the link. [`hexu migrate --move-home --fix`](../migration.md#one-folder-for-both-daemons) moves an existing one. Windows uses a junction without symlink privileges.
 
-- Redirect `~/.hexu/paseo` by replacing the link yourself. hexu preserves existing links.
-- For isolation, use a real directory there.
+- Redirect `~/.hexu/server/paseo` by replacing the link yourself. hexu preserves existing links.
+- For isolation, use a real directory there beside an existing `~/.paseo`. `hexu migrate` reports the two homes.
+- `~/.hexu/paseo` is the link of hexu 1.1.10 and older. Its folder becomes `~/.hexu/server/paseo`.
 - Missing target (e.g. disconnected drive) makes `hexu start` exit 3 without creating an empty home.
 
 ### Switch between hexu and Paseo
@@ -121,7 +123,7 @@ Rollback: [switch back](#switch-between-hexu-and-paseo); restore other files fro
 
 Audits: system packages/global installs/shims (Homebrew, Nix, Flatpak, Scoop, Chocolatey); `PATH` order/symlinks/shell files/agent config/crontabs; user/vendor systemd units, lingering, mount assertions, LaunchAgents, Windows Startup/Scheduled Tasks, XDG autostart; stale sockets, orphans, home/DB ownership, worktrees, unpacked releases, prereqs, plugin conflicts.
 
-Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
+Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--move-home` (with fixes, move `~/.paseo` to `~/.hexu/server/paseo` and leave a link; daemon stopped); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
 
 Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks inspect-only.
 
@@ -133,7 +135,7 @@ TurboPaseo (hexu’s former name) cannot self-update to hexu.
 2. Run `hexu migrate --dry-run` then `hexu migrate`. Migration copies `turbopaseo/config.json` to `~/.hexu/config.json`, adopts bundled plugins and moves the service to `hexu.service`. Once unused, it removes `paseo-tp`, `tpui`, releases and menu entries and moves `tp` aside.
 3. First `hexu-ui` launch copies `tpui` settings, drafts, pairings and statistics to `~/.hexu/ui/`. Crashes, bug reports and microVM records stay behind.
 
-Agents, sessions and workspaces remain in `~/.paseo`.
+Agents, sessions and workspaces remain in `~/.paseo`, which hexu names `~/.hexu/server/paseo`.
 
 ## Commands
 
@@ -185,7 +187,7 @@ hexu term attach review
 - `hexu releases`: retained, active, rollback releases.
 - `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
 - `hexu prune [--dry-run] [--keep <N>]`: preview/delete older releases (default keep 3, min 1).
-- `hexu remove`: remove release/links (stop daemon first; keeps launcher, settings, `~/.paseo`).
+- `hexu remove`: remove release/links (stop daemon first; keeps launcher, `~/.hexu`, `~/.paseo`).
 
 Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu status`. `hexu` <= v0.22.4-13: run `hexu update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
 

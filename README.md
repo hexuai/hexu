@@ -40,7 +40,7 @@ Keep `hexu-server` running across reboots:
 
 ### Connect to an existing host
 
-`hexu-ui` connects to local or remote `hexu-server` hosts, custom [backends](docs/reference/backends.md), or an existing Paseo daemon without migration. State lives in `~/.hexu` (`~/.hexu/paseo` links to `~/.paseo` for drop-in interoperability). Preview `hexu migrate --dry-run` before switching an existing installation; see [Getting started](docs/user/getting-started.md).
+`hexu-ui` connects to local or remote `hexu-server` hosts, custom [backends](docs/reference/backends.md), or an existing Paseo daemon without migration. State lives in `~/.hexu` (`~/.hexu/server/paseo` and `~/.paseo` are one folder, for drop-in interoperability). Preview `hexu migrate --dry-run` before switching an existing installation; see [Getting started](docs/user/getting-started.md).
 
 ## Repositories
 

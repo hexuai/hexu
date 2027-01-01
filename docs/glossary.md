@@ -23,7 +23,7 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 | `hexu-<backend>-<job>` | Helper binaries for a first-party backend, such as `hexu-paseo-daemon`, `hexu-paseo-worker`, `hexu-paseo-terminal-worker`, `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `hexu-paseo-plugin-compiler`, `libhexu-paseo-pty`, and `libhexu-paseo-sherpa`. Upstream interop flags and marker files (such as `--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain unchanged. |
 | `Backend` | In `hexu-server`, the trait that abstracts managed process lifecycle and the private endpoint. In `hexu-ui`, the separate trait for client command and event adapters. See [the two boundaries](architecture.md#two-backend-boundaries). |
 | `PaseoBackend` | The 1.0 server implementation of `Backend`. It starts and supervises the sibling `hexu-paseo` executable. |
-| `~/.hexu/<backend>` | Per-backend data path under `HEXU_HOME` (`~/.hexu`). For `hexu-paseo`, `~/.hexu/paseo` links to `~/.paseo` by default so upstream Paseo installations can interoperate. |
+| `~/.hexu/server/<backend>` | Per-backend data path under `HEXU_HOME` (`~/.hexu`). For `hexu-paseo`, `~/.hexu/server/paseo` and `~/.paseo` are one folder by default, so upstream Paseo sees the same data. |
 | Paseo / Standard Paseo | Separate upstream project (`getpaseo/paseo`). The `hexu-paseo` backend implements its protocol and home layout. |
 | TurboPaseo / TPUI / `tp` | Former names of hexu, `hexu-ui`, and `hexu`. See [migration](guides/daemon.md#migrate-from-turbopaseo). |
 
