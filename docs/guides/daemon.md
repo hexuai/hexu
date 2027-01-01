@@ -92,6 +92,7 @@ Before switching, compare the installed backend’s `package.json` version with 
 
 - Paseo 0.23+ uses `paseo.db`. Added columns/tables remain compatible. Breaking changes cause older daemons to refuse startup (`DatabaseSchemaTooNewError`) without modifying data. Update the older daemon.
 - Earlier Paseo cannot see sessions migrated into `paseo.db`.
+- If upstream Paseo reports missing entry points for bundled Alias, [restore its original plugin entry](../migration.md#restore-the-original-alias-plugin).
 
 After fresh installation or `hexu migrate`, check `readlink -f "$(command -v paseo)"`. If `<prefix>/bin/paseo` targets the managed server, substitute upstream Paseo’s path below.
 
