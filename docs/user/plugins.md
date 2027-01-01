@@ -10,7 +10,7 @@ Plugins add daemon RPCs, agent tools, Manager actions and native `hexu-ui` scree
 
 ### CLI (`hexu plugin`)
 
-Follow the [CLI walkthrough](../guides/external-plugins.md#cli). Installs default to disabled. Use `--enable` to activate at next daemon start.
+Follow the [CLI walkthrough](../guides/external-plugins.md#cli) to install a plugin and choose when to enable it.
 
 See [Git sources, manifests and Manager actions](../guides/external-plugins.md#source-reference).
 
