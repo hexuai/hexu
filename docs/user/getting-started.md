@@ -74,7 +74,7 @@ if you already have the CLI binary.
 
 ## Connect to an existing backend
 
-Choose **Connect** in `hexu-ui` and enter the daemon's WebSocket address.
+In the setup wizard, choose **Connect to another computer**. You can also connect later in **Settings → Connection**. Paste the daemon's pairing link or enter its `ws://` or `wss://` address. If Hexu says the relay address is missing its key, copy the complete pairing link from the host and try again.
 For the default listener on this computer, you can also run:
 
 ```sh
