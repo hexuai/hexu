@@ -30,7 +30,7 @@ use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
-    hairline,
+    paint_hairline,
     has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, menu_width, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
     paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, scroll_into_view, search_field,
     select, menu_caption,
@@ -127,6 +127,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         state.project_icons_version.hash(&mut h);
         state.command_center.open.hash(&mut h);
         state.tools_open.hash(&mut h);
+        state.sidebar_navigation_height.map(f32::to_bits).hash(&mut h);
         state.filter_open_tabs.hash(&mut h);
         state.sidebar_filter.hash(&mut h);
         (state.sidebar_grouping as u8).hash(&mut h);
@@ -200,21 +201,59 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             });
             ui.add_space(section_gap);
         }
-        let nav_height = if full_width {
-            (ui.available_height() * 0.30).min(224.0)
+        let separate_status = ui.max_rect().width() < 240.0 + ui_row(185.0);
+        let footer_height = ui_row(28.0)
+            + FOOTER_CONTROLS_HEIGHT
+            + if separate_status { ui_row(22.0) } else { 0.0 };
+        let search_extra = if state.sidebar_filter.trim().is_empty() {
+            0.0
+        } else {
+            4.0 + ui_row(26.0)
+        };
+        let search_gap = if compact { 2.0 } else { 6.0 };
+        let list_gap = if compact { 0.0 } else { 2.0 };
+        let nav_row = ui_row(density.sidebar_nav_row_height());
+        let list_well = if p.win2k || p.winxp || p.macos9 || p.nextstep { 4.0 } else { 0.0 };
+        let workspace_min = 2.0 * section_gap + 1.0
+            + ui_row(CONTROL_HEIGHT) + search_extra + search_gap
+            + nav_row + list_gap + list_well + 2.0 * ui_row(density.sidebar_row_height())
+            + density.sidebar_row_spacing();
+        let available = ui.available_height();
+        let scale = ui.pixels_per_point();
+        let bounds = navigation_bounds(
+            available - footer_height - state.update_toast.covers,
+            workspace_min,
+            nav_row,
+            scale,
+        );
+        let default_height = if full_width {
+            (available * 0.30).min(224.0)
         } else {
             let share = if state.tools_open && compact { 0.49 } else { 0.52 };
-            (ui.available_height() * share).min(480.0)
+            (available * share).min(480.0)
         };
+        let nav_height = state.sidebar_navigation_height.unwrap_or(default_height.max(64.0));
+        let nav_height = bounds.clamp((nav_height * scale).round() / scale);
+        let nav_top = ui.cursor().top();
         let mut actions = ListActions::default();
-        egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
-            // A click opens a page after its row was drawn, which is then revealed in the next frame.
-            let page = open_page(state);
-            show_attention(ui, state, &p, &pill, &mut actions);
-            reveal_page(ui, page, &pill);
-        });
+        let nav = egui::ScrollArea::vertical()
+            .id_salt("agent_navigation")
+            .min_scrolled_height(0.0)
+            .max_height(nav_height)
+            .show(ui, |ui| {
+                // A click opens a page after its row was drawn, which is then revealed in the next frame.
+                let page = open_page(state);
+                show_attention(ui, state, &p, &pill, &mut actions);
+                reveal_page(ui, page, &pill);
+            });
+        let height = ((ui.cursor().top() - nav_top) * scale).round() / scale;
+        let max = bounds.max.min((nav.content_size.y * scale).round() / scale);
+        let bounds = Rangef::new(bounds.min.min(max), max);
         ui.add_space(section_gap);
-        hairline(ui, &p);
+        if show_navigation_splitter(ui, &p, height, bounds, &mut state.sidebar_navigation_height) {
+            state.changes.pane(Pane::Sidebar);
+            ui.request_repaint();
+        }
         ui.add_space(section_gap);
         pane::row(ui, part("search"), |ui| {
             inset(ui, |ui| {
@@ -233,26 +272,21 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             });
             0.0
         });
-        ui.add_space(if compact { 2.0 } else { 6.0 });
+        ui.add_space(search_gap);
         // Header displays match count and grouping toggle.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         pane::row(ui, part("list_header"), |ui| {
             show_list_header(ui, state, tree, &p, full_width);
             0.0
         });
-        ui.add_space(if compact { 0.0 } else { 2.0 });
+        ui.add_space(list_gap);
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-        let footer_width = ui.max_rect().width();
-        let separate_status = footer_width < 240.0 + ui_row(185.0);
-        let footer_height = ui_row(28.0)
-            + FOOTER_CONTROLS_HEIGHT
-            + if separate_status { ui_row(22.0) } else { 0.0 };
         let list = Rect::from_min_max(
             ui.cursor().min,
             Pos2::new(
                 ui.max_rect().right(),
-                ui.max_rect().bottom() - footer_height,
+                (ui.max_rect().bottom() - footer_height).max(ui.cursor().top()),
             ),
         );
         state.update_toast.sidebar = Some(list);
@@ -326,6 +360,80 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 })
             });
     }
+}
+
+fn navigation_bounds(available: f32, workspace_min: f32, nav_row: f32, scale: f32) -> Rangef {
+    let max = ((available - workspace_min) * scale).floor().max(0.0) / scale;
+    Rangef::new(((nav_row * scale).ceil() / scale).min(max), max)
+}
+
+fn show_navigation_splitter(
+    ui: &mut Ui,
+    p: &Palette,
+    height: f32,
+    bounds: Rangef,
+    preferred: &mut Option<f32>,
+) -> bool {
+    let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    let id = ui.make_persistent_id("navigation_splitter");
+    let mut response = ui
+        .interact(rule.expand2(Vec2::new(0.0, 4.0)), id, Sense::click_and_drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    let before = *preferred;
+    let grab_id = id.with("grab_offset");
+    let dragging = response.dragged_by(egui::PointerButton::Primary);
+
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        response.request_focus();
+        if let (Some(pos), Some(delta)) = (response.interact_pointer_pos(), response.total_drag_delta()) {
+            ui.data_mut(|d| d.insert_temp(grab_id, pos.y - delta.y - rule.center().y));
+        }
+    }
+
+    let mut delta = 0.0;
+    if (dragging || response.drag_stopped_by(egui::PointerButton::Primary))
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(grab) = ui.data(|d| d.get_temp::<f32>(grab_id))
+    {
+        delta = pos.y - rule.center().y - grab;
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<f32>(grab_id));
+    }
+    if response.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() });
+        });
+        delta += 8.0 * ui.input_mut(|input| {
+            let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            down as f32 - up as f32
+        });
+    }
+
+    let scale = ui.pixels_per_point();
+    let delta = (delta * scale).round() / scale;
+    let target = bounds.clamp(height + delta);
+    if response.double_clicked_by(egui::PointerButton::Primary) {
+        *preferred = None;
+    } else if delta != 0.0 && target != height && bounds.min < bounds.max {
+        *preferred = Some(target);
+    }
+    if *preferred != before {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(height), "Resize sidebar sections"));
+
+    if response.has_focus() || response.hovered() || dragging {
+        let top = (rule.top() * scale).round() / scale;
+        let thickness = (2.0 * scale).round().max(1.0) / scale;
+        let highlight = Rect::from_x_y_ranges(rule.x_range(), top..=top + thickness);
+        let color = if dragging || response.has_focus() { p.accent_bright } else { p.border_accent };
+        ui.painter().rect_filled(highlight, CornerRadius::ZERO, color);
+    } else {
+        paint_hairline(ui, p, rule);
+    }
+    *preferred != before
 }
 
 /// Lays `content` out with the sidebar's side margins.
@@ -4796,6 +4904,146 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SplitFrame {
+        handle: Pos2,
+        upper: f32,
+        list: Rect,
+        cursor: egui::CursorIcon,
+    }
+
+    fn split_frame(
+        ctx: &egui::Context,
+        state: &mut AppState,
+        time: &mut f64,
+        window_height: f32,
+        events: Vec<egui::Event>,
+    ) -> SplitFrame {
+        *time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, window_height))),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accessible sidebar");
+        let node = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Resize sidebar sections")).then_some(node))
+            .expect("accessible splitter");
+        assert_eq!(node.role(), egui::accesskit::Role::Slider);
+        assert!(node.supports_action(egui::accesskit::Action::Focus));
+        let bounds = node.bounds().expect("splitter bounds");
+        assert_eq!(bounds.y1 - bounds.y0, 9.0);
+        SplitFrame {
+            handle: Pos2::new(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            ),
+            upper: node.numeric_value().expect("upper section height") as f32,
+            list: state.update_toast.sidebar.expect("workspace list"),
+            cursor: out.platform_output.cursor_icon,
+        }
+    }
+
+    fn split_button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn sidebar_split_drag_keyboard_and_double_click() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.working_open = true;
+        for i in 1..32 {
+            let mut agent = state.agents["agent-0"].snapshot.clone();
+            agent.id = format!("agent-{i}");
+            state.agents.insert(agent.id.clone(), crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.rebuild_sorted_agents();
+        state.config.animate_interface = false;
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, height, events| split_frame(&ctx, state, &mut time, height, events);
+        let default = frame(&mut state, 1000.0, vec![]);
+        assert_eq!(state.sidebar_navigation_height, None);
+
+        let grab = default.handle + Vec2::new(0.0, 3.0);
+        let hover = frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(grab)]);
+        assert_eq!(hover.cursor, egui::CursorIcon::ResizeVertical);
+        frame(&mut state, 1000.0, vec![split_button(grab, true)]);
+        let up = grab - Vec2::new(0.0, 120.0);
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(up)]);
+        let moved_up = frame(&mut state, 1000.0, vec![]);
+        assert_eq!(moved_up.upper, default.upper - 120.0);
+        assert_eq!(moved_up.list.height(), default.list.height() + 120.0);
+        let down = up + Vec2::new(0.0, 64.0);
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(down)]);
+        frame(&mut state, 1000.0, vec![split_button(down, false)]);
+        let moved_down = frame(&mut state, 1000.0, vec![]);
+        assert_eq!(moved_down.upper, moved_up.upper + 64.0);
+        assert_eq!(moved_down.list.height(), moved_up.list.height() - 64.0);
+        assert_eq!(state.sidebar_navigation_height, Some(moved_down.upper));
+
+        frame(&mut state, 1000.0, crate::ui::tests::key_press(egui::Key::ArrowUp));
+        assert_eq!(state.sidebar_navigation_height, Some(moved_down.upper - 8.0));
+        frame(&mut state, 1000.0, crate::ui::tests::key_press(egui::Key::ArrowDown));
+        assert_eq!(state.sidebar_navigation_height, Some(moved_down.upper));
+        let at = frame(&mut state, 1000.0, vec![]).handle;
+        for _ in 0..2 {
+            frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(at), split_button(at, true)]);
+            frame(&mut state, 1000.0, vec![split_button(at, false)]);
+        }
+        assert_eq!(state.sidebar_navigation_height, None);
+        let reset = frame(&mut state, 1000.0, vec![]);
+        assert_eq!(reset.upper, default.upper);
+        assert_eq!(reset.list.height(), default.list.height());
+
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(reset.handle)]);
+        frame(&mut state, 1000.0, vec![split_button(reset.handle, true)]);
+        let top = reset.handle - Vec2::new(0.0, 1000.0);
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(top)]);
+        frame(&mut state, 1000.0, vec![split_button(top, false)]);
+        let minimum = frame(&mut state, 1000.0, vec![]);
+        assert_eq!(minimum.upper, ui_row(state.config.density.sidebar_nav_row_height()));
+
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(minimum.handle)]);
+        frame(&mut state, 1000.0, vec![split_button(minimum.handle, true)]);
+        let bottom = minimum.handle + Vec2::new(0.0, 1000.0);
+        frame(&mut state, 1000.0, vec![egui::Event::PointerMoved(bottom)]);
+        frame(&mut state, 1000.0, vec![split_button(bottom, false)]);
+        let expanded = frame(&mut state, 1000.0, vec![]);
+        assert!(expanded.upper > default.upper);
+        let preference = state.sidebar_navigation_height;
+        assert_eq!(preference, Some(expanded.upper));
+        state.sidebar_filter = "repo".into();
+        let short = frame(&mut state, 460.0, vec![]);
+        assert!(short.upper < expanded.upper);
+        assert!(short.list.height() >= 2.0 * ui_row(state.config.density.sidebar_row_height()));
+        assert_eq!(state.sidebar_navigation_height, preference);
+
+        state.working_open = false;
+        state.inbox_open = false;
+        state.tools_open = false;
+        state.changes.pane(Pane::Sidebar);
+        let collapsed = frame(&mut state, 1000.0, vec![]);
+        assert!(collapsed.upper <= 2.0 * ui_row(state.config.density.sidebar_nav_row_height()));
+        assert_eq!(state.sidebar_navigation_height, preference);
+    }
+
+    #[test]
+    fn sidebar_split_bounds_reserve_both_sections_when_there_is_room() {
+        let bounds = navigation_bounds(301.75, 132.0, 28.0, 1.0);
+        assert_eq!(bounds.clamp(-100.0), 28.0);
+        assert_eq!(bounds.clamp(1000.0), 169.0);
+        assert_eq!(navigation_bounds(140.0, 132.0, 28.0, 1.0), Rangef::new(8.0, 8.0));
+        assert_eq!(navigation_bounds(100.0, 132.0, 28.0, 1.0), Rangef::new(0.0, 0.0));
+        let zoomed = navigation_bounds(150.5, 100.0, 22.0, 1.25);
+        assert_eq!(zoomed.min * 1.25, 28.0);
+        assert_eq!(zoomed.max * 1.25, 63.0);
+    }
 
     #[test]
     fn a_spent_quota_is_readable_on_every_row_of_the_themes_that_adjust_it() {
