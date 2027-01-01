@@ -1,0 +1,6 @@
+{
+  "id": "forge",
+  "name": "Forge",
+  "description": "Review GitHub pull requests and GitLab merge requests.",
+  "requirements": { "paseo": ">=0.23.0" }
+}
