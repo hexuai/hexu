@@ -81,8 +81,15 @@ jobs:
             (cd src/hexu && cargo xwin build --release --locked --target "$target")
             mkdir -p dist
             cp "src/hexu/target/$target/release/hexu.exe" dist/hexu-windows-x64.exe
+            cp "src/hexu/target/$target/release/hexu-installer.exe" dist/hexu-installer-windows-x64.exe
             bash scripts/ci-verify-cross.sh "$target" dist/hexu-windows-x64.exe
-            (cd dist && sha256sum hexu-windows-x64.exe > hexu-windows-x64.exe.sha256 && sha256sum -c hexu-windows-x64.exe.sha256)
+            bash scripts/ci-verify-cross.sh "$target" dist/hexu-installer-windows-x64.exe gui
+            (
+              cd dist
+              sha256sum hexu-windows-x64.exe > hexu-windows-x64.exe.sha256
+              sha256sum hexu-installer-windows-x64.exe > hexu-installer-windows-x64.exe.sha256
+              sha256sum -c hexu-windows-x64.exe.sha256 hexu-installer-windows-x64.exe.sha256
+            )
             exit 0
           fi
           target=()
@@ -173,7 +180,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LC_ALL=C sort -k2 hexu-linux-x64.sha256 hexu-windows-x64.exe.sha256 > SHA256SUMS
+          LC_ALL=C sort -k2 hexu-linux-x64.sha256 hexu-windows-x64.exe.sha256 hexu-installer-windows-x64.exe.sha256 > SHA256SUMS
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest=false --generate-notes -- *
