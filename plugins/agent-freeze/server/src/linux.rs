@@ -10,6 +10,11 @@ fn group(pid:u32)->Option<PathBuf>{
     Some(dir)
 }
 pub fn delegated()->bool{group(process::id()).is_some()}
+pub fn frozen_group(tree:&[Member])->Option<String>{
+    let dir=private_group(tree)?;
+    fs::read_to_string(dir.join("cgroup.events")).ok()?.lines()
+        .any(|l|l=="frozen 1").then(||dir.to_string_lossy().into_owned())
+}
 pub fn private_group(tree:&[Member])->Option<PathBuf>{
     let dir=group(tree[0].pid)?;
     if fs::read_dir(&dir).ok()?.any(|e|e.map_or(true,|v|v.path().is_dir())){return None}
@@ -62,7 +67,13 @@ pub fn dump(tree:&[Member],dir:&str)->Result<()>{
     let status=Command::new("nsenter").args(["-t",&pid.to_string(),"--preserve-credentials","-U","-m","-p",
         "criu","dump","--no-default-config","--unprivileged","--shell-job","--tcp-close","--ghost-limit","16M",
         "-o","dump.log","-D",dir,"-t",ids.last().unwrap()]).status()?;
-    ensure!(status.success(),"CRIU dump failed. Inspect dump.log");
+    if !status.success() {
+        let log=fs::read_to_string(Path::new(dir).join("dump.log")).unwrap_or_default();
+        let reason=log.lines().rev().find(|s|s.contains("Error")&&!s.contains("Dumping FAILED"))
+            .and_then(|s|s.split_once("Error (")).and_then(|(_,s)|s.split_once("):"))
+            .map(|(source,_)|source).unwrap_or("namespace or descriptor check");
+        bail!("CRIU dump failed at {reason}. Check ptrace and external descriptors.")
+    }
     ensure!(tree.iter().all(|m|platform::born(m.pid).ok().as_ref()!=Some(&m.born)),"Processes still present");
     Ok(())
 }
@@ -77,7 +88,11 @@ pub fn namespace(args:&[String])->Result<()>{
         let id=env::var("HEXU_AGENT_ID").or_else(|_|env::var("PASEO_AGENT_ID"))?;
         ensure!(args.len()>2,"Pass the agent executable");
         cmd.args(["/bin/sh","-c",r#"id=$1; shift; sleep 0.01
-HEXU_AGENT_ID="$id" PASEO_AGENT_ID="$id" HEXU_FREEZE_ISOLATED=1 setsid "$@" </dev/null &
+out=$(readlink /proc/$$/fd/1) || exit 1
+err=$(readlink /proc/$$/fd/2) || exit 1
+[ "$out" = /dev/null ] || [ -f "$out" ] || exit 1
+[ "$err" = /dev/null ] || [ -f "$err" ] || exit 1
+HEXU_AGENT_ID="$id" PASEO_AGENT_ID="$id" HEXU_FREEZE_ISOLATED=1 setsid "$@" </dev/null >>"$out" 2>>"$err" &
 wait $!
 rc=$?
 sleep 1
@@ -86,7 +101,7 @@ exit $rc"#,"launch",&id]).args(&args[2..]);
     }
     let path=args.get(2).context("Missing image path")?;
     let mut child=cmd.args(["criu","restore","--no-default-config","--unprivileged","--shell-job","--tcp-close",
-        "-D",path,"-o","restore.log"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        "-D",path,"-v3","-o","restore.log"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .process_group(0).spawn()?;
     for _ in 0..150 {
         ensure!(child.try_wait()?.is_none(),"CRIU restore failed. Inspect restore.log");

@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { Capabilities, Dashboard, Kind, Mode, Target } from "../shared/types";
-import { diskKind, Microvm, Native, sameTree, type Binding, type Scan } from "./drivers";
+import { diskKind, guestDriver, Microvm, Native, sameTree, type Binding, type Scan } from "./drivers";
 import { Store, summary, type Saved } from "./store";
 
 type Api = PluginServerContext["paseo"];
@@ -21,8 +21,21 @@ function providerCheckpoint(r: Saved) {
   return r.kind === "durable-session" || r.kind === "microvm-durable-session";
 }
 export function reconcile(r: Saved, scan: Scan) {
-  if (r.mode === "suspend" && r.status === "frozen" && r.driver !== "microvm" &&
-      (r.boot !== scan.boot || !sameTree(r.tree, scan.trees[r.agentId]))) {
+  const tree = scan.trees[r.agentId];
+  if (r.machine) return false;
+  if (r.mode === "suspend" && r.status === "preparing" && r.boot === scan.boot &&
+      sameTree(r.tree,tree) && tree?.stopped) {
+    r.tree = tree;
+    r.engine = tree.group ? "cgroup.freeze" : "SIGSTOP";
+    r.status = "frozen";
+    return true;
+  }
+  if (r.mode === "checkpoint" && r.status === "preparing" && providerCheckpoint(r) && !tree && r.session) {
+    r.status = "checkpointed";
+    return true;
+  }
+  if (r.mode === "suspend" && r.status === "frozen" &&
+      (r.boot !== scan.boot || !sameTree(r.tree, tree))) {
     r.status = "stale";
     r.reason = r.boot !== scan.boot ? "Memory freezes end on reboot" : "Process exited or changed identity";
     return true;
@@ -54,35 +67,48 @@ export class Service {
         diagnostic: "Install the native helper as a regular user. " + String(e) };
     }
   }
-  private records(scan: Scan) {
-    return this.store.all().map(r => {
-      if (!this.busy && reconcile(r, scan)) this.store.write(r);
-      return summary(r);
-    });
+  private driver(id: string) {
+    const guest = this.store.guest(id);
+    return guest ? guestDriver(this.native, id, guest) : this.native;
   }
-  async list() { return { records: this.records(await this.native.discoverTree()) }; }
+  private async records(scan: Scan) {
+    const entries = [];
+    for (const r of this.store.all()) {
+      if (!this.busy && (!r.guest || JSON.stringify(r.guest) === JSON.stringify(this.store.guest(r.agentId)))) {
+        const current = r.guest ? await this.driver(r.agentId).discoverTree() : scan;
+        if (!this.busy && reconcile(r, current)) this.store.write(r);
+      }
+      entries.push(summary(r));
+    }
+    return entries;
+  }
+  async list() { return { records: await this.records(await this.native.discoverTree()) }; }
   async dashboard(api: Api, selected?: string): Promise<Dashboard> {
     const caps = await this.capabilities();
     const active: Target[] = [];
     if (!caps.memory) return { ...caps, active, records: this.store.all().map(summary) };
     const scan = await this.native.discoverTree();
-    const records = this.records(scan);
-    const add = (a: Agent) => {
+    const records = await this.records(scan);
+    const add = async (a: Agent) => {
       if (a.archivedAt || a.internal || manager(a) || records.some(r => r.agentId === a.id)) return;
-      const tree = scan.trees[a.id];
-      const vm = machine(a);
+      const driver = this.driver(a.id);
+      const view = driver.guest ? await driver.discoverTree() : scan;
+      const probe = driver.guest ? await driver.capabilities(view) : caps;
+      const tree = view.trees[a.id];
+      const vm = driver.guest ? undefined : machine(a);
       if (!tree && !vm) return;
       active.push({ agentId: a.id, title: a.title || a.id, treePids: tree?.members.map(m => m.pid) || [],
-        driver: vm ? "microvm" : caps.memory!, disk: diskKind(caps, tree, !!a.persistence?.sessionId, vm) });
+        driver: vm || (driver.guest && "machine" in driver.guest) ? "microvm" : probe.memory!,
+        disk: diskKind(probe, tree, !!a.persistence?.sessionId, vm, driver.guest) });
     };
     if (selected) {
       const snapshot = await api.agents.ref(selected).refresh();
-      if (snapshot) add(snapshot.agent);
+      if (snapshot) await add(snapshot.agent);
     } else {
       let cursor: string | undefined;
       do {
         const page = await api.agents.list({ includeBackground: true, page: { limit: 200, cursor } });
-        for (const entry of page.entries) add(entry.agent);
+        for (const entry of page.entries) await add(entry.agent);
         cursor = page.pageInfo.nextCursor ?? undefined;
       } while (cursor);
     }
@@ -95,16 +121,17 @@ export class Service {
       const ref = api.agents.ref(id);
       const a = (await ref.refresh())?.agent;
       if (!a || a.id !== id || a.archivedAt || a.internal || manager(a)) throw Error("Protected or missing agent");
-      const scan = await this.native.discoverTree();
+      const native = this.driver(id);
+      const scan = await native.discoverTree();
       const tree = scan.trees[id];
-      const vm = machine(a);
+      const vm = native.guest ? undefined : machine(a);
       if (!tree && !vm) throw Error("No exclusive tagged process tree");
-      const backend = vm ? new Microvm(this.native, vm) : this.native;
+      const backend = vm ? new Microvm(native, vm) : native;
       if (backend instanceof Microvm) await backend.check(id, "running");
       const caps = await backend.capabilities(scan);
       if (!caps.memory) throw Error(caps.diagnostic);
       const disk = mode === "checkpoint";
-      const kind = disk ? diskKind(caps, tree, !!a.persistence?.sessionId, vm) : "memory";
+      const kind = disk ? diskKind(caps, tree, !!a.persistence?.sessionId, vm, native.guest) : "memory";
       if (!kind || (expected && expected !== kind)) throw Error("Requested checkpoint engine unavailable. Refresh.");
       const session = a.persistence?.sessionId ? {
         provider: a.provider, sessionId: a.persistence.sessionId, nativeHandle: a.persistence.nativeHandle,
@@ -115,7 +142,9 @@ export class Service {
         timestamp: new Date().toISOString(), mode: disk ? "checkpoint" : "suspend",
         status: "preparing", tree, rootPid: tree?.members[0].pid ?? null, treePids: tree?.members.map(m => m.pid) ?? [],
         boot: scan.boot, engine: vm && !disk ? "machine pause" : kind, kind, machine: vm,
-        driver: kind === "criu-image" ? "linux-criu" : caps.memory,
+        guest: native.guest,
+        driver: native.guest && "machine" in native.guest ? "microvm" :
+          kind === "criu-image" ? (native.guest ? "wsl2-criu" : "linux-criu") : caps.memory,
         size: 0, session: disk ? session : undefined, checkpointPath: this.store.prepare(id, disk) };
       this.store.write(r);
       try {
@@ -133,7 +162,7 @@ export class Service {
         return summary(r);
       } catch (error) {
         if (!disk && r.status === "frozen") await backend.resumeMemory(r);
-        if (!disk || (r.status === "preparing" && !vm && sameTree(tree, (await this.native.discoverTree()).trees[id])))
+        if (!disk || (r.status === "preparing" && !vm && sameTree(tree, (await native.discoverTree()).trees[id])))
           this.store.remove(id);
         throw error;
       }
@@ -143,10 +172,12 @@ export class Service {
     return this.change(async () => {
       const r = this.store.read(id);
       if (!r) throw Error("No freeze record");
-      const scan = await this.native.discoverTree();
+      const native = this.driver(id);
+      if (JSON.stringify(native.guest) !== JSON.stringify(r.guest)) throw Error("Guest mapping changed");
+      const scan = await native.discoverTree();
       if (reconcile(r, scan)) this.store.write(r);
       if (r.status !== "checkpointed" && r.status !== "frozen") throw Error(r.reason || "Inspect incomplete operation");
-      const backend = r.machine ? new Microvm(this.native, r.machine) : this.native;
+      const backend = r.machine ? new Microvm(native, r.machine) : native;
       if (r.mode === "suspend") await backend.resumeMemory(r);
       else {
         if (scan.trees[id] && !r.machine) throw Error("Agent already running");

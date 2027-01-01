@@ -12,7 +12,7 @@ pub fn boot()->Result<String>{
 #[cfg(windows)]
 pub fn boot()->Result<String>{
     // A creation timestamp is unique across boots even when the PID repeats.
-    Ok(System::boot_time().to_string())
+    Ok("FILETIME".into())
 }
 #[cfg(target_os="linux")]
 pub fn born(pid:u32)->Result<String>{

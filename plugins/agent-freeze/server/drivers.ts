@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Capabilities, Driver, Kind } from "../shared/types";
@@ -8,6 +10,7 @@ export type Tree = {
   members: { pid: number; parent: number; born: string; name: string }[];
   group: string | null;
   image: boolean;
+  stopped?: boolean;
 };
 export type Scan = { trees: Record<string, Tree>; group: boolean; boot: string };
 export type Binding = {
@@ -45,11 +48,11 @@ export interface FreezeDriver {
 }
 
 export class Native implements FreezeDriver {
-  constructor(readonly command: Run = run, readonly platform = process.platform) {}
+  constructor(readonly command: Run = run, readonly platform = process.platform, readonly guest?: Guest) {}
   private invoke(...args: string[]) {
     const name = "hexu-agent-freeze" + (this.platform === "win32" ? ".exe" : "");
     const helper = process.env.HEXU_FREEZE_HELPER || join(process.env.CARGO_HOME || join(homedir(), ".cargo"), "bin", name);
-    return this.command(helper, args);
+    return this.command(this.guest ? "hexu-agent-freeze" : helper, args);
   }
   async discoverTree(): Promise<Scan> {
     return JSON.parse(await this.invoke("scan"));
@@ -79,8 +82,8 @@ export class Native implements FreezeDriver {
   }
   async resumeMemory(r: Saved) { await this.invoke("resume", r.agentId, JSON.stringify(r.tree)); }
   async suspendDisk(r: Saved) {
-    if (r.kind === "criu-image") {
-      await this.invoke("dump", r.agentId, JSON.stringify(r.tree), r.checkpointPath);
+    if (r.kind === "criu-image" || r.kind === "microvm-guest-criu") {
+      await this.invoke("dump", r.agentId, JSON.stringify(r.tree), await this.images(r));
     } else {
       const scan = await this.discoverTree();
       const tree = scan.trees[r.agentId];
@@ -91,12 +94,43 @@ export class Native implements FreezeDriver {
     }
   }
   async resumeDisk(r: Saved) {
-    if (r.kind !== "criu-image") return;
-    await this.invoke("restore", r.checkpointPath);
+    if (r.kind !== "criu-image" && r.kind !== "microvm-guest-criu") return;
+    await this.invoke("restore", await this.images(r));
     const restored = (await this.discoverTree()).trees[r.agentId];
     if (!restored?.image || restored.members.length !== r.tree?.members.length)
       throw Error("Cannot verify restored tree. Inspect restore.log before retrying.");
   }
+  private async images(r: Saved) {
+    if (!this.guest) return r.checkpointPath;
+    const path = this.guest.directory + "/" + r.agentId;
+    const token = randomUUID();
+    const file = join(r.checkpointPath, ".mount-check");
+    writeFileSync(file, token, { flag: "wx", mode: 0o600 });
+    try {
+      if (await this.command("cat", [path + "/.mount-check"]) !== token)
+        throw Error("Guest checkpoint mount mismatch");
+    } finally { unlinkSync(file); }
+    return path;
+  }
+}
+
+export type Guest = { directory: string } & ({ distro: string } | { machine: Binding });
+
+// Only the host owner can configure this mapping. Neither tool input nor
+// agent metadata can choose a distro, guest executable or mount.
+export function guestDriver(host: Native, id: string, guest: Guest) {
+  if (!guest.directory.startsWith("/") || guest.directory.includes("..")) throw Error("Invalid guest mount");
+  if ("distro" in guest) {
+    if (host.platform !== "win32" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(guest.distro))
+      throw Error("Invalid WSL distribution");
+    return new Native((command,args) => host.command("wsl.exe",
+      ["--distribution",guest.distro,"--exec",command,...args]), "linux", guest);
+  }
+  const vm = new Microvm(host, guest.machine);
+  return new Native(async (command,args) => {
+    await vm.check(id,"running");
+    return host.command("smolvm", ["machine","exec","--name",guest.machine.name,"--",command,...args]);
+  }, "linux", guest);
 }
 
 export class Microvm implements FreezeDriver {
@@ -107,6 +141,7 @@ export class Microvm implements FreezeDriver {
       disk: this.binding.branchable ? "process-image" : "session-durable" };
   }
   async check(id: string, state: string) {
+    if (!/^hexu-[a-z0-9-]+$/.test(this.binding.name)) throw Error("Invalid machine name");
     const inventory = JSON.parse(await this.native.command("smolvm", ["machine", "ls", "--json"]));
     const machines = inventory.filter((m: Binding) => m.name === this.binding.name);
     const m = machines[0];
@@ -138,9 +173,9 @@ export class Microvm implements FreezeDriver {
   }
 }
 
-export function diskKind(caps: Capabilities, tree: Tree | undefined, session: boolean, machine?: Binding): Kind | null {
+export function diskKind(caps: Capabilities, tree: Tree | undefined, session: boolean, machine?: Binding, guest?: Guest): Kind | null {
   if (machine?.branchable) return "microvm-snapshot";
   if (machine) return session ? "microvm-durable-session" : null;
-  if (tree?.image && caps.disk === "process-image") return "criu-image";
+  if (tree?.image && caps.disk === "process-image") return guest && "machine" in guest ? "microvm-guest-criu" : "criu-image";
   return session ? "durable-session" : null;
 }

@@ -20,6 +20,8 @@ struct Tree {
     members: Vec<Member>,
     group: Option<String>,
     image: bool,
+    #[serde(default)]
+    stopped: bool,
 }
 #[derive(Clone)]
 struct Row {
@@ -55,7 +57,7 @@ fn snapshot() -> Result<Table> {
         let mut tags = vec![];
         for e in p.environ() {
             let Some((key,value)) = e.to_str().and_then(|v|v.split_once('=')) else {continue};
-            match key {
+            match key.to_ascii_uppercase().as_str() {
                 "HEXU_AGENT_ID" | "PASEO_AGENT_ID" => tags.push(value.to_owned()),
                 "HEXU_FREEZE_ISOLATED" => image = value == "1",
                 _ => (),
@@ -92,7 +94,7 @@ fn discover(rows: &Table, agent: &str) -> Result<Vec<Member>> {
         let pid=queue[i];
         let row=&rows[&pid];
         ensure!(pid>1 && row.owned && !row.member.born.is_empty() && row.tags.iter().all(|s|s==agent),
-            "Protected, foreign or unverifiable process {pid}");
+            "Protected, foreign or unverifiable process {pid} ({})",row.member.name);
         ensure!(i<512 && !queue[..i].contains(&pid),"Ambiguous or oversized process tree");
         members.push(row.member.clone());
         queue.extend(rows.iter().filter(|(_,r)|r.member.parent==pid).map(|(&pid,_)|pid));
@@ -124,7 +126,7 @@ fn stop(agent:&str, expected:&Tree, trim:bool) -> Result<Tree> {
                 added=true;
             }
             if !added && members.iter().all(|m|cfg!(windows)||rows[&m.pid].stopped) {
-                let mut tree=Tree{members,group:None,image:expected.image};
+                let tree=Tree{members,group:None,image:expected.image,stopped:true};
                 #[cfg(target_os="linux")]
                 if let Some(group)=linux::freeze(&tree.members)? {
                     for m in held.iter().rev() {
@@ -133,7 +135,7 @@ fn stop(agent:&str, expected:&Tree, trim:bool) -> Result<Tree> {
                             return Err(e)
                         }
                     }
-                    tree.group=Some(group);
+                    return Ok(Tree{group:Some(group),..tree});
                 }
                 return Ok(tree)
             }
@@ -155,12 +157,23 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     ensure!(unsafe{libc::geteuid()}!=0,"Run as a regular user");
     let rows=snapshot()?;
+    if op=="inspect" {
+        let id=args.get(2).context("Missing agent")?;
+        let tree=discover(&rows,id)?;
+        println!("{}",serde_json::to_string(&tree)?);
+        return Ok(())
+    }
     if op=="scan" {
         let mut found=HashMap::new();
         for tag in rows.values().flat_map(|row| &row.tags) {
             if !found.contains_key(tag) && let Ok(members)=discover(&rows,tag) {
                 let image=rows[&members[0].pid].image;
-                found.insert(tag,Tree{members,group:None,image});
+                #[cfg(target_os="linux")]
+                let group=linux::frozen_group(&members);
+                #[cfg(not(target_os="linux"))]
+                let group=None;
+                let stopped=group.is_some()||members.iter().all(|m| rows[&m.pid].stopped);
+                found.insert(tag,Tree{members,group,image,stopped});
             }
         }
         #[cfg(not(target_os="linux"))]
@@ -193,7 +206,8 @@ fn main() -> Result<()> {
                 if members.iter().all(|m|platform::born(m.pid).ok().as_ref()!=Some(&m.born)) {return Ok(())}
                 thread::sleep(Duration::from_millis(30));
             }
-            ensure!(members.iter().all(|m|!snapshot().map_or(true,|s|s.contains_key(&m.pid))),"Tree still running");
+        let remaining=snapshot()?;
+        ensure!(members.iter().all(|m|!remaining.contains_key(&m.pid)),"Tree still running");
         }
         #[cfg(target_os="linux")]
         "dump" => linux::dump(&members,args.get(4).context("Missing checkpoint")?)?,

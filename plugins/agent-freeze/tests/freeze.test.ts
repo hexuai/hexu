@@ -58,6 +58,8 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
   writeFileSync(fixtureFile, `
     const fs = require("node:fs");
     const name = process.argv[2];
+    if (!process.env.HEXU_AGENT_ID) process.exit(2);
+    if (name === "parent" && process.env.TEST_CGROUP) fs.writeFileSync(process.env.TEST_CGROUP + "/cgroup.procs", String(process.pid));
     if (name === "parent") require("node:child_process").spawn(process.execPath,[__filename,"child"],{stdio:"ignore"});
     setInterval(() => {
       if (fs.existsSync("done")) process.exit(0);
@@ -75,6 +77,7 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     expect(() => store.path("../unsafe")).toThrow();
     await expect(service.freeze(client(), tag, "auto", false, undefined, tag)).rejects.toThrow("yourself");
     await until(() => files.every(f => existsSync(f)));
+    console.log("discovered",await native.command(exe, ["inspect", tag]));
     const frozen = await service.freeze(client(), tag, "auto", process.platform === "win32");
     expect(frozen.treePids.length).toBe(2);
     const record = store.read(tag)!;
@@ -86,6 +89,7 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
       return Number(stat[13]) + Number(stat[14]);
     });
     const before = counts();
+    if (process.env.TEST_CGROUP) console.log(readFileSync(process.env.TEST_CGROUP + "/cgroup.events","utf8"));
     const cpu = process.platform === "linux" ? ticks() : [];
     await wait(450);
     expect(counts()).toEqual(before);

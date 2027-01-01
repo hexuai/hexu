@@ -2,7 +2,7 @@ import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, open
   renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Entry } from "../shared/types";
-import type { Binding, Tree } from "./drivers";
+import type { Binding, Guest, Tree } from "./drivers";
 
 export interface Session {
   provider: string;
@@ -19,10 +19,11 @@ export interface Saved extends Entry {
   tree?: Tree;
   session?: Session;
   machine?: Binding;
+  guest?: Guest;
   checkpointPath: string;
 }
 export function summary(r: Saved): Entry {
-  const { version, boot, tree, session, machine, checkpointPath, ...entry } = r;
+  const { version, boot, tree, session, machine, guest, checkpointPath, ...entry } = r;
   return entry;
 }
 function directory(path: string) {
@@ -47,6 +48,13 @@ export class Store {
   path(id: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error("Invalid agent ID");
     return join(this.root, id);
+  }
+  guest(id: string): Guest | undefined {
+    const file = join(this.root, "..", "guests.json");
+    if (!existsSync(file)) return;
+    if (!lstatSync(file).isFile()) throw Error("Invalid guest mapping");
+    const guests = JSON.parse(readFileSync(file, "utf8"));
+    if (Object.hasOwn(guests, id)) return guests[id];
   }
   prepare(id: string, disk: boolean) {
     const path = this.path(id);

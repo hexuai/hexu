@@ -10,7 +10,7 @@ const none = z.object({}).strict();
 const freeze = one.extend({
   mode: z.enum(["auto", "suspend", "checkpoint"]).default("auto"),
   trim: z.boolean().optional(),
-  kind: z.enum(["memory", "criu-image", "durable-session", "microvm-snapshot", "microvm-durable-session"]).optional(),
+  kind: z.enum(["memory", "criu-image", "durable-session", "microvm-snapshot", "microvm-guest-criu", "microvm-durable-session"]).optional(),
 });
 const remove = one.extend({ confirm: z.literal(true) });
 const output = z.record(z.string(), z.unknown());
