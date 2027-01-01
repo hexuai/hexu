@@ -2835,7 +2835,7 @@ mod tests {
         app.click(TAB_TITLE);
         assert_eq!(app.state.active_view, ActiveView::Spydr);
         assert_eq!(app.state.spydr.view.run_id(), Some(root));
-        app.click("Agent arena");
+        app.click("Agent Arena");
         assert_eq!(app.state.active_view, ActiveView::Arena);
         assert!(app.state.has_spydr_tab());
         assert!(app.state.open_tabs.iter().any(|id| id == "agent-0"));
@@ -3138,7 +3138,7 @@ mod tests {
     fn sidebar_badge_counts_runs_without_counting_subtasks() {
         let (mut app, root) = App::with_run(vec2(1280.0, 920.0));
         app.state.active_view = ActiveView::Conversation;
-        if find(&app.settle(), "Agent arena").is_none() {
+        if find(&app.settle(), "Agent Arena").is_none() {
             app.click("Tools");
         }
         let badge = |app: &mut App| {
@@ -3208,7 +3208,7 @@ mod tests {
     fn the_sidebar_has_a_row_for_it_until_the_plugin_is_turned_off() {
         let mut app = App::new(vec2(1280.0, 820.0));
         app.state.active_view = ActiveView::Conversation;
-        if find(&app.settle(), "Agent arena").is_none() {
+        if find(&app.settle(), "Agent Arena").is_none() {
             app.click("Tools");
         }
         app.click("Hive");
@@ -3218,7 +3218,7 @@ mod tests {
         app.state.enforce_active_view_enabled();
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
-        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Hive").is_none(), "{texts:?}");
+        assert!(find(&texts, "Agent Arena").is_some() && find(&texts, "Hive").is_none(), "{texts:?}");
     }
 
     #[test]

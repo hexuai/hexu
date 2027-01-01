@@ -10,7 +10,7 @@
   { "say": "Open the notification settings.", "does": "Settings: notifications" },
   { "say": "Show me the statistics page.", "does": "Statistics" },
   { "say": "Open the agent graph.", "does": "Agent graph" },
-  { "say": "Open the arena.", "does": "Agent arena" },
+  { "say": "Open the arena.", "does": "Agent Arena" },
   { "say": "Show me the workspace map.", "does": "Map of workspaces" },
   { "say": "Open the task board.", "does": "Tasks" },
   { "say": "Open schedules.", "does": "Schedules" },

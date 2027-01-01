@@ -187,7 +187,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     },
     BuiltinUi {
         id: "tpui-agent-arena",
-        name: "Agent arena",
+        name: "Agent Arena",
         summary: "Two agents answer the same question and a third one judges them.",
         adds: &[(Place::Page, "Page with the duel, also as a tab of the workspace")],
         page: Some(ActiveView::Arena),
@@ -2158,7 +2158,7 @@ mod tests {
             ("tpui-skills", "Skills"),
             ("tpui-schedules", "Schedules"),
             ("tpui-agent-graph", "Agent graph"),
-            ("tpui-agent-arena", "Agent arena"),
+            ("tpui-agent-arena", "Agent Arena"),
             ("hive", "Hive"),
             ("tpui-resources", "Resources"),
             ("tpui-map", "Map"),
