@@ -291,7 +291,8 @@ impl Takeover {
             for (path, body) in &self.files {
                 private(path, body)?
             }
-            service::systemctl("daemon-reload", "")?;
+            // Without a running user manager, as in a container, the next one reads the files.
+            let _ = service::systemctl("daemon-reload", "");
             if self.enabled {
                 service::systemctl("disable", &self.from)?;
                 service::systemctl("enable", service::UNIT)?
@@ -374,7 +375,7 @@ impl Plan {
             .flatten()
             .cloned();
         let target = service::target(p);
-        let mut enabled = 0;
+        let mut enabled = vec![];
         let systemd = Path::new("/run/systemd/system").exists();
         for name in &units {
             let paths = service::unit_files(&dirs, name);
@@ -430,7 +431,9 @@ impl Plan {
             }
             let active = service::systemd_state("is-active", name);
             let setting = service::systemd_state("is-enabled", name);
-            enabled += usize::from(setting == "enabled");
+            if setting == "enabled" {
+                enabled.push(name.as_str())
+            }
             let rewritten = rewrite(&exec, &target);
             let own = name == service::UNIT;
             if source.as_ref() == Some(name) {
@@ -624,7 +627,8 @@ impl Plan {
                 )
             }
         }
-        if enabled > 1 {
+        if enabled.len() > 1 {
+            enabled.retain(|name| *name != service::UNIT);
             self.finding(
                 "service.conflicting_systemd_units",
                 "blocker",
@@ -632,10 +636,10 @@ impl Plan {
                 "systemd-user",
                 "Multiple user services enabled",
                 "They start two daemons for one home and port. Keep one of them enabled.",
-                &format!("systemctl --user disable {}", service::PASEO_UNIT),
+                &format!("systemctl --user disable {}", enabled.join(" ")),
             )
         }
-        if enabled > 0
+        if !enabled.is_empty()
             && service::query("loginctl", &["show-user", "-p", "Linger", "--value"]).as_deref()
                 == Some("no")
         {
@@ -910,7 +914,10 @@ impl Plan {
             }
         }
         if service::query("schtasks.exe", &["/Query", "/FO", "CSV", "/V"])
-            .is_some_and(|s| s.to_lowercase().contains("paseo"))
+            .is_some_and(|tasks| {
+                let own = format!("\\{}\"", service::TASK);
+                tasks.lines().any(|line| line.to_lowercase().contains("paseo") && !line.contains(&own))
+            })
         {
             self.finding(
                 "service.windows_scheduled_task",

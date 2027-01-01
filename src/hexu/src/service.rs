@@ -6,6 +6,10 @@ pub const UNIT: &str = "hexu.service";
 pub const PASEO_UNIT: &str = "paseo.service";
 #[cfg(target_os = "macos")]
 pub const LABEL: &str = "ai.hexu.service";
+
+/// Windows scheduled task of the daemon.
+#[cfg(any(windows, test))]
+pub const TASK: &str = "hexu";
 #[cfg(target_os = "linux")]
 pub fn unit_path() -> PathBuf {
     config_root().join("systemd/user").join(UNIT)
@@ -123,7 +127,7 @@ fn scheduled_task_enabled(xml: &str) -> Option<bool> {
 fn scheduled_task_status(enabled: Option<bool>, daemon_running: Option<bool>) -> Json {
     json!({
         "manager": "schtasks",
-        "unit": "hexu",
+        "unit": TASK,
         "enabled": match enabled {
             Some(true) => "enabled",
             Some(false) => "disabled",
@@ -168,10 +172,10 @@ pub fn status(_daemon_running: impl FnOnce() -> Option<bool>) -> Json {
                 "active": if s.contains("RUNNING"){"active"}else{"inactive"},
             });
         }
-        let enabled = query("schtasks.exe", &["/Query", "/TN", "hexu", "/XML"])
+        let enabled = query("schtasks.exe", &["/Query", "/TN", TASK, "/XML"])
             .as_deref()
             .and_then(scheduled_task_enabled);
-        if enabled.is_some() || query("schtasks.exe", &["/Query", "/TN", "hexu"]).is_some() {
+        if enabled.is_some() || query("schtasks.exe", &["/Query", "/TN", TASK]).is_some() {
             // The logon task launches the daemon and exits, so use the daemon's own status.
             scheduled_task_status(enabled, _daemon_running())
         } else {
@@ -422,7 +426,7 @@ fn manage(p: &Paths, action: &str) -> Result {
             _ => Err(error("conflict", "service belongs to another installation")),
         };
     }
-    let task = |op: &str| execute("schtasks.exe", &[op, "/TN", "hexu"]);
+    let task = |op: &str| execute("schtasks.exe", &[op, "/TN", TASK]);
     match action {
         "install" => {
             p.required()?;
@@ -436,7 +440,7 @@ fn manage(p: &Paths, action: &str) -> Result {
                     "/SC",
                     "ONLOGON",
                     "/TN",
-                    "hexu",
+                    TASK,
                     "/TR",
                     &format!(
                         "\"{}\" start --home \"{}\"",
@@ -446,13 +450,13 @@ fn manage(p: &Paths, action: &str) -> Result {
                 ],
             )
         }
-        "remove" | "uninstall" => execute("schtasks.exe", &["/Delete", "/TN", "hexu", "/F"]),
+        "remove" | "uninstall" => execute("schtasks.exe", &["/Delete", "/TN", TASK, "/F"]),
         "enable" | "disable" => execute(
             "schtasks.exe",
             &[
                 "/Change",
                 "/TN",
-                "hexu",
+                TASK,
                 if action == "enable" {
                     "/ENABLE"
                 } else {

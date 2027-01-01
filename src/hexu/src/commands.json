@@ -2,7 +2,7 @@
   "clispec": "0.2",
   "name": "hexu",
   "version": "",
-  "description": "Installs the native Paseo of hexu and runs its daemon.",
+  "description": "Installs hexud, the native Paseo daemon of hexu, and runs it.",
   "output": {
     "tty": "text",
     "piped": "json"
@@ -160,7 +160,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -295,7 +295,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -351,7 +351,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -677,7 +677,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -877,7 +877,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--force",
@@ -961,7 +961,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--fix",
@@ -992,7 +992,7 @@
         {
           "name": "--install-service",
           "type": "boolean",
-          "description": "create and enable paseo.service in the user systemd directory when no Paseo user service exists (Linux)"
+          "description": "create and enable hexu.service in the user systemd directory when no Paseo user service exists (Linux)"
         }
       ],
       "errors": [
@@ -1280,7 +1280,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--lines",
@@ -1511,7 +1511,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -1591,7 +1591,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -1711,7 +1711,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--force",
@@ -1834,7 +1834,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--force",
@@ -1970,7 +1970,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--force",
@@ -2130,7 +2130,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -2311,7 +2311,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -2410,7 +2410,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -2501,7 +2501,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -2595,7 +2595,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         }
       ],
       "errors": [
@@ -2666,7 +2666,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -2783,7 +2783,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -2864,7 +2864,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -2934,7 +2934,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -3010,7 +3010,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -3065,7 +3065,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -3119,7 +3119,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",
@@ -3201,7 +3201,7 @@
         {
           "name": "--home",
           "type": "path",
-          "description": "daemon home (defaults to PASEO_HOME or ~/.paseo)"
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
         },
         {
           "name": "--host",

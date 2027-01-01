@@ -34,7 +34,7 @@ case "$1" in
   desktop-files) ;;
   *) exit 1 ;;
 esac
-printf '[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu-ui\\n' > "$2/hexu.desktop"
+printf '[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu\\n' > "$2/hexu.desktop"
 : > "$2/hexu.png"
 """
 
@@ -73,6 +73,7 @@ def check_install(hexu: str) -> None:
             **os.environ,
             "HOME": root,
             "XDG_CONFIG_HOME": root,
+            "HEXU_HOME": f"{root}/hexu",
             "HEXU_PREFIX": root,
             "PASEO_HOME": f"{root}/daemon",
             "HEXU_GITHUB": f"http://127.0.0.1:{server.server_port}",
@@ -97,13 +98,6 @@ def check_install(hexu: str) -> None:
         other.write_text("other install", encoding="utf-8")
         has_ui = len(names) > 1
         apps_dir = Path(root) / "share/applications"
-        legacy_entry = apps_dir / "hexu-ui.desktop"
-        if has_ui:
-            apps_dir.mkdir(parents=True, exist_ok=True)
-            legacy_entry.write_text(
-                "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nX-hexu-Managed=true\n",
-                encoding="utf-8",
-            )
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
@@ -111,11 +105,10 @@ def check_install(hexu: str) -> None:
         assert str(other) not in run("doctor").stdout
         assert installed() == ("one", has_ui)
         if has_ui:
-            assert not legacy_entry.exists(), "legacy hexu-managed hexu-ui.desktop must be removed"
             assert "Name=hexu" in (apps_dir / "hexu.desktop").read_text(encoding="utf-8")
         assert other.read_text(encoding="utf-8") == "other install"
         commands = ["hexud", "hexu-ui"][: len(names)]
-        assert sorted(os.listdir(links)) == ["paseo", *commands], "a draft stays"
+        assert sorted(os.listdir(links)) == sorted(["paseo", *commands]), "a draft stays"
         for command in commands:
             assert os.readlink(links / command) == str(opt / "current" / command)
         assert json.loads(run("install").stdout)["changed"] is False
@@ -164,7 +157,7 @@ def check_install(hexu: str) -> None:
         assert (opt / "previous").read_text() == f"{kept[1]}\n"
         assert run("rollback").returncode == 0
         assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
-        assert sorted(os.listdir(links)) == ["paseo", "hexud"], "a draft stays"
+        assert sorted(os.listdir(links)) == ["hexud", "paseo"], "a draft stays"
         store = ["versions"] if has_ui else []
         assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release", *store]
         assert run("remove").returncode == 0
@@ -751,6 +744,7 @@ def main() -> None:
             "HOME": root,
             "USERPROFILE": root,
             "XDG_CONFIG_HOME": root,
+            "HEXU_HOME": f"{root}/hexu",
             "HEXU_PREFIX": root,
             "PASEO_HOME": str(Path(root) / "daemon home"),
             "HEXU_GITHUB": "http://127.0.0.1:9",
@@ -865,7 +859,7 @@ def main() -> None:
         if os.name == "posix":
             # Only Linux has systemd.
             unit_file = Path(root) / "systemd/user/paseo.service"
-            unit_backup = unit_file.with_name("paseo.service.pre-hexu-migrate.bak")
+            hexu_unit = unit_file.with_name("hexu.service")
             if sys.platform == "linux":
                 unit_file.parent.mkdir(parents=True, exist_ok=True)
                 unit_file.write_text(
@@ -877,12 +871,13 @@ def main() -> None:
             assert (links / "paseo.pre-hexu-migrate.bak").read_text(encoding="utf-8") == "other install"
             assert original.resolve() == mig_bin.resolve()
             if sys.platform == "linux":
-                assert unit_backup.exists()
-                assert "hexud daemon run" in unit_file.read_text(encoding="utf-8")
+                assert "/usr/bin/paseo daemon run" in unit_file.read_text(encoding="utf-8")
+                taken_over = hexu_unit.read_text(encoding="utf-8")
+                assert "hexud daemon run" in taken_over and "Conflicts=paseo.service" in taken_over
             again_mig = data("migrate", "--fix")
             assert again_mig["changed"] is False and again_mig["applied"] == []
             unit_file.unlink(missing_ok=True)
-            unit_backup.unlink(missing_ok=True)
+            hexu_unit.unlink(missing_ok=True)
             (links / "paseo.pre-hexu-migrate.bak").unlink()
         assert data("remove")["changed"]
         fails("not_found", "logs")

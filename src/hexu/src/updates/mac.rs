@@ -20,11 +20,7 @@ pub(super) fn update(
     files::mkdir(&root)?;
     files::mkdir(&p.opt)?;
     let app = root.join("hexu.app");
-    let legacy = root.join("hexu.app");
-    if app.exists()
-        && !legacy.exists()
-        && existing.and_then(|u| u.digest(p)).as_deref() == Some(sum)
-    {
+    if app.exists() && existing.and_then(|u| u.digest(p)).as_deref() == Some(sum) {
         return Ok(false);
     }
     let media = tempfile::tempdir_in(&p.opt)?;
@@ -50,10 +46,7 @@ pub(super) fn update(
     {
         return Err(error("io", "hdiutil could not mount hexu-ui-macos.dmg"));
     }
-    let src = ["hexu.app", "hexu.app"]
-        .map(|v| disk.join(v))
-        .into_iter()
-        .find(|p| p.is_dir());
+    let src = Some(disk.join("hexu.app")).filter(|app| app.is_dir());
     let copied = src.map(|s| Command::new("ditto").arg(s).arg(&staged).status());
     if !Command::new("hdiutil")
         .args(["detach", "-quiet", "-force"])
@@ -65,12 +58,7 @@ pub(super) fn update(
         return Err(error("io", "hdiutil could not detach hexu-ui-macos.dmg"));
     }
     if !copied
-        .ok_or_else(|| {
-            error(
-                "io",
-                "hexu-ui-macos.dmg does not contain hexu.app or hexu.app",
-            )
-        })??
+        .ok_or_else(|| error("io", "hexu-ui-macos.dmg does not contain hexu.app"))??
         .success()
     {
         return Err(error("io", "ditto could not copy hexu.app"));
@@ -114,10 +102,8 @@ fn place(p: &Paths, stage: tempfile::TempDir, app: &Path, tag: &str, sum: &str) 
             ),
         ));
     }
-    for f in [staged, root.join("hexu.app")] {
-        if f.is_dir() {
-            fs::remove_dir_all(f)?
-        }
+    if staged.is_dir() {
+        fs::remove_dir_all(staged)?
     }
     private(
         &p.opt.join("hexu-ui-macos.json"),

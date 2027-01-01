@@ -20,9 +20,7 @@ fn json_file(p: impl AsRef<Path>) -> Json {
 pub fn managed(home: &Path) -> bool {
     let plugins = home.join("plugins");
     [home, &plugins].iter().any(|p| {
-        [STATE, ".hexu-bundled-plugins.json"]
-            .iter()
-            .any(|file| p.join(file).exists())
+        p.join(STATE).exists()
     }) || files::list(&plugins).iter().any(|p| {
         dir(p)
             && !p.file_name().unwrap().to_string_lossy().starts_with('.')

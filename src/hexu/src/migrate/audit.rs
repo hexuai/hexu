@@ -60,8 +60,6 @@ pub(super) fn classify(p: &Paths, path: &Path) -> (&'static str, Option<PathBuf>
         .to_lowercase();
     let kind = if real.starts_with(unpack()) {
         "standalone-unpack"
-    } else if real.starts_with(home().join(".local/hexu")) {
-        "legacy-hexu-prefix"
     } else {
         [
             ("nix", &["/nix/", "nix-profile"][..]),
@@ -212,18 +210,6 @@ impl Plan {
                 },
             )
         }
-        let legacy = home().join(".local/hexu");
-        if legacy != p.prefix && legacy.exists() {
-            self.finding(
-                "path.legacy_apart_prefix",
-                "warning",
-                &legacy,
-                "hexu",
-                "Legacy separate prefix",
-                "Check for old launchers before removing it.",
-                "",
-            )
-        }
         for (program, args, kind) in [
             ("pacman", &["-Q"][..], "pacman_paseo"),
             ("dpkg-query", &["-W", "-f=${Package}\\n"], "dpkg_paseo"),
@@ -235,8 +221,10 @@ impl Plan {
             if present(program)
                 && let Some(s) = service::query(program, args)
             {
-                for line in s.lines().filter(|l| l.to_lowercase().contains("paseo")) {
-                    let k = if program == "pacman" && line.contains("hexu") {
+                for line in s.lines().filter(|l| {
+                    l.to_lowercase().contains("paseo") || program == "pacman" && l.starts_with("hexu")
+                }) {
+                    let k = if line.starts_with("hexu") {
                         "pacman_hexu"
                     } else {
                         kind
@@ -444,7 +432,7 @@ impl Plan {
                 let unit = read(format!("/proc/{id}/cgroup")).and_then(|s| {
                     s.split('/')
                         .map(str::trim)
-                        .find(|v| v.contains("paseo") && v.ends_with(".service"))
+                        .find(|v| *v == service::UNIT || v.contains("paseo") && v.ends_with(".service"))
                         .map(String::from)
                 });
                 let can_switch =
@@ -452,7 +440,8 @@ impl Plan {
                 let manual = if can_switch {
                     String::new()
                 } else if let Some(unit) = &unit {
-                    format!("systemctl --user restart {unit}")
+                    let action = if unit == service::UNIT { "restart" } else { "start" };
+                    format!("systemctl --user {action} {}", service::UNIT)
                 } else {
                     format!("hexu restart --force --home \"{}\"", p.home.display())
                 };

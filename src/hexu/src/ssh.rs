@@ -480,7 +480,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
         msg += "\nbootstrap: installed/started hexud on remote host"
     }
     if opened {
-        msg += "\ntpui: opened"
+        msg += "\nhexu-ui: opened"
     } else {
         msg += &format!("\nconnect: hexu-ui --url {url}")
     }

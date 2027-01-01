@@ -71,18 +71,14 @@ try {
     if ($null -ne $user.OpenSubKey($classes + 'paseo\shell\open\command')) {
         throw 'Overwrote the existing Paseo protocol'
     }
-    foreach ($scheme in 'hexu', 'hexu') {
-        $key = $user.OpenSubKey($classes + $scheme)
+    $key = $user.OpenSubKey($classes + 'hexu')
+    try {
+        if ($key.GetValue('URL Protocol', $null) -cne '') { throw 'Missing protocol hexu' }
+        $open = $key.OpenSubKey('shell\open\command')
         try {
-            if ($key.GetValue('URL Protocol', $null) -cne '') { throw "Missing protocol $scheme" }
-            $open = $key.OpenSubKey('shell\open\command')
-            try {
-                if ($open.GetValue('') -cne '"C:\hexu-ui test\hexu-ui.exe" "%1"') {
-                    throw "Wrong command for $scheme"
-                }
-            } finally { $open.Dispose() }
-        } finally { $key.Dispose() }
-    }
+            if ($open.GetValue('') -cne '"C:\hexu-ui test\hexu-ui.exe" "%1"') { throw 'Wrong command for hexu' }
+        } finally { $open.Dispose() }
+    } finally { $key.Dispose() }
 } finally { $user.DeleteSubKeyTree($root, $false) }
 "#;
     let output = powershell()
@@ -115,7 +111,6 @@ mock_mime() {
     if [ "$1" = query ]; then
         case "$3" in
             x-scheme-handler/paseo) printf '%s\n' "$PASEO_TEST_HANDLER"; return "$PASEO_TEST_STATUS" ;;
-            x-scheme-handler/hexu) printf 'other.desktop\n' ;;
         esac
     else
         printf '%s %s\n' "$2" "$3"

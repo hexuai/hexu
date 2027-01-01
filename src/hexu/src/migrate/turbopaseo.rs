@@ -82,11 +82,24 @@ impl Plan {
             }
             items.push((opt.clone(), Fix::Purge))
         }
+        if cfg!(target_os = "macos") && crate::updates::installed_ui(p).is_some() {
+            for folder in [PathBuf::from("/Applications"), home().join("Applications")] {
+                items.extend(
+                    ["TurboPaseo.app", "TPUI.app"]
+                        .map(|name| folder.join(name))
+                        .into_iter()
+                        .filter(|app| app.is_dir() && !app.is_symlink())
+                        .map(|app| (app, Fix::Purge)),
+                )
+            }
+        }
         if items.is_empty() {
             return;
         }
         let used = match install::used_paths() {
-            Ok(paths) => paths.iter().any(|path| path.starts_with(&opt)),
+            Ok(paths) => paths.iter().any(|path| {
+                items.iter().any(|(item, fix)| matches!(fix, Fix::Purge) && path.starts_with(item))
+            }),
             Err(_) => true,
         };
         let ready = !used && p.binary().is_some();
@@ -97,7 +110,7 @@ impl Plan {
             "turbopaseo",
             "TurboPaseo is still installed",
             if used {
-                "Programs still run from it. Start the daemon from hexu, then run hexu migrate again."
+                "Programs still run from it. Start the daemon from hexu and close the old app, then run hexu migrate again."
             } else {
                 "hexu replaces it."
             },

@@ -76,7 +76,10 @@ pub fn link(user: &Path) -> io::Result<bool> {
         } else {
             Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("{} leads to {}, which is not a folder", link.display(), target.display()),
+                match link.read_link() {
+                    Ok(_) => format!("{} leads to {}, which is not a folder", link.display(), target.display()),
+                    Err(_) => format!("{} is not a folder or a link to one", link.display()),
+                },
             ))
         };
     }
@@ -129,6 +132,11 @@ fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("cannot link {} to {}", link.display(), target.display())))
     }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_dir(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]

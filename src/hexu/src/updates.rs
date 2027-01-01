@@ -361,15 +361,10 @@ pub fn installed_ui(p: &Paths) -> Option<Ui> {
         let recorded = PathBuf::from(rec.s("path"));
         let mut candidates = vec![];
         if is_macos_app_path(&recorded) && recorded.is_dir() {
-            if recorded.ends_with("hexu.app") {
-                candidates.push(recorded.with_file_name("hexu.app"))
-            }
             candidates.push(recorded.clone())
         }
-        for app in ["hexu.app", "hexu.app"] {
-            for dir in [PathBuf::from("/Applications"), home().join("Applications")] {
-                candidates.push(dir.join(app))
-            }
+        for dir in [PathBuf::from("/Applications"), home().join("Applications")] {
+            candidates.push(dir.join("hexu.app"))
         }
         if let Some(path) = candidates.into_iter().find(|v| v.is_dir()) {
             return Some(Ui {
