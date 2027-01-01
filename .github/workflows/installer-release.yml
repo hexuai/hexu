@@ -24,7 +24,7 @@ jobs:
       # The CLI action resolves its pinned tool installers relative to the workspace root.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu-cli
+          repository: hexuai/hexu-cli
           ref: 6bd403032026cb790b82a10d2c6df8ee22096b60
           sparse-checkout-cone-mode: false
           sparse-checkout: |
