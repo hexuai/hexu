@@ -122,6 +122,137 @@ fn playground_uses_centered_page_margins() {
 }
 
 #[test]
+fn playground_model_picker_defaults_to_most_used_and_allows_override() {
+    use crate::bug_reports::needs::AgentChoice;
+    use crate::protocol::{AgentModelDefinition, ProviderSnapshotEntry};
+
+    let providers = vec![
+        ProviderSnapshotEntry {
+            provider: "claude".into(),
+            enabled: Some(true),
+            error: None,
+            models: Some(vec![
+                AgentModelDefinition {
+                    id: "claude-sonnet-4-6".into(),
+                    label: "Claude Sonnet 4.6".into(),
+                    is_default: Some(true),
+                    ..Default::default()
+                },
+                AgentModelDefinition {
+                    id: "claude-opus-4-6".into(),
+                    label: "Claude Opus 4.6".into(),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        },
+        ProviderSnapshotEntry {
+            provider: "codex".into(),
+            enabled: Some(true),
+            error: None,
+            models: Some(vec![AgentModelDefinition {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+                is_default: Some(true),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    ];
+
+    let mut va = VisualAskState::default();
+    va.set_most_used(vec![
+        AgentChoice {
+            provider: "codex".into(),
+            model: Some("gpt-5.4".into()),
+            thinking: None,
+        },
+        AgentChoice {
+            provider: "claude".into(),
+            model: Some("claude-opus-4-6".into()),
+            thinking: None,
+        },
+    ]);
+
+    let (choice, is_most_used) = va.resolved_model(&providers).expect("should resolve most used");
+    assert!(is_most_used);
+    assert_eq!(choice.provider, "codex");
+    assert_eq!(choice.model.as_deref(), Some("gpt-5.4"));
+
+    va.selected_agent = AgentChoice {
+        provider: "claude".into(),
+        model: Some("claude-opus-4-6".into()),
+        thinking: None,
+    };
+    let (override_choice, is_most_used) = va.resolved_model(&providers).expect("should resolve override");
+    assert!(!is_most_used);
+    assert_eq!(override_choice.provider, "claude");
+    assert_eq!(override_choice.model.as_deref(), Some("claude-opus-4-6"));
+}
+
+#[test]
+fn dictation_context_and_manager_snapshot_include_live_visual_ask_ui() {
+    use crate::bug_reports::needs::AgentChoice;
+    use crate::manager::{Attachment, DictationContext, build_ui_state_snapshot};
+    use crate::protocol::{AgentModelDefinition, ProviderSnapshotEntry};
+    use crate::state::ActiveView;
+
+    let mut state = test_state(None);
+    state.active_view = ActiveView::VisualAsk;
+    state.visual_ask.playground_kind = VisualAskKind::Nudger;
+    state.providers = vec![ProviderSnapshotEntry {
+        provider: "claude".into(),
+        enabled: Some(true),
+        error: None,
+        models: Some(vec![AgentModelDefinition {
+            id: "claude-sonnet-4-6".into(),
+            label: "Claude Sonnet 4.6".into(),
+            is_default: Some(true),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    }];
+    state.visual_ask.set_most_used(vec![AgentChoice {
+        provider: "claude".into(),
+        model: Some("claude-sonnet-4-6".into()),
+        thinking: None,
+    }]);
+
+    let dictation_ctx = DictationContext::capture(&state, None);
+    let active = dictation_ctx
+        .items()
+        .find(|(kind, _, _)| *kind == Attachment::Active)
+        .expect("Active attachment present");
+    assert!(
+        active.1.contains("Visual Ask"),
+        "expected Visual Ask in active chip label, got: {}",
+        active.1
+    );
+    let va_ctx = &active.2["visualAsk"];
+    assert_eq!(va_ctx["mode"], "playground");
+    assert_eq!(va_ctx["widget"], "nudger");
+    assert!(va_ctx["uiState"].is_object());
+    assert_eq!(va_ctx["selectedModel"]["provider"], "claude");
+    assert_eq!(va_ctx["selectedModel"]["isMostUsedDefault"], true);
+
+    let ui_snap = build_ui_state_snapshot(&state);
+    let snap_va = ui_snap.visual_ask.expect("manager snapshot includes visual_ask");
+    assert_eq!(snap_va["widget"], "nudger");
+    assert_eq!(snap_va["selectedModel"]["model"], "claude-sonnet-4-6");
+}
+
+#[test]
+fn playground_renders_dictation_instructions_and_context_preview() {
+    let ctx = egui::Context::default();
+    let mut state = test_state(None);
+    state.visual_ask.show_context_preview = true;
+    let (full, _) = run_frame(&ctx, base_input(), |ui| {
+        show_playground(ui, &mut state);
+    });
+    assert!(!full.shapes.is_empty());
+}
+
+#[test]
 fn serde_forward_compat_unknown_variants_and_defaults() {
     let req: VisualAskRequest = serde_json::from_value(json!({
         "requestId": "req-future",
