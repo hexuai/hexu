@@ -141,7 +141,8 @@ fn pipe_needs_both_ends_in_the_tree() {
         // closure at exec so the child can still report a failed exec.
         unsafe {
             cmd.pre_exec(|| {
-                if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) < 0 {
+                let flags = libc::CLOSE_RANGE_CLOEXEC;
+                if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, flags) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
