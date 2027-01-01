@@ -1,8 +1,8 @@
 # Native daemon and `hexu`
 
-Manage experimental Porffor-compiled Paseo daemon (`hexud`) via `hexu` on Linux x64, macOS, Windows x64 (no Node.js). **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`.
+Manage experimental Porffor-compiled Paseo daemon (`hexud`) via `hexu` on Linux x64, macOS, Windows x64 (no Node.js). **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
 
-[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [hexu-ui](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [hexu-ui](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
@@ -18,7 +18,7 @@ Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if chan
 - Daemon: `<prefix>/opt/hexu/paseo-<version>-porffor-<host>/`
 - CLI: `<prefix>/bin/hexud`; fresh/migrated homes add `bin/paseo` (`.cmd` Windows)
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
-- macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); migrates `hexu-ui.app`, picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
+- macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
 
 Static Linux resolves `/etc/hosts`+DNS only (no Avahi `.local`). Install Git, coding tools, `clang` ([external plugins](porffor-port.md#external-plugins-without-nodejs)) separately; see [desktop reqs](hexu-ui.md#install-or-build). Standalone `./hexud-linux-x64 daemon start` unpacks beside old versions in `~/.local/share/hexud` or `HEXUD_DIR` (delete old dirs only after stop).
 
@@ -48,36 +48,87 @@ If Manager is missing on a compatible local daemon, hexu-ui installs/enables `<P
 
 Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install hexu-ui alone](hexu-ui.md#install-or-build), [connect](hexu-ui.md#connect-to-a-daemon). Check [compatibility](hexu-ui.md#daemon-compatibility) before switching.
 
+## Shared Paseo home
+
+hexu keeps its own state in `~/.hexu` (`HEXU_HOME`) and reads and writes agents, sessions and workspaces in the home of upstream Paseo, through a link:
+
+| Path | Holds |
+| --- | --- |
+| `~/.hexu/paseo` | Link to `~/.paseo`: `paseo.db`, agents, sessions, workspaces, plugins, daemon settings |
+| `~/.hexu/config.json` | [Settings of the `hexu` CLI](#memory-and-cpu-limits) |
+| `~/.hexu/ui/` | Settings and state of the app |
+
+`hexu install`, `start`, `restart`, `service install` and `migrate --fix` create the link, and `~/.paseo` if it is missing. Nothing is copied or moved. On Windows the link is a directory junction if the account may not create symbolic links.
+
+The daemon home is the first of these: `--home <path>`, `PASEO_HOME`, the folder that `~/.hexu/paseo` leads to, `~/.paseo`. Commands that get one of the first two create no link.
+
+- **Other folder:** replace `~/.hexu/paseo` with a link to it. hexu never changes an existing link.
+- **Home of its own:** put a real folder at `~/.hexu/paseo`. hexu then shares nothing with Paseo.
+- **Missing folder:** if the link leads to a folder that is gone, such as one on a drive that is not connected, `hexu start` fails with exit code 3 and starts no empty home.
+
+`hexud` and `paseo` do not read the link when you run them yourself: they use `--home`, `PASEO_HOME` or `~/.paseo`.
+
+### Switch between hexu and Paseo
+
+Both daemons see the same sessions and workspaces. Only one can run on a home at a time: `paseo.pid` in the home refuses the second. **Stopping a daemon interrupts active turns.**
+
+Without a service:
+
+```sh
+hexu stop && paseo daemon start     # to Paseo
+paseo daemon stop && hexu start     # back to hexu
+```
+
+After a fresh install or `hexu migrate`, `<prefix>/bin/paseo` starts `hexud`. Check with `readlink -f "$(command -v paseo)"`, and call upstream Paseo by its own path if so.
+
+With systemd user services, starting one unit stops the other:
+
+```sh
+systemctl --user start paseo.service    # to Paseo
+systemctl --user start hexu.service     # back to hexu
+```
+
+The enabled unit starts at the next login. Keep one enabled: `systemctl --user disable hexu.service && systemctl --user enable paseo.service`, or the reverse.
+
+Versions limit the way back:
+
+- **Paseo 0.23 and later** keep sessions in `paseo.db`. Added tables and columns do not disturb the other daemon. After a breaking schema change the older daemon refuses to start with `DatabaseSchemaTooNewError` and leaves the data alone: update it.
+- **Paseo before 0.23** does not read `paseo.db`, so sessions that a newer daemon moved there are missing in it.
+
+Compare `hexud --version` with the version of your Paseo before you switch.
+
 ## Migrate from Paseo or Paseo Bun
 
 Use [setup wizard](hexu-ui.md#setup-wizard) locally or `hexu migrate` on original home (outside trial shells). **Switching interrupts active agents/turns.**
 
 1. `hexu migrate --dry-run`: inspect home, paths, service, backups (no edits).
-2. `hexu migrate`: confirm fixes (backups `.pre-hexu-migrate.bak`; prints manual package-manager/admin steps).
-3. Switch via owning method: manual (`paseo daemon stop` / `paseo-bun daemon stop`, then `hexu start`); systemd user unit (check `~/.config/systemd/user/<unit>.d/zz-hexu.conf`; restart the service that owns the daemon, e.g. `systemctl --user restart paseo.service`); desktop-managed (stop in owning app; auto-shutdown skipped).
+2. `hexu migrate`: confirm fixes (backups `.pre-hexu-migrate.bak`; prints manual package-manager/admin steps). A systemd user service becomes `hexu.service`, enabled if the earlier one was; `paseo.service` stays, disabled.
+3. Switch via owning method: manual (`paseo daemon stop` / `paseo-bun daemon stop`, then `hexu start`); systemd user unit (`systemctl --user start hexu.service`, which stops `paseo.service`); desktop-managed (stop in owning app; auto-shutdown skipped).
 4. Run `hexu doctor`, `hexu status`, `hexud --version`; confirm executable/home, check workspaces/agents in hexu-ui.
 
-Rollback: stop native daemon, restore service config/backups, reload systemd, restart old daemon on original home.
-
-Manual override (default paths, zsh; run `systemctl --user daemon-reload`, restart, re-verify):
-
-```ini
-[Service]
-ExecStart=
-ExecStart=/bin/zsh -ilc "exec %h/.local/bin/hexud daemon run --home %h/.paseo"
-```
+Rollback: [switch back](#switch-between-hexu-and-paseo); restore other files from their backups.
 
 ### Migration options
 
 Audits: system packages/global installs/shims (Homebrew, Nix, Flatpak, Scoop, Chocolatey); `PATH` order/symlinks/shell files/agent config/crontabs; user/vendor systemd units, lingering, mount assertions, LaunchAgents, Windows Startup/Scheduled Tasks, XDG autostart; stale sockets, orphans, home/DB ownership, worktrees, unpacked releases, prereqs, plugin conflicts.
 
-Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `paseo.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
+Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
 
 Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks inspect-only.
 
+### Migrate from TurboPaseo
+
+TurboPaseo is the former name of hexu. Its programs cannot update themselves to hexu:
+
+1. Run the [installer](#installation).
+2. `hexu migrate --dry-run`, then `hexu migrate`. It copies `turbopaseo/config.json` to `~/.hexu/config.json`, takes over the bundled plugins, moves a service to `hexu.service`, and, once nothing runs from them, removes `paseo-tp`, `tpui`, their releases and menu entries and moves `tp` aside.
+3. Start `hexu-ui`. On its first start it copies settings, drafts, pairings and statistics of `tpui` to `~/.hexu/ui/`. Crash records, bug reports and microVM records stay behind in the old state folder.
+
+Agents, sessions and workspaces stay in `~/.paseo`.
+
 ## Commands
 
-`hexu help <cmd>` / `hexu schema <cmd>`. Lifecycle, diagnostics, migration, config, update, SSH, terminal, event, plugin-sync accept `--home <path>` (default `PASEO_HOME` or `~/.paseo`).
+`hexu help <cmd>` / `hexu schema <cmd>`. Lifecycle, diagnostics, migration, config, update, SSH, terminal, event, plugin-sync accept `--home <path>` ([default](#shared-paseo-home)).
 
 - `hexu start`: start with saved [limits](#memory-and-cpu-limits).
 - `hexu reload`: replace worker on active release; keep supervisor, limits, active turns, terminals.
@@ -153,7 +204,7 @@ Stable local port `16767..17766` (override `--port <port>`; destination `--remot
 
 ## Memory and CPU limits
 
-Linux `hexu start` applies `$XDG_CONFIG_HOME/hexu/config.json` (`~/.config/hexu/config.json`) to daemon+descendants. Edit `hexu config set/unset`, apply `hexu restart`, verify `hexu status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%`–`100%` (RAM for memory/swap).
+Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `hexu config set/unset`, apply `hexu restart`, verify `hexu status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%`–`100%` (RAM for memory/swap).
 
 - `memory` (default `80%` RAM): size (`16G`), %, min `256M`, `none`
 - `cpu` (default `95%` cores): %, cores (`2.5`, min `0.1`), `none`
@@ -202,7 +253,7 @@ Needs `bwrap`, unprivileged user namespaces, short writable `XDG_RUNTIME_DIR` ou
 
 ### Existing systemd user service
 
-Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)). Edit via `systemctl --user edit paseo.service`:
+Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)). Edit via `systemctl --user edit hexu.service` (`paseo.service` for upstream Paseo):
 
 RAM `tmpfs`:
 ```ini
@@ -220,7 +271,7 @@ BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/var-tmp:/var/tmp /mnt/paseo-xfs
 Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache npm_config_cache=%h/.npm XDG_RUNTIME_DIR=%t
 ```
 
-`AssertPathIsMountPoint=` blocks startup if unmounted. Apply: `systemctl --user restart paseo.service` (closes unit terminals); verify `findmnt -T /tmp` in agent shell.
+`AssertPathIsMountPoint=` blocks startup if unmounted. Apply: `systemctl --user restart hexu.service` (closes unit terminals); verify `findmnt -T /tmp` in agent shell.
 
 ## Git executable
 
@@ -236,7 +287,7 @@ Daemon uses Git by default. Opt in to experimental ugit: **Settings → Git → 
 1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before Paseo ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
 2. `hexu config set worktrees-root /mnt/paseo-xfs/worktrees` ([workspace folders](#workspace-folders)).
 3. Opt. `/tmp`+`~/.cache`: copy caches first, add disk drop-in above (`tmp`/`cache` only; keep `AssertPathIsMountPoint=/mnt/paseo-xfs` even for worktrees alone; keep memory limits).
-4. `systemctl --user restart paseo.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.
+4. `systemctl --user restart hexu.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.
 
 Keep mounted while active; Git reflinks require same XFS mount (benchmark stock Git first).
 

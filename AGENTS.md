@@ -30,7 +30,7 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 # Daemon, stored data and tests
 
-- Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME` and port.
+- Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME`, `HEXU_HOME` and port (`XDG_*` does not move `~/.hexu`).
 - Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted; new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
 - TP wire format: update `native/hexu-ui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts` together, version-negotiated. Regenerate `native/hexu-ui/testdata` via `bun scripts/hexu-wire-fixture.ts write native/hexu-ui/testdata` and run `make hexu-ui-wire-check` (compares both directions with current submodule).
 - UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `native/hexu-ui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).

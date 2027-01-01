@@ -41,7 +41,7 @@ hexu-ui looks for releases of itself, `hexu` and `hexud` shortly after launch an
 
 If a new hexu-ui ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
 
-hexu-ui keeps its current version and the 3 before it: in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) when `hexu` installed it, otherwise under `$XDG_STATE_HOME/hexu-ui/versions/` (`%LOCALAPPDATA%\hexu-ui\versions\` on Windows).
+hexu-ui keeps its current version and the 3 before it: in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) when `hexu` installed it, otherwise under `~/.hexu/ui/versions/`.
 
 A version that hangs without a window is not ended. End it and start hexu-ui again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
@@ -54,9 +54,9 @@ Swift AppKit shell: [macOS builds](../../native/hexu-ui/macos/).
 
 ### Deep links
 
-hexu-ui accepts `hexu://`, `paseo://`, and `hexu://` with the same routes. Scheme names are case-insensitive. Run `hexu-ui "hexu://settings/connection"` to open Connection settings. If hexu-ui is running, the existing window handles the link.
+hexu-ui accepts `hexu://` and `paseo://` with the same routes. Scheme names are case-insensitive. Run `hexu-ui "hexu://settings/connection"` to open Connection settings. If hexu-ui is running, the existing window handles the link.
 
-Use `hexu://` for links that should open hexu-ui from another app. The Linux and Windows installers preserve existing handlers for `paseo://` and `hexu://`. Linux packages advertise all three schemes through their desktop entries. macOS advertises all three through the app bundle.
+Use `hexu://` for links that should open hexu-ui from another app. The Linux and Windows installers preserve an existing handler for `paseo://`. Linux packages advertise both schemes through their desktop entries, and macOS through the app bundle.
 
 ## Setup wizard
 
@@ -72,9 +72,9 @@ Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
 
 Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
 
-**Review switch**: check [compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the same Paseo home.
+**Review switch**: check [compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the [same Paseo home](daemon.md#shared-paseo-home).
 
-- Systemd user service: writes `~/.config/systemd/user/<service>.d/zz-hexu.conf`, restarts; attempts restore on failure or 45 s timeout. **Go back** reverts.
+- Systemd user service: `hexu migrate` creates `hexu.service` from it and starts that; the earlier service runs again on failure or 45 s timeout. **Go back** returns to it.
 - No service: `hexu restart --force`.
 
 ### Playful or Calm
@@ -136,7 +136,7 @@ Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised
 | Subscriptions, aliases | Needs plugin | Needs plugin |
 | [Agent profiles](#agent-profiles) | Needs profile/config | Needs profile/config |
 | Porffor runtime + [launcher limits](daemon.md#memory-and-cpu-limits) | No | Yes (Linux limits) |
-| TP binary protocol, delta sync, lossless resume | No | Yes |
+| Binary protocol of hexud, delta sync, lossless resume | No | Yes |
 | Agent handoff on restart | No | [Platform dependent](daemon.md#memory-and-cpu-limits) |
 | Reverse forwarding, LAN pairing, clipboard sync | No | Yes |
 | Remote resource stats, DB compaction | No | Yes |
@@ -387,7 +387,7 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/hexu-ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `XDG_STATE_HOME`, no hexu-ui window required), querying only `usage`, `contexts`, `agents`, and `projects`.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.hexu/ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `HEXU_HOME`, no hexu-ui window required), querying only `usage`, `contexts`, `agents`, and `projects`.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/hexu-ui-statistics.png)
 
@@ -510,7 +510,7 @@ Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync
 
 Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** for context and activity, or **Hive** for parent connections.
 
-**Classic** 3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/hexu-ui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
+**Classic** 3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.hexu/ui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
 
 ![Agents as planets and stars, joined by the messages between them](../images/screenshots/hexu-ui-graph.png)
 
@@ -518,7 +518,7 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** stands above them.
 
-**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
+**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `~/.hexu/ui/config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
 
 hexu-ui has 27 themes + **Auto**. Flags for some of them:
 
@@ -557,7 +557,7 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, logo, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

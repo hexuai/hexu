@@ -30,7 +30,7 @@ Keep [Paseo](https://github.com/getpaseo/paseo) running, [download hexu-ui](docs
 ### Try the experimental native daemon
 
 > [!IMPORTANT]
-> **Already use Paseo?** The `main` launcher installs alongside Paseo without touching its command, config, plugins, or service; older released launchers can modify an existing home. Both default to `~/.paseo` and port `6767`. Use a [side-by-side trial](docs/guides/daemon.md#side-by-side-trial) or hexu-ui alone, and preview with `hexu migrate --dry-run` before [`hexu migrate`](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun).
+> **Already use Paseo?** The `main` launcher installs alongside Paseo without touching its command, config, plugins, or service; older released launchers can modify an existing home. hexu keeps its own state in `~/.hexu` and shares `~/.paseo` and port `6767` with Paseo, so you can [switch back and forth](docs/guides/daemon.md#switch-between-hexu-and-paseo). Use a [side-by-side trial](docs/guides/daemon.md#side-by-side-trial) or hexu-ui alone, and preview with `hexu migrate --dry-run` before [`hexu migrate`](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun).
 
 Fresh setup: let the [setup wizard](docs/guides/hexu-ui.md#setup-wizard) install and start the daemon, or install `hexu`, `hexud`, and hexu-ui with the [installer](install.sh) (Linux x64, macOS 13+):
 
@@ -70,7 +70,7 @@ Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/mac
 
 Keep `hexud` starting automatically after a reboot with `hexu service`:
 
-- `hexu service install`: registers the user service (`~/.config/systemd/user/paseo.service` on Linux, LaunchAgent on macOS, Scheduled Task on Windows) without stopping a running daemon. On Linux, run `loginctl enable-linger "$USER"` if you want it to start before login.
+- `hexu service install`: registers the user service (`~/.config/systemd/user/hexu.service` on Linux, LaunchAgent on macOS, Scheduled Task on Windows) without stopping a running daemon. On Linux, run `loginctl enable-linger "$USER"` if you want it to start before login.
 - `hexu service status`: checks whether the user service is registered, enabled, and active.
 - `hexu service remove`: disables and removes the hexu user service.
 - `hexu start` / `hexu stop` / `hexu restart` / `hexu reload`: manage the running daemon directly (see [daemon guide](docs/guides/daemon.md)).

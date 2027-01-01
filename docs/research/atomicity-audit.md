@@ -2,7 +2,7 @@
 
 Maps user-facing actions in hexu (`native/hexu-ui`, `hexu/`, `plugins/cua-driver`, `plugins/sortie`) and companion repos (`paseo`, `paseo-subscriptions`, `paseo-daybreak`, `paseo-yolo`, `paseo-cleanup`, `paseo-alias`, `paseo-cloud`) to failure modes, rollbacks, fixes.
 
-[Docs](../README.md) · [Root causes](#shared-root-causes) · [hexu findings](#hexu-scope-matrix-nativetpui-hexu-pluginscua-driver-pluginssortie) · [Companion repos](#companion-repositories-tracked-outside-this-repository)
+[Docs](../README.md) · [Root causes](#shared-root-causes) · [hexu findings](#hexu-scope-matrix-nativehexu-ui-hexu-pluginscua-driver-pluginssortie) · [Companion repos](#companion-repositories-tracked-outside-this-repository)
 
 ## Shared Root Causes
 

@@ -95,4 +95,4 @@ Download [published releases](https://github.com/maci0/hexu/releases) or use the
 - [Release checklist](releases/releases.md): verify, tag, recover macOS assets
 - [Linux packaging](../native/hexu-ui/linux/README.md) · [macOS builds](../native/hexu-ui/macos/README.md)
 - [Rate table refresh](guides/model-usage.md#refresh-the-api-table): picker prices
-- [Site assets](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)
+- [Images](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)

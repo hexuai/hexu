@@ -8,7 +8,7 @@
 
 | Track | Tag | Version source | Workflow | Assets | `/releases/latest` |
 | --- | --- | --- | --- | --- | --- |
-| CLI (`hexu-v*`) | `hexu-v<major>.<minor>.<patch>[-N]` | [`hexu/VERSION`](../../hexu/VERSION) (`1.0.0`+) | [TP](../../.github/workflows/hexu-release.yml) | [Rust `hexu`](../../src/hexu) (Linux/Windows x64, opt. macOS arm64/x64), `.sha256`, `SHA256SUMS` | `--latest=false` |
+| CLI (`hexu-v*`) | `hexu-v<major>.<minor>.<patch>[-N]` | [`hexu/VERSION`](../../hexu/VERSION) (`1.0.0`+) | [hexu](../../.github/workflows/hexu-release.yml) | [Rust `hexu`](../../src/hexu) (Linux/Windows x64, opt. macOS arm64/x64), `.sha256`, `SHA256SUMS` | `--latest=false` |
 | hexu-ui (`hexu-ui-v*`) | `hexu-ui-v<major>.<minor>.<patch>[-N]` | `native/hexu-ui/Cargo.toml` (`1.0.0`+) | [hexu-ui](../../.github/workflows/hexu-ui-release.yml) | `hexu-ui-linux-x64`, `hexu-ui-linux-x64.AppImage`, `hexu-ui-linux-x64.flatpak`, `hexu-ui-windows-x64.exe`, opt. `hexu-ui-macos.dmg` (universal), `.sha256`, `SHA256SUMS` | `--latest=false` |
 | Full / daemon | `v<paseo-version>[-hexu][-N]` | `paseo/packages/server/package.json` | [Porffor](../../.github/workflows/porffor-release.yml) | Rust `hexu`, patched Porffor `hexud`, bundled plugins, `hexu-ui` (installed-daemon + parity checks) | `--latest` |
 
@@ -16,10 +16,10 @@ Linux/Windows x64 gate publish; macOS jobs set `continue-on-error: true` and `pu
 
 ## How clients resolve updates
 
-- **hexu-ui updater** (`native/hexu-ui/src/releases.rs`): queries `/repos/maci0/hexu/releases?per_page=20` for newest non-draft, non-prerelease with platform asset (`hexu-ui-v*` > legacy `v*-hexu-*`, e.g. `v0.23.0-tp-12 -> hexu-ui-v1.0.0 -> hexu-ui-v1.0.1`); falls back to `/releases/latest` if the API fails. A [failed-start release](../guides/hexu-ui.md#when-a-new-version-does-not-start) is skipped until clicked, so ship fixes under a new tag.
+- **hexu-ui updater** (`native/hexu-ui/src/releases.rs`): queries `/repos/maci0/hexu/releases?per_page=20` for newest non-draft, non-prerelease with platform asset (`hexu-ui-v*` before `v*-hexu-*`); falls back to `/releases/latest` if the API fails. A [failed-start release](../guides/hexu-ui.md#when-a-new-version-does-not-start) is skipped until clicked, so ship fixes under a new tag.
 - **[Launcher updates](../guides/daemon.md#updates-and-rollback)** ([selector](../../src/hexu/src/updates.rs)): skip drafts/prereleases. CLI uses standalone releases (missing asset never downgrades to bundled), daemon uses full releases, hexu-ui uses dedicated or full.
 - **`install.sh`:** prefers standalone CLI/UI; falls back to bundled on API failure or missing asset.
-- **Website** (`site/build.ts`): updates post-release; CLI links pick newest release with that host’s binary.
+- **Website** ([maci0/hexu.ai](https://github.com/maci0/hexu.ai)): built and published from its own repository.
 
 ## Publish a CLI release
 
@@ -41,7 +41,7 @@ Tag push `hexu-ui-v*` publishes via `.github/workflows/hexu-ui-release.yml`.
 
 Tag push `v*` publishes via `.github/workflows/porffor-release.yml`. Check `paseo/packages/server/package.json` first.
 
-1. Push `v<paseo-version>` (opt. `-hexu`, `-N`, e.g. `v0.23.0-tp-12`); `hexud --version` keeps Paseo version.
+1. Push `v<paseo-version>` (opt. `-hexu`, `-N`, e.g. `v0.23.2-hexu-1`); `hexud --version` keeps Paseo version.
 2. Linux/Windows `build`/`hexu-ui` (incl. installed-daemon check) pass → `publish` checks sums, publishes `--latest`. Check published assets; `publish-macos` attaches macOS files.
 3. Missing macOS runner: post-run, get skipped job `databaseId` via `gh run view <run-id> --json jobs`, rerun via `gh run rerun --job <databaseId>`.
 
