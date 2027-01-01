@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -23,38 +23,28 @@ type peer struct {
 	out        chan frame
 	name       string
 	subscribed bool
+	role       string
 	done       chan struct{}
 }
 
 type session struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	peers  map[string]*peer
-	server *tailcat.Server
-	id     string
-	// Bound the number of keys Tailcat can admit, including peers that never dial.
-	gate      sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	peers      map[string]*peer
+	server     *tailcat.Server
+	id         string
+	noticeID   string
+	started    time.Time
+	expires    time.Time
+	timer      *time.Timer
+	blocked    map[string]bool
+	posts      map[string]*rate.Limiter
+	violations map[string]int
+	// Includes peers that never dial the board port.
 	admitted  map[key.NodePublic]bool
-	denied    map[string]bool
 	admission *rate.Limiter
 	traffic   *rate.Limiter
 	limits    map[string]*rate.Limiter
-}
-
-func (s *session) allow(k key.NodePublic) bool {
-	s.gate.Lock()
-	defer s.gate.Unlock()
-	if s.ctx.Err() != nil || s.denied[k.UntypedHexString()] {
-		return false
-	}
-	if s.admitted[k] {
-		return true
-	}
-	if len(s.admitted) >= 64 || !s.admission.Allow() {
-		return false
-	}
-	s.admitted[k] = true
-	return true
 }
 
 func parseID(id string) (tailcat.ConnInfo, error) {
@@ -74,17 +64,28 @@ func parseID(id string) (tailcat.ConnInfo, error) {
 
 func quiet(string, ...any) {}
 
+func newSession() *session {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &session{
+		ctx: ctx, cancel: cancel, started: time.Now(), noticeID: rand.Text(), peers: map[string]*peer{},
+		admitted: map[key.NodePublic]bool{}, admission: rate.NewLimiter(2, 16),
+		blocked: map[string]bool{}, violations: map[string]int{},
+		posts: map[string]*rate.Limiter{}, limits: map[string]*rate.Limiter{},
+		traffic: rate.NewLimiter(4, 20),
+	}
+}
+
 func (b *board) start(id string) {
 	b.pause()
 	b.messages = nil
 	b.review = nil
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &session{ctx: ctx, cancel: cancel, peers: map[string]*peer{}, admitted: map[key.NodePublic]bool{},
-		denied: map[string]bool{}, admission: rate.NewLimiter(2, 16), traffic: rate.NewLimiter(4, 20), limits: map[string]*rate.Limiter{}}
-	for k := range b.Bans {
-		s.denied[k] = true
+	s := newSession()
+	if b.Mode == "join" && b.clientKey.IsZero() {
+		b.clientKey = key.NewNode()
 	}
+	clientKey := b.clientKey
 	b.live = s
+	b.armTTL()
 	b.status = "connecting"
 	go func() {
 		defer func() {
@@ -96,7 +97,7 @@ func (b *board) start(id string) {
 				b.record("disconnected", "", "")
 			}
 		}()
-		startup, finish := context.WithTimeout(ctx, 20*time.Second)
+		startup, finish := context.WithTimeout(s.ctx, 20*time.Second)
 		defer finish()
 		if b.Mode == "host" {
 			b.host(startup, s)
@@ -106,7 +107,7 @@ func (b *board) start(id string) {
 		if err != nil {
 			return
 		}
-		c := &tailcat.Client{Server: tailcat.Addr(id), Logf: quiet}
+		c := &tailcat.Client{Key: clientKey, Server: tailcat.Addr(id), Logf: quiet}
 		conn, err := c.DialTCPPort(startup, port)
 		defer c.Close()
 		if err != nil {
@@ -128,7 +129,7 @@ func (b *board) host(ctx context.Context, s *session) {
 	if region.Expand(ctx, tailcat.ExpandForServer) != nil || len(region.Region) != 1 {
 		return
 	}
-	srv := &tailcat.Server{Key: key.NewNode(), Region: region.Region[0], Logf: quiet, AllowClient: s.allow}
+	srv := &tailcat.Server{Key: key.NewNode(), Region: region.Region[0], Logf: quiet, AllowClient: func(k key.NodePublic) bool { return b.allow(s, k) }}
 	ln, err := srv.Listen(ctx, "tcp", ":7319")
 	if err != nil {
 		return
@@ -178,6 +179,9 @@ func (b *board) host(ctx context.Context, s *session) {
 func (b *board) pause() {
 	if s := b.live; s != nil {
 		b.live = nil
+		if s.timer != nil {
+			s.timer.Stop()
+		}
 		s.cancel()
 		for _, p := range s.peers {
 			p.Close()

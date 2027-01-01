@@ -3,6 +3,11 @@ import { dirname, isAbsolute, join } from "node:path";
 
 type Reply = {
   agent?: string;
+  noticeID?: string;
+  valid?: boolean;
+  tailcatId?: string;
+  inviteAllowed?: boolean;
+  agentAccess?: string;
   owner?: string;
   scope?: string;
   board?: string;
@@ -21,6 +26,7 @@ export class Bridge {
   private queue: Pending[] = [];
   private buffer = "";
   private closed = false;
+  private checking?: { board: string; cancelled: boolean };
 
   constructor(private readonly dir: string) {}
 
@@ -73,7 +79,44 @@ export class Bridge {
     return child;
   }
 
-  async call(request: object): Promise<Reply> {
+  async agent(input: { action: string; id?: string; seq?: number; text?: string },
+              placement: { workspace: string; project: string }, agent: string) {
+    const { action, id, seq, text } = input;
+    if (!agent || !["list", "inspect", "subscribe", "unsubscribe", "read", "post"].includes(action)) {
+      throw new Error("Agent action unavailable.");
+    }
+    const reply = await this.call({ action, id, seq, text, ...placement, agent });
+    const { inviteAllowed, tailcatId, ...safe } = reply;
+    if (action === "inspect" && inviteAllowed === true && tailcatId &&
+        (reply.agentAccess === "read-only" || reply.agentAccess === "read-write")) {
+      return { ...safe, tailcatId };
+    }
+    return safe;
+  }
+
+  async notify(notice: Reply, placement: { workspace: string; project: string }, send: () => Promise<unknown>) {
+    if (!notice.board || !notice.agent || !notice.noticeID) return;
+    const check = { board: notice.board, cancelled: false };
+    this.checking = check;
+    try {
+      const reply = await this.call({ action: "checkNotice", ...placement, id: notice.board,
+        subscriber: notice.agent, noticeID: notice.noticeID });
+      if (reply.valid && !check.cancelled && !this.closed) await send();
+    } finally {
+      this.checking = undefined;
+    }
+  }
+
+  async call(request: { action: string; id?: string; [key: string]: unknown }): Promise<Reply> {
+    if (this.checking && (request.action === "archive" || request.action === "forget" ||
+        (this.checking.board === request.id &&
+          ["pause", "rotate", "resume", "stop", "lockdown", "agents", "unsubscribe"].includes(request.action)))) {
+      this.checking.cancelled = true;
+    }
+    return this.request(request);
+  }
+
+  protected async request(request: object): Promise<Reply> {
     if (this.closed || this.queue.length >= 32) throw new Error("Shared Board busy or closed.");
     const child = this.child || this.start();
     return new Promise((resolve, reject) => {

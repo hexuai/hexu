@@ -1,7 +1,7 @@
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { Bridge } from "./server/bridge";
-import { control, safety, warning } from "./shared/contracts";
+import { control, safety } from "./shared/contracts";
 
 type Api = PluginServerContext["paseo"];
 
@@ -25,7 +25,7 @@ export default function contribute(server: PluginServerContext) {
 
   const tool = defineAgentTool({
     name: "shared_board",
-    description: warning + ". Inspect reveals private Tailcat ID. " + safety,
+    description: "Shared boards. " + safety,
     input: z.object({
       action: z.enum(["list", "inspect", "subscribe", "unsubscribe", "read", "post"]),
       id: z.string().max(24).optional(),
@@ -35,7 +35,7 @@ export default function contribute(server: PluginServerContext) {
     async execute(input, { agent, paseo }) {
       try {
         const placement = await scope(paseo, agent.workspaceId);
-        const reply = await bridge.call({ ...input, ...placement, agent: agent.id });
+        const reply = await bridge.agent(input, placement, agent.id);
         const result = { safety, ...reply };
         return { text: JSON.stringify(result), structuredContent: result };
       } catch (error) {
@@ -68,13 +68,9 @@ export default function contribute(server: PluginServerContext) {
       if (!current || current.agent.archivedAt) return;
       const placement = await scope(server.paseo, current.agent.workspaceId);
       if ((notice.scope === "workspace" ? placement.workspace : placement.project) !== notice.owner) return;
-      const board = await bridge.call({ ...placement, action: "list", agent: notice.agent }) as {
-        boards: { id: string; subscribed: boolean; status: string }[];
-      };
-      if (board.boards.some(b => b.id === notice.board && b.subscribed && (b.status === "hosting" || b.status === "joined"))) {
-        await ref.send(safety + " Shared board " + notice.board + ": " + notice.count + " external messages.",
-          { activeTurnBehavior: "queue" });
-      }
+      await bridge.notify(notice, placement, () => ref.send(
+        safety + " Board " + notice.board + ": " + notice.count + " new.",
+        { activeTurnBehavior: "queue" }));
     } catch {
       console.warn("Shared Board notification unavailable.");
     } finally {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net"
 	"regexp"
@@ -20,6 +21,7 @@ var validName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,32}$`)
 // Only this schema crosses the network. No local board, agent or workspace selectors.
 type frame struct {
 	Op       string `json:"op"`
+	Role     string `json:"role,omitempty"`
 	Version  int    `json:"version,omitempty"`
 	Name     string `json:"name,omitempty"`
 	After    int    `json:"after,omitempty"`
@@ -80,7 +82,7 @@ func (b *board) broadcast(msg message) bool {
 		if b.Mode == "join" {
 			return p.send(frame{Op: "post", Text: msg.Text})
 		}
-		if p.subscribed && msg.Source != "[EXTERNAL PEER: "+id+"]" && !p.send(b.live.external(msg)) {
+		if p.role != "" && p.subscribed && msg.Source != "[EXTERNAL PEER: "+id+"]" && !p.send(b.live.external(msg)) {
 			if !b.record("disconnect", id, "slow reader") {
 				return false
 			}
@@ -98,13 +100,21 @@ func (s *session) allowConnection(id string) bool {
 
 func (b *board) attach(s *session, k key.NodePublic, c net.Conn, name string) *peer {
 	id := k.UntypedHexString()
-	if b.live != s || b.Bans[id] || s.peers[id] != nil || len(s.peers) >= maxPeers {
+	if !b.canJoin(s, id) || s.peers[id] != nil || len(s.peers) >= b.Guard.MaxPeers {
 		return nil
 	}
-	if !b.record("connect", id, "") {
+	role := b.Guard.Roles[id]
+	if b.Mode == "join" || role == "" && b.Guard.Admission == "open" {
+		role = writer
+	}
+	action := "connect"
+	if role == "" {
+		action = "pending"
+	}
+	if !b.record(action, id, role) {
 		return nil
 	}
-	p := &peer{key: k, Conn: c, out: make(chan frame, 128), done: make(chan struct{}), name: name}
+	p := &peer{role: role, key: k, Conn: c, out: make(chan frame, 128), done: make(chan struct{}), name: name}
 	s.peers[id] = p
 	go p.writeLoop()
 	return p
@@ -126,11 +136,13 @@ func (b *board) serve(s *session, k key.NodePublic, c net.Conn) {
 	id := k.UntypedHexString()
 	// Charge the handshake before parsing or logging even a malformed hello.
 	b.store.mu.Lock()
-	allowed := b.live == s && !b.Bans[id] && s.allowConnection(id)
+	allowed := b.canJoin(s, id) && s.allowConnection(id)
 	b.store.mu.Unlock()
 	if !allowed {
 		return
 	}
+	stop := context.AfterFunc(s.ctx, func() { c.Close() })
+	defer stop()
 	scan := stream(c)
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var hello frame
@@ -144,14 +156,20 @@ func (b *board) serve(s *session, k key.NodePublic, c net.Conn) {
 		return
 	}
 	p := b.attach(s, k, c, hello.Name)
+	if p != nil {
+		if p.role == "" {
+			c.SetReadDeadline(time.Now().Add(5 * time.Minute))
+			p.send(frame{Op: "pending", Version: 1})
+		} else {
+			p.send(b.hello(p))
+		}
+	}
 	b.store.mu.Unlock()
 	if p == nil {
 		return
 	}
 	defer b.detach(s, p)
-	p.send(frame{Op: "hello", Version: 1, Commands: "list read post subscribe tail unsubscribe ping leave", Safety: safety})
 	for {
-		c.SetReadDeadline(time.Now().Add(30 * time.Minute))
 		var f frame
 		valid := next(scan, &f)
 		b.store.mu.Lock()
@@ -168,8 +186,12 @@ func (b *board) serve(s *session, k key.NodePublic, c net.Conn) {
 		}
 		if !s.limits[id].Allow() || !s.traffic.Allow() {
 			b.record("refuse", id, "rate limit")
+			b.strike(id)
 			b.store.mu.Unlock()
 			return
+		}
+		if p.role != "" {
+			c.SetReadDeadline(time.Now().Add(30 * time.Minute))
 		}
 		more := b.command(s, p, id, f)
 		b.store.mu.Unlock()
@@ -179,10 +201,33 @@ func (b *board) serve(s *session, k key.NodePublic, c net.Conn) {
 	}
 }
 
+func (b *board) access(p *peer) frame {
+	role := p.role
+	if b.Guard.Frozen {
+		role = reader
+	}
+	return frame{Op: "access", Role: role}
+}
+
+func (b *board) hello(p *peer) frame {
+	p.SetReadDeadline(time.Now().Add(30 * time.Minute))
+	return frame{Op: "hello", Version: 1, Role: b.access(p).Role, Commands: "list read post subscribe tail unsubscribe ping leave", Safety: safety}
+}
+
 func (b *board) command(s *session, p *peer, id string, f frame) bool {
+	if p.role == "" && f.Op != "leave" && f.Op != "ping" {
+		return p.send(frame{Op: "pending", Version: 1})
+	}
 	switch f.Op {
 	case "post":
-		return p.send(frame{Op: b.receive(id, f.Text), Seq: b.seq})
+		if p.role != writer || b.Guard.Frozen {
+			if !b.record("refuse", id, "read-only") {
+				return false
+			}
+			return p.send(frame{Op: "read_only"})
+		}
+		op := b.peerPost(id, f.Text)
+		return b.live == s && s.peers[id] == p && p.send(frame{Op: op, Seq: b.seq})
 	case "list", "read", "subscribe", "tail":
 		if f.After < 0 {
 			return p.send(frame{Op: "invalid"})
@@ -219,18 +264,39 @@ func (b *board) command(s *session, p *peer, id string, f frame) bool {
 // The connected host is the only authenticated source on a joined board.
 // Ignore claimed author, safety, sequence and filter fields. Recheck every body.
 func (b *board) follow(s *session, k key.NodePublic, c net.Conn, addr string) {
+	stop := context.AfterFunc(s.ctx, func() { c.Close() })
+	defer stop()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	enc := json.NewEncoder(c)
 	scan := stream(c)
 	var hello frame
-	if enc.Encode(frame{Op: "hello", Version: 1, Name: "guest"}) != nil || !next(scan, &hello) ||
-		hello.Op != "hello" || hello.Version != 1 || enc.Encode(frame{Op: "subscribe"}) != nil {
+	if enc.Encode(frame{Op: "hello", Version: 1, Name: "guest"}) != nil || !next(scan, &hello) || hello.Version != 1 {
+		return
+	}
+	if hello.Op == "pending" {
+		b.store.mu.Lock()
+		if b.live != s {
+			b.store.mu.Unlock()
+			return
+		}
+		b.status = "pending"
+		b.store.mu.Unlock()
+		c.SetDeadline(time.Now().Add(5 * time.Minute))
+		hello = frame{}
+		if !next(scan, &hello) || hello.Version != 1 {
+			return
+		}
+	}
+	if hello.Op != "hello" || hello.Role != "" && !roleOK(hello.Role) || enc.Encode(frame{Op: "subscribe"}) != nil {
 		return
 	}
 	c.SetDeadline(time.Time{})
 	b.store.mu.Lock()
 	p := b.attach(s, k, c, "host")
 	if p != nil {
+		if hello.Role != "" {
+			p.role = hello.Role
+		}
 		s.id = addr
 		b.status = "joined"
 	}
@@ -247,7 +313,7 @@ func (b *board) follow(s *session, k key.NodePublic, c net.Conn, addr string) {
 		var f frame
 		ok := next(scan, &f)
 		b.store.mu.Lock()
-		if b.live != s {
+		if b.live != s || s.peers[id] != p {
 			b.store.mu.Unlock()
 			return
 		}
@@ -258,8 +324,14 @@ func (b *board) follow(s *session, k key.NodePublic, c net.Conn, addr string) {
 		}
 		switch f.Op {
 		case "message":
-			b.receive(id, f.Text)
-		case "refused", "quarantined", "posted":
+			if b.receive(id, f.Text) != "posted" {
+				b.strike(id)
+			}
+		case "access":
+			if roleOK(f.Role) {
+				p.role = f.Role
+			}
+		case "refused", "quarantined", "posted", "read_only", "rate_limited", "too_large":
 			b.record("host "+f.Op, id, "")
 		case "end", "pong":
 		default:
