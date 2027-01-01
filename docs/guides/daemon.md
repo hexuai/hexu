@@ -160,6 +160,8 @@ Agents, sessions and workspaces remain in `~/.paseo`, which hexu names `~/.hexu/
 - `hexu doctor`: checks install, launchers, daemon target (foreign owner: compare executable vs prefix dir; **switching interrupts work**: stop via owning launcher/service, `hexu start` from target install on same home, re-run `hexu doctor`). Reports [outdated local skills](hexu-ui.md#skills) in `issues` (when release has files/checksums) and missing [Computer Use prereqs](../../plugins/cua-driver/README.md#set-up-the-daemon-host) (non-failing).
 - `hexu logs [-n N] [-f]`: default 100 lines (`--lines`, `--follow`; e.g. `hexu logs -n 50 -f`).
 
+When **Doctor** offers a Hexu repair command, copy it from the CLI output or from **Settings → Doctor**. A scoped repair keeps the inspected install prefix and daemon home in the command, including when you used `--home`. Run these commands in a Unix shell on Linux or macOS and in PowerShell on Windows. Scripts can read `findings[].fix_command` from `hexu doctor --json` when a scoped command is available.
+
 ### Scriptable terminals and events
 
 Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. The CLI stores terminal metadata in `hexu-term-state.json` (`0600`) under the [selected daemon home](#shared-paseo-home) and looks up records for the connected host.
