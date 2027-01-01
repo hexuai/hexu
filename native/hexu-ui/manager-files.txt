@@ -27,5 +27,6 @@ server/ui-request.ts
 server/views.ts
 shared/contracts.ts
 shared/plugin-summary.ts
-shared/surface.ts
+shared/quick-tools.ts
 shared/subscription-errors.json
+shared/surface.ts

@@ -59,6 +59,37 @@ impl Drop for Home {
     }
 }
 
+#[test]
+fn the_bundle_has_every_file_it_imports() {
+    let files = bundled_files();
+    let has = |path: &str| files.iter().any(|(name, _)| name == path);
+    let mut missing = Vec::new();
+    for (name, body) in files.iter().filter(|(name, _)| name.ends_with(".ts") || name.ends_with(".tsx")) {
+        let text = std::str::from_utf8(body).expect("UTF-8 source");
+        let imports = ["from \"", "import \"", "import(\""]
+            .iter()
+            .flat_map(|start| text.split(start).skip(1))
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|import| import.starts_with('.'));
+        for import in imports {
+            let mut path: Vec<&str> = name.split('/').collect();
+            path.pop();
+            for part in import.split('/') {
+                match part {
+                    "." => {}
+                    ".." => drop(path.pop()),
+                    _ => path.push(part),
+                }
+            }
+            let path = path.join("/");
+            if !["", ".ts", ".tsx"].iter().any(|end| has(&format!("{path}{end}"))) {
+                missing.push(format!("{name} imports {import}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "add these to manager-files.txt: {missing:?}");
+}
+
 fn list(state: &mut AppState, plugins: Vec<PluginListItem>) {
     let (tx, rx) = crossbeam_channel::unbounded();
     state.client.as_mut().unwrap().event_rx = rx;
