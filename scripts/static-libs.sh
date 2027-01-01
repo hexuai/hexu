@@ -72,8 +72,8 @@ build() {
       with_cmake -DLIBUV_BUILD_SHARED=OFF -DLIBUV_BUILD_TESTS=OFF
       # Its own file is libuv-static.pc and names the archive as -l:libuv.a, which makes Zig link
       # the whole program dynamically.
-      printf 'Name: libuv\nDescription: static libuv\nVersion: 1\nLibs: -L%s/lib -luv -lpthread -ldl\nCflags: -I%s/include\n' \
-        "$prefix" "$prefix" > "$prefix/lib/pkgconfig/libuv.pc"
+      printf 'prefix=${pcfiledir}/../..\nName: libuv\nDescription: static libuv\nVersion: 1\nLibs: -L${prefix}/lib -luv -lpthread -ldl\nCflags: -I${prefix}/include\n' \
+        > "$prefix/lib/pkgconfig/libuv.pc"
       ;;
     brotli) with_cmake -DBROTLI_DISABLE_TESTS=ON ;;
     zstd) make -j "$jobs" -C lib install-static install-pc install-includes PREFIX="$prefix" ;;
@@ -112,4 +112,9 @@ for entry in "${pids[@]}"; do
   fi
 done
 if [ -n "$failed" ]; then exit 1; fi
+for pc in "$prefix"/lib/pkgconfig/*.pc; do
+  if [ -f "$pc" ]; then
+    sed -i "s|$prefix|\${pcfiledir}/../..|g" "$pc"
+  fi
+done
 rm -rf "$work"
