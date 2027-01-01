@@ -1,6 +1,6 @@
 # hexu documentation
 
-[Website](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart)
+[Website](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Host trace](https://hexu.ai/architecture/hosts.html) · [Quickstart](../README.md#quickstart)
 
 [User guides](#user-guides) · [Architecture and subsystems](#architecture-and-subsystems) · [Development and cookbooks](#development-and-cookbooks) · [Roadmap and reference](#roadmap-and-reference)
 
@@ -28,13 +28,13 @@ Deep reference guides (stable links used by `hexu.ai`):
 
 | Document | Scope |
 | --- | --- |
-| [Architecture](architecture.md) | System overview, process/host model, multi-backend seam, transport/TLS/relay rules, and core component ownership table. |
-| [`hexu-ui` backend contract](reference/backends.md) | Rust `Backend` trait requirements, omittable features, and remaining Paseo-coupled UI areas. |
+| [Architecture](architecture.md) | 1.0 Tokio gateway, process and client backend boundaries, transports, and release ownership. |
+| [`hexu-ui` backend contract](reference/backends.md) | Client-side `Backend` trait, feature negotiation, and adapter requirements. |
 | [Paseo backend compatibility](reference/paseo-compatibility.md) | Wire negotiation (v1 JSON / TP3), daemon capabilities, upstream Paseo / mobile interop, and shared `~/.hexu/paseo` storage. |
 | [Plugin interface](reference/plugin-interface.md) | Client adapters (`hexu/plugin`, Paseo React Native, DSH), synchronous UI runs, and Manager action safety limits. |
 | [Plugin summary contract](reference/plugin-summaries.md) | Read-only sanitized `manager_plugin_summaries` contract and fallback table. |
 | [Manager website parity](reference/manager-website-parity.md) | Action coverage and exclusions for Manager tools. |
-| [Interchangeable agent daemons](research/daemon-adapters.md) | Multi-backend target architecture (`hexu-server`, `hexu-paseo`, Ghostex, OpenMausBot, custom adapters). |
+| [Interchangeable agent daemons](research/daemon-adapters.md) | Research on future host operations and adapters beyond the 1.0 gateway. |
 
 ### Bundled plugins and integrations
 
@@ -52,13 +52,13 @@ Deep reference guides (stable links used by `hexu.ai`):
 | [Development](development.md) | Prerequisites, fast builds/tests with `gust` + `sortie`, Makefile/Cargo/Bun commands, testing invariants, and CI summary. |
 | [Repository rules](../AGENTS.md) | Normative rules for docs, Rust UI hot paths (1 ms frame budget), wire format evolution, and tests. |
 | [Recipe: Adding a plugin](cookbook/adding-a-plugin.md) | Scaffold, link, compile, and test a native or dual-client plugin. |
-| [Recipe: Adding a backend](cookbook/adding-a-backend.md) | Implement and register a Rust `Backend` in `native/hexu-ui/src/client/`. |
-| [Recipe: Releasing and CI](cookbook/releasing-and-ci.md) | Tagging `hexu-v*`, `hexu-ui-v*`, and `v*-hexu-*`, Flatpak split, and macOS asset recovery. |
+| [Recipe: Adding a backend](cookbook/adding-a-backend.md) | Integrate a managed process behind `hexu-server` or a protocol adapter in `hexu-ui`. |
+| [Recipe: Releasing and CI](cookbook/releasing-and-ci.md) | Publishing `hexu-v*`, `hexu-ui-v*`, and `hexu-server-v*` releases. |
 
 Maintainer deep dives:
 
 - [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md)
-- [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source): building native `hexu-server`, replay checks, upstream test suite, Node-less server plugins, static Linux builds
+- [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source): building the Porffor backend, replay checks, upstream test suite, and native plugins
 - [Porffor patches](guides/porffor-patches.md): active compiler and dependency patches, reproducers, and upstream PR rules
 - [Release tracks and checklist](releases/releases.md) · [Linux packaging](https://github.com/maci0/hexu-ui/blob/main/linux/README.md) · [macOS builds](https://github.com/maci0/hexu-ui/blob/main/macos/README.md)
 
@@ -67,14 +67,14 @@ Maintainer deep dives:
 | Document | Scope |
 | --- | --- |
 | [Glossary](glossary.md) | Authoritative naming (`hexu`, `hexu-ui`, `hexu-server`, `hexu-paseo`, `hexu-installer`, `hexu-cloud`) and paths. |
-| [Roadmap](roadmap.md) | Spellcheck/autocorrect, clean-room native WebRTC CUA streamer, symmetric `hexu switch`, multi-backend, multi-repo split, and `hexu-cloud`. |
+| [Roadmap](roadmap.md) | Spellcheck/autocorrect, clean-room native WebRTC CUA streamer, symmetric `hexu switch`, future backends and `hexu-cloud`. |
 
 ### Performance and benchmarks
 
 Use the [performance log](performance/performance.md) for measurements, rejected changes, and [raw benchmarks](performance/benchmarks/).
 
 - [Desktop (`hexu-ui`)](performance/performance-hexu-ui.md): Electron vs `hexu-ui`, frame latency, scaling, flamegraphs
-- [Native Porffor runtime](performance/performance-runtime.md): `hexud` (`hexu-paseo`) vs Node.js, PTY, SQLite, speech
+- [Native Porffor runtime](performance/performance-runtime.md): the native backend vs Node.js, PTY, SQLite, and speech
 - [Network and wire protocol](performance/performance-network.md): JSON vs TP3 payloads, Zstd/Dict-Zstd, local SHM
 - [Picker and web timing](research/picker-performance.md) · [Transcription](research/transcription-benchmark.md) · [SQLite vs Turso](research/turso-vs-sqlite.md)
 

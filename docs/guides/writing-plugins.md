@@ -15,7 +15,7 @@ Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targetin
    hexu plugin list
    ```
 
-   For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
+   For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use the installed backend CLI through its `hexud` compatibility alias. Run `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
 
 2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
 3. Open **Tools → Tool Status** and choose **Check again**. The card calls the daemon and displays its Git version or explains that Git is unavailable. Change the heading in [the client entry](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx), then choose **Recompile** to see it change.
@@ -28,7 +28,7 @@ Pick the entry files based on where users need to see your plugin. The client ha
 | --- | --- | --- |
 | hexu native | `index.hexu.tsx` using `hexu/plugin` | [Workspace Checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) registers one **Tools** row, its page, and a slash command. |
 | Paseo backend clients (web and mobile) | `index.client.tsx` using the Paseo SDK and React Native | [Focus Timer](../../examples/plugins/focus-timer/index.client.tsx) uses a composer dock pill and a settings page. Its entry also compiles for hexu. |
-| Existing DeepSeek Harness browser half | `package.json` with `dsh.client` and an `exports["./client"]` entry | [DSH Notes](../../examples/plugins/dsh-notes/) implements the matching daemon RPCs. See the [DSH adapter contract](../reference/plugin-interface.md#dsh-plugins). |
+| Existing DSH browser half | `package.json` with `dsh.client` and an `exports["./client"]` entry | [DSH Notes](../../examples/plugins/dsh-notes/) implements the matching daemon RPCs. See the [DSH adapter contract](../reference/plugin-interface.md#dsh-plugins). |
 | Headless with Manager actions | `index.server.ts` and `managerActions` in the manifest | [Snippet Vault](../../examples/plugins/snippet-vault/) declares RPC-backed actions without shipping a client entry. |
 | Dual client (`hexu` native + Paseo client fallback) | Both client entries, one `index.server.ts` | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) shares RPC definitions and validation. hexu prefers `index.hexu.tsx`; Paseo clients load `index.client.tsx`. |
 
@@ -77,7 +77,7 @@ make porffor-plugin-error-check
 
 The gallery check compiles each client entry, including both bookmark entries and the headless bridge, loads each shared library, and exchanges UI events and RPC answers with its server handlers. Add a scenario there when expanding the gallery. For your own plugin, verify valid and invalid requests against the actual daemon, inspect the schemas with Manager's `describe`, and exercise the read and confirmed change paths. Try empty data, a failed request, and recovery, as the [build dashboard scenario](../../scripts/porffor-plugin-examples-check.ts) does.
 
-After editing server code, run `hexud plugin reload <id>` on the test daemon. Run `hexud plugin logs <id>` if startup or an RPC fails. For native client changes, recompile in hexu. For a React Native (`index.client.tsx`) client change, reload the plugin and test in a narrow window and a dark theme.
+After editing server code, reload the plugin on the test daemon using the installed backend CLI. With its `hexud` compatibility alias, run `hexud plugin reload <id>`. Run `hexud plugin logs <id>` if startup or an RPC fails. For native client changes, recompile in hexu. For a React Native (`index.client.tsx`) client change, reload the plugin and test in a narrow window and a dark theme.
 
 | Symptom | Check |
 | --- | --- |

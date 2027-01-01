@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.png" alt="hexu" width="76" height="76"></p>
 <h1 align="center">hexu</h1>
 
-<p align="center"><strong>A blazingly fast home for all your coding agents</strong><br>Native Rust desktop UI (<code>hexu-ui</code>), CLI (<code>hexu</code>), and multi-host background service (<code>hexu-server</code>) for Linux, macOS, and Windows.</p>
+<p align="center"><strong>A fast home for all your coding agents</strong><br>Run agents across local and remote workspaces, follow their work, and review changes in one app for Linux, macOS, and Windows.</p>
 
 <div align="center">
 
@@ -48,9 +48,9 @@ Keep `hexu-server` running across reboots:
 | --- | --- | --- |
 | **`hexu-ui`** | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
 | **`hexu` CLI & installer** | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills) and native Windows GUI installer (`installer/`). |
-| **`hexu-server`** | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Standalone Rust Tokio gateway and native background service (no Node.js required) with pluggable agent backends. |
+| **`hexu-server`** | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |
 | **Plugins & skills** | [`maci0/hexu`](https://github.com/maci0/hexu) | Bundled extensions (Manager, Computer Use, Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
-| **`hexu-paseo` backend** | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | Paseo-compatible agent backend managed behind `hexu-server`. |
+| **`hexu-paseo` backend** | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | First supported backend, bundled and supervised as a sibling process by `hexu-server`. |
 
 See [Architecture](docs/architecture.md) for the process model, backend boundary, and wire transport.
 
@@ -72,8 +72,9 @@ TP3 binary wire framing reduces full-session payload by 97.9% (377,452 B JSON to
 | --- | --- |
 | [Documentation index](docs/README.md) | Complete guide, architecture, cookbook, and reference map. |
 | [Getting started](docs/user/getting-started.md) | Install, setup wizard, connecting hosts, and side-by-side trials. |
-| [Architecture](docs/architecture.md) | System overview, multi-backend seam, transport, and component ownership. |
+| [Architecture](docs/architecture.md) | Gateway and backend process model, transports, and repository ownership. |
 | [Development](docs/development.md) | Building from source with `gust` + `sortie`, test commands, and CI/releases. |
 | [Glossary](docs/glossary.md) | Authoritative naming across `hexu`, `hexu-ui`, `hexu-server`, `hexu-installer`, and `hexu-paseo`. |
-| [Roadmap](docs/roadmap.md) | Active and planned milestones across UI, CUA, multi-backend, and server evolution. |
+| [Roadmap](docs/roadmap.md) | Planned milestones across UI, Computer Use, and the gateway. |
+| [Release tracks](docs/releases/releases.md) | Independent CLI, UI, and server releases. |
 | [Repository rules](AGENTS.md) | Contributor invariants for docs, Rust UI hot paths, wire compatibility, and tooling. |

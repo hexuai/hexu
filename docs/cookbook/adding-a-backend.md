@@ -1,34 +1,35 @@
 # Recipe: Adding a backend
 
-Connect `hexu-ui` to a new agent server by implementing the Rust `Backend` trait. For the complete command/event contract and remaining Paseo-coupled UI areas, see [`hexu-ui` backends](../reference/backends.md) and [Interchangeable agent daemons](../research/daemon-adapters.md).
+Integrate an agent server at the boundary you need. The [architecture overview](../architecture.md#two-backend-boundaries) describes how the two Rust `Backend` traits fit together.
 
 ## 1. Choose the integration route
 
 | Route | When to choose it |
 | --- | --- |
-| **Speak the Paseo WebSocket protocol** | You control the server and want immediate compatibility with `hexu-ui`, `hexu`, and existing Paseo mobile/web clients without modifying `hexu-ui`. |
-| **Implement the Rust `Backend` trait** | You are integrating an existing server with its own protocol or local store (such as Ghostex, OpenMausBot, or a custom RPC server). |
+| **Manage a process behind `hexu-server`** | Package and supervise another backend behind the existing listener. Keep the CLI, UI, and installer contracts unchanged by serving the existing client protocol. |
+| **Connect directly using the Paseo protocol** | A separately managed server already implements the WebSocket contract used by `hexu-paseo`. Point `hexu-ui` to its endpoint and verify feature negotiation. |
+| **Add a `hexu-ui` client adapter** | The server has its own wire protocol or local store. Add an address scheme and translate to typed UI operations and events. |
 
-## 2. Implement `Backend` in `native/hexu-ui/src/client/`
+## 2. Add a managed process
 
-1. Create a new module under `native/hexu-ui/src/client/` (use [`client/backend/tests.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend/tests.rs) as a minimal reference).
-2. Claim a dedicated URL scheme (for example `mine://host:port`); `ws://`, `wss://`, and `relay://` belong to the Paseo backend.
-3. Register the backend in `BACKENDS` in [`client/backend.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs) before the catch-all Paseo entry.
-4. Return `Address::Secret` from `check` and override `shown` whenever addresses can carry tokens or passwords so credentials are never persisted or displayed.
+1. Open a checkout of [`maci0/hexu-server`](https://github.com/maci0/hexu-server). Use `PaseoBackend` as the reference implementation of the server's `Backend` trait.
+2. Implement backend startup on a private local endpoint. Keep executable resolution, endpoint selection, and backend-specific arguments in the implementation. Let the gateway own the client listener and supervise the child.
+3. Register the implementation and add the executable and its dependencies to the server bundle. Keep the gateway release tag independent of the bundled backend version.
+4. Verify client protocol negotiation and forwarding over the public listener with an isolated home and port. Exercise startup failure, concurrent connections, child exit, and signal handling. See [server development](https://github.com/maci0/hexu-server/blob/main/docs/development.md) for build and test commands.
 
-## 3. Honor lifecycle and capability rules
+`PaseoBackend` is the managed implementation in 1.0. A new implementation adds a server-side integration while keeping the existing public contract.
 
-- Emit `Connecting` (with `shown`), then drain `Link::owed` events, then emit `Connected(ServerInfo)`, `WorkspacesSnapshot`, and `AgentsSnapshot` with a stable `server_id`.
-- Keep `ServerFeatures` fields off for unsupported capabilities and `hexu` (binary wire version) at `0`.
-- Answer ungated commands explicitly (`TimelineFailed`, `HistoryRead`, `ArchivedAgentsListed`, `HostResourcesUnsupported`, `ProviderSubagentsListed`, `FileListLoaded`, `DiffLoaded`, `TerminalsRefused`, `PluginsListed`, `SchedulesFailed`, etc.) so the UI never hangs waiting; see [leave features out](../reference/backends.md#leave-features-out).
-- Handle `Reconnect` by returning `Exit::HostSwitched` when `!Link::is_own` for the new address, and `Exit::WindowClosed` when the command channel closes.
-- Never resend non-deduplicated mutations after a reconnect.
+## 3. Add a client adapter
 
-## 4. Verify isolation and tests
+1. Open [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) and create a module under `src/client/`. See the [scripted test adapter](https://github.com/maci0/hexu-ui/blob/main/src/client/backend/tests.rs) for a minimal example.
+2. Claim a dedicated URL scheme such as `mine://host:port`. The Paseo adapter owns `ws://`, `wss://`, and `relay://`.
+3. Register the adapter in `BACKENDS` in [`src/client/backend.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs) before the catch-all Paseo entry.
+4. Follow the [client backend contract](../reference/backends.md) for address redaction, connection events, capability flags, unsupported operations, and reconnect behavior.
+
+From the `hexu-ui` repository root, run:
 
 ```sh
-cd native/hexu-ui
 gust cargo test --locked -j 64 client::backend
 ```
 
-A guard test in `client/backend/tests.rs` fails if UI code outside `client/` builds a wire message directly.
+A guard test fails if UI code outside `src/client/` builds a Paseo wire message directly.

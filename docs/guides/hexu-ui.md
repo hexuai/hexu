@@ -29,13 +29,13 @@ Keeps existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`); SHA-256 checks dow
 
 ### Updates
 
-The app looks for releases of itself, `hexu` and `hexud` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+The app looks for releases of itself, `hexu`, and `hexu-server` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
 
 - Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
 - Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
 - Zen Mode, Settings and open dialogs hide it.
 
-**Settings → Updates → Update and restart automatically** (on by default) installs new `hexu-ui` releases after a SHA-256 check and restarts after 3 s without input. `hexu` and `hexud` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
+**Settings → Updates → Update and restart automatically** (on by default) installs new `hexu-ui` releases after a SHA-256 check and restarts after 3 s without input. `hexu` and `hexu-server` are updated only after a click. For source builds, the switch only covers restarting into a new build.
 
 #### When a new version does not start
 
@@ -120,7 +120,7 @@ Daemon-wide (when supported):
 
 Leave running daemons alone. To start locally, run `hexu start` ([hexu](daemon.md#installation)). `hexu-ui` also connects to custom [backends](../reference/backends.md) or existing Paseo daemons (`paseo daemon start` or archived `paseo-bun daemon start`).
 
-Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when local `hexud` supports it.
+Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when the local backend supports it.
 
 hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
 
@@ -430,7 +430,7 @@ Card menu: rename, proxy, routing priority. **Subscription settings**: failover 
 
 ## Bug reports
 
-Collects crash logs from `hexu-ui`, the `hexud` daemon, and the `hexu` CLI; optional agent (most-used agent/model/thinking) triages, files issue, or drafts fix PR in `~/hexu-bugs` (one workspace/bug under **hexu Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
+Collects crash logs from `hexu-ui`, the managed `hexu-server` daemon, and the `hexu` CLI. An optional agent (most-used agent/model/thinking) triages, files an issue, or drafts a fix PR in `~/hexu-bugs` (one workspace/bug under **hexu Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 

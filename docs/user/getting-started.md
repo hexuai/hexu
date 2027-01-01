@@ -6,7 +6,7 @@ Install hexu, start a local daemon or connect to an existing backend, and verify
 
 ### Linux x64 and macOS 13+
 
-Run the verified shell installer to install `hexu`, `hexud`, and `hexu-ui`:
+Run the verified shell installer to install `hexu`, `hexu-server`, and `hexu-ui`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/hexu/main/install.sh | sh
@@ -31,13 +31,13 @@ Launch `hexu-ui` (`open -a hexu` on macOS). For desktop-only packages (AppImage,
 On first start, `hexu-ui` opens the [setup wizard](../guides/hexu-ui.md#setup-wizard):
 
 1. Pick a settings level (**Simple**, **Standard**, **Expert**, or **Experimental**) and workflow profile.
-2. Connect to a running local daemon, install and start `hexud`, connect to a remote host, or skip for offline browsing.
+2. Connect to a running local daemon, install and start `hexu-server`, connect to a remote host, or skip for offline browsing.
 3. Review detected coding tools (`PATH`, Homebrew, winget, MSYS2) and reuse existing local sign-ins or sign in fresh.
 4. Pick a theme, **Feel** (**Playful** or **Calm**), and optional local dictation model.
 
 ## Connect to an existing backend
 
-`hexu-ui` connects to local or remote `hexu-server` / `hexud` daemons, custom [backends](../reference/backends.md), or an existing Paseo daemon without migration. Open `hexu-ui`, click **Connect**, or pass `hexu-ui --url ws://<host>:<port>/ws`.
+`hexu-ui` connects to local or remote `hexu-server` hosts, custom [backends](../reference/backends.md), or an existing Paseo daemon without migration. Open `hexu-ui`, click **Connect**, or pass `hexu-ui --url ws://<host>:<port>/ws`.
 
 - **Shared state layout:** hexu stores its own launcher and UI state under `~/.hexu` (`HEXU_HOME`), and per-backend data under `~/.hexu/<backend>`. For the `hexu-paseo` backend, `~/.hexu/paseo` links to `~/.paseo` for interop with upstream Paseo.
 - **Side-by-side trial:** Test without touching an existing installation by setting isolated `HEXU_PREFIX`, `PASEO_HOME`, and `PASEO_LISTEN` variables. See [side-by-side trial](../guides/daemon.md#side-by-side-trial).

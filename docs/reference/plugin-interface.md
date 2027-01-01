@@ -6,11 +6,11 @@ Adapters translate plugin SDKs into a common interface for UI and Manager. To bu
 
 ```mermaid
 flowchart LR
-  Plugin -- SDK calls --> Adapter
-  Adapter --> Runtime[Runtime and elements]
-  Runtime -- JSON output --> hexu-ui
-  hexu-ui -- JSON input --> Runtime
-  Manager -- list, describe, run --> hexu-ui
+  Plugin["Plugin"] -->|SDK calls| Adapter["Client SDK adapter"]
+  Adapter --> Runtime["Runtime and elements"]
+  Runtime -->|JSON output| UI["hexu-ui"]
+  UI -->|JSON input| Runtime
+  Manager["Manager"] -->|List, describe, run| UI
 ```
 
 Files in `scripts/plugin-host`:
@@ -27,11 +27,11 @@ Files in `scripts/plugin-host`:
 `hexu-ui` compiles the first matching entry in a plugin folder:
 - `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](../../scripts/plugin-host/hexu.d.ts))
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
-- `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (DeepSeek Harness, React + HTML)
+- `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (React + HTML)
 
 With no client entry, hexu-ui can compile a Manager bridge for a server-only plugin that opts in through its manifest.
 
-The `hexu-paseo` backend daemon reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts `hexu-plugin.json` and generates the compatibility manifest.
+The `hexu-paseo` backend behind `hexu-server` reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts `hexu-plugin.json` and generates the compatibility manifest.
 
 ### DSH plugins
 

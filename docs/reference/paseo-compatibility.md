@@ -1,20 +1,20 @@
 # hexu and the Paseo backend
 
-`hexu-paseo` is hexu's first built-in backend and shares the Paseo version 1 WebSocket protocol and daemon data layout with upstream Paseo. Choose the client for the interface you need and the backend for the capabilities it advertises. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup and [`hexu-ui` backends](backends.md) for adding other backends.
+`hexu-paseo` is the first backend managed by `hexu-server`. It shares the Paseo v1 WebSocket protocol and daemon data layout with upstream Paseo. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup and [the 1.0 pairing boundary](../architecture.md#paseo-protocol-and-pairing-in-10) for the gateway's role.
 
-## `hexu-ui` with `hexud` (`hexu-paseo`)
+## `hexu-ui` with `hexu-server`
 
 This pair provides the full hexu desktop feature set, subject to host platform, settings, permissions, and enabled plugins.
 
 | Area | Support |
 | --- | --- |
 | Wire and transport | The handshake starts in v1 JSON. With both peers advertising TP3, the link upgrades to binary protocol v3. Over WebSocket it carries TP3 frames. On supported local Unix hosts, `hexu-ui` can connect through the TP3 Unix socket and negotiate a shared-memory ring, retaining the socket when SHM is unavailable. TP3 can replay missed session updates while the server's resume journal still covers the gap. |
-| Daemon runtime | `hexud` runs the Porffor build of the `hexu-paseo` backend. [Restart handoff and launcher limits](../guides/daemon.md#memory-and-cpu-limits) depend on the host platform and the daemon's advertised capabilities. |
+| Daemon runtime | The 1.0 gateway forwards to the sibling Porffor build of `hexu-paseo`. [Restart handoff and launcher limits](../guides/daemon.md#memory-and-cpu-limits) depend on the host platform and the daemon's advertised capabilities. |
 | Agents, workspaces, and terminals | Chat and workspace operations, diffs, file browsing, and shared terminals use the daemon. Capability flags enable features such as stream resume, archive warnings or undo, and remote forwarding. Agent profiles need configured profiles. Themes and window layouts belong to the client. |
 | Bundled plugins and Manager | The installer seeds bundled plugins on eligible homes. Manager needs the enabled `manager` plugin and its provider setup. UI actions use the connected hexu window. See [bundled plugins](../guides/daemon.md#bundled-plugins) and [Manager](../guides/hexu-ui.md#manager). |
 | Hive and Board | [Hive](../guides/hexu-ui.md#hive) is a hexu-ui workflow over agents and workspaces. [Board](../guides/hexu-ui.md#workspace-board) is gated on the daemon's `workspaceBoard` capability. Pins and threads have their own flags. |
 | Computer Use | Requires the [CUA driver plugin](../../plugins/cua-driver/README.md) and a supported desktop or container. Live plugin streams need `pluginSubscriptions`. Local capture and transport depend on host support. |
-| Resources and QoS | hexu-ui reads local process telemetry on supported hosts. hexud also offers remote resource data. Resource QoS is a local process control and needs the experimental setting and a supported host. Daemon cgroup limits are a separate [Linux capability](../guides/daemon.md#per-workspace-containment). |
+| Resources and QoS | hexu-ui reads local process telemetry on supported hosts. `hexu-paseo` also offers remote resource data. Resource QoS is a local process control and needs the experimental setting and a supported host. Daemon cgroup limits are a separate [Linux capability](../guides/daemon.md#per-workspace-containment). |
 
 See the [client handshake](https://github.com/maci0/hexu-ui/blob/main/src/client/connection.rs), [transport selection](https://github.com/maci0/hexu-ui/blob/main/src/daemon_socket.rs), and [daemon negotiation](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/server/src/server/websocket-server.ts).
 
@@ -32,9 +32,9 @@ Use a standard `ws://` or `wss://` Paseo endpoint. The desktop reads the connect
 
 The [feature schema](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs), [connection state](https://github.com/maci0/hexu-ui/blob/main/src/state.rs), and [backend reference](backends.md#leave-features-out) define the defaults and missing-feature behavior.
 
-## Paseo web, desktop, iOS, and Android with hexud
+## Paseo web, desktop, iOS, and Android with hexu-server
 
-Use the regular Paseo app, including the full upstream iOS and Android app, as a Paseo protocol client of hexud. Its interface and available operations follow the app version and the daemon's advertised capabilities.
+Use the regular Paseo app, including the full upstream iOS and Android app, as a Paseo protocol client of the managed backend. Its interface and available operations follow the app version and the daemon's advertised capabilities.
 
 | Area | Support |
 | --- | --- |
@@ -52,8 +52,8 @@ See the shared [connection offer schema](https://github.com/maci0/hexu-paseo/blo
 | --- | --- |
 | Manifest | Both daemons load `paseo-plugin.json`. The [hexu repository installer](../guides/external-plugins.md#repository-layout) also accepts `hexu-plugin.json` and supplies a Paseo-compatible manifest during installation. The `hexu-plugin/` folder name is a convention for packaging an [external tool plugin](../../examples/plugins/external-repo-starter/hexu-plugin/README.md). |
 | Dual client | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) uses `index.hexu.tsx` in hexu and `index.client.tsx` in Paseo web, desktop, and mobile. Both call the same `index.server.ts` handlers through shared contracts. See the [adapter rules](plugin-interface.md#adapters) and [authoring guide](../guides/writing-plugins.md). |
-| Plugin RPCs and data | Daemons own installation, settings, and RPC execution. Version requirements and permissions still apply. For hexud server-side compilation and its cache, see [external plugins without Node.js](../guides/porffor-port.md#external-plugins-without-nodejs). |
-| CLI | `hexu` installs, starts, and manages hexud. The upstream `paseo` CLI can target a compatible running hexud with `--host`. Some hexu installs place a `paseo` launcher on PATH, so check which executable you invoke when comparing runtimes. |
+| Plugin RPCs and data | Daemons own installation, settings, and RPC execution. Version requirements and permissions still apply. For backend server-side compilation and its cache, see [external plugins without Node.js](../guides/porffor-port.md#external-plugins-without-nodejs). |
+| CLI | `hexu` installs, starts, and manages `hexu-server`. The upstream `paseo` CLI can target a compatible running service with `--host`. Some hexu installs place a `paseo` launcher on PATH, so check which executable you invoke when comparing runtimes. |
 | Daemon state | `PASEO_HOME` selects the home containing daemon configuration, sessions, workspaces, and plugins. Both daemons default to `~/.paseo` and port 6767. Give parallel trial instances separate homes and listener ports. |
 | hexu state | `HEXU_HOME` defaults to `~/.hexu` and holds launcher and UI settings. The `hexu` launcher can resolve daemon state through its `paseo` link. See [home precedence and switching](../guides/daemon.md#shared-paseo-home). |
 

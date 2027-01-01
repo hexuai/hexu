@@ -1,24 +1,27 @@
 # `hexu-ui` backends
 
-Backends connect `hexu-ui` to agent servers. `hexu-paseo` (the Paseo protocol backend) is the first built-in backend; future releases add backend selection via `hexu start --backend <name>` with per-backend state in `~/.hexu/<backend>`. This reference specifies the `Backend` trait, omittable features, and remaining Paseo-coupled UI areas.
+The client adapter in `hexu-ui` connects a window to an agent server. This reference covers the UI crate's `Backend` trait. For managed processes behind `hexu-server`, see [the gateway boundary](../architecture.md#two-backend-boundaries).
 
 ## Choose a route
 
-- **Speak the Paseo protocol:** serve WebSocket messages (`ws://`/`wss://`) matching the `hexu-paseo` wire protocol to work with `hexu-ui` unchanged, plus existing Paseo apps and CLI.
+- **Speak the Paseo protocol:** serve WebSocket messages (`ws://`/`wss://`) matching the `hexu-paseo` wire protocol for direct compatibility with `hexu-ui` and existing Paseo clients. The managed 1.0 connection reaches `hexu-paseo` through `hexu-server`.
 - **Add a native `hexu-ui` backend:** implement the Rust `Backend` trait for a custom protocol so `hexu-ui` connects directly. Covered below.
 
 ## Parts
 
 ```mermaid
 flowchart LR
-  UI[Window: state, ui] -- UiCommand --> Link
-  Link -- DaemonEvent --> UI
-  Link --- Pick{Address}
-  Pick --> Paseo[Paseo: connection, session, hexu]
-  Pick --> Other[Your backend]
+  UI["Window (state and UI)"] -->|UiCommand| Link["Client link"]
+  Link -->|DaemonEvent| UI
+  Link --> Pick{"Address scheme"}
+  Pick --> Paseo["Paseo client adapter"]
+  Pick --> Other["Custom client adapter"]
+  Paseo <-->|Managed connection| Gateway["hexu-server (Tokio gateway)"]
+  Gateway <-->|Private endpoint| Managed["hexu-paseo"]
+  Paseo <-->|Direct connection| External["External Paseo daemon"]
 ```
 
-Files in `native/hexu-ui/src`:
+Files in `maci0/hexu-ui` under `src/`:
 - [client/backend.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs): `Backend`, `Link`, backend registry
 - [client/commands.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/commands.rs): commands, failure answers
 - [client/events.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/events.rs): events
@@ -79,5 +82,5 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - **Parquet recorder:** runs on the `hexu-paseo` / Paseo backend daemon; other backends can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
 - **Port forwarding:** [port_forward.rs](https://github.com/maci0/hexu-ui/blob/main/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
 - **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/paseo`); unknown schemes count as remote.
-- **Setup, updates, daemon control:** manage the local `hexud` installation regardless of shown host.
-- **Mobile client:** [native/hexu-ui/mobile](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) uses its own connection, not `Backend`.
+- **Setup, updates, daemon control:** manage the local `hexu-server` installation regardless of shown host.
+- **Mobile client:** [mobile client](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) uses its own connection, not `Backend`.

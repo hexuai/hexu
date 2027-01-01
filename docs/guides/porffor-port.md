@@ -1,28 +1,25 @@
 # Porting `hexu-paseo` to Porffor
 
-Build the native `hexud` (`hexu-paseo` backend) CLI and daemon from pinned sources and compare with Node.js (repo root).
+Build the native `hexu-paseo` backend from pinned sources in [`maci0/hexu-server`](https://github.com/maci0/hexu-server). The server bundle wraps the compiled backend in the self-extracting launcher and Tokio gateway. See [Architecture](../architecture.md#managed-host) for the runtime boundary.
 
 [Docs](../README.md) · [Patches](porffor-patches.md) · [Replay](#record-and-replay) · [Upstream tests](#upstream-paseo-test-suite) · [Targets](#verification-targets) · [Plugins](#external-plugins-without-nodejs) · [Static](#static-linux-builds) · [History](../research/porffor-history.md)
 
 ## Build from source
 
-Requires C/C++ toolchain, `pkg-config`, Node.js >=24, libuv/OpenSSL headers, and a sibling checkout of [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo) (default `../hexu-paseo`, override with `HEXU_PASEO_DIR`); packaging adds Zig+zstd; `hexu-ui` adds [desktop prereqs](hexu-ui.md#install-or-build).
+Follow [server development](https://github.com/maci0/hexu-server/blob/main/docs/development.md) for the toolchain and companion checkouts. Run the following commands from the `hexu-server` repository root with sibling umbrella and `0.23.2-tp` backend checkouts.
 
 ```sh
-git clone -b 0.23.2-tp https://github.com/maci0/hexu-paseo.git ../hexu-paseo
-git submodule sync
-git submodule update --init
 make porffor-deps
 make porffor-cli
 make daemon
 make dist
 ```
 
-Outputs `dist/` (`UI=` omits `hexu-ui`). First build patches `.scratch/porffor/` from [patches/porffor](https://github.com/maci0/hexu-server/tree/main/porffor/patches). Overrides: `PORF` (compiler), `PORFFOR_OPT` (flags), `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](https://github.com/maci0/hexu-server/blob/main/.github/workflows/porffor-latest.yml).
+The output is `dist/hexu-server-<host>` (with `.exe` on Windows) and its checksum. The build applies [Porffor patches](https://github.com/maci0/hexu-server/tree/main/porffor/patches). Override the compiler with `PORF`, flags with `PORFFOR_OPT`, and parallelism with `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](https://github.com/maci0/hexu-server/blob/main/.github/workflows/porffor-latest.yml).
 
 ## Record and replay
 
-Follows [Rust Anything](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works) (`record`/`replay`/`lift`); match commit/lockfile across builds. [porffor-replay.py](../../scripts/porffor-replay.py) runs each CLI in an empty temp home:
+Follows [Rust Anything](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works) (`record`/`replay`/`lift`); match commit/lockfile across builds. [porffor-replay.py](https://github.com/maci0/hexu-server/blob/main/scripts/porffor-replay.py) runs each CLI in an empty temp home:
 
 ```sh
 set -e
@@ -31,37 +28,38 @@ make porffor-cli
 (cd "${HEXU_PASEO_DIR:-../hexu-paseo}" && npm run build --workspace=@getpaseo/cli)
 recording=$(mktemp); trap 'rm -f "$recording"' EXIT
 python3 scripts/porffor-replay.py record "$recording" "${HEXU_PASEO_DIR:-../hexu-paseo}/packages/cli/bin/paseo"
-python3 scripts/porffor-replay.py replay "$recording" builds/porffor/hexud
+python3 scripts/porffor-replay.py replay "$recording" builds/porffor/hexu-paseo
 ```
 
 Fails on any exit code, stdout/stderr, or `config.json` diff (only home path normalized). Re-record only on baseline change; review diffs. Add local side-effect fixtures (success+error) mapped to recorded cases/upstream tests. Require clean replay, full pinned suite, and e2e tests on shipped artifacts (no Node.js/scriptc fallbacks or stubs).
 
 ## Upstream Paseo test suite
 
-[upstream-paseo-tests.ts](../../scripts/upstream-paseo-tests.ts) runs `packages/cli/tests/run-all.ts` from `HEXU_PASEO_DIR` (default `../hexu-paseo`) against `hexud`. Compare [badge](../badges/upstream-paseo-tests.json) vs [recorded failures](../research/porffor-history.md#paseo-v0230-upstream-tests); standalone CI/release workflows live in [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo).
+[![hexu-paseo tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/maci0/hexu/main/docs/badges/upstream-paseo-tests.json)](../badges/upstream-paseo-tests.json)
 
-Linux x64 needs `clang`, libuv/OpenSSL/Brotli/zstd/zlib headers, and `@anthropic-ai/claude-code`, `@openai/codex@0.105.0`, `opencode-ai` on `PATH`. Installs to temp prefix (**overwrites repo badge**):
+[upstream-paseo-tests.ts](https://github.com/maci0/hexu-server/blob/main/scripts/upstream-paseo-tests.ts) runs `packages/cli/tests/run-all.ts` from `HEXU_PASEO_DIR` (default `../hexu-paseo`) against the native server bundle. See [recorded failures](../research/porffor-history.md#paseo-v0230-upstream-tests) for historical results. The backend's CI and release workflows live in [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo).
+
+Linux x64 needs `clang`, libuv/OpenSSL/Brotli/zstd/zlib headers, and the test suite's coding tools on `PATH`. Use an isolated home and pass the bundle directly to the test runner. Write verification output into the temporary directory.
 
 ```sh
-make porffor-deps && make dist UI= CC=clang CXX=clang++
-prefix=$(mktemp -d)
-PASEO_HOME="$prefix/home" HEXU_PREFIX="$prefix" ./dist/hexu-linux-x64 install dist/hexud-linux-x64
-bun scripts/upstream-paseo-tests.ts --cli "$(readlink -f "$prefix/bin/hexud")" \
-  --concurrency 2 --badge-out docs/badges/upstream-paseo-tests.json --summary-out "$prefix/summary.json"
+make porffor-deps
+make dist CC=clang CXX=clang++
+check_home=$(mktemp -d)
+PASEO_HOME="$check_home/home" HEXU_HOME="$check_home/hexu" \
+  bun scripts/upstream-paseo-tests.ts --cli "$PWD/dist/hexu-server-linux-x64" \
+  --concurrency 2 --badge-out "$check_home/badge.json" --summary-out "$check_home/summary.json"
 ```
 
-Failures/skips: `$prefix/summary.json`.
+The summary lists failures and skipped cases.
 
 ## Verification targets
 
-[Makefile](https://github.com/maci0/hexu-server/blob/main/Makefile):
-- `make porffor-parity-check`: replay, daemon lifecycle, standard client, focused CLI (`PORFFOR_TEST_CLI` override).
-- `make porffor-cli-suite`: upstream suite with `PORFFOR_TEST_CLI` as `PASEO_TEST_CLI` (Node baseline: `npm run test:local --workspace=@getpaseo/cli` in `HEXU_PASEO_DIR` / `../hexu-paseo` without `PASEO_TEST_CLI`).
-- `make porffor-speech-check`: Silero IPC (`PORFFOR_SPEECH_MODELS` adds Piper Alba to Whisper Tiny EN).
-- `make porffor-sqlite-check`: SQLite bindings, transactions, reopen.
-- `make porffor-web-ui`: builds UI, verifies `index.html` (standalone: `npm run build:daemon-web-ui` in `HEXU_PASEO_DIR` / `../hexu-paseo`; default `PORFFOR_WEB_UI_DIR`: `$(PASEO)/packages/server/dist/server/web-ui`).
+The [server Makefile](https://github.com/maci0/hexu-server/blob/main/Makefile) owns the native compiler and parity targets.
 
-Daemon check: `python3 scripts/porffor-daemon-check.py /path/to/installed/hexud` (`--terminal-restart` checks survival).
+- `make porffor-smoke` runs the native compatibility checks, including event loop, signals, and Node parity.
+- `make porffor-sqlite-check` verifies SQLite bindings, transactions, and reopen behavior.
+- `make porffor-web-ui` builds the backend's bundled web assets and verifies `index.html`.
+- `python3 scripts/porffor-daemon-check.py /path/to/hexu-server-linux-x64` exercises daemon lifecycle. Pass `--terminal-restart` to check terminal survival.
 
 ## External plugins without Node.js
 
@@ -69,4 +67,4 @@ Daemon check: `python3 scripts/porffor-daemon-check.py /path/to/installed/hexud`
 
 ## Static Linux builds
 
-[static-libs.sh](../../scripts/static-libs.sh) builds [pinned sources](https://github.com/maci0/hexu-server/blob/main/deps/static/sources.sha256) via Zig+musl (glibc speech worker excepted). Patch `32` maps `node:ffi` in [native/static](https://github.com/maci0/hexu-server/tree/main/deps/static) (SQLite, PTY, speech; add new FFI there; `node:sqlite` uses it on Linux, system elsewhere). [libuv-spawn-chdir.patch](https://github.com/maci0/hexu-server/blob/main/deps/static/libuv-spawn-chdir.patch) avoids `fork` on `chdir`. Patch `35` forks large-heap marks on Linux (stop-the-world elsewhere; [figures](../performance/performance.md#daemon-latency-with-a-large-heap)).
+[static-libs.sh](https://github.com/maci0/hexu-server/blob/main/scripts/static-libs.sh) builds [pinned sources](https://github.com/maci0/hexu-server/blob/main/deps/static/sources.sha256) via Zig+musl (glibc speech worker excepted). Patch `32` maps `node:ffi` in [`deps/static`](https://github.com/maci0/hexu-server/tree/main/deps/static) (SQLite, PTY, speech; add new FFI there; `node:sqlite` uses it on Linux, system elsewhere). [libuv-spawn-chdir.patch](https://github.com/maci0/hexu-server/blob/main/deps/static/libuv-spawn-chdir.patch) avoids `fork` on `chdir`. Patch `35` forks large-heap marks on Linux (stop-the-world elsewhere; [figures](../performance/performance.md#daemon-latency-with-a-large-heap)).

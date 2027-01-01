@@ -7,11 +7,11 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `maci0
 | Term | Writing style | Meaning |
 | --- | --- | --- |
 | hexu | Lowercase plain text everywhere (including sentence start; rephrase if awkward) | The product as a whole and the user-facing app. Never write Hexu, HEXU, HexU, Hexu AI, or hexu.ai for the product. |
-| `hexu` | Code | Standalone Rust CLI (`src/hexu/`) used across all backends for installs, daemon lifecycle, SSH, terminals, skills, plugins, and diagnostics. Never introduce `hexuctl` or per-backend CLI names. |
-| `hexu-ui` | Code | Native Rust desktop app (`native/hexu-ui/`), plus mobile (`native/hexu-ui/mobile/`) and experimental web (`native/hexu-ui/web/`) targets. |
-| `hexu-server` | Code | hexu's background host service (standalone releases distribute `hexu-server-<os>-<arch>`). Shared cross-backend helpers use `hexu-server-<job>` (for example `hexu-server-dictate`). |
-| `hexud` | Code | Release 1 binary and release archive name (`hexud-<os>-<arch>`) for the bundled native `hexu-paseo` daemon. |
-| `hexu-installer` | Code | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`, `src/installer/`). |
+| `hexu` | Code | Standalone Rust CLI (`maci0/hexu-cli`) used across all backends for installs, daemon lifecycle, SSH, terminals, skills, plugins, and diagnostics. Never introduce `hexuctl` or per-backend CLI names. |
+| `hexu-ui` | Code | Native Rust app in `maci0/hexu-ui` with desktop, mobile (`mobile/`), and experimental web (`web/`) targets. |
+| `hexu-server` | Code | Standalone Tokio gateway and backend supervisor. The self-extracting asset is `hexu-server-<os>-<arch>` (with `.exe` on Windows). `hexu-server-v1.0.0` versions the gateway bundle independently of its backend. |
+| `hexud` | Code | Legacy binary and asset name (`hexud-<os>-<arch>`) retained for compatibility with older installs. |
+| `hexu-installer` | Code | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`, `installer/` in `maci0/hexu-cli`). |
 | `hexu-cloud` | Code | Planned hosted service for accounts, billing, and provisioning; each hosted machine runs `hexu-server`. |
 | hexu.ai | Lowercase, no `www` | Official website (`https://hexu.ai`). |
 
@@ -19,12 +19,13 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `maci0
 
 | Term | Meaning |
 | --- | --- |
-| `hexu-<backend>` | A first-party backend built for hexu, starting with `hexu-paseo` (`maci0/hexu-paseo`). Third-party daemons keep their own names (`paseo`, Ghostex, OpenMausBot). |
+| `hexu-<backend>` | A first-party backend built for hexu. `hexu-paseo` is the first implementation, based on the `0.23.2-tp` fork. External daemons retain their own names. |
 | `hexu-<backend>-<job>` | Helper binaries for a first-party backend, such as `hexu-paseo-daemon`, `hexu-paseo-worker`, `hexu-paseo-terminal-worker`, `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `hexu-paseo-plugin-compiler`, `libhexu-paseo-pty`, and `libhexu-paseo-sherpa`. Upstream interop flags and marker files (such as `--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain unchanged. |
-| `hexu start --backend <name>` | Multi-backend selection command form once multiple backends ship (Release 1 guides use `hexu start`). |
+| `Backend` | In `hexu-server`, the trait that abstracts managed process lifecycle and the private endpoint. In `hexu-ui`, the separate trait for client command and event adapters. See [the two boundaries](architecture.md#two-backend-boundaries). |
+| `PaseoBackend` | The 1.0 server implementation of `Backend`. It starts and supervises the sibling `hexu-paseo` executable. |
 | `~/.hexu/<backend>` | Per-backend data path under `HEXU_HOME` (`~/.hexu`). For `hexu-paseo`, `~/.hexu/paseo` links to `~/.paseo` by default so upstream Paseo installations can interoperate. |
-| Paseo / Standard Paseo | Separate upstream project (`getpaseo/paseo`) whose protocol and home layout the `hexu-paseo` backend implements. hexu is not the "official Paseo app". |
-| TurboPaseo / TPUI / `tp` | Former names of hexu, `hexu-ui`, and `hexu`. Used only in migration notes and wire protocol names (`TP1`, `TP3`). |
+| Paseo / Standard Paseo | Separate upstream project (`getpaseo/paseo`). The `hexu-paseo` backend implements its protocol and home layout. |
+| TurboPaseo / TPUI / `tp` | Former names of hexu, `hexu-ui`, and `hexu`. See [migration](guides/daemon.md#migrate-from-turbopaseo). |
 
 ## Protocol and features
 

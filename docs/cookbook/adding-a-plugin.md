@@ -25,20 +25,22 @@ hexu plugin discover ./my-tool --json
 hexu plugin add ./my-tool --plugin my-tool --link --enable
 ```
 
-In `hexu-ui`, enable **Settings → Plugins → Run compiled plugins**, click **Compile** on your plugin row, and verify your page or Manager action. After editing server code on a running test daemon, run `hexud plugin reload <id>` and inspect `hexud plugin logs <id>`.
+In `hexu-ui`, enable **Settings → Plugins → Run compiled plugins**, click **Compile** on your plugin row, and verify your page or Manager action. After editing server code on a running test daemon, use the installed backend CLI. Its `hexud` compatibility alias supports `hexud plugin reload <id>` and `hexud plugin logs <id>`.
 
 ## 3. Validate compilation and contracts
 
+From the [server checkout](https://github.com/maci0/hexu-server), prepare the compiler with `make porffor-deps` and `make porffor-compiler`. From the umbrella checkout, set `porffor_checkout` to the prepared compiler source directory.
+
 ```sh
-# Prepare Porffor compiler + sibling hexu-paseo dependencies once
-make porffor-compiler
+porffor_checkout=/path/to/prepared/porffor
 
 # Compile one native client entry to a shared library
+export PORF_ENTRY="$porffor_checkout/runtime/index.js"
 node scripts/build-porffor-plugin-so.mjs \
   examples/plugins/build-monitor/index.hexu.tsx /tmp/build-monitor.so
 
-# Run the full plugin gallery compile + RPC exchange suite
-make porffor-plugin-error-check
+# Check plugin error isolation and Manager RPCs
+node scripts/porffor-plugin-error-check.ts "$porffor_checkout"
 ```
 
 See the [plugin examples gallery](../../examples/plugins/README.md) for runnable patterns across all adapters.
