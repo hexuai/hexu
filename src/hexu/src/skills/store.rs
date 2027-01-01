@@ -401,12 +401,13 @@ fn exchange(_one: &Path, _other: &Path) -> bool {
         // Both arguments are NUL-terminated and live through the call.
         #[cfg(target_os = "linux")]
         let result = unsafe {
-            libc::renameat2(
+            libc::syscall(
+                libc::SYS_renameat2,
                 libc::AT_FDCWD,
                 one.as_ptr(),
                 libc::AT_FDCWD,
                 other.as_ptr(),
-                libc::RENAME_EXCHANGE,
+                libc::RENAME_EXCHANGE as libc::c_uint,
             )
         };
         #[cfg(target_os = "macos")]
