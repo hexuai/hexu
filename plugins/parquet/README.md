@@ -9,11 +9,11 @@ Records daemon events to local Parquet (DuckDB/Polars/pandas/Spark). Bundled, di
 
 ## Install
 
-`hexu-server` 1.0.1+ ships the writer. Enable the plugin:
+`hexu-server` 1.0.4+ ships the writer. Enable the plugin:
 ```sh
 hexud plugin enable parquet
 ```
-Stock Paseo (0.23.2+) and `hexu-server` 1.0.0 need the writer built with Rust on the daemon host, from the repo root:
+Stock Paseo (0.23.2+) and older `hexu-server` releases need the writer built with Rust on the daemon host, from the repo root:
 ```sh
 cargo install --locked --path plugins/parquet/writer --root ~/.local
 hexu plugin add "$PWD/plugins/parquet" --enable   # stock Paseo only

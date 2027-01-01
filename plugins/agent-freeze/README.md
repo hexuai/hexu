@@ -8,10 +8,12 @@ Pause a tagged agent or save it to disk. Live connections can time out. A sessio
 
 ## Setup and use
 
-1. Install Rust on the daemon host. Managed installation builds the native helper. For a linked checkout run `cargo install --locked --path server` here. Set `HEXU_FREEZE_HELPER` to its absolute path if the daemon uses another Cargo home.
+1. `hexu-server` 1.0.4 and later ship the native helper `hexu-agent-freeze`. Older releases and stock Paseo need Rust on the daemon host: managed installation then builds the helper. For a linked checkout run `cargo install --locked --path server` here.
 2. Enable the plugin. Open **Agent Freeze** or run `/freeze`. Refresh to probe the host. Only uniquely tagged trees and dedicated machines qualify.
 3. Choose **Freeze** for memory or **Suspend to disk** for the displayed checkpoint kind. Use **Resume** on the same host. Delete discards the local checkpoint. It does not delete the conversation.
 4. If a restore fails, keep the private checkpoint directory. Check the reported cause and restore the same executable, files, mounts, account and provider configuration before retrying.
+
+Helper used: daemon environment variable `HEXU_FREEZE_HELPER` (set by `hexu-server` unless you set it), then `hexu-agent-freeze` on `PATH`, then `$CARGO_HOME/bin` (`~/.cargo/bin` by default). If none exists, the plugin reports the missing helper and freezes nothing.
 
 ## Engines
 
