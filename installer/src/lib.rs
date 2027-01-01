@@ -476,8 +476,14 @@ fn activate_release(
     })?;
 
     let preserve_paseo = fs_ops::preserve_existing_paseo(paseo_home);
-    for name in ["hexud", "paseo"] {
+    for name in ["hexu-server", "hexud", "paseo"] {
         let link = fs_ops::link_path(bin_dir, name);
+        // The former name. An existing launcher of hexu follows updates, as in hexu-cli.
+        if name == "hexud"
+            && fs_ops::launcher_target(opt_dir, bin_dir, name).is_none_or(|t| t.as_os_str().is_empty())
+        {
+            continue;
+        }
         if fs_ops::is_foreign_launcher(opt_dir, bin_dir, name) {
             warnings.push(format!(
                 "left existing {} untouched (not managed by hexu)",
@@ -531,12 +537,12 @@ fn install_daemon_and_place_ui(
     };
 
     check_cancelled(cancelled)?;
-    if fs_ops::is_foreign_launcher(&opt_dir, &bin_dir, "hexud") {
+    if fs_ops::is_foreign_launcher(&opt_dir, &bin_dir, "hexu-server") {
         return Err(InstallerError::new(
             "conflict",
             format!(
                 "{} already exists and is not managed by hexu",
-                fs_ops::link_path(&bin_dir, "hexud").display()
+                fs_ops::link_path(&bin_dir, "hexu-server").display()
             ),
         )
         .hint("move or remove that file and retry"));

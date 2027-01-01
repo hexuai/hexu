@@ -2,7 +2,7 @@
 
 Choose a pattern below, then follow the [authoring guide](../../docs/guides/writing-plugins.md) to install it on a test daemon or use it as a starting point.
 
-Run install commands from the hexu checkout root. `hexu-server` installs the CLI of its Paseo backend as `hexud`. To install directly into a running test daemon on port 6778, use `hexud --host localhost:6778 plugin install <path>` (or `paseo --host localhost:6778 plugin install <path>` on upstream Paseo).
+Run install commands from the hexu checkout root. `hexu-server` also runs the CLI of its Paseo backend. To install directly into a running test daemon on port 6778, use `hexu-server --host localhost:6778 plugin install <path>` (or `paseo --host localhost:6778 plugin install <path>` on upstream Paseo).
 
 Follow [Verify both halves](../../docs/guides/writing-plugins.md#verify-both-halves) to run the full gallery. Append a directory name such as `focus-timer` to test one pattern. Use `external-repo-starter` for the subfolder template.
 

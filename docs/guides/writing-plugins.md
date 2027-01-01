@@ -15,7 +15,7 @@ Use a local test daemon and `hexu` CLI (`paseo` for upstream Paseo). Native prev
    hexu plugin list
    ```
 
-   Start the test daemon with the updated configuration. For live installation on a remote or custom daemon, use the backend CLI’s `hexud` alias instead of the two `hexu` commands. For example, with the Paseo backend run `hexud --host localhost:6778 plugin install "$plugin_dir"` then `hexud --host localhost:6778 plugin ls`. Verify `external-repo-starter` is running.
+   Start the test daemon with the updated configuration. For live installation on a remote or custom daemon, use the backend CLI through `hexu-server` instead of the two `hexu` commands. For example, with the Paseo backend run `hexu-server --host localhost:6778 plugin install "$plugin_dir"` then `hexu-server --host localhost:6778 plugin ls`. Verify `external-repo-starter` is running.
 
 2. If hexu cannot locate the checkout, set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs`. Connect to that daemon. Enable **Settings → Experimental → Compiled plugins** and select **Compile** on the plugin row.
 3. **Tools → Tool Status → Check again** shows the daemon’s Git version or explains its absence. Edit the installed [client heading](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx) and **Recompile** to verify.
@@ -62,7 +62,7 @@ Copy the [starter](../../examples/plugins/external-repo-starter/hexu-plugin/READ
 
 - Local development · `hexu plugin add "$PWD/hexu-plugin" --link --enable`
 - Managed Git · `hexu plugin add 'owner/tool?path=hexu-plugin#v1.0.0'`
-- Running daemon · `hexud plugin install github:owner/tool:hexu-plugin --ref v1.0.0`
+- Running daemon · `hexu-server plugin install github:owner/tool:hexu-plugin --ref v1.0.0`
 
 ## Verify both halves
 
@@ -76,7 +76,7 @@ The [gallery check](../../scripts/porffor-plugin-examples-check.ts) compiles eve
 
 Test valid and invalid daemon requests, Manager `describe` schemas, reads, confirmed changes, empty data, failures and recovery as in the build dashboard scenario.
 
-- Server edits · `hexud plugin reload <id>` on the test daemon. For startup or RPC failures, run `hexud plugin logs <id>`.
+- Server edits · `hexu-server plugin reload <id>` on the test daemon. For startup or RPC failures, run `hexu-server plugin logs <id>`.
 - Native edits · Recompile in hexu.
 - React Native (`index.client.tsx`) · Reload and test narrow windows and dark themes.
 

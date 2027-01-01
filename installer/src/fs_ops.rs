@@ -353,7 +353,7 @@ fn rename_scanned(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub fn release_bin(dir: &Path) -> Option<PathBuf> {
-    ["hexud", "hexu-server", "paseo"]
+    ["hexu-server", "hexud", "paseo"]
         .map(|name| dir.join(format!("{name}{EXE}")))
         .into_iter()
         .find(|p| p.is_file())

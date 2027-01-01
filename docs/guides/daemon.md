@@ -16,7 +16,7 @@ Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-u
 
 Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if changed):
 - Server bundle: `<prefix>/opt/hexu/paseo-<backend-version>-porffor-<host>/` contains `hexu-server` and the `hexu-paseo` executable and helpers.
-- Commands: `<prefix>/bin/hexu` manages the bundle. The installer retains the compatibility alias `<prefix>/bin/hexud` and can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
+- Commands: `<prefix>/bin/hexu` manages the bundle. `<prefix>/bin/hexu-server` runs the active server release. An existing `<prefix>/bin/hexud`, its former name, keeps working, but new installs have none. The installer can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
 - macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
 
@@ -202,7 +202,7 @@ Keeps current + 3 prior versions; `hexu install`/`update` prune older after veri
 
 Without a previously responsive local release or when started outside `hexu` (e.g. systemd), daemons lack automatic rollback. Use `hexu rollback && hexu restart`.
 
-Installation preserves external `bin/paseo`. External `bin/hexud` conflicts with the compatibility alias. Both survive rollback.
+Installation preserves external `bin/paseo`. An external `bin/hexu-server` stops the installation. Both survive rollback.
 
 ## Pair another device
 
@@ -232,7 +232,7 @@ Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `he
 
 `hexu restart` preserves state, history, queues and terminals with existing limits. Clients reconnect. Linux/macOS `--keep-agents` preserves agent processes. Windows or older versions may interrupt turns. `agents.resumeOnStartup` resumes eligible work.
 
-Use `hexu start` for CLI limits. Legacy `hexud daemon start` bypasses them. Without `loginctl enable-linger`, systemd stops services at logout. Register separately for boot startup.
+Use `hexu start` for CLI limits. `hexu-server daemon start` bypasses them. Without `loginctl enable-linger`, systemd stops services at logout. Register separately for boot startup.
 
 ## Per-workspace containment
 
