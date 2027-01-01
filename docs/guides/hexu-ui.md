@@ -29,7 +29,7 @@ Downloads use SHA-256. Existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`) st
 
 ### Updates
 
-Shortly after launch and every 6 h, hexu checks `hexu-ui`, `hexu` and `hexu-server`. The bottom-left notice and **Settings → Updates** show available or ready versions.
+Shortly after launch and every 6 h, hexu checks `hexu-ui`, `hexu` and `hexu-server`. The bottom-left notice and **Settings → Updates** show available or ready versions. **Updates** has a card each for the desktop app, the local server and the CLI, with its own version and progress. **Roll back** returns the server or the CLI to the version before. **Update all** appears when more than one has an update.
 
 - Click to update and restart. **Daemon reloads can stop agents** and require confirmation.
 - **Dismiss** hides the notice until another version. Zen Mode, Settings and dialogs hide it temporarily.
@@ -134,7 +134,7 @@ Tabs, groups and splits restore per daemon. The sidebar picker shows live status
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Settings → Updates → Install hexu CLI and daemon** and wizard **Install and start** fetch a missing CLI first.
+Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Settings → Updates → Install hexu CLI and server** and wizard **Install and start** fetch a missing CLI first.
 
 1. Compare **hexu (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
