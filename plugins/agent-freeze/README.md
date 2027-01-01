@@ -2,6 +2,10 @@
 
 Pause a tagged agent or save it to disk. Live connections can time out. A session checkpoint ends running commands. Images may contain secrets. Try a disposable agent first.
 
+![Freeze in memory and Suspend to disk in the chat composer](assets/screenshot-freeze.png)
+
+[Active and suspended agents](assets/screenshot-status.png) · [Resume from disk](assets/screenshot-resume.png)
+
 ## Setup and use
 
 1. Install Rust on the daemon host. Managed installation builds the native helper. For a linked checkout run `cargo install --locked --path server` here. Set `HEXU_FREEZE_HELPER` to its absolute path if the daemon uses another Cargo home.
