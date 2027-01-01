@@ -1,0 +1,24 @@
+# Grok Bot integration research brief
+
+Start with a user-reviewed handoff from a Paseo workspace to Grok Bot. Use a routine webhook and a scoped MCP connector if users need unattended delegation with results in Paseo. Consider a daemon adapter only if Grok Bot exposes the lifecycle and event APIs that a native agent experience needs.
+
+Scope reviewed on 2027-01-01 against TurboPaseo revision `c6ae8dbf`. Grok Bot is the persistent teammate product with its own cloud computer and connected apps. Paseo's existing [Grok Build provider](../../plugins/subscriptions/docs/providers.md#grok-accounts) runs a coding CLI on the daemon host. The [xAI inference API](https://docs.x.ai/developers/rest-api-reference/inference/responses) serves model requests. Neither interface establishes access to a user's Bots, their chats, or their routines. [Grok Bot overview](https://docs.grok.com/grok-bot/overview)
+
+## Integration options
+
+| Approach | What it enables | Constraint |
+| --- | --- | --- |
+| Open Grok Bot from a workspace or agent action | Prefill a prompt with a task and a shareable issue or PR link. The user reviews and sends it in Grok Bot. | Requires a signed-in app. Prefill is limited to 1,000 characters and applies only to an empty composer. Paseo receives no delivery receipt. [Deep links](https://docs.grok.com/grok-bot/deep-links) |
+| Trigger a dedicated routine from a server-side plugin | Explicit dispatch or unattended workflows, such as asking a Bot to summarize public release feedback after a PR merges. Use GitHub's built-in trigger when GitHub already supplies the complete event. | The documented webhook starts a routine with a bearer-authenticated POST. Budget for a separate result channel and verify delivery, retry, and rate-limit behavior. [Routine triggers](https://docs.grok.com/grok-bot/routine-triggers) |
+| Expose a restricted Paseo MCP connector to Grok Bot | Let a Bot fetch a specific job, submit a result, or later request a narrowly scoped Paseo action. Grok Bot documents remote Streamable HTTP and OAuth or static bearer authentication. | The Bot needs a reachable endpoint. Put scoped operations behind a gateway or broker and test tool authorization on the server. [MCP support](https://docs.grok.com/grok-bot/mcp) |
+| Implement a Grok Bot daemon adapter | Show remote Bot sessions alongside other agent backends if the upstream contract supports them. | The documented surfaces above cover handoffs and tool calls. A native session needs stable identities, message history, delivery and replay semantics, interruption, and observable approvals. Gate each operation on [backend capabilities](daemon-adapters.md#service-contract). |
+
+Community projects demonstrate other paths. [grokbot-bridge](https://github.com/TheSethRose/grokbot-bridge) drives the desktop app and depends on its UI and an active session. [grokbot-cli-mcp](https://github.com/cufelix/grokbot-cli-mcp) describes Bot commands backed by a private API and a Cursor login token. Treat these as evidence of demand and workflow examples. Use documented interfaces for the shipped integration.
+
+## Suggested prototype
+
+1. Offer **Open in Grok Bot** with an editable task summary and an optional Bot ID. Start with a public PR link and show the exact prompt before opening the app. Use the documented HTTPS handoff through the existing scheme-checked [link-opening boundary](../../native/tpui/src/browser.rs). Offer copyable text when the app cannot open the link. Keep credentials, private transcript excerpts, and unpublished file contents out of URLs.
+2. If the handoff proves useful, use a dedicated routine and a [server-side plugin](../reference/plugin-interface.md) for dispatch. Associate each request with a local job ID and send only explicitly selected data. Store the routine URL and bearer key on the server and redact them from logs. Record acceptance separately from completion.
+3. Add a remote MCP connector with two operations, fetch the authorized job and submit its bounded text result or failure. Scope access to a single test workspace and keep Paseo's daemon behind the gateway. Treat returned text and links as external data. Surface the result to the requesting workspace for review. Keep terminal access, file writes, and agent creation outside the prototype.
+
+Test the manual handoff with an empty composer, an existing draft, and an unavailable app. For the asynchronous path, verify successful result delivery, duplicate submissions, a lost dispatch response, expiry, late results, and access from a different workspace. On ambiguous dispatch, show delivery as unknown until reconciled. Retry only when duplicate runs can be prevented. Verify how routine instructions gain access to the connector and which approval or usage limits can stall unattended runs. This brief reviews documentation and repository interfaces. It does not include a live Grok Bot run.

@@ -101,6 +101,7 @@ export function defineSettings(def) {
   });
   __offerAction("settings." + id + ".change", {
     title: "Change the " + id + " settings",
+    effect: "change",
     description: "Fields that are left out keep their value.",
     input: () => {
       const schema = Object.assign({}, jsonSchema(def.schema));

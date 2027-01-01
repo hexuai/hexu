@@ -383,7 +383,7 @@ Seven targeted cuts bring Zen mid-flight transitions, Find, Settings, Mac OS 9 P
 - **Find retention (`native/tpui/src/ui/find.rs`, `native/tpui/src/ui/page.rs`, `native/tpui/src/ui/timeline/view.rs`, `native/tpui/src/ui/timeline/rows.rs`, `native/tpui/src/flow.rs`):** Non-split Find renders its overlay bar outside `Pane::Conversation`, keys `Pane::Conversation` on `Find::render_key()`, tracks queued scroll frames via `Find::scrolled`, and keeps the other six panels retained on steady Find frames (`flow::is_drawer_moving` keeps `overview_drawer` direct while fading).
 - **Settings and Mac OS 9 Platinum (`native/tpui/src/ui/settings.rs`, `native/tpui/src/macos9.rs`, `native/tpui/src/ui/page.rs`):** [settings.rs](../../native/tpui/src/ui/settings.rs) retains the Settings header, left nav, Appearance theme grid, and below-grid cards with `Part::exact_clip` so offscreen theme previews stay culled while nav hover skips body repaints; [page.rs](../../native/tpui/src/ui/page.rs) retains the Mac OS 9 tab rail in `Pane::Chrome`; [macos9.rs](../../native/tpui/src/macos9.rs) batches `caption`'s outer and inner bevels into one `Mesh`.
 - **Agent Graph views and scratch reuse (`native/tpui/src/ui/agent_graph.rs`, `native/tpui/src/ui/agent_graph/atlas.rs`, `native/tpui/src/ui/agent_graph/views.rs`, `native/tpui/src/ui/agent_graph/views/art.rs`):** Static backdrop art (`valley`, `finder`, `rack`, `silk`, `vents`, `meter`) caches pre-tessellated `Arc<Mesh>` keyed on rect, tessellation options, and theme colors; each ambient tile retains via `pane::area`; `View` reuses per-frame scratch buffers, caches row height and axis labels, stores `(radius, radius_sq)` in `NameDiscs`, and pre-reserves `Canvas::planet` geometry.
-- **Board and Spydr timeline (`native/tpui/src/ui/explorer/board.rs`, `native/tpui/src/ui/spydr/timeline.rs`):** [board.rs](../../native/tpui/src/ui/explorer/board.rs) borrows posts and member slices instead of cloning per visible post; [timeline.rs](../../native/tpui/src/ui/spydr/timeline.rs) uses `paint_cached_text` on ruler ticks and rows.
+- **Board and Hive timeline (`native/tpui/src/ui/explorer/board.rs`, `native/tpui/src/ui/hive/timeline.rs`):** [board.rs](../../native/tpui/src/ui/explorer/board.rs) borrows posts and member slices instead of cloning per visible post; [timeline.rs](../../native/tpui/src/ui/hive/timeline.rs) uses `paint_cached_text` on ruler ticks and rows.
 
 ### Whole-frame measurements
 
@@ -1505,7 +1505,7 @@ The daemon therefore uses the free cores, at least 2 and at most 6.
 
 ### Requests that go to the Manager model
 
-7 of those 13 requests began with a tool search, and others listed the settings before changing one. The model now has 13 window tools from the start (`plugins/paseo-manager/shared/quick-tools.ts`), and `manager_set_setting` names common keys with their values.
+7 of those 13 requests began with a tool search, and others listed the settings before changing one. The model now has 13 window tools from the start (`plugins/manager/shared/quick-tools.ts`), and `manager_set_setting` names common keys with their values.
 
 **Method:** a session with the Manager's prompt and tools, warmed by one message, gets one request. Time runs until the model asks for an action, not a listing or dry run. A stand-in answers every tool call at once, so tool and window time are excluded. Opus 5.6, default effort, 10 requests twice, before and after at the same time.
 

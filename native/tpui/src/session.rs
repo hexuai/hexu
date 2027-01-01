@@ -726,7 +726,10 @@ impl Session {
             view.folded_later = self.explorer.folded_files;
             view.collapsed_folders = self.explorer.collapsed_folders;
         });
-        if let Some(draft) = self.new_workspace {
+        if let Some(mut draft) = self.new_workspace {
+            if draft.provider.trim().is_empty() {
+                draft.select_provider(state.new_workspace.provider.clone());
+            }
             state.new_workspace = draft;
             state.new_workspace_images = restored_images(state, &self.new_workspace_images, dir);
         }
@@ -1752,6 +1755,29 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         keeper.save(&ctx, &app);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn blank_provider_in_saved_draft_keeps_startup_provider_and_work() {
+        let mut app = state();
+        let initial = app.new_workspace.provider.clone();
+        let session = Session {
+            daemon_url: app.daemon_url.clone(),
+            new_workspace: Some(NewWorkspaceDraft {
+                provider: String::new(),
+                model: Some("stale".into()),
+                prompt: "Keep this".into(),
+                cwd: "/repo".into(),
+                ..Default::default()
+            }),
+            ..Session::default()
+        };
+        session.restore(&egui::Context::default(), &mut app, Path::new("/nonexistent"));
+        assert!(!initial.is_empty());
+        assert_eq!(app.new_workspace.provider, initial);
+        assert_eq!(app.new_workspace.model, None);
+        assert_eq!(app.new_workspace.prompt, "Keep this");
+        assert_eq!(app.new_workspace.cwd, "/repo");
     }
 
     #[test]

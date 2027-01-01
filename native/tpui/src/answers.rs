@@ -346,7 +346,16 @@ impl AppState {
                     self.send_cmd(UiCommand::RefreshAll);
                 }
                 match output {
-                    Ok(_) => self.show_toast(Toast::done("Project removed")),
+                    Ok(_) => {
+                        self.show_toast(Toast::done("Project removed"));
+                        if self.bug_reports.housekeeping.open
+                            && !self.bug_reports.housekeeping.scanning
+                        {
+                            let scope = self.bug_reports.housekeeping.scope;
+                            self.bug_reports
+                                .act(crate::bug_reports::Action::ScanHousekeeping(scope));
+                        }
+                    }
                     Err(reason) => self.show_toast(Toast::failed("Project not removed").detail(reason)),
                 }
             }
@@ -457,7 +466,7 @@ impl AppState {
                     WorkspaceDescriptor::deserialize(&reply["workspace"])
                         .map_err(|error| format!("Invalid workspace response: {error}"))
                 });
-                crate::ui::spydr::worktree_created(self, &branch, &cwd, project_id.as_deref(), result);
+                crate::ui::hive::worktree_created(self, &branch, &cwd, project_id.as_deref(), result);
             }
             Ask::BugTriageCreateWorkspace { case_id, project_id, .. } => {
                 let parsed = output.and_then(|reply| {
@@ -1029,7 +1038,7 @@ impl AppState {
         self.manager.window_hidden = false;
         self.deliver_space_transcript(ctx);
         self.vibe.tick_hidden();
-        crate::spydr::tick(self, ctx);
+        crate::hive::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
         self.watch_import(ctx);
         self.poll_benchmarks(ctx);

@@ -176,7 +176,7 @@ impl AppState {
         self.request_archives(agents.chain(provider).collect(), "subagent");
     }
 
-    pub(super) fn request_archives(&mut self, mut targets: Vec<ArchiveTarget>, label: &'static str) {
+    pub(crate) fn request_archives(&mut self, mut targets: Vec<ArchiveTarget>, label: &'static str) {
         targets.retain(|target| !self.pending_archives.contains(target));
         if targets.is_empty() {
             return;

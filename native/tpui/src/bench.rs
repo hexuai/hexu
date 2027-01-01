@@ -331,18 +331,12 @@ impl Bench {
     }
 }
 
-/// Steers the real window through `TPUI_SCRIPT="idle=6,hover=4,scroll=4"` and prints what the frames of
-/// each part cost the UI thread. The parts are listed in [`Script::drive`] and [`act`]. Seconds follow
-/// the name.
-///
-/// `first_us` holds the whole frames from the one that takes the action in, `gaps_ms` the time from one
-/// frame to the next while something moves, and `late` how many of them missed a refresh of the display.
-///
-/// `TPUI_SLOW_FRAMES=3` also writes when each frame of more than 3 ms began and ended, to look only at
-/// these in what `perf record -k CLOCK_MONOTONIC` saw, how many instructions it took and what it
-/// painted.
-/// Background heartbeat thread that periodically reports `Script` progress even if the UI thread
-/// stalls or deadlocks.
+/// Drives `TPUI_SCRIPT="idle=6,hover=4,scroll=4"` (parts in [`Script::drive`], [`act`]; values in s)
+/// and prints UI-thread frame costs: `first_us` (whole frames from action frame), `gaps_ms`
+/// (inter-frame intervals while moving), and `late` (missed display refreshes).
+/// `TPUI_SLOW_FRAMES=3` logs start/end timestamps (`CLOCK_MONOTONIC` for `perf record`),
+/// instructions, and painted regions for frames >3 ms.
+/// Heartbeat thread reporting `Script` progress even if the UI thread stalls or deadlocks.
 struct ProgressHeartbeat {
     state: Arc<HeartbeatState>,
     stop: Option<crossbeam_channel::Sender<()>>,

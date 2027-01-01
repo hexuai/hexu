@@ -1,17 +1,9 @@
-// Fixed-signature wrappers over sherpa-onnx's C API (v2.0.4) for FFI.
-//
-// Callers pass strings and byte spans as (pointer, length) pairs that are
-// borrowed for the call and not NUL-terminated, cannot pass structs, and cannot
-// return strings or byte spans. So configs are built field by field through a
-// keyed builder, objects cross as opaque `pointer` handles, and results are
-// copied into caller-owned `mutable-bytes` buffers.
-//
-// Every exported function catches all C++ exceptions: they must not unwind
-// across the FFI boundary. A caught exception becomes the function's error
-// result, and its message is kept for sx_last_error.
-//
-// Float32 sample spans arrive as raw bytes (a Uint8Array view over a
-// Float32Array). A trailing partial float is ignored.
+// Fixed-signature FFI wrappers over sherpa-onnx C API v2.0.4.
+// Callers pass borrowed non-NUL (ptr, len) spans (no struct args or span returns): configs build
+// field-by-field via keyed builder, objects cross as opaque pointers, results copy into caller
+// `mutable-bytes` buffers. Every export catches all C++ exceptions (no FFI unwind), returning an
+// error code and storing the message for `sx_last_error`. Float32 samples arrive as raw bytes
+// (Uint8Array view over Float32Array); trailing partial floats are ignored.
 
 #include <cstddef>
 #include <cstdint>

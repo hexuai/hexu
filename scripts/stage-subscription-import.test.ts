@@ -8,12 +8,19 @@ import { signInTicket } from "./subscription-handoff";
 test("the staged service registers each isolated sign-in once", async () => {
   const root = mkdtempSync(join(tmpdir(), "tpui-handoff-"));
   try {
-    const plugin = join(import.meta.dir, "../plugins/paseo-subscriptions");
+    const plugin = join(import.meta.dir, "../plugins/subscriptions");
     for (const file of ["server/service.ts", "shared/model.ts"]) {
       mkdirSync(join(root, file.split("/")[0]));
       copyFileSync(join(plugin, file), join(root, file));
     }
+    copyFileSync(join(plugin, "paseo-plugin.json"), join(root, "paseo-plugin.json"));
     stageSubscriptionImport(root);
+    const rpc = readFileSync(join(plugin, "shared/rpc.ts"), "utf8");
+    const { managerActions } = JSON.parse(readFileSync(join(root, "paseo-plugin.json"), "utf8"));
+    for (const id of Object.keys(managerActions)) expect(rpc).toContain(`name: "${id}"`);
+    for (const id of ["subscriptions.login.code", "subscriptions.accounts.api.add", "subscriptions.state"]) {
+      expect(managerActions[id].hidden).toBe(true);
+    }
     const service = readFileSync(join(root, "server/service.ts"), "utf8");
     expect(service).toContain("localSignInImport: true");
     expect(readFileSync(join(root, "shared/model.ts"), "utf8")).toContain("localSignInImport: z.boolean().optional()");

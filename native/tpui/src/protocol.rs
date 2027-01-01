@@ -333,7 +333,7 @@ pub struct LocalSpeechModel {
     pub id: String,
     /// `"stt"` or `"tts"`.
     pub kind: String,
-    /// `"sherpa-onnx"` or `"transcribe-cpp"`.
+    /// `"sherpa-onnx"`, `"transcribe-cpp"`, or `"tinyasr"`.
     pub runtime: Option<String>,
     pub label: String,
     pub description: String,

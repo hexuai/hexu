@@ -353,7 +353,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(density.sidebar_section_gap());
             if let StripSource::Editable(state) = &mut source {
                 let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
-                super::spydr::show_left_tab(ui, state, &p, tools_width);
+                super::hive::show_left_tab(ui, state, &p, tools_width);
                 if state.manager_row_visible() {
                     let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
                     let mut mgr_action = None;

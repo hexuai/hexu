@@ -95,7 +95,7 @@ impl AppState {
                 | ("layout", "close_tab" | "close_other_tabs" | "close_tabs_right")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
-                | ("views", "archive" | "arena_launch" | "arena_stop" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
+                | ("views", "archive" | "arena_launch" | "arena_stop" | "board_post" | "memory_compress" | "memory_prune" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
                 | ("subscriptions", "switch")
                 | ("system", "switch_host" | "reload_plugin")
         ) || (domain == "views" && action == "yolo_set" && p["enabled"] == true);
@@ -958,6 +958,12 @@ impl AppState {
                 }
                 self.compress_manager_memories(ctx);
             }
+            "memory_prune" => {
+                if !self.manager_available() {
+                    return Err("Manager is unavailable.");
+                }
+                self.prune_manager_memories(ctx);
+            }
             "dictation_start" => {
                 if self.vibe.active {
                     return Err("Use the Vibe Mode microphone control.");
@@ -1550,7 +1556,7 @@ fn subscription_error(raw: &str) -> Option<Cow<'static, str>> {
     static ERRORS: LazyLock<SubscriptionErrors<'static>> = LazyLock::new(|| {
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/paseo-manager/shared/subscription-errors.json"
+            "/../../plugins/manager/shared/subscription-errors.json"
         )))
         .expect("valid subscription error messages")
     });
@@ -2043,11 +2049,11 @@ mod tests {
 
     #[test]
     fn plugin_surface_schema_matches_vibe_styles_moods_and_visual_ask_widgets() {
-        let surface_ts = include_str!("../../../../plugins/paseo-manager/shared/surface.ts");
+        let surface_ts = include_str!("../../../../plugins/manager/shared/surface.ts");
         for style in SoundStyle::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", style.label())),
-                "SoundStyle `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "SoundStyle `{}` missing from plugins/manager/shared/surface.ts",
                 style.label()
             );
         }
@@ -2055,14 +2061,14 @@ mod tests {
         for mood in Mood::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", mood.label())),
-                "Mood `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "Mood `{}` missing from plugins/manager/shared/surface.ts",
                 mood.label()
             );
         }
         for kind in VisualAskKind::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", kind.key())),
-                "VisualAskKind `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "VisualAskKind `{}` missing from plugins/manager/shared/surface.ts",
                 kind.key()
             );
         }

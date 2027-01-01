@@ -1,14 +1,13 @@
-//! Goes back to the last tpui that worked when a new one ends before it has a window.
+//! Rolls back to the last working `tpui` when a new build exits before its window runs for 1 s.
 //!
-//! `pending.json` names a new build until it has started: it has drawn its window, and its event
-//! loop still runs a second later. Until then a second process, the guard, waits for the new one to
-//! end. It then puts the earlier version back, starts it, and names the new one in `skipped.json`,
-//! which automatic updates leave out. A version that was put back is not pending, so it has no guard
-//! and cannot cause another round.
+//! `pending.json` tracks a new build until its window renders and the event loop survives 1 s.
+//! Meanwhile a guard process waits for exit, restores and launches the prior version, and records
+//! the failed tag in `skipped.json` so auto-updates skip it. Restored versions are not pending
+//! (preventing rollback loops).
 //!
-//! `src/tp/src/versions.rs` describes the files and uses them for a tpui that `tp` installed.
-//! A Flatpak and a build without a release tag have no earlier versions. A program that was replaced
-//! by hand is not pending: it can be older than this module, and would never report its start.
+//! `src/tp/src/versions.rs` defines the layout for `tp`-installed builds. Flatpaks and untagged
+//! builds have no rollback history; manually replaced binaries are not pending (may predate this
+//! module and never report startup).
 
 use crate::session::{write_beside, write_private};
 use crate::update::{probe, wait_for_end};

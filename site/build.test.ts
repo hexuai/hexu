@@ -143,7 +143,7 @@ test("Visual Ask highlights all 7 interactive widgets with Liquid Glass, Dark, L
   const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
   expect(html).toContain('id="visual-ask"');
   expect(html).toContain("{{visual-ask}}");
-  expect(html).toContain("doc:plugins/paseo-visual-ask/README.md#supported-widgets");
+  expect(html).toContain("doc:plugins/visual-ask/README.md#supported-widgets");
   expect(visualAskWidgets.length).toBe(7);
 
   const rendered = renderVisualAsk();
@@ -159,7 +159,7 @@ test("Visual Ask highlights all 7 interactive widgets with Liquid Glass, Dark, L
   expect(css).toContain(".va-theme-light");
   expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   const chapter = tour.find(c => c.slug === "visual-ask");
-  expect(chapter?.guide).toBe("plugins/paseo-visual-ask/README.md#supported-widgets");
+  expect(chapter?.guide).toBe("plugins/visual-ask/README.md#supported-widgets");
 });
 
 test("the advertised theme count follows the desktop picker, excluding Auto", () => {

@@ -69,6 +69,12 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
         device: "cpu",
     },
     RecommendedSetup {
+        scenario: "Ultra-lightweight (CPU)",
+        summary: "TinyASR (English, Russian, Ukrainian) · 33 MB INT4 Zipformer, runs on CPU.",
+        model_id: "tinyasr-en-ru-uk",
+        device: "cpu",
+    },
+    RecommendedSetup {
         scenario: "European multilingual (CPU)",
         summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, ~18× real time on CPU.",
         model_id: PARAKEET_EUROPEAN,
@@ -131,6 +137,7 @@ enum RuntimeFilter {
     All,
     SherpaOnnx,
     TranscribeCpp,
+    TinyAsr,
 }
 
 impl RuntimeFilter {
@@ -140,6 +147,7 @@ impl RuntimeFilter {
             Self::All => true,
             Self::SherpaOnnx => effective == "sherpa-onnx",
             Self::TranscribeCpp => effective == "transcribe-cpp",
+            Self::TinyAsr => effective == "tinyasr",
         }
     }
 }
@@ -743,9 +751,9 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
         }
         section_gap(ui);
         let subtitle = model_env
-            .map(|v| format!("Locked by {v}. sherpa-onnx runs on the CPU, transcribe.cpp on a GPU or CPU."))
+            .map(|v| format!("Locked by {v}. sherpa-onnx and tinyasr run on the CPU; transcribe.cpp uses a GPU or CPU."))
             .unwrap_or_else(|| {
-                "sherpa-onnx: ONNX on CPU. transcribe.cpp: GGUF on CPU or a Vulkan or Metal GPU."
+                "sherpa-onnx: ONNX on CPU. transcribe.cpp: GGUF on CPU or GPU. tinyasr: 30–40 MB INT4 on CPU."
                     .to_owned()
             });
         section_heading(ui, p, "Local transcription model", &subtitle);
@@ -1016,12 +1024,13 @@ fn show_tts_provider_row(
     });
 }
 
-/// The name of the listening model in use, if it can only run on the CPU.
-fn cpu_only_model<'a>(models: &'a [LocalSpeechModel], saved: Option<&str>) -> Option<&'a str> {
+/// The name and runtime of the listening model in use, if it can only run on the CPU.
+fn cpu_only_model<'a>(models: &'a [LocalSpeechModel], saved: Option<&str>) -> Option<(&'a str, &'a str)> {
     let saved = saved.filter(|id| !id.is_empty());
     let used = |m: &&LocalSpeechModel| m.kind == "stt" && saved.map_or(m.is_default, |id| m.id == id);
     let model = models.iter().find(used)?;
-    (model.runtime.as_deref().unwrap_or("sherpa-onnx") == "sherpa-onnx").then_some(model.label.as_str())
+    let runtime = model.runtime.as_deref().unwrap_or("sherpa-onnx");
+    (runtime != "transcribe-cpp").then_some((model.label.as_str(), runtime))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1031,12 +1040,12 @@ fn show_local_device_row(
     site_path: &str,
     stt: &mut SpeechSttSettings,
     env_overrides: &BTreeMap<String, String>,
-    cpu_only: Option<&str>,
+    cpu_only: Option<(&str, &str)>,
     out: &mut VoiceOutcome,
     build_patch: impl FnOnce(&str) -> Value,
 ) {
-    if let Some(model) = cpu_only {
-        let why = format!("{model} runs on sherpa-onnx, which only uses the CPU.");
+    if let Some((model, runtime)) = cpu_only {
+        let why = format!("{model} runs on {runtime}, which only uses the CPU.");
         setting_row(ui, p, "Compute device", &why, |ui| {
             badge(ui, p, Tone::Neutral, "CPU");
         });
@@ -1046,7 +1055,7 @@ fn show_local_device_row(
     let hint = device_env
         .map(|v| format!("Set by {v}"))
         .unwrap_or_else(|| {
-            "Runs transcribe.cpp (GGUF) models. sherpa-onnx always uses the CPU."
+            "Runs transcribe.cpp (GGUF) models. sherpa-onnx and tinyasr always use the CPU."
                 .to_owned()
         });
     setting_row(ui, p, "Compute device", &hint, |ui| {
@@ -1184,9 +1193,13 @@ fn show_local_model_catalog(
         .iter()
         .filter(|m| m.kind == kind)
         .collect();
-    let has_multiple_runtimes = all_kind_models
+    let has_transcribe_cpp = all_kind_models
         .iter()
         .any(|m| m.runtime.as_deref() == Some("transcribe-cpp"));
+    let has_tinyasr = all_kind_models
+        .iter()
+        .any(|m| m.runtime.as_deref() == Some("tinyasr"));
+    let has_multiple_runtimes = has_transcribe_cpp || has_tinyasr;
 
     card(ui, p, |ui| {
         if all_kind_models.is_empty() {
@@ -1217,13 +1230,18 @@ fn show_local_model_catalog(
                 ui,
                 p,
                 "Engine filter",
-                "Show models for sherpa-onnx (ONNX), transcribe.cpp (GGUF) or both.",
+                "Filter models by local speech engine.",
                 |ui| {
-                    let choices = [
+                    let mut choices = vec![
                         (RuntimeFilter::All, "All"),
                         (RuntimeFilter::SherpaOnnx, "sherpa-onnx"),
-                        (RuntimeFilter::TranscribeCpp, "transcribe.cpp"),
                     ];
+                    if has_transcribe_cpp {
+                        choices.push((RuntimeFilter::TranscribeCpp, "transcribe.cpp"));
+                    }
+                    if has_tinyasr {
+                        choices.push((RuntimeFilter::TinyAsr, "tinyasr"));
+                    }
                     if let Some(next) = segmented_control(ui, p, &choices, *filter) {
                         *filter = next;
                     }
@@ -2100,13 +2118,31 @@ mod tests {
     }
 
     #[test]
-    fn only_a_model_on_sherpa_onnx_fixes_the_device_to_the_cpu() {
+    fn only_a_cpu_runtime_fixes_the_device_to_the_cpu() {
         let mut models = sample_models().models;
-        assert_eq!(cpu_only_model(&models, Some("parakeet-tdt-0.6b-v2-int8")), Some("Parakeet v2"));
-        assert_eq!(cpu_only_model(&models, None), Some("Parakeet v2"), "the default model");
+        assert_eq!(
+            cpu_only_model(&models, Some("parakeet-tdt-0.6b-v2-int8")),
+            Some(("Parakeet v2", "sherpa-onnx"))
+        );
+        assert_eq!(
+            cpu_only_model(&models, None),
+            Some(("Parakeet v2", "sherpa-onnx")),
+            "the default model"
+        );
         assert_eq!(cpu_only_model(&models, Some("unknown")), None);
+        models[0].runtime = Some("tinyasr".into());
+        assert_eq!(cpu_only_model(&models, None), Some(("Parakeet v2", "tinyasr")));
         models[0].runtime = Some("transcribe-cpp".into());
         assert_eq!(cpu_only_model(&models, None), None);
+    }
+
+    #[test]
+    fn runtime_filter_matches_tinyasr() {
+        assert!(RuntimeFilter::All.matches(Some("tinyasr")));
+        assert!(RuntimeFilter::TinyAsr.matches(Some("tinyasr")));
+        assert!(!RuntimeFilter::TinyAsr.matches(Some("sherpa-onnx")));
+        assert!(!RuntimeFilter::TinyAsr.matches(Some("transcribe-cpp")));
+        assert!(!RuntimeFilter::SherpaOnnx.matches(Some("tinyasr")));
     }
 
     #[test]

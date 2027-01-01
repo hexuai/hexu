@@ -73,6 +73,29 @@ fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, O
 }
 
 impl AppState {
+    fn receive_providers(&mut self, mut list: Vec<super::ProviderSnapshotEntry>) {
+        if !list.is_empty() {
+            list.retain(|p| !p.provider.trim().is_empty());
+            if list.is_empty() {
+                // An unreadable update must not erase the last usable catalog.
+                return;
+            }
+        }
+        if !list.iter().any(|p| p.provider == self.new_workspace.provider && p.enabled != Some(false))
+            && let Some(first) = list.iter().find(|p| {
+                p.enabled != Some(false) && p.error.is_none() && p.status.as_deref() != Some("unavailable")
+            })
+        {
+            self.new_workspace.select_provider(first.provider.clone());
+        }
+        self.providers = list;
+        self.profile_revision += 1;
+        self.provider_controls_cache.clear();
+        self.provider_controls_order.clear();
+        self.provider_controls_in_flight.clear();
+        self.sidebar_tree.mark_dirty();
+    }
+
     fn receive_daemon_config(&mut self, config: crate::protocol::DaemonConfig) {
         self.confirmed_daemon_config = Some(config.clone());
         if self.pending_daemon_config_saves == 0 {
@@ -846,29 +869,7 @@ impl AppState {
                 DaemonEvent::LocalSpeechModelActionFailed(err) => {
                     self.show_toast(Toast::failed("Speech model not changed").detail(err));
                 }
-                DaemonEvent::ProvidersSnapshot(list) => {
-                    if let Some(first_enabled) = list
-                        .iter()
-                        .find(|p| p.enabled.unwrap_or(true) && p.error.is_none())
-                        && !list.iter().any(|p| {
-                            p.provider == self.new_workspace.provider && p.enabled != Some(false)
-                        })
-                    {
-                        self.new_workspace.clear_profile();
-                        self.new_workspace.mode_id = None;
-                        self.new_workspace.provider = first_enabled.provider.clone();
-                        self.new_workspace.model = None;
-                        self.new_workspace.thinking_option_id = None;
-                        self.new_workspace.provider_options.clear();
-                        self.new_workspace.subscription_account_id = None;
-                    }
-                    self.providers = list;
-                    self.profile_revision += 1;
-                    self.provider_controls_cache.clear();
-                    self.provider_controls_order.clear();
-                    self.provider_controls_in_flight.clear();
-                    self.sidebar_tree.mark_dirty();
-                }
+                DaemonEvent::ProvidersSnapshot(list) => self.receive_providers(list),
                 DaemonEvent::ProviderControlsLoaded {
                     key,
                     controls,
@@ -1350,7 +1351,7 @@ impl AppState {
                     }
                 }
                 DaemonEvent::ArenaRead { request_id, result } => {
-                    if request_id.starts_with(crate::spydr::READ) {
+                    if request_id.starts_with(crate::hive::READ) {
                         self.spydr.on_history(&request_id, result);
                     } else {
                         self.arena.on_history(&request_id, result);

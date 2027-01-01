@@ -1,135 +1,131 @@
 # Vellum as a backend for TPUI
 
-**Start with focus sets and Board read markers. Build the session archive as the common source for historical screens. Choose Spydr as the first substantial workflow to move out of the desktop.** Those choices solve different problems. Preferences need agreement across devices, history needs capture before deletion, and Spydr needs a coordinator that survives a window closing.
+**Start with focus sets and Board read markers. Build the session archive as the common source for historical screens. Choose Spydr as the first substantial workflow moved out of desktop.** Preferences need cross-device agreement, history needs pre-deletion capture, and Spydr needs a coordinator that survives window close.
 
-The [running experiment](README.md) establishes private per-user deferrals and revision checks. Everything below is a proposed mapping based on the checkout and the linked SpacetimeDB documentation. The inventory covers the desktop’s [22 active views](../../../native/tpui/src/state.rs), [10 Explorer tabs](../../../native/tpui/src/state/explorer.rs) and controls shared across screens. It does not assume every host advertises every feature.
+The [running experiment](README.md) proves private per-user deferrals and revision checks. Below is a proposed mapping from this checkout and linked SpacetimeDB docs covering TPUI's [22 active views](../../../native/tpui/src/state.rs), [10 Explorer tabs](../../../native/tpui/src/state/explorer.rs), and shared controls, without assuming every host advertises every feature.
 
 [Mechanisms](#which-spacetimedb-feature-does-the-work) · [Desktop views](#inventory-of-desktop-views) · [Explorer](#explorer-tabs) · [Shared controls](#shared-controls-and-decisions) · [Workflow designs](#five-places-where-the-rules-matter) · [Verification](#decision-and-verification-plan)
 
 ## What changes for a user?
 
-Imagine starting a run on a workstation, checking it from a laptop and opening the project again after the provider cleans up its session folder.
+Starting a run on a workstation, checking from a laptop, and reopening after provider session cleanup:
 
-1. The laptop receives your saved focus sets and Board read positions. Selecting a set on the laptop leaves the workstation’s selection alone.
-2. Both devices show the same recorded task dependencies, review decisions and session history. A separate worker on the workstation can continue launching approved work while both windows are closed.
-3. After source cleanup, the project still has a history of runs, model usage, agents, outcomes and gaps. Playback depends on an explicit content retention policy. A historical row never implies that the provider can resume the session.
+1. Laptop receives saved focus sets and Board read positions; selecting a set on one device leaves the other's selection alone.
+2. Both devices show identical task dependencies, review decisions, and session history; a workstation worker keeps launching approved work while windows are closed.
+3. Post-cleanup, runs, usage, agents, outcomes, and gaps remain; playback requires explicit content retention, and a historical row never implies provider resumability.
 
-The first step needs only a database and clients. The second needs a worker with execution access. The third needs a collector on each host where unobserved files might disappear. They can share one host process with separately authorized roles.
+Step 1 needs DB + clients; step 2 adds an execution worker; step 3 adds a per-host collector. All three can share one host process with separate authorization roles.
 
 ## Four ways to map an existing feature
 
-The decisive question is who can change the underlying fact. Two writable copies of an upstream feature would make a stock client a source of silent conflicts.
+Authoritative writer determines the mapping; two writable copies of an upstream feature create silent conflicts with stock clients.
 
-| Treatment | Authoritative writer | What Vellum does | What code could go away in connected mode |
+| Treatment | Authoritative writer | Vellum role | Code removable in connected mode |
 | --- | --- | --- | --- |
-| Own | Vellum reducer | Validate a command, commit private rows, publish the caller’s view | Per-device merge rules and bespoke propagation for UI-only state |
-| Derive | Existing daemon, plugin or host observer | Maintain a read-only summary with source, revision and freshness | Repeated historical scans and aggregation on each device with complete coverage |
-| Coordinate | Vellum for decisions, host for external effects | Record workflow transitions, claims and outcomes | Window ownership, local workflow checkpoints and client-driven advancement for migrated runs |
-| Keep | Existing client, daemon or plugin | No dependency on Vellum | None. Adding a round trip would add failure modes. |
+| Own | Vellum reducer | Validate command, commit private rows, publish caller's view | Per-device merge and bespoke UI-only state sync |
+| Derive | Existing daemon, plugin, or host observer | Read-only summary with source, revision, freshness | Repeated historical scans/aggregation per device with full coverage |
+| Coordinate | Vellum (decisions), host (external effects) | Record workflow transitions, claims, outcomes | Window ownership, local checkpoints, client-driven advancement for migrated runs |
+| Keep | Existing client, daemon, or plugin | No Vellum dependency | None (extra round trip adds failure modes) |
 
 ### Which SpacetimeDB feature does the work?
 
-| Mechanism | Concrete use | Constraint that changes the design |
+| Mechanism | Concrete use | Design constraint |
 | --- | --- | --- |
-| [Private tables and access controls](https://spacetimedb.com/docs/tables/access-permissions/) | Read positions, case state, normalized session facts | Check both the writer’s authority and the reader’s current membership. Possession of an ID proves neither. |
-| [Transactional reducers](https://spacetimedb.com/docs/functions/reducers/) | Allocate a unique focus name, advance a cursor, close a task and update its parent | A retry must have no external effects. Use stable command IDs for retries across connections. |
-| [Sender-specific views](https://spacetimedb.com/docs/functions/views/) | Return just my sets or the workspaces I can inspect | Put the access check inside the view. Use anonymous views only for identical, non-sensitive results across users. |
-| [Indexes](https://spacetimedb.com/docs/tables/indexes/) and [table design](https://spacetimedb.com/docs/tables/performance/) | Seek by owner and host, run and parent, session and time | Index the rows read by a transition. Keep frequently changing counters separate from large descriptions. A small result can still require a large scan. |
-| [Subscriptions](https://spacetimedb.com/docs/clients/subscriptions/) and [pagination](https://spacetimedb.com/docs/how-to/app-patterns/pagination/) | Always subscribe to small lists. Load an individual run or historical page on demand. | Subscription SQL has no `ORDER BY` or `LIMIT`. Bound results inside a view or by indexed ranges. Sort the returned set deterministically on the client. |
-| [Scheduled tables](https://spacetimedb.com/docs/tables/schedule-tables/) | Reconsider a snooze, reclaim a lease, roll up old facts | Missed interval ticks can be skipped. Overdue rows can dispatch out of order. Recheck the deadline and revision and reconcile outstanding work after restart. |
-| [Event tables](https://spacetimedb.com/docs/tables/event-tables/) | Optional transient activity pulses for viewers already connected | Inserts disappear after the transaction. Never use them as the only record of an alert, an approval, a job or an archive fact. |
-| [Rust SDK](https://spacetimedb.com/docs/clients/rust/) | Background connection, initial snapshot, change callbacks, confirmed reads | Use confirmed reads for durable handoffs. A response about an external effect still needs independent evidence from the host. |
-| [Procedures](https://spacetimedb.com/docs/functions/procedures/) | Optional HTTP enrichment, such as importing a versioned public price catalog | HTTP and database changes cannot commit atomically. Keep credentials and provider actions in the existing host integrations. |
+| [Private tables & ACLs](https://spacetimedb.com/docs/tables/access-permissions/) | Read positions, case state, normalized session facts | Check writer authority and reader membership; ID possession proves neither. |
+| [Transactional reducers](https://spacetimedb.com/docs/functions/reducers/) | Allocate unique focus name, advance cursor, close task + update parent | Retries must have no external effects; use stable command IDs across reconnects. |
+| [Sender-specific views](https://spacetimedb.com/docs/functions/views/) | Caller's sets or inspectable workspaces | Enforce access inside view; anonymous views only for identical non-sensitive data. |
+| [Indexes](https://spacetimedb.com/docs/tables/indexes/) & [table design](https://spacetimedb.com/docs/tables/performance/) | Seek by `(owner, host)`, `(run, parent)`, `(session, time)` | Index transition reads; split hot counters from large descriptions (small results can still scan wide). |
+| [Subscriptions](https://spacetimedb.com/docs/clients/subscriptions/) & [pagination](https://spacetimedb.com/docs/how-to/app-patterns/pagination/) | Subscribe to small lists; load runs/history pages on demand | Subscription SQL lacks `ORDER BY`/`LIMIT`; bound inside views or indexed ranges and sort deterministically on client. |
+| [Scheduled tables](https://spacetimedb.com/docs/tables/schedule-tables/) | Reconsider snooze, reclaim lease, roll up old facts | Missed ticks can skip and overdue rows fire out of order; recheck deadline/revision and reconcile after restart. |
+| [Event tables](https://spacetimedb.com/docs/tables/event-tables/) | Optional transient activity pulses for connected viewers | Disappear post-transaction; never the sole record for alerts, approvals, jobs, or archive facts. |
+| [Rust SDK](https://spacetimedb.com/docs/clients/rust/) | Background conn, initial snapshot, change callbacks, confirmed reads | Use confirmed reads for durable handoffs; external effects still require independent host evidence. |
+| [Procedures](https://spacetimedb.com/docs/functions/procedures/) | Optional HTTP enrichment (e.g. versioned public price catalog) | HTTP + DB are not atomic; keep credentials and provider actions in existing host integrations. |
 
 ## Inventory of desktop views
 
-Each entry names the proposed server responsibility and the part that must still work without it. The identifiers match the Rust enum so a new view can be checked against this list.
+Identifiers match the Rust `ActiveView` enum so new views can be checked against this list.
 
-| ActiveView | Treatment and possible server logic | Existing boundary |
+| ActiveView | Proposed server logic | Existing boundary (must still work offline) |
 | --- | --- | --- |
-| Conversation | Derive session, turn and tool summaries, last activity, model changes and historical links | Keep the live [timeline](../../../native/tpui/src/timeline_cache.rs), stream assembly, command delivery, permissions, local find and cached rendering |
-| NewWorkspace | Own optional named launch presets and recent target IDs | [Project and workspace creation](../../../native/tpui/src/state/workspaces.rs), path validation, Git checks and failure recovery stay on the live host. Keep unsent drafts local. |
-| BetterPaseoTasks | Derive lane counts and a cross-host review list from normalized agent facts | [Kanban](../../../native/tpui/src/ui/better_paseo.rs) represents agents. It is separate from provider todos and the workspace message board. Keep keyboard navigation and action availability local. |
-| Schedules | Derive a cross-host run history, next known deadlines and missed-outcome warnings | [Schedules and heartbeats](../../../native/tpui/src/ui/schedules.rs) keep their upstream writer and timer. Never create a second launch trigger. |
-| Processes | Derive low-frequency per-project resource history and cleanup findings | [Resource probes](../../../native/tpui/src/processes.rs), live samples, process identity checks, signals and CPU limits stay on the host |
-| Skills | Derive installed versions, target host and last observed drift | [Skills](../../../native/tpui/src/skills.rs) installation and validation remain specific to the target. Avoid copying skill bodies by default. |
-| Subscriptions | Derive opt-in redacted quota snapshots and reset times for comparison | The [account integration](../../../native/tpui/src/accounts.rs) owns authentication, account changes and agent selection. Cache no tokens. |
-| Aliases | Derive a searchable directory of aliases reported by the plugin | Preserve [plugin](../../../plugins/paseo-alias/) resolution and mutation semantics. Never shadow a rename. |
-| Cleanup | Derive candidates with observed risk reasons and observation times | [Stale detection](../../../native/tpui/src/stale.rs) needs current activity, worktree and in-use checks before action. An old assessment never authorizes removal. |
-| Yolo | Keep. At most display a redacted, expiring observation of host mode. | [Permission mode](../../../native/tpui/src/ui/yolo.rs) and expiry stay under existing controls. Never restore authorization from preference sync. |
-| AotPlugin | Own optional per-user presentation preferences keyed by plugin and schema version | [Plugin runtime](../../../native/tpui/src/plugin_aot.rs) owns its state tree, capabilities and actions. Require an explicit data contract per integration. |
-| Settings | Own an allowlist of portable preferences, focus sets and saved layouts | [Local config](../../../native/tpui/src/config.rs) retains device overrides. Daemon settings, pairing, upgrades, shortcuts with OS conflicts and secrets retain their existing owners. |
-| AgentGraph | Derive identity links, time-bounded edges, first and last observation and historical replay buckets | Keep [graph rendering](../../../native/tpui/src/ui/agent_graph.rs), camera, selection and animation local. Preserve unknown relationships as unknown. |
-| Arena | Coordinate participants, completion barriers, judge eligibility, verdict and history | [Arena](../../../native/tpui/src/arena.rs) still needs a worker for launches, late cancellations and answer extraction. Keep the duel, timing and theme local. |
-| Spydr | Coordinate task trees, holds, retries, reviews, concurrency and claims | [Spydr](../../../native/tpui/src/spydr.rs) requires an executor for worktrees, provider calls, result collection and cancellation. See the transition design below. |
-| Terminal | Keep. Optionally own a named layout referring to reconnectable session IDs. | [Terminal](../../../native/tpui/src/terminal.rs) byte ordering, input, replay offsets, screen buffers and search stay on the existing path. Never replicate keystrokes. |
-| Browser | Keep. Consider opt-in named bookmarks with sensitive parameters excluded. | [Browser](../../../native/tpui/src/browser.rs) navigation, scheme checks, cookies, screenshots, input and live pages stay outside Vellum. |
-| Statistics | Derive corrected usage buckets, project totals, model/effort breakdowns and calendar summaries | [Readers](../../../native/tpui/src/statistics/readers.rs) parse host files. Chart layout, date selection and formatting remain local. |
-| Map | Reuse workspace summaries from the sidebar and optionally own named groupings | [Tile placement](../../../native/tpui/src/ui/workspace_map.rs), zoom and hit testing depend on this screen. |
-| Sweep | Own keep/snooze decisions and conditional undo. Derive candidates only with adequate visit coverage. | [Sweep](../../../native/tpui/src/ui/sweep.rs) keeps local review order, filters, progress, current selection and confirmation. |
-| ImportSessions | Derive discovered session identities, import links, coverage and duplicate warnings | [Import](../../../native/tpui/src/session_import.rs) requires actual source availability and a supported host operation. Archived metadata cannot recreate the provider’s files. |
-| BugReports | Coordinate case milestones, review gates, captured artifact references and duplicate detection | [Bug reports](../../../native/tpui/src/bug_reports.rs) keep local crash detection, redaction, sandbox checks, credentials and publishing on the authorized host. |
+| Conversation | Derive session/turn/tool summaries, last activity, model changes, historical links | Live [timeline](../../../native/tpui/src/timeline_cache.rs), stream assembly, command delivery, permissions, local find, cached rendering |
+| NewWorkspace | Own optional named launch presets and recent target IDs | [Workspace creation](../../../native/tpui/src/state/workspaces.rs), path/Git validation, failure recovery on live host; unsent drafts local |
+| BetterPaseoTasks | Derive lane counts and cross-host review list from normalized agent facts | [Kanban](../../../native/tpui/src/ui/better_paseo.rs) represents agents (distinct from provider todos and Board); local keyboard nav/availability |
+| Schedules | Derive cross-host run history, next deadlines, missed-outcome warnings | [Schedules/heartbeats](../../../native/tpui/src/ui/schedules.rs) keep upstream writer/timer; never add a 2nd launch trigger |
+| Processes | Derive low-frequency per-project resource history and cleanup findings | [Resource probes](../../../native/tpui/src/processes.rs), live samples, PID identity checks, signals, CPU limits stay on host |
+| Skills | Derive installed versions, target host, last observed drift | [Skills](../../../native/tpui/src/skills.rs) install/validation stay target-local; avoid copying skill bodies by default |
+| Subscriptions | Derive opt-in redacted quota snapshots and reset times | [Accounts](../../../native/tpui/src/accounts.rs) owns auth, switching, selection; cache no tokens |
+| Aliases | Derive searchable alias directory reported by plugin | Preserve [plugin](../../../plugins/alias/) resolution/mutation; never shadow a rename |
+| Cleanup | Derive candidates with risk reasons and observation times | [Stale detection](../../../native/tpui/src/stale.rs) requires live activity/worktree/in-use checks; old assessment never authorizes removal |
+| Yolo | Keep (at most redacted expiring observation of host mode) | [Permission mode](../../../native/tpui/src/ui/yolo.rs) and expiry stay under existing controls; never restore auth from preference sync |
+| AotPlugin | Own optional per-user presentation prefs keyed by `(plugin, schema_ver)` | [Plugin runtime](../../../native/tpui/src/plugin_aot.rs) owns state, capabilities, actions; require explicit per-integration contract |
+| Settings | Own allowlisted portable prefs, focus sets, saved layouts | [Local config](../../../native/tpui/src/config.rs) keeps device overrides; daemon settings, pairing, upgrades, OS-conflicting shortcuts, secrets keep current owners |
+| AgentGraph | Derive identity links, time-bounded edges, first/last observation, replay buckets | [Graph rendering](../../../native/tpui/src/ui/agent_graph.rs), camera, selection, animation local; preserve unknown links as unknown |
+| Arena | Coordinate participants, completion barriers, judge eligibility, verdict, history | [Arena](../../../native/tpui/src/arena.rs) still needs worker for launches, late cancels, answer extraction; duel/timing/theme local |
+| Spydr | Coordinate task trees, holds, retries, reviews, concurrency, claims | [Hive](../../../native/tpui/src/hive.rs) needs executor for worktrees, provider calls, collection, cancellation (see below) |
+| Terminal | Keep (optional named layout of reconnectable session IDs) | [Terminal](../../../native/tpui/src/terminal.rs) byte order, input, replay offsets, screen buffers, search stay existing; never replicate keystrokes |
+| Browser | Keep (opt-in named bookmarks excluding sensitive params) | [Browser](../../../native/tpui/src/browser.rs) nav, scheme checks, cookies, screenshots, input, live pages stay outside Vellum |
+| Statistics | Derive corrected usage buckets, project totals, model/effort breakdowns, calendar summaries | [Readers](../../../native/tpui/src/statistics/readers.rs) parse host files; chart layout, date selection, formatting local |
+| Map | Reuse sidebar workspace summaries; optional named groupings | [Tile placement](../../../native/tpui/src/ui/workspace_map.rs), zoom, hit testing local |
+| Sweep | Own keep/snooze decisions and conditional undo; derive candidates only with adequate visit coverage | [Sweep](../../../native/tpui/src/ui/sweep.rs) keeps local order, filters, progress, selection, confirmation |
+| ImportSessions | Derive discovered session IDs, import links, coverage, duplicate warnings | [Import](../../../native/tpui/src/session_import.rs) needs live source and host support; archived metadata cannot recreate provider files |
+| BugReports | Coordinate case milestones, review gates, artifact refs, duplicate detection | [Bug reports](../../../native/tpui/src/bug_reports.rs) keep crash detection, redaction, sandbox checks, credentials, publishing on authorized host |
 
 ## Explorer tabs
 
-Reuse the same data for Explorer, Overview and workspace cards. A separate table per widget would reproduce the duplication this design is meant to remove.
+Share one dataset across Explorer, Overview, and workspace cards instead of per-widget tables.
 
-| ExplorerTab | Useful shared result | Keep at the source or on the device |
+| ExplorerTab | Useful shared result | Keep at source or device |
 | --- | --- | --- |
-| Files | Optional recent file references scoped to repository and revision | [Directory listings](../../../native/tpui/src/state/explorer.rs), unsaved files, editor state, permissions and bounded directory caches |
-| Changes | Change counts and review marks keyed by repository, base, head and working-tree revision | [Diff construction](../../../native/tpui/src/diff_cache.rs), live hunks, split widths, scroll and Git mutations. Invalidate marks when content changes. |
-| Tasks | Per-agent completed/total and last observed todo state | [Provider todos](../../../native/tpui/src/ui/explorer/tasks.rs) remain provider-owned. A missing partial snapshot does not complete a task. |
-| Disk | Timestamped size totals and trends per workspace | [Measurement](../../../native/tpui/src/worktrees.rs), path resolution and deletion checks |
-| Processes | Reuse the Processes view’s summaries | Live process trees and actions. A reused PID is a different process. |
-| Subagents | Persist stable parent/child links and historical outcomes | [Provider tree](../../../native/tpui/src/ui/explorer/subagents.rs) and archive controls require current agent state |
-| Board | Own a read cursor per user, host, workspace and feed generation | [Board](../../../native/tpui/src/board.rs) posts, replies, server pins and delivery remain plugin-owned. Keep drafts and scroll following local. |
-| Sortie | Last known session status and expiry if the plugin exposes them | [Plugin UI](../../../native/tpui/src/ui/explorer/sortie.rs), VM provisioning, credentials, file transfers and commands |
-| Cua | At most a redacted availability indicator | [Computer Use](../../../native/tpui/src/cua.rs) display streams, input, private desktops and control permissions |
-| Memory | Optional counts by category and last update | [Manager memory](../../../native/tpui/src/ui/explorer/memory.rs) text, edits and deletion stay with its current owner. Never copy private memory into a generic index by default. |
+| Files | Optional recent file refs scoped to `(repo, rev)` | [Directory listings](../../../native/tpui/src/state/explorer.rs), unsaved files, editor state, permissions, bounded caches |
+| Changes | Change counts and review marks keyed by `(repo, base, head, worktree_rev)` | [Diff construction](../../../native/tpui/src/diff_cache.rs), live hunks, split widths, scroll, Git mutations; invalidate marks on content change |
+| Tasks | Per-agent completed/total and last observed todo state | [Provider todos](../../../native/tpui/src/ui/explorer/tasks.rs) stay provider-owned; missing partial snapshot does not complete a task |
+| Disk | Timestamped size totals and trends per workspace | [Measurement](../../../native/tpui/src/worktrees.rs), path resolution, deletion checks |
+| Processes | Reuse Processes view summaries | Live process trees and actions; reused PID is a new process |
+| Subagents | Stable parent/child links and historical outcomes | [Provider tree](../../../native/tpui/src/ui/explorer/subagents.rs) and archive controls need live agent state |
+| Board | Per-`(user, host, workspace, feed_gen)` read cursor | [Board](../../../native/tpui/src/board.rs) posts, replies, pins, delivery stay plugin-owned; drafts and scroll-follow local |
+| Sortie | Last known session status/expiry if exposed | [Plugin UI](../../../native/tpui/src/ui/explorer/sortie.rs), VM provisioning, credentials, transfers, commands |
+| Cua | At most redacted availability indicator | [Computer Use](../../../native/tpui/src/cua.rs) streams, input, private desktops, control permissions |
+| Memory | Optional counts by category and last update | [Manager memory](../../../native/tpui/src/ui/explorer/memory.rs) text/edits/deletes stay with owner; never copy private memory into generic index by default |
 
 ## Shared controls and decisions
 
-These are the opportunities that a screen-by-screen migration would miss. Each row describes one reusable result and its limits.
-
-| Consumer | What to share | What stays local or upstream |
+| Consumer | Share | Keep local or upstream |
 | --- | --- | --- |
-| [Sidebar](../../../native/tpui/src/ui/sidebar.rs), inbox, Map, Kanban, [Overview](../../../native/tpui/src/ui/overview.rs) | One agent summary and one workspace summary, with counts for visible categories | Live permission requests, selected row, subagent visibility, pinned order, naming mode, grouping, hit testing and row heights |
-| [Focus sets and navigation](../../../native/tpui/src/navigate.rs) | Named sets, project and workspace membership, optional last-visited timestamps | Active set, back/forward stack, held keys, switcher order and temporary filters |
-| [Command center](../../../native/tpui/src/ui/command_center.rs) and [search](../../../native/tpui/src/search.rs) | Saved scopes and a bounded historical catalog of IDs and labels | Fuzzy scoring, prefix parsing, keyboard selection and rejecting replies to superseded queries. Keep live transcript search on its existing index. |
-| [Composer](../../../native/tpui/src/ui/composer.rs), profiles, broadcast, Daybreak and heartbeats | Named recipient groups and non-sensitive model preferences | Resolve every recipient again before sending. Preserve plugin behavior, provider availability, queued messages, attachments, microphone input and drafts. Never auto-send a synced draft. |
-| [Queue](../../../native/tpui/src/queue.rs), permission prompts and [Manager](../../../native/tpui/src/manager.rs) | History of observed outcomes and references to unresolved work | Existing APIs own delivery, edit, cancel, approval and memory. Manager actions that navigate or manipulate windows must still reach a specific running client. |
-| [Execution waterfall](../../../native/tpui/src/ui/execution_timeline.rs), [turn rail](../../../native/tpui/src/ui/turn_rail.rs) and tool details | Finalized step counts, spans, category durations and outcome per turn | Keep partial tool streams, markdown, hover, crosshairs, turn positions and previews local. Summed parallel durations can exceed wall time. |
-| [Budget notices](../../../native/tpui/src/budgets.rs), [model hints](../../../native/tpui/src/ui/mode_rates.rs) and [context bars](../../../native/tpui/src/compaction.rs) | Threshold crossings, observed compaction points and price revisions scoped to the billing route | Keep current provider capability checks, estimates while typing, formatting and any decision to stop a live agent on the existing path |
-| [Desktop alerts](../../../native/tpui/src/alerts.rs) and badges | Durable event ID, per-user acknowledgment, optional device claim and expiry | Each OS handles sound, quiet mode, focus, click routing and notification replacement. Delivery across an OS crash cannot be guaranteed exactly once. |
-| [Tabs](../../../native/tpui/src/tabs_layout.rs), splits, workspace presets and [session restore](../../../native/tpui/src/session.rs) | Explicitly saved layout templates with stable target references | Do not drive another device’s live tabs. Keep monitor geometry, cursor, scroll, open cards, last selection and unsent inputs local. |
-| [Stroll](../../../native/tpui/src/ui/stroll.rs), [Vibe](../../../native/tpui/src/band.rs), graph and visual themes | Reuse status transitions and optional historical buckets | Keep audio, animation timing, appearance previews, fonts, motion policy, textures and frame invalidation on device |
-| [Clipboard](../../../native/tpui/src/clipboard_sync.rs), voice, pairing, terminal, ports and uploads | No new shared payload | Preserve opt-in transport, filtering, OS permissions and short-lived capabilities. Do not persist content through the archive. |
-| [Compact layout](../../../native/tpui/src/ui/phone.rs) and [mobile bridge](../../../native/tpui/mobile/src/lib.rs) | Reuse small, versioned read models if a mobile client adopts Vellum | Compact layout and native mobile are different clients. Neither gains support simply because Rust bindings exist. Keep stock connections usable. |
+| [Sidebar](../../../native/tpui/src/ui/sidebar.rs), inbox, Map, Kanban, [Overview](../../../native/tpui/src/ui/overview.rs) | Single agent summary + single workspace summary with visible category counts | Live permission prompts, selection, subagent visibility, pin order, naming mode, grouping, hit testing, row heights |
+| [Focus sets & nav](../../../native/tpui/src/navigate.rs) | Named sets, project/workspace membership, optional last-visited timestamps | Active set, back/forward stack, held keys, switcher order, temporary filters |
+| [Command center](../../../native/tpui/src/ui/command_center.rs) & [search](../../../native/tpui/src/search.rs) | Saved scopes, bounded historical ID/label catalog | Fuzzy scoring, prefix parsing, keyboard selection, dropping superseded replies; live transcript search keeps existing index |
+| [Composer](../../../native/tpui/src/ui/composer.rs), profiles, broadcast, Daybreak, heartbeats | Named recipient groups, non-sensitive model prefs | Re-resolve recipients pre-send; keep plugin behavior, provider availability, queues, attachments, mic, drafts; never auto-send synced drafts |
+| [Queue](../../../native/tpui/src/queue.rs), permission prompts, [Manager](../../../native/tpui/src/manager.rs) | Observed outcome history and unresolved work refs | Existing APIs own delivery, edit, cancel, approval, memory; window-acting Manager requests still target a live client |
+| [Execution waterfall](../../../native/tpui/src/ui/execution_timeline.rs), [turn rail](../../../native/tpui/src/ui/turn_rail.rs), tool details | Finalized step counts, spans, category durations, turn outcomes | Partial tool streams, markdown, hover, crosshairs, turn positions, previews local; summed parallel spans can exceed wall time |
+| [Budgets](../../../native/tpui/src/budgets.rs), [model hints](../../../native/tpui/src/ui/mode_rates.rs), [context bars](../../../native/tpui/src/compaction.rs) | Threshold crossings, compaction points, billing-route price revisions | Provider checks, typing estimates, formatting, live stop decisions stay on existing path |
+| [Desktop alerts](../../../native/tpui/src/alerts.rs) & badges | Durable event ID, per-user ack, optional device claim/expiry | OS sound, quiet mode, focus, click routing, replacement; delivery across OS crash is not guaranteed exactly once |
+| [Tabs](../../../native/tpui/src/tabs_layout.rs), splits, workspace presets, [session restore](../../../native/tpui/src/session.rs) | Explicitly saved layout templates with stable target refs | Never drive another device's live tabs; monitor geometry, cursor, scroll, open cards, selection, unsent inputs stay local |
+| [Stroll](../../../native/tpui/src/ui/stroll.rs), [Vibe](../../../native/tpui/src/band.rs), graph, themes | Status transitions and optional historical buckets | Audio, animation timing, previews, fonts, motion policy, textures, frame invalidation stay local |
+| [Clipboard](../../../native/tpui/src/clipboard_sync.rs), voice, pairing, terminal, ports, uploads | None | Opt-in transport, filtering, OS permissions, short-lived capabilities; do not archive content |
+| [Compact layout](../../../native/tpui/src/ui/phone.rs) & [mobile bridge](../../../native/tpui/mobile/src/lib.rs) | Small versioned read models if mobile adopts Vellum | Distinct clients; Rust bindings alone don't add support; keep stock connections usable |
 
 ## Five places where the rules matter
 
-The following designs specify what to write, how to handle concurrency and what must still work after a disconnect.
-
 ### 1. Focus sets and Board cursors
 
-**Focus sets are the lowest-risk first feature.** Today [FocusSet::holds](../../../native/tpui/src/navigate.rs) accepts either a workspace or its project. Preserve that distinction. Adding a project should include tomorrow’s workspaces without writing membership rows for each one.
+**Focus sets are the lowest-risk first feature.** [FocusSet::holds](../../../native/tpui/src/navigate.rs) accepts either a workspace or its project; preserve this so adding a project includes future workspaces without per-workspace membership rows.
 
-Store a set under a stable ID, an owner, a display name and a revision. Store membership separately by set, host, kind and target. Allocate names in the create transaction using the current blank-name fallback and numeric suffix rule. On concurrent edits, use explicit add/remove operations instead of toggles. Retry a repeated add safely. Reject edits to a deleted set and retain a deletion marker until outstanding devices have reconciled. Keep selection by ID on each device. An upstream project deletion should leave a resolvable missing reference until the user removes it.
+Store sets by `(stable ID, owner, display name, revision)` and membership by `(set, host, kind, target)`. Allocate names in the create tx with the current blank-name fallback and numeric suffix rule. Use explicit add/remove ops (never toggles), make repeated adds idempotent, reject edits to deleted sets, retain tombstones until devices reconcile, keep selection by ID per device, and preserve missing upstream project refs until user removal.
 
-**Board has a simpler merge rule.** [mark_read](../../../native/tpui/src/board.rs) records the maximum post ID. On a first feed without a saved position, the existing code starts at the latest post. Initialize only when both the shared cursor and the prior local position are absent. Otherwise opening a fresh laptop could clear unread posts elsewhere.
+**Board cursor:** [mark_read](../../../native/tpui/src/board.rs) keeps the maximum post ID. On a first feed with no saved position, existing code starts at the latest post—initialize only when both shared cursor and prior local position are absent, so opening a fresh laptop never clears unread posts elsewhere.
 
 | Input in one feed generation | Expected result |
 | --- | --- |
-| A has seen 40, B reconnects with 32 | The reducer keeps 40 |
-| Available post IDs are 38, 40, 45 and 49, including replies | Two unread posts. Subtracting 40 from 49 gives the wrong count. |
-| A new device opens the feed before its cursor subscription applies | Wait for the initial result before initializing. Display an unknown badge in the interim. |
-| A feed is recreated and IDs restart at 1 | Use a new verified generation. If no stable generation exists, keep the marker local or offer an explicit reset. |
+| A has seen 40, B reconnects with 32 | Reducer keeps 40 |
+| Visible post IDs: 38, 40, 45, 49 (incl. replies) | 2 unread (subtracting `49 - 40` is wrong) |
+| New device opens feed before cursor sub applies | Wait for initial result before initializing; show unknown badge meanwhile |
+| Feed recreated, IDs restart at 1 | Require new verified generation; without one, keep marker local or offer explicit reset |
 
-A cursor sync needs no post bodies. Computing an unread count centrally would additionally require a complete set of visible post IDs, including deletions and replies. Keep that calculation local until the source supplies them.
+Cursor sync needs no post bodies; keep unread counting local until the source provides complete visible post IDs (incl. deletions/replies).
 
 ### 2. One status record, several interpretations
 
-[AgentSnapshot::agent_status](../../../native/tpui/src/protocol.rs), [attention_priority](../../../native/tpui/src/state/index.rs) and [KanbanLane::from_status](../../../native/tpui/src/ui/better_paseo.rs) answer different questions. Normalize the snapshot once using the existing Rust logic on the observer. Store the resulting status, its rule version, host, agent, workspace, parent, observation revision, last user message and last activity. Do not send permission bodies or raw error strings to classify rows.
+[AgentSnapshot::agent_status](../../../native/tpui/src/protocol.rs), [attention_priority](../../../native/tpui/src/state/index.rs), and [KanbanLane::from_status](../../../native/tpui/src/ui/better_paseo.rs) answer different questions. Normalize once on the observer using existing Rust logic; store `(status, rule_ver, host, agent, workspace, parent, obs_rev, last_user_msg, last_activity)`. Never send permission bodies or raw error strings for classification.
 
 | Effective agent status | Attention order | Kanban lane |
 | --- | --- | --- |
@@ -140,81 +136,73 @@ A cursor sync needs no post bodies. Computing an unread count centrally would ad
 | Running | 5 | Running |
 | Idle | 6 | Done |
 
-Archived membership is separate. The order is a comparator, not a rule to show all six statuses in the inbox. A pending permission can win over running. A quota notice may cease to apply after a newer user message. A workspace marked failed by the daemon can be rate limited in TPUI. A single persisted “priority” would lose information.
+Archived membership is separate; order is a comparator, not a rule to show all 6 statuses in inbox. Pending permissions can beat running; a newer user message can clear quota state; daemon-failed workspaces can be rate-limited in TPUI—persisting one "priority" loses information.
 
-For an agent move, remove its old workspace contribution and add its new one in the same reducer. If the former newest agent leaves, look up the next newest in an index. Do the same for the most urgent status. Include subagent and ordinary counts separately. A partial page cannot establish that absent agents were removed. Only reconcile absence after a complete snapshot for that scope or an explicit deletion event.
-
-TPUI already has constant-time lookups for waiting counts and latest workspace activity. The gain is a historical or cross-host view when a window lacks full state. Keeping the same indexes live in both places for a single connected desktop could cost more. Compare both paths before removing any local index.
+On agent move, update old and new workspace contributions in one reducer, indexing next-newest activity and most urgent status, separating subagent and ordinary counts. Partial pages cannot prove deletion; reconcile absence only on complete scoped snapshot or explicit delete event. Compare costs before dropping TPUI's existing O(1) local indexes for single-host use.
 
 ### 3. Sweep, budgets and context estimates
 
-Three seemingly simple indicators have different definitions of time or completeness.
-
-- **Sweep** uses the latest visit or user message, falling back to creation. The selected workspace counts as touched now. Non-idle workspaces stay out. A script touching file timestamps should not postpone review. [Keep lasts 90 days and Snooze lasts a week](../../../native/tpui/src/ui/sweep.rs). Extend the [deferral experiment](module.ts) with conditional undo. Undo A’s revision only if B has not superseded it. Restore the previous absolute deadline, including no deadline. The demo accepts only positive durations and cannot do this yet.
-- **Budgets** currently treat Pi and OMP usage as cumulative and use lower bounds for rounded totals. Preserve missing values. Never add a cumulative snapshot to a previously accumulated total. Persist separate token and cost threshold transitions by session and policy revision, including recovery below the limit. Record an alert once per crossing. A price estimate from historical statistics is insufficient authority for cancellation.
-- **Compaction** currently remembers the latest positive observation by provider and model. A shared version should also scope by host, settings fingerprint and window size where available. If those settings are unavailable, keep observations separate across hosts. Retain the distinction between an observed point and a provider default.
+- **Sweep:** uses latest visit or user message (creation fallback); selected workspace counts as touched now; non-idle excluded; file mtimes must not postpone review. [Keep = 90 d, Snooze = 7 d](../../../native/tpui/src/ui/sweep.rs). Extend [deferral experiment](module.ts) with conditional undo (undo A's rev only if B has not superseded it, restoring prior absolute deadline including none; current demo accepts only positive durations).
+- **Budgets:** Pi/OMP usage is cumulative with lower bounds for rounded totals. Preserve missing values; never add cumulative snapshots to accumulated totals. Persist token and cost threshold transitions by `(session, policy_rev)` including recovery below limit; alert once per crossing. Historical price estimates cannot authorize cancellation.
+- **Compaction:** scope shared positive observations by `(provider, model, host, settings_fingerprint, window_size)` (keep hosts separate when settings unavailable); distinguish observed point from provider default.
 
 ### 4. Spydr as a durable coordinator
 
-This is the clearest case for moving substantial logic. [Spydr’s current implementation](../../../native/tpui/src/spydr.rs) advances tasks, saves state, owns a run from one window and handles agent creation, reads, retries and cancellation. [The user guide](../../guides/tpui.md#hive) tells users to keep TPUI open for launching agents.
+[hive.rs](../../../native/tpui/src/hive.rs) currently drives tasks, state, agent creation, reads, retries, and cancellation from one window ([Hive guide](../../guides/tpui.md#hive) requires keeping TPUI open). Keep sensitive task descriptions/results on host unless replication is opted in, with independent retention for refs outliving provider cleanup.
 
-A proposed module would own the following private records. Keep sensitive task descriptions and results in host storage unless their replication is explicitly enabled. A reference needs a retention policy of its own if the workflow must outlive provider cleanup.
-
-| Record | Key or index | Invariant |
+| Record | Key / index | Invariant |
 | --- | --- | --- |
-| Run | Host and run ID | Record the run’s depth choice. Read current host-wide limits and enforce capacity across runs. |
-| Task | Run and task ID, indexed by parent | One parent per child. Enforce configured depth, task and attempt limits, including unlimited options. Only the parent creates children. |
-| Call | Task, attempt, role and worker seat | One logical creation key per call. Keep the returned agent ID even if it differs from the requested ID. |
-| Claim | Call and generation | Only the current holder can advance a claimed call. A lost lease alone does not prove the external operation failed. |
-| Decision | Task and offered result revision | Approve or return only the exact result the reviewer saw |
-| Activity | Run and monotonic sequence | Preserve ordered milestones for reconnecting viewers. Bound the live window independently of archival retention. |
+| Run | `(host, run_id)` | Store depth choice; enforce current host-wide capacity across runs. |
+| Task | `(run, task_id)`, indexed by `parent` | 1 parent/child; enforce depth, task, attempt limits (incl. unlimited); only parent creates children. |
+| Call | `(task, attempt, role, worker_seat)` | 1 logical creation key/call; keep returned agent ID even if different from requested. |
+| Claim | `(call, generation)` | Only current holder advances; lost lease alone does not prove external failure. |
+| Decision | `(task, offered_result_rev)` | Approve/return only the exact reviewed result. |
+| Activity | `(run, monotonic_seq)` | Ordered milestones for reconnecting viewers; bound live window separately from archive retention. |
 
-The module should advance affected tasks and ancestors instead of scanning every run on every client. Preserve the current transition rules before optimizing them.
+Advance only affected tasks/ancestors while preserving transition rules:
+1. Parent waits until all children are closed and unheld (failed != closed); recheck on hold changes.
+2. Ready leaf queues configured worker seats; ready parent queues 1 synthesizer; keep decomposer/aggregator/reviewer roles distinct; enforce total capacity at claim time across workers.
+3. Authorized host executor claims call, persists stable creation key before launch, submits via existing client protocol; retry only with verified daemon deduplication.
+4. Executor reports agent ID + result ref; stale generations cannot advance; reconcile late successful launches even post-stop (no orphan agents); isolate sibling worker inputs.
+5. Reviewed root awaits approval or closes per settings; rejection invalidates old offer; closing a child wakes only affected ancestors.
+6. Scheduled checks find expired claims; successor verifies external state first; on lost reply without safe lookup/dedup, surface uncertain state for review—never start another paid run merely because a timer fired.
 
-1. A parent waits until all children are closed and unheld. Recheck them when a hold changes. A failed child is not closed.
-2. A ready leaf queues the configured worker seats. A ready parent queues one synthesizer. Keep the decomposer, aggregator and reviewer roles distinct. Enforce total capacity at claim time across simultaneous workers.
-3. An authorized host executor claims a call, records the stable creation key durably and submits it through the existing client protocol. Preserve the identifier before launching. Only use a retry path with a verified daemon deduplication guarantee.
-4. The executor reports the agent ID and result reference. A stale generation cannot advance a task. Reconcile a late successful launch even after a stop so a real agent is never orphaned. Keep sibling results out of worker inputs.
-5. A reviewed root either awaits user approval or closes according to its settings. Rejecting a result invalidates the old offer. Closing a child wakes only the affected ancestors.
-6. A scheduled check identifies expired claims. A new worker first checks the recorded external state. For a lost response on a host without a safe lookup or deduplicated retry, expose an uncertain state for review. Never start another paid run merely because a timer fired.
-
-**Migration boundary:** import an inactive run or create a new Vellum-owned run. Never let the current window scheduler and a host worker both advance the same run. Existing local runs keep their original owner until handed over. Losing Vellum should freeze new claims while the executor saves observations for reconciliation. Stock agent controls remain usable.
+**Migration boundary:** import inactive runs or start new Vellum-owned runs; never let window scheduler and host worker advance the same run. Existing local runs keep their owner until handed over. Vellum outage freezes new claims while executor queues observations for reconciliation; stock agent controls stay usable.
 
 ### 5. Arena and bug reports
 
-Reuse the claim and decision rules only after the Spydr executor is reliable.
-
-- [Arena](../../../native/tpui/src/arena.rs) needs two successful final submissions before creating one judge call. Partial text followed by an error is insufficient. Preserve first-line verdict parsing and the cancellation of late-created agents. Closing a window currently has consequences for work in flight. Explicitly choose whether a new round should continue in the background.
-- [Bug reports](../../../native/tpui/src/bug_reports.rs) have Cause, Issue, Fix and Pull steps with separate consent. Store a versioned decision against the exact target and artifact. A changed patch invalidates earlier approval. A host must recheck the sandbox and repository before acting. Reconcile an existing issue or pull request after a lost reply before retrying. Never grant unattended publishing merely because a database row changed.
+Adopt only after Spydr executor is reliable:
+- [Arena](../../../native/tpui/src/arena.rs): requires 2 successful final submissions before 1 judge call (partial text + error insufficient); preserve first-line verdict parsing and late-agent cancellation; make background continuation after window close explicit.
+- [Bug reports](../../../native/tpui/src/bug_reports.rs): Cause, Issue, Fix, Pull steps require separate versioned consent against exact target/artifact (patch edits invalidate prior approval); host rechecks sandbox/repo pre-action and reconciles existing issue/PR after lost reply; DB changes never grant unattended publishing.
 
 ## Subscription lifetime and recovery
 
-The [history design](history.md#how-the-ui-reads-history) shows how the client combines archived turns with live streams. Do not stream the entire archive to reconstruct an ordinary sidebar.
+Combine archived turns with live streams per [history.md](history.md#how-the-ui-reads-history); never stream the full archive for an ordinary sidebar.
 
-| Lifetime | Subscribe to | Release or recover |
+| Lifetime | Subscribe to | Release / recover |
 | --- | --- | --- |
-| Signed-in user | Accessible hosts, named focus sets, small preferences and counts | On logout or access loss, clear protected rows, cached previews and subscriptions for that identity |
-| Selected host | Active workspace summaries and the viewer’s relevant cursors | Change the connection generation on switch. Discard late callbacks from the prior generation. |
-| Visible screen | A bounded page of cards, one run’s task tree, one neighborhood of the graph or a visible date range | Replace subscriptions as scope changes. Bound overlapping pages and deduplicate by stable ID. |
-| Historical detail | A page before a stable time and ID boundary, with a fixed observation cutoff if consistency is required | Explicitly load older pages. New arrivals should not move the reader’s current selection. |
-| Active interaction | No new database dependency | Keystrokes, pointer movement, scrolling and frame construction use ready local data |
+| Signed-in user | Accessible hosts, focus sets, small prefs, counts | Logout/revocation clears protected rows, cached previews, subscriptions |
+| Selected host | Active workspace summaries, viewer cursors | Bump connection generation on switch; drop prior-generation callbacks |
+| Visible screen | Bounded card page, 1 run tree, 1 graph neighborhood, or visible date range | Replace subs on scope change; bound overlaps and dedup by stable ID |
+| Historical detail | Page before `(time, id)` under fixed cutoff when consistency needed | Load older pages explicitly; new arrivals must not shift selection |
+| Active interaction | No new DB dependency | Keystrokes, pointer, scroll, frame build read local state only |
 
-Process SDK callbacks on a worker. Publish coherent batches to the UI. Apply them through the existing state change mechanism and invalidate affected [retained panes](../../../native/tpui/src/pane.rs). A subscription’s initial snapshot must replace only its own scope. Removing a row from a page does not establish deletion in the archive. On permission loss, stop serving previously cached protected data. If immediate revocation is required, disallow offline access to that class of records.
+Handle SDK callbacks on a worker, publish coherent batches to UI via normal state updates, and dirty affected [retained panes](../../../native/tpui/src/pane.rs). Initial snapshots replace only their own scope; row absence from a page does not imply archive deletion. Stop serving cached protected data on permission loss (disallow offline cache when immediate revocation is required).
 
-Use additive [schema migrations](https://spacetimedb.com/docs/databases/automatic-migrations/) and version public views separately from the daemon protocol. Keep an older client in the release test. If the module is incompatible, disable its integration for that connection. Never fall back to starting a second workflow coordinator.
+Use additive [schema migrations](https://spacetimedb.com/docs/databases/automatic-migrations/) and version views separately from daemon protocol; keep an older client in release tests; disable incompatible module connections without spawning a 2nd coordinator.
 
 ## Decision and verification plan
 
-Evaluate each phase separately. Run synthetic data in isolated homes with a pinned upstream daemon and the fork. Keep live providers and chargeable external actions out of fault injection.
+Evaluate phases separately on synthetic data in isolated homes against pinned upstream daemon and fork (no live providers or billable external actions during fault injection).
 
-| Phase | Evidence to collect | Reject or revise the design if… |
+| Phase | Evidence | Reject or revise if… |
 | --- | --- | --- |
-| 1. Focus sets, Board cursors and Sweep | Two clients edit concurrently. Reconnect an old device, reset a feed, undo a superseded deferral, revoke access and sign in as another user. | An offline edit reverses a newer decision, unread counts disappear, or a prior user’s data remains visible. |
-| 2. Archive and history | Capture provider-only and daemon sessions. Remove fixture roots, wipe client caches and restore from backup on a fresh client. Compare graph links, token buckets and coverage against known inputs. | Missing data looks complete, a deleted session reappears after intentional purge, or totals double count. |
-| 3. Status views | Feed identical snapshot sequences to existing Rust indexes and the module. Include partial pages, an agent move, subagent filters, a quota stop and new work. Compare every transition. | The active client regresses behind its current daemon, or summaries disagree without an explicit coverage gap. |
-| 4. Spydr | Compare transition logs against the [existing Spydr tests](../../../native/tpui/src/spydr.rs). Kill the worker before submission, after creation but before acknowledgment, during result collection and after approval. Race two claimants. | A paid action is duplicated, a sibling sees another worker’s result, a paused parent advances, or a late-created agent escapes reconciliation. |
-| 5. Optional integrations | Replay Arena cancellation and changed-artifact consent cases with fake executors. Exercise a stock client concurrently. | A background action runs without current authority or compatibility requires patching upstream. |
+| 1. Focus sets, Board, Sweep | Concurrent 2-client edits, old-device reconnect, feed reset, undo superseded deferral, access revocation, user switch | Offline edit reverts newer decision, unreads vanish, or prior user data remains visible |
+| 2. Archive & history | Capture provider-only + daemon sessions; delete roots, wipe caches, restore backup on fresh client; verify graph/tokens/coverage | Missing data looks complete, purged session resurrects, or totals double-count |
+| 3. Status views | Feed identical snapshots (partial pages, agent move, subagent filters, quota stop, new work) to Rust indexes and module | Active client regresses vs daemon or summaries disagree without explicit coverage gap |
+| 4. Spydr | Match transition logs to [existing Hive tests](../../../native/tpui/src/hive.rs); kill worker pre-submit, post-create/pre-ack, during collect, post-approval; race 2 claimants | Paid action duplicates, sibling sees peer result, paused parent advances, or late agent escapes reconciliation |
+| 5. Optional integrations | Replay Arena cancellation and changed-artifact consent with fake executors + concurrent stock client | Background action runs without authority or requires patching upstream |
 
-For each phase compare local-only, connected and reconnecting modes on identical inputs. Record bytes and rows per initial subscription, update fan-out, reducer time, worker CPU, peak client and server memory, disk growth, cold start and time to visible change. For desktop changes measure whole-frame p50/p95/p99, cycles and instructions separately from GPU time. Track how many local writers and reconciliation paths can actually be retired. No benchmark or code-size reduction is claimed here.
+Compare local-only, connected, and reconnecting modes on identical inputs: initial sub bytes/rows, fan-out, reducer/worker CPU, peak client/server RAM, disk growth, cold start, time to visible change, desktop whole-frame p50/p95/p99 + cycles/instructions separate from GPU time, and retired local sync paths (no speedup or code-size claim is made here).
 
-**Decision rule:** a single-device deployment that only needs durable history should first compare against a collector writing SQLite. Vellum earns its ongoing operational cost when multiple clients share decisions or a workflow must continue without a window. A complete rewrite of the UI state model is unnecessary for either benefit.
+**Decision rule:** single-device durable history alone should compare against collector-owned SQLite first; Vellum justifies its operational cost when multiple clients share decisions or workflows outlive open windows. Neither requires rewriting TPUI's UI state model.

@@ -35,6 +35,17 @@ impl AgentProfile {
 }
 
 impl NewWorkspaceDraft {
+    pub fn select_provider(&mut self, provider: String) {
+        self.clear_profile();
+        self.provider = provider;
+        self.mode_id = None;
+        self.model = None;
+        self.thinking_option_id = None;
+        self.provider_options.clear();
+        self.subscription_account_id = None;
+        self.daybreak = None;
+    }
+
     pub fn clear_profile(&mut self) {
         let Some(profile) = self.profile.take() else { return };
         let old = profile.previous;

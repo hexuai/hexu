@@ -10,7 +10,7 @@ use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
     CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, find,
     new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import, skills,
-    split, spydr, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets, workspace_map,
+    split, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets, workspace_map,
 };
 use crate::win2k::{self, Edge};
 use crate::{flow, winxp};
@@ -349,7 +349,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Arena => arena::show(ui, state),
-        ActiveView::Spydr => spydr::show(ui, state),
+        ActiveView::Spydr => super::hive::show(ui, state),
         ActiveView::NewWorkspace => {
             toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
         }

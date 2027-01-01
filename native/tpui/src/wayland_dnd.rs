@@ -1,13 +1,9 @@
-//! Native Wayland `wl_data_device` drag-and-drop and clipboard selection bridge.
+//! Native Wayland `wl_data_device` DnD, clipboard MIME, idle, and activation bridge.
 //!
-//! `winit 0.30`'s Wayland backend does not implement `DroppedFile` / `HoveredFile`,
-//! and `arboard`'s Wayland backend requires `wlr-data-control` and only reads `image/png`.
-//! This module attaches an independent `wl_event_queue` to `winit`'s existing
-//! `wl_display*` (via `raw-window-handle`), binds `wl_data_device_manager` + `wl_seat`,
-//! forwards drag-and-drop straight to egui, and serves clipboard selection MIME queries
-//! and reads on demand with zero idle CPU usage. The same queue tells whether anyone is at the desk
-//! (`ext_idle_notify_v1`) and brings the window to the front (`xdg_activation_v1`), which `winit`
-//! does not offer on Wayland either.
+//! Workaround for `winit 0.30` lacking `DroppedFile`/`HoveredFile` and `arboard` needing
+//! `wlr-data-control` (`image/png` only). Attaches an independent `wl_event_queue` to `winit`'s
+//! `wl_display*` (`raw-window-handle`), binds `wl_data_device_manager` + `wl_seat` for DnD and
+//! on-demand clipboard reads (zero idle CPU), and handles `ext_idle_notify_v1` + `xdg_activation_v1`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};

@@ -13,6 +13,33 @@ pub const TRIAGE_PROJECT_NAME: &str = "TurboPaseo Bug Triage";
 /// Older project names recognized and renamed in place instead of creating a duplicate project.
 const LEGACY_TRIAGE_PROJECT_NAMES: [&str; 2] = ["TPUI Bug Triage", "TPUI Crash Triage"];
 
+/// Whether `name` is one of the older Bug Reports project names.
+pub fn is_legacy_triage_project_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    LEGACY_TRIAGE_PROJECT_NAMES
+        .iter()
+        .any(|legacy| trimmed.eq_ignore_ascii_case(legacy))
+}
+
+/// Whether `name` is the canonical or legacy Bug Reports project name.
+pub fn is_triage_project_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(TRIAGE_PROJECT_NAME) || is_legacy_triage_project_name(name)
+}
+
+/// Whether `id` is a valid TPUI / Paseo / `tp` CLI bug or crash identifier with no path separators.
+pub fn is_bug_id(id: &str) -> bool {
+    let rest = id
+        .strip_prefix("tpui-")
+        .or_else(|| id.strip_prefix("paseo-"))
+        .or_else(|| id.strip_prefix("tp-"));
+    rest.is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    })
+}
+
 /// Read-only view of the daemon's current projects and workspaces.
 pub struct WorkspaceCatalog<'a> {
     pub projects: &'a HashMap<String, ProjectDescriptor>,
@@ -131,6 +158,34 @@ pub fn find_case_workspace(
     matching.first().map(|id| (*id).to_owned())
 }
 
+/// Returns all active (non-archiving) workspace IDs linked to `case` by ID or checkout directory.
+pub fn case_workspace_ids(catalog: &WorkspaceCatalog<'_>, case: &Case) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(ws_id) = case.workspace_id.as_deref()
+        && let Some(workspace) = catalog.workspaces.get(ws_id)
+        && workspace.archiving_at.is_none()
+    {
+        ids.push(ws_id.to_owned());
+    }
+    if !case.place.as_os_str().is_empty() {
+        for workspace in catalog.workspaces.values() {
+            if workspace.archiving_at.is_some() {
+                continue;
+            }
+            if workspace
+                .workspace_directory
+                .as_deref()
+                .is_some_and(|dir| paths_match(dir, &case.place))
+                && !ids.iter().any(|existing| existing == &workspace.id)
+            {
+                ids.push(workspace.id.clone());
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids
+}
+
 /// Concise per-bug workspace title inside the "TurboPaseo Bug Triage" project.
 pub fn workspace_title(case: &Case) -> String {
     let title = one_line(&case.title, 80);
@@ -142,12 +197,32 @@ pub fn workspace_title(case: &Case) -> String {
     }
 }
 
+/// Whether `place` is a real (non-symlink) directory with TPUI bug checkout markers.
+fn has_checkout_markers(place: &Path) -> bool {
+    std::fs::symlink_metadata(place).is_ok_and(|data| data.is_dir())
+        && (place.join("skills/tpui-bug-triage/SKILL.md").is_file()
+            || (place.join("report.md").is_file() && place.join("source").is_dir()))
+}
+
 /// Whether `place` is a real TPUI bug checkout directory for `id` (never a symlink).
 pub fn is_own_checkout(place: &Path, id: &str) -> bool {
-    id.starts_with("tpui-")
-        && place.file_name().is_some_and(|name| name.to_string_lossy().starts_with(id))
-        && std::fs::symlink_metadata(place).is_ok_and(|data| data.is_dir())
-        && place.join("skills/tpui-bug-triage/SKILL.md").is_file()
+    is_bug_id(id)
+        && place.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name == id
+                || name.strip_prefix(id).is_some_and(|tail| {
+                    tail.starts_with('-')
+                        && tail.len() > 1
+                        && tail[1..].bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+        && has_checkout_markers(place)
+}
+
+/// Whether `place` is any real TPUI bug checkout directory (never a symlink).
+pub fn is_bug_checkout_dir(place: &Path) -> bool {
+    place.file_name().and_then(|name| name.to_str()).is_some_and(is_bug_id)
+        && has_checkout_markers(place)
 }
 
 fn normalize_path(path: &str) -> String {
@@ -160,12 +235,32 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-fn paths_match(daemon_path: &str, local_path: &Path) -> bool {
+pub(crate) fn paths_match(daemon_path: &str, local_path: &Path) -> bool {
     if normalize_path(daemon_path) == normalize_path(&local_path.to_string_lossy()) {
         return true;
     }
     match (std::fs::canonicalize(daemon_path), std::fs::canonicalize(local_path)) {
         (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Whether `path` is a strict descendant of `root` (never equal to `root` itself).
+pub(crate) fn is_strictly_inside_root(path: &str, root: &Path) -> bool {
+    if path.trim().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    let norm_path = normalize_path(path);
+    let norm_root = normalize_path(&root.to_string_lossy());
+    if norm_path != norm_root {
+        let candidate = Path::new(&norm_path);
+        let root_path = Path::new(&norm_root);
+        if candidate.starts_with(root_path) {
+            return true;
+        }
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
+        (Ok(left), Ok(right)) => left != right && left.starts_with(&right),
         _ => false,
     }
 }

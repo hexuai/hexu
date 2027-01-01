@@ -10,6 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { validatePluginMetadata } from "./plugin-host/metadata.mjs";
 import os from "node:os";
 import path from "node:path";
 
@@ -112,6 +113,7 @@ try {
     .find((file) => fs.existsSync(file)) ?? path.join(entryDir, "paseo-plugin.json");
   const manifestPath = fs.existsSync(manifest) ? manifest : path.join(tmpDir, "manifest.json");
   if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
+  else validatePluginMetadata(JSON.parse(fs.readFileSync(manifestPath, "utf8")), manifestPath);
 
   // Which SDK the plugin was written for.
   const kind = path.basename(inputPath).startsWith("index.tpui.")

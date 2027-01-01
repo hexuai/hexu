@@ -130,12 +130,14 @@ help:
 	@echo "make tpui-web         experimental WebAssembly browser client in $(BUILD_DIR)/tpui-web (needs wasm32 target, wasm-bindgen, bun)"
 	@echo "make tpui-web-check   host unit tests for the experimental WebAssembly client"
 	@echo "make site             build the static website with the bundled WebAssembly app in $(BUILD_DIR)/site"
+	@echo "make docs-check       verify Markdown links, doc indexes, unique basenames, word budgets and site tests"
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
 	@echo "make tpui-exe         it as one program in $(DIST_DIR) (on Windows, with Visual Studio)"
 	@echo "make tpui-cross-windows  MSVC x64 release on Linux (with the CI cross toolchain)"
 	@echo "make tpui-wire-check  its wire format against the paseo submodule"
+	@echo "make porffor-mobile-plugins-check  check staged plugins with Paseo mobile and Hermes (Linux x64)"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -356,7 +358,7 @@ else ifneq ($(EXE),)
 endif
 # transcribe.cpp: the program that runs it and the manifest of the library that tp downloads for it.
 PORFFOR_TRANSCRIBE_DIR := $(BUILD_DIR)/porffor/transcribe-release
-PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_SPEECH_GLOBS) paseo-transcribe$(EXE) transcribe.json
+PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_SPEECH_GLOBS) paseo-transcribe$(EXE) transcribe.json paseo-tinyasr$(EXE)
 ifeq ($(UNAME_S),Linux)
   # A graphics driver needs the system's C library, so this one is dynamic, for glibc 2.28 or newer.
   TRANSCRIBE_CXX := ZIG="$(ZIG)" ZIG_TARGET="$(HOST_TARGET).2.28" "$(ROOT)/scripts/zig-cc.sh" c++
@@ -383,7 +385,7 @@ $(SHERPA_HEADER):
 	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c -; \
 	  mv "$$tmp" "$@"
 
-.PHONY: porffor-transcribe porffor-speech-worker porffor-speech-check
+.PHONY: porffor-transcribe porffor-tinyasr porffor-speech-worker porffor-speech-check
 porffor-transcribe:
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(NODE) "$(ROOT)/scripts/transcribe-release.ts" $(HOST_NAME) "$(PORFFOR_TRANSCRIBE_DIR)"
@@ -391,7 +393,13 @@ porffor-transcribe:
 	$(TRANSCRIBE_CXX) -std=c++17 -Oz -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -ffunction-sections -fdata-sections -fvisibility=hidden -g0 -I"$(PORFFOR_TRANSCRIBE_DIR)/include" "$(ROOT)/native/transcribe/main.cc" \
 	  $(TRANSCRIBE_LINK) -o "$(BUILD_DIR)/porffor/paseo-transcribe$(EXE)"
 
-porffor-speech-worker: porffor-transcribe
+porffor-tinyasr:
+	mkdir -p "$(BUILD_DIR)/porffor"
+	CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/tinyasr-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
+	  --manifest-path "$(ROOT_NATIVE)/native/tinyasr/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"
+	cp "$(BUILD_DIR_NATIVE)/tinyasr-target/$(SINGLE_RUST_TARGET)/release/paseo-tinyasr$(EXE)" "$(BUILD_DIR)/porffor/paseo-tinyasr$(EXE)"
+
+porffor-speech-worker: porffor-transcribe porffor-tinyasr
 ifeq ($(UNAME_S),Linux)
 # Its libraries are published for glibc only, so the system's compiler links this one, with the
 # static C library.
@@ -433,6 +441,24 @@ porffor-transcribe-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-transcribe-check.mjs" -o "$(PORFFOR_TEST_RELEASE)/transcribe-check$(EXE)"
 	"$(PORFFOR_TEST_RELEASE)/transcribe-check$(EXE)" "$(TRANSCRIBE_CHECK_DIR)/jfk.wav" "$(TRANSCRIBE_CHECK_DIR)/model.gguf"
 
+# A recording through the paseo-tinyasr binary of an installed release, on every platform.
+TINYASR_CHECK_DIR := $(BUILD_DIR)/porffor/tinyasr-check
+TINYASR_CHECK_BASE := https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models
+.PHONY: porffor-tinyasr-check
+porffor-tinyasr-check:
+	@test -n "$(PORFFOR_TEST_RELEASE)" || { echo "set PORFFOR_TEST_RELEASE to an installed release's folder" >&2; exit 1; }
+	mkdir -p "$(TINYASR_CHECK_DIR)"
+	curl -fsSL --retry 5 "$(TINYASR_CHECK_BASE)/en-ru-uk.tzf.gz" -o "$(TINYASR_CHECK_DIR)/en-ru-uk.tzf.gz"
+	curl -fsSL --retry 5 "$(TINYASR_CHECK_BASE)/silero_vad.onnx.gz" -o "$(TINYASR_CHECK_DIR)/silero_vad.onnx.gz"
+	curl -fsSL --retry 5 "$(TRANSCRIBE_CHECK_SAMPLE)" -o "$(TINYASR_CHECK_DIR)/jfk.wav"
+	cd "$(TINYASR_CHECK_DIR)" && printf '%s  %s\n' \
+	  5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53 en-ru-uk.tzf.gz \
+	  4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13 silero_vad.onnx.gz \
+	  59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e jfk.wav | $(SHA256SUM) -c -
+	gzip -dfk "$(TINYASR_CHECK_DIR)/en-ru-uk.tzf.gz"
+	gzip -dfk "$(TINYASR_CHECK_DIR)/silero_vad.onnx.gz"
+	$(NODE) "$(ROOT)/scripts/porffor-tinyasr-check.mjs" "$(PORFFOR_TEST_RELEASE)/paseo-tinyasr$(EXE)" "$(TINYASR_CHECK_DIR)/jfk.wav" "$(TINYASR_CHECK_DIR)/en-ru-uk.tzf" "$(TINYASR_CHECK_DIR)/silero_vad.onnx"
+
 porffor-speech-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-speech-check.mjs" -o "$(BUILD_DIR)/porffor/speech-check$(EXE)"
 	PATH="$(PORFFOR_TEST_RUNTIME_PATH)" "$(BUILD_DIR)/porffor/speech-check$(EXE)" "$(PORFFOR_TEST_SPEECH_WORKER)" $(if $(PORFFOR_SPEECH_MODELS),"$(abspath $(PORFFOR_SPEECH_MODELS))")
@@ -468,6 +494,10 @@ PORFFOR_TEST_CLI ?= $(BUILD_DIR)/porffor/paseo-tp$(EXE)
 PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
+
+.PHONY: porffor-mobile-plugins-check
+porffor-mobile-plugins-check:
+	cd "$(PASEO)" && $(NODE) --import tsx "$(ROOT)/scripts/porffor-mobile-plugins-check.ts"
 
 .PHONY: porffor-plugin-error-check
 # Needs the packages of paseo for esbuild, so it is not one of the smoke checks.
@@ -652,6 +682,11 @@ tpui-web-check:
 
 site: tpui-web
 	REQUIRE_WEB_APP=1 bun "$(ROOT)/site/build.ts"
+
+.PHONY: docs-check
+docs-check:
+	bun "$(ROOT)/scripts/verify-docs.ts"
+	bun test "$(ROOT)/scripts/verify-docs.test.ts" "$(ROOT)/site/build.test.ts"
 
 TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
 tpui-wire-check: tpui-ghostty

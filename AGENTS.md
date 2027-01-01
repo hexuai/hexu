@@ -1,26 +1,30 @@
 # Repository editing rules
 
-Before finishing, review every doc/comment edit (incl. this file), limited to affected content and dependencies. Leave generated files, third-party files, and submodules alone.
-- Cut filler/redundancy; prefer targeted edits. Merge overlaps (incl. cross-file) only when meaning, scope, applicability, and precedence match.
-- Preserve meaning, intent, constraints, invariants, requirements, prohibitions, exceptions, conditions, qualifiers, ordering, dependencies, normative terms (`MUST`, `SHOULD`, `MAY`), verification, paths, commands, refs, statuses, and decisions.
-- Leave functional code, machine-readable directives, annotations, and tooling comments unchanged.
-- Accuracy, completeness, and clarity outrank brevity; keep text when equivalence is uncertain or gain is negligible.
-- Check the diff once for omissions, new assumptions, weakened requirements, and behavior changes (repeat only for fixes).
+Maps and deep guides: [docs/architecture.md](docs/architecture.md) (before cross-cutting changes), [docs/development.md](docs/development.md) (layout/commands), [docs/guidelines/README.md](docs/guidelines/README.md) (review rules), [docs/AGENTS.md](docs/AGENTS.md) (doc standard, tier taxonomy, slop checklist, word budgets).
+
+Before finishing any task that adds or modifies docs or comments (incl. this file), review and condense **only affected content and relevant dependencies** (never repository-wide); leave generated, third-party, and submodule files alone:
+- Cut filler, verbosity, and redundancy via targeted edits; consolidate overlaps (incl. cross-file) only when meaning, scope, applicability, and precedence match.
+- Preserve meaning, intent, constraints, invariants, requirements, prohibitions, exceptions, conditions, qualifiers, ordering, dependencies, normative terms (`MUST`, `SHOULD`, `MAY`), verification steps, paths, commands, refs, statuses, and decisions.
+- Leave functional code, machine-readable directives, annotations, and tooling-sensitive comments unchanged.
+- Prioritize accuracy, completeness, and clarity over brevity; leave text unchanged when equivalence is uncertain or gain is negligible.
+- Verify the diff once for omissions, new assumptions, weakened requirements, and behavior changes (repeat only for fixes).
 
 ## Documentation rules
 
-- **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1–3 lines; link deeper guides.
+Run `make docs-check` after doc edits ([docs/AGENTS.md](docs/AGENTS.md)).
+- **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1–3 lines; link deeper homes.
 - **Form and depth:** separate task guides (start state to outcome) from references (behavior/flags/limits), or label clearly. Open substantial guides with an outcome summary, major sections with an orienting sentence, ordered from basic use (prerequisites, safe path, verification, recovery) to maintainer detail.
 - **Current state:** present tense for shipped behavior; keep history, releases, and investigations in commits/PRs/research docs. Omit status labels and reasoning transcripts; keep contracts, constraints, and non-obvious rationale.
-- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split paragraph walls. Reserve bold/alerts for behavior-changing clauses, pre-action risks, and key UI labels.
+- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split paragraph walls; reserve bold/alerts for behavior-changing clauses, pre-action risks, and key UI labels.
 - **Verify claims and links:** check commands, flags, defaults, and paths against checkout; update docs with code. Use relative Markdown links without line numbers; tags/PR numbers for history.
 
 # Tooling
 
-- Use `bun` over `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`).
-- Write scripts in TypeScript (`bun`), not Python.
-- Run heavy builds/benches (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs wherever possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
-- `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling tpui`.
+- Follow [clig.dev and clispec.dev](docs/guidelines/cli.md) for user-facing command-line tools.
+
+- Use `bun` over `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`). Write scripts in TypeScript (`bun`), not Python.
+- Run heavy builds/benches (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs where possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
+- `sortie sync` preserves old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling tpui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
 - Push `paseo` commits to `maci0/paseo` before committing the submodule pin.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
@@ -30,10 +34,12 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 # Daemon, stored data and tests
 
+Checklist & recipe: [docs/guidelines/daemon-and-storage.md](docs/guidelines/daemon-and-storage.md), [docs/cookbook/updating-wire-protocol.md](docs/cookbook/updating-wire-protocol.md).
+
 - Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME` and port.
 - Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted; new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
 - TP wire format: update `native/tpui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts` together, version-negotiated. Regenerate `native/tpui/testdata` via `bun scripts/tp-wire-fixture.ts write native/tpui/testdata` and run `make tpui-wire-check` (compares both directions with current submodule).
-- UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `native/tpui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
+- UI reaches servers only via `UiCommand`/`DaemonEvent`; build wire messages in `native/tpui/src/client` ([docs/reference/backends.md](docs/reference/backends.md)).
 - After reconnect, resend only daemon-deduplicated commands (messages by ID); other waiting commands MUST error when disconnected/dropped.
 - Write state atomically via `session::write_private` (`0600`); pre-create private SQLite files `0600`. Open daemon/other-agent DBs and transcripts read-only.
 - Bump store version on layout/semantics changes; rebuild other-version caches; leave newer non-cache data untouched.
@@ -43,6 +49,8 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 # Interface rules (`native/tpui`)
 
+Rationale: [docs/guidelines/tpui-ui.md](docs/guidelines/tpui-ui.md).
+
 - Prefer `ui/widgets.rs`. Hand-painted controls MUST set role/name/state via `widget_info` and render keyboard focus + hover.
 - Use `Palette` colors, never literals (except art, brand marks, charts). Color-coded status MUST also use text, icon, or spoken name.
 - Confirm stops/deletes via `loss.rs`, `confirm_removal`, or `confirm_dialog`. Double-click's 2nd half MUST NOT confirm.
@@ -51,9 +59,11 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 # Frame, hot path and cache rules (`native/tpui`)
 
-- Whole-frame UI-thread budget: 1 ms p50/p95 (layout, tessellation, upload, submit). Frame counter shows layout only; its popup shows whole frame.
-- Before editing a hot path, name loop, frequency, input size, and measured cost (measure first if missing). Rank by cost.
-- Cut order: stale/wrong output, work that cannot reach the screen, per-frame values computed per item, per-frame allocs/copies, recomputed same-input results, cheaper evaluation. Prefer removing a stage over tuning.
+Details, retained panes, and recipe: [docs/guidelines/tpui-performance.md](docs/guidelines/tpui-performance.md), [docs/subsystems/retained-panes.md](docs/subsystems/retained-panes.md), [docs/cookbook/profiling-tpui-frames.md](docs/cookbook/profiling-tpui-frames.md).
+
+- Whole-frame UI-thread budget: 1 ms p50/p95 (layout, tessellation, upload, submit). Frame counter shows layout only; popup shows whole frame.
+- Before editing a hot path, name loop, frequency, input size, and measured cost (measure first if missing); rank by cost.
+- Cut order: stale/wrong output, work that cannot reach screen, per-frame values computed per item, per-frame allocs/copies, recomputed same-input results, cheaper evaluation. Prefer removing a stage over tuning.
 - List cost follows visible rows, never length.
 - Cross-frame caches MUST key every input read (theme, scale, font size, width, clip, atlas, revision). Use revisions/dirty flags only if every writer sets them; addresses only while immutable/alive. Bound size and prove hits by counter/test.
 - Panels/rows stay retained (`pane.rs`) and repaint on daemon events, clicks, keys, finished threads, and requested frames. Code in them MUST report other picture changes: state (`state.changes`), time (`pane::changes_in`), animation (`pane::moving`), non-widget pointer look (`pane::zone`).

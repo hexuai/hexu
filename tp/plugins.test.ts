@@ -66,6 +66,31 @@ function writePlugin(
 }
 
 describe("syncBundledPlugins", () => {
+  test("optional controls only the initial default, even for eligible plugins", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "release");
+    const bundled = join(releaseDir, "plugins");
+    const paseoHome = join(root, "home");
+    const config = join(paseoHome, "config.json");
+    writePlugin(bundled, "sortie", {}, { optional: true });
+    writePlugin(bundled, "normal", {}, { optional: false });
+    writePlugin(bundled, "invalid", {}, { optional: "false" });
+    writePlugin(bundled, ".hidden", {}, { id: "hidden" });
+    writePlugin(bundled, ".other", {}, { id: "wrong", optional: true });
+    const sync = (tag: string) => syncBundledPlugins({ releaseDir, paseoHome, tag, hasSortieBinary: () => true });
+    expect(sync("v1").seeded).toEqual(["normal", "sortie"]);
+    const saved = JSON.parse(readFileSync(config, "utf8"));
+    expect(saved.plugins.sortie.enabled).toBe(false);
+    expect(saved.plugins.normal.enabled).toBe(true);
+    saved.plugins.sortie.enabled = true;
+    writeFileSync(config, JSON.stringify(saved));
+    sync("v2");
+    expect(JSON.parse(readFileSync(config, "utf8")).plugins.sortie.enabled).toBe(true);
+    delete saved.plugins.sortie;
+    writeFileSync(config, JSON.stringify(saved));
+    expect(sync("v3").skippedRemoved).toEqual(["sortie"]);
+  });
+
   test("seeds all bundled plugins into a fresh PASEO_HOME with markers, state (0600) and config.json", () => {
     const root = makeRoot();
     const releaseDir = join(root, "release-v1");
@@ -361,6 +386,58 @@ describe("stageBundledPlugins", () => {
     expect(existsSync(join(out, "CLAUDE.md"))).toBe(false);
   });
 
+  test("rejects overlapping staging paths before removing any files", () => {
+    const root = makeRoot();
+    const src = join(root, "src");
+    writePlugin(src, "demo", { "index.server.ts": "keep" });
+    for (const dest of [src, root, join(src, "nested")]) {
+      expect(() => stageBundledPlugins(src, dest)).toThrow("overlap");
+    }
+    if (process.platform !== "win32") {
+      const link = join(root, "link");
+      symlinkSync(src, link);
+      expect(() => stageBundledPlugins(src, join(link, "out"))).toThrow("overlap");
+    }
+    expect(readFileSync(join(src, "demo/index.server.ts"), "utf8")).toBe("keep");
+  });
+
+  test("preserves a mobile-only client and both entries of a dual-client package", () => {
+    const root = makeRoot();
+    const src = join(root, "src");
+    const dest = join(root, "dest");
+    const requirements = { paseo: ">=0.23.0", app: ">=0.22.4" };
+    writePlugin(src, "mobile", { "index.client.ts": "mobile" }, { requirements });
+    writePlugin(src, "dual", { "index.client.tsx": "mobile", "index.tpui.tsx": "desktop" });
+    expect(stageBundledPlugins(src, dest)).toEqual(["dual", "mobile"]);
+    expect(JSON.parse(readFileSync(join(dest, "mobile/paseo-plugin.json"), "utf8")).requirements).toEqual(requirements);
+    expect(readFileSync(join(dest, "mobile/index.client.ts"), "utf8")).toBe("mobile");
+    expect(readFileSync(join(dest, "dual/index.client.tsx"), "utf8")).toBe("mobile");
+    expect(readFileSync(join(dest, "dual/index.tpui.tsx"), "utf8")).toBe("desktop");
+  });
+
+  test("rejects malformed manifest extensions and missing Paseo entry points", () => {
+    const root = makeRoot();
+    const src = join(root, "src");
+    const stage = () => stageBundledPlugins(src, join(root, "dest"));
+    writePlugin(src, "demo", { "index.tpui.tsx": "" });
+    expect(stage).toThrow("Missing Paseo client or server entry");
+    for (const [extra, field] of [
+      [{ optional: "true" }, "optional"],
+      [{ bundleVersion: -2 }, "bundleVersion"],
+      [{ managerSummary: { id: "wrong", description: "Counts" } }, "managerSummary.id"],
+      [{ managerSummary: { id: "demo", description: " " } }, "managerSummary.description"],
+      [{ managerActions: [] }, "managerActions"],
+      [{ managerActions: { x: { hidden: "false" } } }, "x.hidden"],
+      [{ managerActions: { x: { effect: "readonly" } } }, "x.effect"],
+      [{ managerActions: { x: { route: "POST /save", effect: "read" } } }, "x.effect"],
+      [{ managerActions: { x: { route: "GET //other" } } }, "x.route"],
+      [{ managerActions: { x: { input: [] } } }, "x.input"],
+    ] as const) {
+      writePlugin(src, "demo", { "index.server.ts": "" }, extra);
+      expect(stage).toThrow(field);
+    }
+  });
+
   test("fails when a plugin directory is empty (uninitialized submodule)", () => {
     const root = makeRoot();
     const src = join(root, "src-plugins");
@@ -378,6 +455,9 @@ describe("stageBundledPlugins", () => {
     const repoPluginsDir = resolve(import.meta.dir, "..", "plugins");
     const staged = stageBundledPlugins(repoPluginsDir, dest);
 
+    expect(staged).toContain("paseo-parquet");
+    expect(existsSync(join(dest, ".paseo-parquet", "index.server.ts"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-parquet"))).toBe(false);
     expect(staged).toContain("paseo-manager");
     const manager = join(dest, "paseo-manager");
     const runtime = readdirSync(manager, { recursive: true })
@@ -398,6 +478,8 @@ describe("stageBundledPlugins", () => {
     const cfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8"));
     expect(cfg.pluginsEnabled).toBe(true);
     expect(cfg.plugins["paseo-manager"].enabled).toBe(true);
+    expect(cfg.plugins["paseo-parquet"].enabled).toBe(false);
+    expect(cfg.plugins["paseo-parquet"].path).toBe(join(paseoHome, "plugins", "paseo-parquet"));
   }, 15_000);
 });
 

@@ -1,8 +1,8 @@
 # TurboPaseo documentation
 
-[Interactive tour](https://maci0.github.io/turbopaseo/) · [Quickstart](../README.md#quickstart)
+[Interactive tour](https://maci0.github.io/turbopaseo/) · [Architecture atlas](https://maci0.github.io/turbopaseo/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart) · [Architecture](architecture.md) · [Development](development.md) · [Glossary](glossary.md)
 
-[Getting started](#getting-started) · [TPUI](#using-tpui) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
+[Getting started](#getting-started) · [TPUI](#using-tpui) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Architecture & references](#architecture-subsystems-and-references) · [Performance](#performance-and-benchmarks) · [Research](#research) · [Releases](#releases-and-maintainer-guides)
 
 ## Getting started
 
@@ -15,6 +15,7 @@ Choose the path matching what you already run.
 | Try native daemon | [Separate trial](guides/daemon.md#side-by-side-trial), then [migrate from Paseo or Paseo Bun](guides/daemon.md#migrate-from-paseo-or-paseo-bun) |
 | Updating | [Release tracks](releases/releases.md#release-tracks), [independent updates](guides/daemon.md#updates-and-rollback) |
 | iOS or Android | [Pair, direct connect or build mobile client](../native/tpui/mobile/README.md) |
+| Contributing | [Architecture](architecture.md), [development guide](development.md), [guidelines](guidelines/README.md) |
 
 ## Using TPUI
 
@@ -44,14 +45,25 @@ Manage the native service with `tp` ([daemon guide](guides/daemon.md)) or from [
 Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/tpui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/tpui.md#plugin-controls) in TPUI.
 
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
+- [Manager](../plugins/manager/README.md): pinned assistant, voice, preferences, [memory backends](reference/manager-memory.md), [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
-- [Visual Ask](../plugins/paseo-visual-ask/README.md): interactive native visual widgets for coding agents
-- [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
+- [Visual Ask](../plugins/visual-ask/README.md): interactive native visual widgets for coding agents
+- [Parquet recorder](../plugins/parquet/README.md): agent and workspace events in local files (off by default)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
-- [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)
+- [Hexu CLI and skills](reference/hexu-cli.md) · [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)
 - [Plugin interface](reference/plugin-interface.md): what TPUI runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
 - [Node-less server plugins](guides/porffor-port.md#external-plugins-without-nodejs): compiler, cache
+
+## Architecture, subsystems, and references
+
+See the [CLI contract](guidelines/cli.md) for tool authors.
+
+Read [architecture.md](architecture.md) for the system map, [development.md](development.md) for local setup and verification, and [glossary.md](glossary.md) for canonical terms.
+
+- **Subsystems** ([index](subsystems/README.md)): [wire protocol (TP1/TP3)](subsystems/wire-protocol.md), [retained GPU panes](subsystems/retained-panes.md), [`tp` CLI launcher](subsystems/cli-launcher.md), [Porffor native daemon](subsystems/porffor-runtime.md)
+- **Interface contracts:** [TPUI backends](reference/backends.md), [TPUI plugin interface](reference/plugin-interface.md), [Manager memory backends](reference/manager-memory.md), [plugin summaries](reference/plugin-summaries.md), [Manager website parity](reference/manager-website-parity.md)
+- **Contributor cookbook** ([index](cookbook/README.md)): [updating the TP wire protocol](cookbook/updating-wire-protocol.md), [profiling TPUI frames](cookbook/profiling-tpui-frames.md), [updating vendored code and submodules](cookbook/updating-vendored-code.md)
+- **Engineering guidelines** ([index](guidelines/README.md)): [TPUI UI rules](guidelines/tpui-ui.md), [TPUI performance and caching](guidelines/tpui-performance.md), [daemon, storage, and testing](guidelines/daemon-and-storage.md), [documentation standard](AGENTS.md)
 
 ## Performance and benchmarks
 
@@ -64,23 +76,23 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 - [Transcription](research/transcription-benchmark.md): latency, noise, accuracy
 - [SQLite/libSQL/Turso](research/turso-vs-sqlite.md): queries, contention, scaling
 
-## Architecture and research
+## Research
 
-[TPUI backends](reference/backends.md) describes how TPUI connects to an agent server and how to add another kind.
-
-Findings/proposals for specific revisions; see guides above for current behavior.
+Revision-scoped findings, audits, and proposals; use the guides and subsystem pages above for current shipped behavior.
 
 - [Atomicity audit](research/atomicity-audit.md): failures, recovery, fixes
 - [Agent microVMs](research/agent-microvms.md): isolation, one-shot, RAM preservation
 - [Agent suspension](research/agent-suspend-research.md): restart vs reboot preservation
+- [Daemon adapters](research/daemon-adapters.md) for Paseo, Ghostex, OpenMausBot and custom servers
 - [Dictation context biasing](research/dictation-context-biasing.md): zero-I/O context extraction, phonetic rescoring, before/after benchmark
 - [Dictation research](research/dictation-research.md): delay, errors
 - [Dictation roadmap](research/dictation-roadmap.md): recording-to-prediction experiments
+- [Grok Bot integration](research/grok-bot-integration.md): workspace handoffs, routine webhooks, MCP, and daemon fit
 - [Porffor research](research/porffor-research.md): compilation, tradeoffs, early data
 - [Porffor roadmap](research/porffor-roadmap.md): priorities, acceptance criteria
 - [Port history](research/porffor-history.md): patches, rebases, past tests
 - [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
-- [Secrets Vault](research/secrets-vault.md): paused proposal for zero-exposure secret use and local proxy pickup scope
+- [Plugin research](research/plugins/README.md) · [DeepSeek Harness](research/plugins/deepseek-harness.md) · [Secrets Vault](research/plugins/secrets-vault.md) · [WebAssembly host](research/plugins/wasm-host.md)
 - [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
 - [TPUI cycle reduction handoff](research/tpui-cycle-reduction-handoff.md): GPU/CPU micro-probes, checkpoint results, continuation plan
 - [TPUI user interaction catalog](research/tpui-ui-interaction-catalog.md): exhaustive inventory of TPUI screens, shortcuts, overlays, and widgets
@@ -90,11 +102,12 @@ Findings/proposals for specific revisions; see guides above for current behavior
 
 ## Releases and maintainer guides
 
-Download [published releases](https://github.com/maci0/turbopaseo/releases) or use these references to build and verify.
+Download [published releases](https://github.com/maci0/turbopaseo/releases) or use these references to build, verify, and ship.
 
+- [Development guide](development.md): prerequisites, daily commands, `sortie` VMs, CI matrix
 - [Porffor port](guides/porffor-port.md#build-from-source): build, replay CLI, upstream tests
 - [Porffor patches](guides/porffor-patches.md): active patches, rationale, PR rules
 - [Release checklist](releases/releases.md): verify, tag, recover macOS assets
-- [Linux packaging](../native/tpui/linux/README.md) · [macOS builds](../native/tpui/macos/README.md)
+- [Linux packaging](../native/tpui/linux/README.md) · [macOS builds](../native/tpui/macos/README.md) · [TPUI Web](../native/tpui/web/README.md) · [vendored crates](../native/tpui/vendor/README.md) · [xterm](../native/xterm/README.md)
 - [Rate table refresh](guides/model-usage.md#refresh-the-api-table): picker prices
 - [Site assets](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)

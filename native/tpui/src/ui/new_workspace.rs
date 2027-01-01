@@ -1209,14 +1209,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.subscription_account_id = account;
     }
     if let Some(provider) = picked_provider {
-        draft.clear_profile();
-        draft.mode_id = None;
-        draft.provider = provider;
-        draft.model = None;
-        draft.thinking_option_id = None;
-        draft.provider_options.clear();
-        draft.subscription_account_id = None;
-        draft.daybreak = None;
+        draft.select_provider(provider);
         controls_input_changed = true;
     }
     if let Some(i) = profile_at {

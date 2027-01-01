@@ -116,4 +116,4 @@ Separate [runtime tests](docs/performance/performance-runtime.md): warm median `
 
 ## Docs
 
-[Index](docs/README.md): [plugins](docs/README.md#plugins-and-integrations) · [daemon](docs/README.md#native-daemon-and-cli) · [research](docs/README.md#architecture-and-research) · [maintainers](docs/README.md#releases-and-maintainer-guides)
+[Index](docs/README.md): [architecture](docs/architecture.md) · [development](docs/development.md) · [glossary](docs/glossary.md) · [plugins](docs/README.md#plugins-and-integrations) · [daemon](docs/README.md#native-daemon-and-cli) · [research](docs/README.md#research) · [maintainers](docs/README.md#releases-and-maintainer-guides)

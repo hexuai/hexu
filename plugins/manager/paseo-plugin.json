@@ -1,0 +1,7 @@
+{
+  "id": "paseo-manager",
+  "bundleVersion": 2,
+  "name": "Paseo Manager",
+  "description": "Persistent pinned Manager assistant with full workspace, Sortie, plugin, settings, and live UI awareness plus preference memory.",
+  "requirements": { "paseo": ">=0.23.0" }
+}

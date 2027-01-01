@@ -47,6 +47,7 @@ mod frame_stats;
 mod fs_stats;
 mod gpu;
 mod highlight;
+mod hive;
 mod host;
 mod host_layout;
 mod icon_atlas;
@@ -104,7 +105,6 @@ mod smooth_scroll;
 mod sound;
 #[cfg(any(target_os = "macos", windows))]
 mod sound_device;
-mod spydr;
 mod stale;
 mod startup_perf;
 mod statistics;

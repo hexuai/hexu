@@ -488,9 +488,9 @@ impl AppState {
                 crate::plugin_aot::PluginUiEvent::InputChanged { id, value } => {
                     json!({ "kind": "input", "id": id, "value": value, "gen": run })
                 }
-                crate::plugin_aot::PluginUiEvent::Describe { call } => json!({ "kind": "describe", "call": call }),
-                crate::plugin_aot::PluginUiEvent::Act { id, input, call } => {
-                    json!({ "kind": "act", "id": id, "input": input, "call": call })
+                crate::plugin_aot::PluginUiEvent::Describe { call, check } => json!({ "kind": "describe", "call": call, "check": check }),
+                crate::plugin_aot::PluginUiEvent::Act { id, input, call, checked_call } => {
+                    json!({ "kind": "act", "id": id, "input": input, "call": call, "checkedCall": checked_call })
                 }
                 crate::plugin_aot::PluginUiEvent::Command { id, args } => {
                     json!({ "kind": "command", "id": id, "value": args, "gen": run })

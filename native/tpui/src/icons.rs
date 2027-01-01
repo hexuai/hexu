@@ -94,6 +94,7 @@ fastframe_icons::icons! {
         Image => "lucide/image",
         ImageOff => "lucide/image-off",
         Import => "lucide/import",
+        Infinity => "lucide/infinity",
         Info => "lucide/info",
         /// The mark of an issue on GitHub.
         Issue => "lucide/circle-dot",

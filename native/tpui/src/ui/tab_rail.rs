@@ -8,7 +8,7 @@ use crate::theme::{Palette, ui_row};
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
 use crate::ui::{
-    CARD_MARGIN, across, arena, browser, overview, palette_keys, spydr, tabs, terminal, vibe, widgets,
+    CARD_MARGIN, across, arena, browser, hive, overview, palette_keys, tabs, terminal, vibe, widgets,
 };
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -390,7 +390,7 @@ pub(super) fn show_tab_rail(
     let spydrs = if tabs_on_left {
         Default::default()
     } else {
-        spydr::rail(ui, state, room - arenas.width)
+        hive::rail(ui, state, room - arenas.width)
     };
     let tools_width = arenas.width + spydrs.width;
     let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
@@ -399,7 +399,7 @@ pub(super) fn show_tab_rail(
     let terminals = terminal::rail(ui, state, room - tools_width - browsers.width, agents);
     let reserve = terminals.width + browsers.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
-    spydr::show_rail(ui, state, p, arena_right, &spydrs, cy);
+    hive::show_rail(ui, state, p, arena_right, &spydrs, cy);
     let tools_right = arena_right + spydrs.width;
     let agent_right = if tabs_on_left {
         tools_right

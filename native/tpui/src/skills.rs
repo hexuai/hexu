@@ -15,7 +15,23 @@ use url::Url;
 pub mod bundled;
 
 /// The files of the bundled skills, by their path in a skills directory.
-pub(crate) const SKILL_FILES: [(&str, &[u8]); 7] = [
+pub(crate) const SKILL_FILES: [(&str, &[u8]); 11] = [
+    (
+        "hexu-agents/SKILL.md",
+        include_bytes!("../skills/hexu-agents/SKILL.md"),
+    ),
+    (
+        "hexu-workspaces/SKILL.md",
+        include_bytes!("../skills/hexu-workspaces/SKILL.md"),
+    ),
+    (
+        "hexu-plugins/SKILL.md",
+        include_bytes!("../skills/hexu-plugins/SKILL.md"),
+    ),
+    (
+        "hexu-manager/SKILL.md",
+        include_bytes!("../skills/hexu-manager/SKILL.md"),
+    ),
     (
         "tpui-tabbar/SKILL.md",
         include_bytes!("../skills/tpui-tabbar/SKILL.md"),

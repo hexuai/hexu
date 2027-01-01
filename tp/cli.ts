@@ -824,7 +824,7 @@ export const COMMANDS: Command[] = [
     effects: "read_only",
     args: [{ name: "command", type: "string[]", description: "only this command, or those below it" }],
     errors: [],
-    output: { cardinality: "single", schema: { $ref: "https://clispec.dev/schema/v0.2.json" } },
+    output: { cardinality: "single", schema: { $ref: "https://clispec.dev/schema/v0.3.json" } },
   },
   {
     name: "help",
@@ -837,7 +837,6 @@ export const COMMANDS: Command[] = [
   },
 ];
 
-/** A clispec v0.2 document. It also carries the keys that v0.3, not final yet, adds. */
 export function schema(path: string[], version?: string): unknown {
   const wanted = path.join(" ");
   const commands = COMMANDS.filter(
@@ -845,12 +844,11 @@ export function schema(path: string[], version?: string): unknown {
   );
   if (commands.length === 0) unknownCommand(wanted);
   return {
-    clispec: "0.2",
+    clispec: "0.3",
     name: "tp",
     version,
     description: "Installs the native Paseo of turbopaseo and runs its daemon.",
     output: { tty: "text", piped: "json" },
-    command_layout: "flat",
     global_args: GLOBAL,
     commands: commands.map(({ name, aliases, description, notes, effects, args, errors, output }) => ({
       name,

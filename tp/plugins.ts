@@ -360,6 +360,7 @@ export interface SyncBundledPluginsResult {
 }
 
 interface BundledPluginSource {
+  optional: boolean;
   id: string;
   sourceDir: string;
 }
@@ -458,7 +459,6 @@ function discoverBundledPlugins(releaseDir: string): BundledPluginSource[] {
   const seen = new Set<string>();
   const entries = readdirSync(bundledRoot).sort();
   for (const name of entries) {
-    if (name.startsWith(".")) continue;
     const sourceDir = join(bundledRoot, name);
     let stat;
     try {
@@ -479,9 +479,13 @@ function discoverBundledPlugins(releaseDir: string): BundledPluginSource[] {
     if (!isPlainObject(parsed)) continue;
     const id = parsed.id;
     if (typeof id !== "string" || !PLUGIN_ID_RE.test(id)) continue;
+    if (parsed.optional !== undefined && typeof parsed.optional !== "boolean") continue;
+    const optional = parsed.optional === true;
+    // Staged opt-ins are hidden from launchers that enable every new bundle.
+    if (name.startsWith(".") && !(optional && name === "." + id)) continue;
     if (seen.has(id)) continue;
     seen.add(id);
-    found.push({ id, sourceDir });
+    found.push({ id, sourceDir, optional });
   }
   return found;
 }
@@ -676,7 +680,7 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
 
   const existingConfigPlugins: Record<string, unknown> =
     configObj !== null && isPlainObject(configObj.plugins) ? configObj.plugins : {};
-  const newConfigEntries: Array<{ id: string; path: string }> = [];
+  const newConfigEntries: Array<{ id: string; path: string; optional: boolean }> = [];
 
   for (const plugin of bundled) {
     const { id, sourceDir } = plugin;
@@ -724,7 +728,7 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
         installPluginAtomic(pluginsDir, id, sourceDir, targetDir, nextMarker);
       }
       if (needsConfig) {
-        newConfigEntries.push({ id, path: targetResolved });
+        newConfigEntries.push({ id, path: targetResolved, optional: plugin.optional });
       }
       updated.push(id);
       continue;
@@ -735,7 +739,7 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
     ensurePrivateDir(pluginsDir);
     installPluginAtomic(pluginsDir, id, sourceDir, targetDir, nextMarker);
     if (!configParseError) {
-      newConfigEntries.push({ id, path: targetResolved });
+      newConfigEntries.push({ id, path: targetResolved, optional: plugin.optional });
     }
     seededSet.add(id);
     seeded.push(id);
@@ -799,7 +803,7 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
             mergedPlugins[entry.id] = {
               source: "directory",
               path: entry.path,
-              enabled: defaultEnabledFor(entry.id),
+              enabled: !entry.optional && defaultEnabledFor(entry.id),
             };
           }
         }

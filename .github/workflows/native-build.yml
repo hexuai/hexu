@@ -64,7 +64,7 @@ jobs:
             scripts/tpui-licenses.py scripts/tpui-link.ts scripts/tpui-pgo.ts scripts/tpui-session.ts
             scripts/tpui-session-daemon.ts scripts/tpui-update-check.ts)
           porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision tp/VERSION src/tp
-            native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
+            native/porffor native/pty native/sherpa native/single native/static native/tinyasr native/tp3-napi
             native/transcribe native/xterm native/tpui/src/protocol.rs native/tpui/src/turbopaseo.rs
             native/tpui/standard-paseo.ts native/tpui/skills native/tpui/testdata
             scripts/build-porffor-plugin-so.mjs scripts/plugin-host scripts/build-tp3-native.mjs scripts/install.test.ts
@@ -598,6 +598,9 @@ jobs:
       - name: Test tp
         working-directory: src/tp
         run: cargo test --locked
+      - name: Test tinyasr
+        working-directory: native/tinyasr
+        run: cargo test --locked
       - name: Check release version
         if: github.ref_type == 'tag'
         shell: bash
@@ -777,7 +780,7 @@ jobs:
           fi
           make "${side_by_side[@]}" dist UI= PASEO_IS_BUILT=1
           make tp-check
-          if [ "$RUNNER_OS" = Linux ]; then make porffor-plugin-error-check; fi
+          if [ "$RUNNER_OS" = Linux ]; then make porffor-plugin-error-check porffor-mobile-plugins-check; fi
           if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
       - name: Verify the installed archive
         id: archive_verification
@@ -827,19 +830,20 @@ jobs:
               fi
               candidate=$(readlink -f "$prefix/bin/paseo-tp")
             fi
-            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-manager paseo-subscriptions paseo-yolo sortie; do
+            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-manager paseo-parquet paseo-subscriptions paseo-visual-ask paseo-yolo sortie; do
               test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
               test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
             done
             if [ "$HOST_NAME" = linux-x64 ]; then
-              for dir in "${candidate%/*}"/plugins/*; do
+              for dir in "${candidate%/*}"/plugins/{*,.[a-z]*}; do
                 plugin=${dir##*/}
-                if ! compgen -G "$dir/index.client.*" >/dev/null; then continue; fi
+                plugin=${plugin#.}
+                if ! compgen -G "$dir/index.client.*" >/dev/null && ! compgen -G "$dir/index.tpui.*" >/dev/null; then continue; fi
                 digest=$(node --input-type=module -e '
                   import { sourceHash } from "../scripts/precompile-bundled-plugins.ts";
                   console.log(sourceHash(process.argv[1]));
                 ' "$paseo_home/plugins/$plugin")
-                lib="${candidate%/*}/aot-plugins/$plugin.v1-linux-x86_64-$digest.so"
+                lib="${candidate%/*}/aot-plugins/$plugin.v2-linux-x86_64-$digest.so"
                 printf '%s  %s\n' "$(cat "$lib.sha256")" "$lib" | sha256sum -c -
                 ldd -r "$lib" > "$RUNNER_TEMP/plugin-deps"
                 if grep -E "not found|undefined symbol" "$RUNNER_TEMP/plugin-deps"; then exit 1; fi
@@ -849,6 +853,7 @@ jobs:
             fi
             test -f "$paseo_home/plugins/.turbopaseo-seeded.json"
             test -f "$paseo_home/config.json"
+            node -e 'if (require(process.argv[1]).plugins["paseo-parquet"].enabled !== false) process.exit(1)' "$paseo_home/config.json"
             if [ "$HOST_NAME" = linux-x64 ]; then
               # All but tpui and paseo-transcribe, which load the graphics driver, run without the
               # system's libraries.
@@ -866,7 +871,7 @@ jobs:
             if [ "$(uname -s)" = "Darwin" ]; then
               for bin in "$candidate" "$(dirname "$candidate")/paseo-daemon" \
                 "$(dirname "$candidate")/paseo-worker" "$(dirname "$candidate")/paseo-terminal-worker" \
-                "$(dirname "$candidate")/paseo-speech-worker" "$PWD/dist/tp-$HOST_NAME"; do
+                "$(dirname "$candidate")/paseo-speech-worker" "$(dirname "$candidate")/paseo-tinyasr" "$PWD/dist/tp-$HOST_NAME"; do
                 if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local/opt'; then
                   echo "Unexpected Homebrew dynamic library dependency in $bin" >&2
                   exit 1
@@ -887,6 +892,7 @@ jobs:
               PORFFOR_DAEMON_TEST_FLAGS="--terminal-restart --web-ui"
             make porffor-speech-check PORFFOR_TEST_SPEECH_WORKER="$(dirname "$candidate")/paseo-speech-worker$exe"
             make porffor-transcribe-check PORFFOR_TEST_RELEASE="$(dirname "$candidate")"
+            make porffor-tinyasr-check PORFFOR_TEST_RELEASE="$(dirname "$candidate")"
           }
           set +e
           (set -e; verify_archive) 2>&1 | tee "$verification_log"

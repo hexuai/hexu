@@ -2,9 +2,10 @@
 // Stages bundled Paseo plugins from `plugins/` into a release payload directory,
 // keeping runtime source, manifests and icons while omitting git metadata, tests and dev files.
 //   stage-bundled-plugins.ts <src-dir> <dest-dir>
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validatePluginMetadata } from "./plugin-host/metadata.mjs";
 import { stageSubscriptionImport } from "./stage-subscription-import.ts";
 
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/;
@@ -23,13 +24,14 @@ const TOP_LEVEL_FILES = new Set([
   "OVERVIEW.md",
 ]);
 const OVERVIEW_LOCALE_RE = /^OVERVIEW\.[A-Za-z0-9_-]+\.md$/;
-const CODE_DIRS = ["client", "server", "shared", "src"] as const;
+const CODE_DIRS = ["client", "server", "shared", "src", "lib"] as const;
 const SKIP_DIRS = new Set([".git", "node_modules", "tests", "__tests__", "testing"]);
 const TEST_FILE_RE = /\.(?:test|spec|test-support)\.[^.]+$/;
 
 interface PluginManifest {
   id?: unknown;
   icon?: unknown;
+  optional?: boolean;
 }
 
 function isRelativeInside(root: string, target: string): boolean {
@@ -58,11 +60,23 @@ function copyCodeTree(srcDir: string, destDir: string): number {
   return copied;
 }
 
+function physicalPath(dir: string): string {
+  if (existsSync(dir)) return realpathSync(dir);
+  const parent = dirname(dir);
+  if (dir === parent) return dir;
+  return join(physicalPath(parent), relative(parent, dir));
+}
+
 export function stageBundledPlugins(srcRoot: string, destRoot: string): string[] {
   const resolvedSrc = resolve(srcRoot);
   const resolvedDest = resolve(destRoot);
   if (!existsSync(resolvedSrc)) {
     throw new Error(`Bundled plugins source directory does not exist: ${resolvedSrc}`);
+  }
+  const source = realpathSync(resolvedSrc);
+  const destination = physicalPath(resolvedDest);
+  if (source === destination || isRelativeInside(source, destination) || isRelativeInside(destination, source)) {
+    throw new Error("Plugin source and staging destination must not overlap");
   }
   rmSync(resolvedDest, { recursive: true, force: true });
   mkdirSync(resolvedDest, { recursive: true });
@@ -88,15 +102,22 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
     if (!existsSync(manifestPath) || !lstatSync(manifestPath).isFile()) continue;
 
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as PluginManifest;
+    validatePluginMetadata(manifest, manifestPath);
     if (typeof manifest.id !== "string" || !PLUGIN_ID_RE.test(manifest.id)) {
       throw new Error(`Invalid plugin id in ${manifestPath}`);
+    }
+    if (!children.some((name) =>
+      /^index\.(client|server)\.tsx?$/.test(name) && lstatSync(join(pluginDir, name)).isFile()
+    )) {
+      throw new Error(`Missing Paseo client or server entry in ${pluginDir}`);
     }
     if (seen.has(manifest.id)) {
       throw new Error(`Duplicate bundled plugin id "${manifest.id}" in ${pluginDir}`);
     }
     seen.add(manifest.id);
 
-    const outDir = join(resolvedDest, manifest.id);
+    // Older launchers skip dot directories but enable unknown IDs by default.
+    const outDir = join(resolvedDest, manifest.optional ? "." + manifest.id : manifest.id);
     mkdirSync(outDir, { recursive: true });
 
     for (const name of children.sort()) {
@@ -119,7 +140,7 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       const iconSrc = resolve(pluginDir, manifest.icon);
       if (isRelativeInside(pluginDir, iconSrc) && existsSync(iconSrc)) {
         const iconStat = lstatSync(iconSrc);
-        if (iconStat.isFile() && !iconStat.isSymbolicLink()) {
+        if (iconStat.isFile() && !iconStat.isSymbolicLink() && isRelativeInside(realpathSync(pluginDir), realpathSync(iconSrc))) {
           const iconDest = resolve(outDir, manifest.icon);
           mkdirSync(dirname(iconDest), { recursive: true });
           copyFileSync(iconSrc, iconDest);

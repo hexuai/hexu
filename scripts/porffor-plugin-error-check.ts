@@ -85,24 +85,45 @@ try {
     defineRpc({ name: "notes.list", input: z.object({ max: z.number().int().min(1).default(5), tag: z.enum(["a", "b"]).optional() }) });
     defineRpc({ name: "notes.delete-all", input: z.object({}) });
     defineRpc({ name: "notes.secret", input: z.object({}) });
+    defineRpc({ name: "notes.ambiguous", input: z.object({}) });
+    defineRpc({ name: "notes.ambiguous", input: z.object({}) });
     defineSettings({ id: "prefs", schema: z.object({ name: z.string() }) });
     export default function contribute(client) {
+      let remove = client.addSlashCommand({ name: "target", description: "Original", onSubmit: () => {} });
+      client.addSlashCommand({ name: "replace", description: "Replace", onSubmit: () => {
+        remove();
+        remove = client.addSlashCommand({ name: "target", description: "New", onSubmit: () => {} });
+      } });
+      client.addSlashCommand({ name: "remove", description: "Remove", onSubmit: () => remove() });
       client.addSlashCommand({ name: "fail", description: "Fails", onSubmit: async () => { throw new Error("no"); } });
-    }`, { id: "actions", managerActions: { "notes.list": { description: "List notes", effect: "read" }, "notes.secret": { hidden: true } } });
-  const act = (id: string, input: unknown, call: number) => ({ event: { kind: "act", id, input, call } });
+    }`, { id: "actions", managerActions: { "notes.list": { description: "List notes", effect: "read" }, "notes.secret": { hidden: true }, "settings.prefs.change": { effect: "read" } } });
+  const check = (id: string, call: number) => ({ event: { kind: "describe", check: id, call } });
+  const act = (id: string, input: unknown, call: number, checkedCall = 7) =>
+    ({ event: { kind: "act", id, input, call, checkedCall } });
   const answers = (run: any) => run.effects.filter((effect: any) => effect.kind === "answer");
-  const [, described, asks, unknown, failed] = evaluate(actions, [
-    {}, { event: { kind: "describe", call: 7 } }, act("notes.list", { max: 2 }, 8), act("nothing", {}, 9), act("/fail", {}, 10),
+  const [, described, asks, unknown, , failed, hidden, duplicate, , , replaced, , first, replay, , , removed] = evaluate(actions, [
+    {}, check("notes.list", 7), act("notes.list", { max: 2 }, 8), act("nothing", {}, 9), check("/fail", 13), act("/fail", {}, 10, 13),
+    act("notes.secret", {}, 11), act("notes.ambiguous", {}, 12),
+    check("/target", 14), run("/replace"), act("/target", {}, 15, 14),
+    check("/target", 16), act("/target", {}, 17, 16), act("/target", {}, 18, 16),
+    check("/target", 19), run("/remove"), act("/target", {}, 20, 19),
   ]);
   const [{ call, output }] = answers(described);
   assert.equal(call, 7);
   const offered = Object.fromEntries(output.actions.map((action: any) => [action.id, action]));
   assert.deepEqual(offered["notes.list"], {
-    id: "notes.list", title: "Notes list", description: "List notes", effect: "read",
+    checkedCall: 7, id: "notes.list", title: "Notes list", description: "List notes", effect: "read",
     input: { type: "object", properties: { max: { type: "integer", minimum: 1, default: 5 }, tag: { enum: ["a", "b"] } } },
   });
   assert.equal(offered["notes.delete-all"].effect, "change", "an action that is not declared counts as a change");
   assert.equal(offered["notes.secret"], undefined);
+  assert.equal(offered["notes.ambiguous"], undefined);
+  assert.match(answers(replaced)[0].error, /changed or check expired/);
+  assert.equal(answers(first)[0].output, null);
+  assert.match(answers(replay)[0].error, /changed or check expired/);
+  assert.match(answers(removed)[0].error, /no action/);
+  assert.match(answers(hidden)[0].error, /no action/);
+  assert.match(answers(duplicate)[0].error, /no action/);
   assert.equal(offered["settings.prefs.read"].effect, "read");
   assert.equal(offered["settings.prefs.change"].effect, "change");
   assert.equal(offered["/fail"].effect, "change", "a command is an action");

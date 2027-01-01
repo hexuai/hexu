@@ -133,7 +133,10 @@ async function use(name: string, entry: string) {
   };
   const act = async (id: string, input: object) => {
     result = undefined;
-    await step({ kind: "act", id, input, call: 1 });
+    await step({ kind: "describe", check: id, call: 2 });
+    assert.equal(result?.output.actions.find((a: any) => a.id === id)?.checkedCall, 2);
+    result = undefined;
+    await step({ kind: "act", id, input, call: 1, checkedCall: 2 });
     assert.equal(result?.error, undefined);
     return result.output;
   };

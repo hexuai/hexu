@@ -504,9 +504,9 @@ pub enum PluginUiEvent {
     Command { id: String, args: String },
     InputChanged { id: String, value: String },
     /// Asks for the plugin's actions. The answer is [`PluginEffect::Answer`] with the same number.
-    Describe { call: u64 },
+    Describe { call: u64, check: Option<String> },
     /// Runs one of the plugin's actions.
-    Act { id: String, input: serde_json::Value, call: u64 },
+    Act { id: String, input: serde_json::Value, call: u64, checked_call: u64 },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -3686,7 +3686,7 @@ fn load_library(path: PathBuf, built: bool) -> Result<LoadedPlugin, String> {
 
 // Bump with the client ABI in scripts/precompile-bundled-plugins.ts.
 fn library_name(id: &str, digest: &str) -> String {
-    format!("{}.v1-{}-{}-{digest}.so", sanitize_id(id), std::env::consts::OS, std::env::consts::ARCH)
+    format!("{}.v2-{}-{}-{digest}.so", sanitize_id(id), std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn library_hash(path: &Path) -> std::io::Result<String> {
@@ -3759,7 +3759,7 @@ fn is_so_older_than_compiler(so_path: &Path) -> bool {
 }
 
 fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
-    let prefix = format!("{}.v1-", sanitize_id(id));
+    let prefix = format!("{}.v2-", sanitize_id(id));
     let Ok(files) = std::fs::read_dir(root) else { return };
     for file in files.flatten() {
         let Ok(name) = file.file_name().into_string() else { continue };
@@ -4292,7 +4292,7 @@ mod tests {
         let digest = crate::manager::plugin_digest(&dir).unwrap();
         assert_eq!(digest, "1009675ab3108ce8cb260baa7eb06ee242caf2ed7e9e9d70abccbef9f83d342d");
         let name = library_name("demo", &digest);
-        assert_eq!(name, format!("demo.v1-linux-x86_64-{digest}.so"));
+        assert_eq!(name, format!("demo.v2-linux-x86_64-{digest}.so"));
         let library = release.join(&name);
         let checksum = release.join(format!("{name}.sha256"));
         let c = root.join("plugin.c");
@@ -4311,8 +4311,8 @@ mod tests {
         fs::write(&helper, "modified").unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
         fs::write(&helper, "helper").unwrap();
-        for wrong in ["v2-linux-x86_64", "v1-linux-aarch64", "v1-windows-x86_64"] {
-            let other = name.replace("v1-linux-x86_64", wrong);
+        for wrong in ["v1-linux-x86_64", "v2-linux-aarch64", "v2-windows-x86_64"] {
+            let other = name.replace("v2-linux-x86_64", wrong);
             let sum = release.join(format!("{other}.sha256"));
             fs::rename(&library, release.join(&other)).unwrap();
             fs::rename(&checksum, &sum).unwrap();

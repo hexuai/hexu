@@ -1,14 +1,10 @@
-//! Windows Vista Aero and macOS Liquid Glass GPU backdrops and retained-safe glass primitives.
+//! Vista Aero and macOS Liquid Glass GPU backdrops and retained-safe glass primitives.
 //!
-//! Design for maximum efficiency:
-//! - Full-window Vista Aero aurora or macOS Liquid Glass optical backdrop renders in 1
-//!   fullscreen-triangle wgpu draw call outside retained `pane.rs` panels (keeping all 5
-//!   GPU-retained panes baked in VRAM).
-//! - When `wgpu` is unavailable (`glow`, headless tests/bench), a thread-local cached `Arc<Mesh>`
-//!   keyed by `(screen, material)` renders the matching backdrop with zero per-frame recomputation.
-//! - Glass controls (pills, buttons, cards, orbs, meters, overlays) emit direct minimal-vertex
-//!   `egui::Mesh`es (~20–30 verts each): zero `Shape::Callback` inside retained panes, zero
-//!   pipeline switches, zero egui path tessellation overhead, and 100% GPU retention in `pane.rs`.
+//! - Full-window backdrop draws in 1 fullscreen-triangle wgpu call outside `pane.rs` (keeping all 5
+//!   retained panes in VRAM); non-wgpu (`glow`, headless/bench) reuses a thread-local `Arc<Mesh>`
+//!   keyed by `(screen, material)`.
+//! - Glass controls emit direct ~20–30-vert `egui::Mesh`es (no `Shape::Callback`, no pipeline
+//!   switches, no path tessellation, 100% GPU-retained in `pane.rs`).
 
 use crate::theme::{GlassKind, GlassMaterial, Palette};
 use eframe::{egui_wgpu, wgpu};

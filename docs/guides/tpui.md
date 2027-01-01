@@ -29,21 +29,17 @@ Keeps existing `tp` in `~/.local/bin` (`$TP_PREFIX/bin`); SHA-256 checks downloa
 
 ### Updates
 
-TPUI looks for releases of itself, `tp` and `paseo-tp` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+TPUI checks releases for itself, `tp`, and `paseo-tp` after launch and every 6 h. A bottom-left notice names available or ready updates (hidden in Zen mode, Settings, and dialogs):
+- Click to update and restart (daemon reload confirms first because it can stop agents).
+- **Dismiss** hides until the next version; **Settings → Updates** shows identical state.
 
-- Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
-- Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
-- Zen mode, Settings and open dialogs hide it.
-
-**Settings → Updates → Update and restart automatically** (on by default) installs new TPUI releases after a SHA-256 check and restarts after 3 s without input. `tp` and `paseo-tp` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
+**Settings → Updates → Update and restart automatically** (default on) installs SHA-256-verified TPUI updates and restarts after 3 s idle (`tp` and `paseo-tp` always require a click; source builds never self-update and only toggle restart into a new build).
 
 #### When a new version does not start
 
-If a new TPUI ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
+If a new TPUI exits within 1 s of window open, the previous version restores and launches. A notice and **Settings → Updates** name the failed version; auto-updates skip it until you click **Try again**.
 
-TPUI keeps its current version and the 3 before it: in [`versions/tpui`](daemon.md#earlier-versions-and-automatic-rollback) when `tp` installed it, otherwise under `$XDG_STATE_HOME/tpui/versions/` (`%LOCALAPPDATA%\tpui\versions\` on Windows).
-
-A version that hangs without a window is not ended. End it and start TPUI again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
+TPUI retains current + 3 prior versions in [`versions/tpui`](daemon.md#earlier-versions-and-automatic-rollback) (`tp` installs) or `$XDG_STATE_HOME/tpui/versions/` (`%LOCALAPPDATA%\tpui\versions\` on Windows). A hung startup without a window is not terminated—kill and relaunch to roll back. Flatpaks (`flatpak update --commit`) and source builds have no auto-rollback.
 
 [Source build](../../native/tpui) (Rust 1.98+, Zig 0.17+):
 1. `make tpui` (or `make tpui TPUI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
@@ -79,14 +75,12 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 ### Playful or Calm
 
-**Feel** in the layout step sets the defaults of the settings that only entertain. **Calm** turns off:
+**Feel** in layout step sets entertainment defaults (**Playful** default; **Calm** disables below without altering interface motion, activity indicator, or alerts; rerunning setup keeps manual changes unless you change **Feel**, and **Calm** → **Playful** re-enables both):
 
-| Setting | Turn it on again |
+| Setting | Re-enable at |
 | --- | --- |
-| Agent arena duel and its sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on the Agent arena page |
+| Agent arena duel and sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on Agent arena |
 | Home animation | **Settings → Appearance → Home animation** |
-
-**Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.
 
 ![The Feel choice with Calm selected, beside a preview of the home page](../images/onboarding/tpui-setup-feel.webp)
 
@@ -235,7 +229,7 @@ Manager can inspect current settings, open **Execution timeline** or **Auto-opti
 
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
-**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
+**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/manager/README.md#action-reference) and [live window access](../../plugins/manager/README.md#live-tpui-requests).
 
 ### Agent profiles
 
@@ -415,7 +409,7 @@ Toggle dictation stays on through pauses until you stop it. TPUI shows a countdo
 
 ### Plugin controls
 
-See [bundled plugins](daemon.md#bundled-plugins) and [Manager](../../plugins/paseo-manager/README.md).
+See [bundled plugins](daemon.md#bundled-plugins) and [Manager](../../plugins/manager/README.md).
 
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows/disables daemon `paseo-yolo`; UI via row → **Plugin UI** → **Turn on** (compile if prompted).
 - **Aliases** (`paseo-alias`): slash commands (search >=6); keeps text/error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
@@ -457,6 +451,7 @@ Checks on startup, in the background for `tp` CLI crashes, and on local daemon r
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
 - Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
 - When TPUI receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
+- **Housekeeping** (**Bug reports → Housekeeping**) scans for legacy or empty triage projects, old or orphaned bug workspaces and agents, checkout folders in `~/turbopaseo-bugs`, orphaned state directories, old reports and crash logs, and shared Git caches. Active runs are excluded; select a scope (**Finished & orphaned**, **7+ days**, **30+ days**, or **All idle**) and confirm before cleaning. Deleting an individual checkout or report also archives its idle Paseo workspace.
 
 ![A proposed fix with its diff and draft pull request](../images/screenshots/tpui-bug-reports.png)
 
@@ -516,9 +511,9 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** stands above them.
+Click the sidebar-footer palette button to filter and preview themes (`↑`/`↓` crosses groups, hover/focus previews, click/`Enter` saves, `Esc` reverts; `Enter` in filter saves first match). **Settings → Appearance** and Command Palette (`Ctrl+K`, then `#`) list the same non-empty groups (**Light**, **Dark**, **Retro**, **Accessibility**, **Plugins**) under **Auto**.
 
-**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
+**Auto** switches between one light and one dark theme (default **Light** / **Dark**; customize under **Settings → Appearance → Auto**, including light/dark plugin themes; unavailable themes fall back to defaults; stored in `config.json` as `autoLightTheme` and `autoDarkTheme`, with `plugin:<id>` for plugins).
 
 TPUI has 27 themes + **Auto**. Flags for some of them:
 
@@ -539,7 +534,7 @@ TPUI has 27 themes + **Auto**. Flags for some of them:
 | [Rosé Pine](https://rosepinetheme.com/palette) (dark) / Rosé Pine Dawn (light) | `tpui --theme rose-pine` / `tpui --theme rose-pine-dawn` |
 | High Contrast Dark / High Contrast Light (low vision) | `tpui --theme high-contrast-dark` / `tpui --theme high-contrast-light` |
 
-The High Contrast themes keep interface text at a contrast of at least 7:1, disabled text included. Hovered and selected items have an outline, the keyboard focus has a 3-point ring, disabled buttons are dashed, and an agent's status also has a shape. Terminal text reaches 7:1 on the terminal's own background. A color that a program paints behind its text can leave less.
+High Contrast keeps UI text >=7:1 contrast (incl. disabled), outlines hover/selection, adds a 3 pt keyboard focus ring, dashes disabled buttons, and shapes agent statuses. Terminal text hits >=7:1 on its own background (program-painted backgrounds can lower it).
 
 | Windows 2000 | Windows XP |
 | --- | --- |
@@ -557,7 +552,7 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) activates **E-ink** grayscale for images, logos, and terminals (shaped status marks) while preserving your saved theme (previews remain in color; themes picked mid-Zen apply on exit; terminals follow **Terminal style**, where **Match app theme** tracks E-ink). Hides sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel; Vibe switches to Potato mode and browser pages keep animations. With **Animate the interface** on, the 1.2 s transition turns the page to paper, fades color while sliding panels away, glides Vibe/Zen/Command Palette icons to the top-right bar beside Focus (reversing smoothly if toggled mid-transition), and gently fades incoming replies. Exiting restores your saved theme (incl. plugin/**Auto**) over 0.34 s and normal motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

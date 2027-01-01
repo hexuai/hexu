@@ -109,7 +109,7 @@ fn manager_payload_includes_server_and_shared_runtime_only() {
     for (file, bytes) in &files {
         assert_eq!(
             *bytes,
-            fs::read(Path::new("../../plugins/paseo-manager").join(file)).unwrap()
+            fs::read(Path::new("../../plugins/manager").join(file)).unwrap()
         );
     }
 }

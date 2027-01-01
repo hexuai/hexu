@@ -138,6 +138,7 @@ function offerRoutes() {
     const [method, url] = route.split(" ");
     __offerAction(ids[i], {
       title,
+      effect: method === "GET" ? undefined : "change",
       input: input && (() => input),
       run: (given) => globalThis.__tpuiFetch(url, { method, body: method === "GET" ? undefined : JSON.stringify(given) })
         .then((response) => {
@@ -180,6 +181,7 @@ function configForm(id) {
   });
   __offerAction("settings." + id + ".change", {
     title: "Change the " + id + " settings",
+    effect: "change",
     description: "Fields that are left out keep their value.",
     run: (changes) => mutate(Object.keys(changes).map((key) => ({ op: "set", path: [key], value: changes[key] }))),
   });

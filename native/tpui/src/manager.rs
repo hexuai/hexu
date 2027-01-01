@@ -22,7 +22,7 @@ use crate::config::{
 use crate::display::single_line_summary;
 use crate::pane::Pane;
 use crate::protocol::AgentStatus;
-use crate::spydr::{
+use crate::hive::{
     Depth as SpydrDepth, Draft as SpydrDraft, Merge as SpydrMerge, Place as SpydrPlace,
     Role as SpydrRole, Settings as SpydrSettings, Status as SpydrStatus, TaskId as SpydrTaskId,
 };
@@ -1606,6 +1606,13 @@ impl AppState {
     /// without losing semantic meaning and persist the compressed entries back.
     pub(crate) fn compress_manager_memories(&mut self, ctx: &egui::Context) {
         let prompt = "Review all currently saved memory facts using manager_memory_list. Compress every entry by cutting every word that can be cut without losing any semantic meaning, or rephrasing with shorter words, while preserving all technical details, keys, categories, and tags. Save every compressed entry back via manager_memory_remember (and remove any redundant duplicate keys with manager_memory_forget), then reply with a concise before/after word count summary.";
+        self.send_prompt_to_manager(ctx, prompt.to_owned());
+    }
+
+    /// Sends a prompt straight to the Manager chat instructing it to prune redundant, duplicate,
+    /// or outdated memories while keeping valid standing preferences intact.
+    pub(crate) fn prune_manager_memories(&mut self, ctx: &egui::Context) {
+        let prompt = "Review all currently saved memory facts using manager_memory_list. Identify redundant, duplicate, superseded, completed, or outdated entries (verify current state where relevant, such as completed items in open-requests or stale setup notes). Merge overlapping facts into a single entry via manager_memory_remember, remove clearly redundant or outdated entries via manager_memory_forget (you have explicit user approval for those deletions), and keep all still-valid standing preferences and active notes intact. Reply with a concise summary of what was removed, merged, or kept, and list any uncertain items for review instead of deleting them.";
         self.send_prompt_to_manager(ctx, prompt.to_owned());
     }
 
@@ -3999,7 +4006,7 @@ impl AppState {
 
                 let mut next_settings = self.spydr.settings().clone();
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str)
-                    && let Err(err) = crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset)
+                    && let Err(err) = crate::ui::hive::apply_model_preset(self, &mut next_settings, preset)
                 {
                     self.show_toast(Toast::failed("Could not apply the Hive preset").detail(err));
                     return false;
@@ -4007,7 +4014,7 @@ impl AppState {
                 if let Some(settings_obj) = payload.get("settings").and_then(Value::as_object) {
                     apply_spydr_settings_patch(&mut next_settings, settings_obj);
                 }
-                crate::ui::spydr::ensure_default_provider(&mut next_settings.model, &self.providers);
+                crate::ui::hive::ensure_default_provider(&mut next_settings.model, &self.providers);
                 next_settings.clamp();
                 if !SpydrRole::ALL
                     .iter()
@@ -4245,7 +4252,7 @@ impl AppState {
                     return false;
                 };
                 let mut next_settings = self.spydr.settings().clone();
-                match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
+                match crate::ui::hive::apply_model_preset(self, &mut next_settings, preset) {
                     Ok(label) => {
                         self.spydr.set_settings(next_settings);
                         self.show_toast(Toast::done(format!("Applied the Hive preset {label}")));
@@ -4263,7 +4270,7 @@ impl AppState {
                 let mut next_settings = self.spydr.settings().clone();
                 let mut touched = false;
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str) {
-                    match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
+                    match crate::ui::hive::apply_model_preset(self, &mut next_settings, preset) {
                         Ok(_) => touched = true,
                         Err(err) => {
                             self.show_toast(Toast::failed("Could not apply the Hive preset").detail(err));
@@ -4288,7 +4295,7 @@ impl AppState {
             "set_view_mode" => {
                 let mut changed = false;
                 if let Some(mode) = payload.get("mode").and_then(Value::as_str) {
-                    changed |= crate::ui::spydr::set_view_mode(&mut self.spydr.view, mode);
+                    changed |= crate::ui::hive::set_view_mode(&mut self.spydr.view, mode);
                 }
                 if let Some(follow) = payload.get("followAgents").and_then(Value::as_bool) {
                     self.spydr.view.set_follows(follow);
@@ -4299,7 +4306,7 @@ impl AppState {
                     changed = true;
                 }
                 if let Some(show_activity) = payload.get("showActivity").and_then(Value::as_bool) {
-                    crate::ui::spydr::set_activity_open(&mut self.spydr.view, show_activity);
+                    crate::ui::hive::set_activity_open(&mut self.spydr.view, show_activity);
                     changed = true;
                 }
                 if changed {
@@ -6047,7 +6054,7 @@ mod tests {
         state.sorted_workspace_ids.push("ws-tp".into());
 
         // Initialize Spydr host binding (mirrors the app's first frame before actions arrive).
-        crate::spydr::tick(&mut state, &ctx);
+        crate::hive::tick(&mut state, &ctx);
 
         // Digest starts stable and changes as Spydr runs and settings mutate.
         let d0 = ui_state_digest(&state);
@@ -6186,7 +6193,7 @@ mod tests {
 
         // Tick once to queue/create an agent, then stop_run cancels calls and pauses while keeping run.
         state.spydr.on_listed();
-        crate::spydr::tick(&mut state, &ctx);
+        crate::hive::tick(&mut state, &ctx);
         assert!(!state.spydr.all_calls().is_empty());
         assert!(state.apply_manager_action(
             &ctx,

@@ -131,9 +131,9 @@ export function __beginFrame(input) {
       } else if (ev.kind === "command" && ev.id && typeof __commandCallbacks[ev.id] === "function") {
         __commandCallbacks[ev.id](typeof ev.value === "string" ? ev.value : "");
       } else if (ev.kind === "describe") {
-        __answer(ev.call, () => ({ actions: __describeActions() }));
+        __answer(ev.call, () => ({ actions: __describeActions(ev.check, ev.call) }));
       } else if (ev.kind === "act") {
-        __answer(ev.call, () => __act(ev.id, ev.input));
+        __answer(ev.call, () => __act(ev.id, ev.input, ev.checkedCall));
       } else if (ev.kind === "input" && ev.id && typeof input[ev.id] === "function") {
         input[ev.id](typeof ev.value === "string" ? ev.value : "");
       }
@@ -150,7 +150,7 @@ export function __beginFrame(input) {
 }
 
 // --- Actions: what the Manager can ask of the plugin ---
-const __actionsById = {};
+const __actionsById = Object.create(null);
 /** What the manifest says about them, by ID: `description`, `effect` and `hidden`. */
 const __declared = (manifest && manifest.managerActions) || {};
 
@@ -159,24 +159,41 @@ const __declared = (manifest && manifest.managerActions) || {};
  * action that is not known to only read counts as a change, which the Manager confirms first.
  */
 export function __offerAction(id, given) {
+  if (typeof id !== "string" || id.length > 300 || !id.trim() || id !== id.trim()) return () => {};
   const declared = __declared[id] || {};
   if (declared.hidden) return () => {};
   const action = Object.assign({}, given, {
     description: declared.description || given.description,
-    effect: declared.effect || given.effect,
+    checks: [],
+    // A manifest can classify an RPC, but cannot downgrade a known write.
+    effect: given.effect === "change" ? "change" : declared.effect || given.effect,
   });
-  __actionsById[id] = action;
+  // Conflicting live registrations have no unambiguous handler.
+  const registrations = __actionsById[id] || (__actionsById[id] = []);
+  registrations.push(action);
   return () => {
-    if (__actionsById[id] === action) delete __actionsById[id];
+    const index = registrations.indexOf(action);
+    if (index < 0) return;
+    registrations.splice(index, 1);
+    if (!registrations.length) delete __actionsById[id];
   };
 }
 
-function __describeActions() {
+function __describeActions(check, call) {
   const ids = Object.keys(__actionsById).sort();
   const list = [];
   for (let i = 0; i < ids.length; i++) {
-    const action = __actionsById[ids[i]];
+    const registrations = __actionsById[ids[i]];
+    if (registrations.length !== 1) continue;
+    const action = registrations[0];
+    // Bind a pending Manager check to this registration. Withdrawal drops its checks too.
+    const checked = check === ids[i] && typeof call === "number";
+    if (checked) {
+      action.checks.push(call);
+      if (action.checks.length > 16) action.checks.shift();
+    }
     list.push({
+      checkedCall: checked ? call : undefined,
       id: ids[i],
       title: action.title || ids[i],
       description: action.description || "",
@@ -187,9 +204,13 @@ function __describeActions() {
   return list;
 }
 
-function __act(id, input) {
-  const action = __actionsById[id];
-  if (!action) throw new Error("The plugin has no action " + id);
+function __act(id, input, checkedCall) {
+  const registrations = __actionsById[id];
+  if (!registrations || registrations.length !== 1) throw new Error("The plugin has no action " + id);
+  const action = registrations[0];
+  const index = action.checks.indexOf(checkedCall);
+  if (index < 0) throw new Error("Action changed or check expired. Describe it again.");
+  action.checks.splice(index, 1);
   return action.run(input === undefined || input === null ? {} : input);
 }
 

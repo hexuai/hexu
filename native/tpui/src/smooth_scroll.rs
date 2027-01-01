@@ -1,14 +1,8 @@
-//! High-refresh smooth scrolling physics for mouse wheels and touchpads.
-//!
-//! Fixes four sources of sluggish scrolling on Linux (especially 120 Hz+ Wayland):
-//! 1. `egui-winit 0.38` reports raw Wayland surface pixels without GTK 4's 2.5x scale, making
-//!    touchpads ~2.5x slower than native desktop apps.
-//! 2. `egui`'s `WheelState` routes fast touchpad deltas (`>= 8 pt`) into a 100 ms low-pass filter
-//!    instead of 1:1 finger tracking, and uses a sluggish 220 ms exponential tail for mouse wheels.
-//! 3. Touchpad momentum glides use EMA flick velocity + analytical `UIScrollView`-style exponential
-//!    decay down to 0.35 pt remaining distance (no abrupt cutoff at 40 pt/s).
-//! 4. Mouse wheel notches use a zero-overshoot critically-damped spring with instant frame-0
-//!    response, smooth velocity carryover across rapid spins, and instant direction reversal.
+//! High-refresh wheel and touchpad scroll physics (notably 120 Hz+ Wayland):
+//! 1. Restores GTK 4's 2.5x scale missing from `egui-winit 0.38` raw Wayland surface pixels.
+//! 2. Bypasses `egui`'s `WheelState` 100 ms low-pass (`>= 8 pt` touchpad deltas) and 220 ms wheel tail.
+//! 3. Touchpad momentum: EMA flick velocity + analytical exponential decay to 0.35 pt remaining (no 40 pt/s cutoff).
+//! 4. Wheel notches: zero-overshoot critically-damped spring with frame-0 response, spin carryover, and instant reversal.
 
 use egui::{Context, Event, MouseWheelUnit, Pos2, TouchPhase, Vec2};
 use std::time::Duration;

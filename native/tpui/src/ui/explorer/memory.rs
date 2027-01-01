@@ -1,5 +1,5 @@
 //! What the Manager remembers, beside its chat: a list of facts to filter, sort, add, edit and delete,
-//! with timestamp metadata and a button that has the Manager shorten them.
+//! with timestamp metadata and buttons that have the Manager shorten or prune them.
 
 use super::{MARGIN, show_loading, show_waiting, tab_scroll};
 use crate::diff_cache::format_file_size;
@@ -29,6 +29,7 @@ const MEANINGFUL_DIFF_SECS: i64 = 60;
 #[derive(Debug)]
 enum Action {
     Compress,
+    Prune,
     Add,
     /// Answers the form for a new fact.
     Added(bool),
@@ -320,6 +321,10 @@ fn show_bar(ui: &mut Ui, state: &mut AppState, p: &Palette, action: &mut Option<
         "Ask {} to shorten the facts without losing any",
         state.manager_display_name()
     );
+    let prune_tip = format!(
+        "Ask {} to remove redundant, duplicate, or outdated facts",
+        state.manager_display_name()
+    );
     let ensuring = state.manager.ensuring;
 
     Frame::new()
@@ -349,6 +354,11 @@ fn show_bar(ui: &mut Ui, state: &mut AppState, p: &Palette, action: &mut Option<
                     let button = button.enabled(!ensuring).show(ui, p);
                     if tooltip(button, p, &compress_tip, None).clicked() {
                         *action = Some(Action::Compress);
+                    }
+                    let prune = TextButton::new(ButtonKind::Secondary, "Prune").icon(Icon::Scissors);
+                    let prune = prune.enabled(!ensuring).show(ui, p);
+                    if tooltip(prune, p, &prune_tip, None).clicked() {
+                        *action = Some(Action::Prune);
                     }
                     let width = ui.available_width().max(40.0);
                     let filter = &mut state.manager.memory.filter;
@@ -538,6 +548,7 @@ fn apply(ui: &Ui, state: &mut AppState, action: Action) {
     }
     match action {
         Action::Compress => state.compress_manager_memories(ui.ctx()),
+        Action::Prune => state.prune_manager_memories(ui.ctx()),
         Action::Add => {
             memory.adding = true;
             memory.editing_key = None;
@@ -1071,6 +1082,24 @@ mod tests {
                     if agent_id == "mgr-1" && text.contains("without losing any semantic meaning")
             )),
             "expected Compress click to send prompt to Manager, got {sent:?}"
+        );
+
+        // Clicking Prune dispatches the pruning prompt straight to the Manager agent.
+        click_text(&ctx, &mut state, screen, "Prune");
+        sent.clear();
+        while let Ok(cmd) = rx.try_recv() {
+            sent.push(cmd);
+        }
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                UiCommand::SendMessage { agent_id, text, .. }
+                    if agent_id == "mgr-1"
+                        && text.contains("redundant")
+                        && text.contains("outdated")
+                        && text.contains("manager_memory_forget")
+            )),
+            "expected Prune click to send prompt to Manager, got {sent:?}"
         );
     }
 

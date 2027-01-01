@@ -1,13 +1,10 @@
 //! Retained pre-tessellated frame renderer for `tpui`.
 //!
-//! While the layout and application state stay unchanged between frames, this module:
-//! 1. Captures the settled frame's static `egui::Shape`s (without animated spinners, shimmer text,
-//! and the FPS HUD), tessellates them once with `egui::Context::tessellate`, clips every triangle
-//! exactly against its `clip_rect` on the CPU, and batches compatible meshes in an AABB-safe
-//! painter's-order pass into a few `Arc<egui::Mesh>`es.
-//! 2. Replays those meshes, live spinner and shimmer overlays, and widget hit registrations in a
-//! few microseconds, with exact visuals and full `egui` interactivity, including clicks without
-//! prior pointer movement.
+//! While layout and state stay unchanged: (1) captures static `egui::Shape`s (excluding spinners,
+//! shimmers, FPS HUD), tessellates once, CPU-clips triangles against `clip_rect`, and batches
+//! compatible meshes in AABB-safe painter's order into `Arc<egui::Mesh>`es; (2) replays meshes,
+//! live spinner/shimmer overlays, and widget hit registrations in microseconds with full `egui`
+//! interactivity (incl. clicks without prior pointer movement).
 
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind};

@@ -1,12 +1,29 @@
 // Run after staging so the hash covers exactly the files tp installs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const builder = fileURLToPath(new URL("./build-porffor-plugin-so.mjs", import.meta.url));
 const entries = ["index.tpui.tsx", "index.tpui.ts", "index.client.tsx", "index.client.ts", "index.client.jsx", "index.client.js"];
+
+// Match plugin_aot::find_client_entry, including DSH's package export.
+function clientEntry(dir: string): string | undefined {
+  const primary = entries.map(name => join(dir, name)).find(path => statSync(path, { throwIfNoEntry: false })?.isFile());
+  if (primary) return primary;
+  const file = join(dir, "package.json");
+  if (!existsSync(file)) return;
+  const pkg = JSON.parse(readFileSync(file, "utf8"));
+  if (!pkg.dsh?.client || typeof pkg.dsh.client !== "object" || Array.isArray(pkg.dsh.client)) return;
+  const client = pkg.exports?.["./client"];
+  const name = typeof client === "string" ? client : client?.default;
+  if (typeof name !== "string" || name.startsWith("/") || /[\\:]/.test(name) || name.split("/").includes("..") ||
+      !statSync(join(dir, name), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Missing or invalid DSH client export in ${file}`);
+  }
+  return join(dir, name);
+}
 
 function sha256(path: string) {
   return createHash("sha256").update(readFileSync(path)).digest();
@@ -46,11 +63,12 @@ export function precompileBundledPlugins(release: string, build = compile) {
   const plugins = join(release, "plugins");
   const out = join(release, "aot-plugins");
   mkdirSync(out, { recursive: true });
-  for (const id of readdirSync(plugins).sort()) {
-    const dir = join(plugins, id);
-    const entry = entries.map(name => join(dir, name)).find(path => existsSync(path));
+  for (const name of readdirSync(plugins).sort()) {
+    const dir = join(plugins, name);
+    const id = name.replace(/^\./, "");
+    const entry = clientEntry(dir);
     if (!entry) continue;
-    const key = `${id}.v1-linux-x86_64-${sourceHash(dir)}.so`;
+    const key = `${id}.v2-linux-x86_64-${sourceHash(dir)}.so`;
     const library = join(out, key);
     build(entry, library);
     writeFileSync(library + ".sha256", sha256(library).toString("hex") + "\n");

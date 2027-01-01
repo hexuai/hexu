@@ -103,9 +103,13 @@ impl AppState {
         if asked.is_empty() {
             return Ok(json!({ "actions": [] }));
         }
+        let check = match &work {
+            Work::Check { action, dry_run: false, .. } => Some(action.clone()),
+            _ => None,
+        };
         let waiting = asked
             .into_iter()
-            .map(|id| (self.ask_plugin_action(ctx, &id, |call| PluginUiEvent::Describe { call }), id))
+            .map(|id| (self.ask_plugin_action(ctx, &id, |call| PluginUiEvent::Describe { call, check: check.clone() }), id))
             .collect();
         let request = Request { id: request_id.to_owned(), work, waiting, deadline: Instant::now() + DESCRIBE_WAIT };
         self.manager.plugin_actions.requests.push(request);
@@ -159,7 +163,14 @@ impl AppState {
                     });
                     return self.send_surface_reply(&request.id, reply);
                 }
-                let act = |call| PluginUiEvent::Act { id: action.clone(), input, call };
+                if !self.offers_actions(plugin_id) {
+                    return self.surface_reply(&request.id, Err("The plugin is no longer available."));
+                }
+                if known["checkedCall"].as_u64() != Some(call) {
+                    return self.surface_reply(&request.id, Err("Recompile the plugin to use checked Manager actions."));
+                }
+                let checked_call = call;
+                let act = |call| PluginUiEvent::Act { id: action.clone(), input, call, checked_call };
                 let call = self.ask_plugin_action(ctx, plugin_id, act);
                 request.waiting.insert(call, plugin_id.to_owned());
                 request.deadline = Instant::now() + RUN_WAIT;

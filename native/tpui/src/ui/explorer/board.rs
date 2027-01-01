@@ -569,66 +569,78 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         );
                         ui.add_space(8.0);
 
-                        for reply in &replies {
-                            let row = ui.horizontal_top(|ui| {
-                                let (av_rect, av_resp) = ui.allocate_exact_size(
-                                    Vec2::splat(22.0),
-                                    if reply.agent_id.is_none() { Sense::click() } else { Sense::hover() },
-                                );
-                                paint_member_avatar(
-                                    ui,
-                                    p,
-                                    av_rect,
-                                    reply.agent_id.as_deref(),
-                                    &owner_avatar,
-                                    owner_rev,
-                                    5.0,
-                                );
-                                if reply.agent_id.is_none() {
-                                    av_resp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            "Change your avatar",
-                                        )
-                                    });
-                                    if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                        action = Some(PostAction::OpenOwnerAvatarPicker);
-                                    }
-                                }
-                                ui.add_space(8.0);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        copy_post_link(ui, p, &workspace, reply);
-                                        let day = reply.at.filter(|(_, day)| *day != today);
-                                        let day = day.map(|(_, day)| format!("{} ", day_label(day, today))).unwrap_or_default();
-                                        ui.label(muted(p, format!("{day}{}  ·  #{}", reply.clock, reply.display_number())));
-                                        if board.highlighted_post == Some(reply.id) {
-                                            ui.label(RichText::new("Linked message").color(p.accent_text()));
+                        for (index, reply) in replies.iter().enumerate() {
+                            let fill = if index % 2 == 1 {
+                                post_row_alt_fill(p)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let row = egui::Frame::new()
+                                .fill(fill)
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(6, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_top(|ui| {
+                                        let (av_rect, av_resp) = ui.allocate_exact_size(
+                                            Vec2::splat(22.0),
+                                            if reply.agent_id.is_none() { Sense::click() } else { Sense::hover() },
+                                        );
+                                        paint_member_avatar(
+                                            ui,
+                                            p,
+                                            av_rect,
+                                            reply.agent_id.as_deref(),
+                                            &owner_avatar,
+                                            owner_rev,
+                                            5.0,
+                                        );
+                                        if reply.agent_id.is_none() {
+                                            av_resp.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    "Change your avatar",
+                                                )
+                                            });
+                                            if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                                action = Some(PostAction::OpenOwnerAvatarPicker);
+                                            }
                                         }
-                                        let name = RichText::new(&reply.author)
-                                            .font(ui_font(Weight::SemiBold, 14.0))
-                                            .color(p.foreground);
-                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                            ui.add(egui::Label::new(name).truncate());
+                                        ui.add_space(8.0);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                copy_post_link(ui, p, &workspace, reply);
+                                                let day = reply.at.filter(|(_, day)| *day != today);
+                                                let day = day.map(|(_, day)| format!("{} ", day_label(day, today))).unwrap_or_default();
+                                                ui.label(muted(p, format!("{day}{}  ·  #{}", reply.clock, reply.display_number())));
+                                                if board.highlighted_post == Some(reply.id) {
+                                                    ui.label(RichText::new("Linked message").color(p.accent_text()));
+                                                }
+                                                let name = RichText::new(&reply.author)
+                                                    .font(ui_font(Weight::SemiBold, 14.0))
+                                                    .color(p.foreground);
+                                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                    ui.add(egui::Label::new(name).truncate());
+                                                });
+                                            }));
+                                            render_post_markdown(
+                                                ui,
+                                                p,
+                                                &mut board.md_cache,
+                                                reply,
+                                                workspace_cwd.as_deref(),
+                                                attachment_root.as_deref(),
+                                            );
                                         });
-                                    }));
-                                    render_post_markdown(
-                                        ui,
-                                        p,
-                                        &mut board.md_cache,
-                                        reply,
-                                        workspace_cwd.as_deref(),
-                                        attachment_root.as_deref(),
-                                    );
+                                    });
                                 });
-                            });
                             if scroll_to_reference && board.highlighted_post == Some(reply.id) {
                                 row.response.scroll_to_me(Some(Align::Center));
                             }
-                            ui.add_space(10.0);
+                            ui.add_space(2.0);
                         }
                     });
                     if scroll_to_reference && board.highlighted_post == Some(root_id) {
@@ -1531,7 +1543,16 @@ enum Row {
     Start(u64),
     Day(jiff::civil::Date),
     New,
-    Post { index: usize, is_first: bool },
+    Post { index: usize, is_first: bool, alternate: bool },
+}
+
+/// Subtle alternating background tint so consecutive post rows separate cleanly without competing
+/// with hover fills.
+fn post_row_alt_fill(p: &Palette) -> Color32 {
+    if p.high_contrast {
+        return if p.dark { p.surface1 } else { p.surface2 };
+    }
+    p.foreground.gamma_multiply(if p.dark { 0.028 } else { 0.035 })
 }
 
 /// The posts, grouped by day and author. Returns an action if the user interacted with a post.
@@ -1587,7 +1608,7 @@ fn post_list(
         }
         let mut before: Option<&Post> = None;
         let mut news = 0;
-        for &index in &board.matches {
+        for (order, &index) in board.matches.iter().enumerate() {
             let post = &feed.posts[index];
             let day = post.at.map(|(_, day)| day);
             if let Some(day) = day
@@ -1616,7 +1637,14 @@ fn post_list(
                 + body_h
                 + if has_replies { thread_bar_h } else { 0.0 }
                 + ui_row(14.0);
-            let row_y = push(height, Row::Post { index, is_first });
+            let row_y = push(
+                height,
+                Row::Post {
+                    index,
+                    is_first,
+                    alternate: order % 2 == 1,
+                },
+            );
             if jump_post_id == Some(post.id) {
                 jump_target_y = Some(row_y);
             }
@@ -1661,7 +1689,11 @@ fn post_list(
                         divider(ui, p, rect, &day_label(*day, today), p.foreground_muted, true)
                     }
                     Row::New => divider(ui, p, rect, "New", p.accent_text(), true),
-                    Row::Post { index, is_first } => {
+                    Row::Post {
+                        index,
+                        is_first,
+                        alternate,
+                    } => {
                         let feed = board.feed.as_ref().unwrap();
                         let post = &feed.posts[*index];
                         let post_id = post.id;
@@ -1697,6 +1729,7 @@ fn post_list(
                             post,
                             rect,
                             *is_first,
+                            *alternate,
                             width,
                             is_pinned,
                             expanded,
@@ -1804,6 +1837,7 @@ fn post_row(
     post: &Post,
     rect: Rect,
     is_first: bool,
+    alternate: bool,
     width: f32,
     is_pinned: bool,
     expanded: bool,
@@ -1822,14 +1856,13 @@ fn post_row(
     crate::render_cache::record_widget(&resp);
     let pointer_in = ui.rect_contains_pointer(rect);
     let is_hot = resp.hovered() || resp.has_focus() || pointer_in;
-    paint_hover(
-        ui,
-        p,
-        resp.id,
-        rect.shrink2(Vec2::new(2.0, 0.0)),
-        6.into(),
-        is_hot,
-    );
+    let row_rect = rect.shrink2(Vec2::new(2.0, 0.0));
+    let row_radius = CornerRadius::same(6);
+    let alt_fill = alternate.then(|| post_row_alt_fill(p));
+    if let Some(fill) = alt_fill {
+        ui.painter().rect_filled(row_rect, row_radius, fill);
+    }
+    paint_hover(ui, p, resp.id, row_rect, row_radius, is_hot);
 
     let left = rect.left() + TEXT_LEFT;
     let mut top = rect.top() + ui_row(4.0);
@@ -1986,7 +2019,11 @@ fn post_row(
             Vec2::new(POST_ACTIONS, 24.0),
         );
         if !is_first {
-            let under = ui.stack().bg_color().blend(hover_fill(p));
+            let base = alt_fill.map_or_else(
+                || ui.stack().bg_color(),
+                |fill| ui.stack().bg_color().blend(fill),
+            );
+            let under = base.blend(hover_fill(p));
             ui.painter().rect_filled(actions_rect.expand2(Vec2::new(4.0, 0.0)), 5.0, under);
         }
         let mut act_ui = ui.new_child(
@@ -2779,5 +2816,99 @@ mod tests {
         assert_eq!(page.state.explorer.active_tab, ExplorerTab::Board);
         assert_eq!(page.state.board.unread_count(), 0);
         assert!(!page.has("2 new messages"));
+    }
+
+    #[test]
+    fn post_rows_and_thread_replies_alternate_background_fills() {
+        let mut page = Page::new(json!([
+            post(1, 20, "Alpha one"),
+            post(2, 15, "Beta match"),
+            post(3, 10, "Gamma three"),
+            post(4, 5, "Delta match"),
+            {
+                "id": 5,
+                "parentId": 1,
+                "time": jiff::Timestamp::now().to_string(),
+                "author": "Tests",
+                "agentId": "tests",
+                "recipients": [],
+                "text": "First reply"
+            },
+            {
+                "id": 6,
+                "parentId": 1,
+                "time": jiff::Timestamp::now().to_string(),
+                "author": "Parser",
+                "agentId": "parser",
+                "recipients": [],
+                "text": "Second reply"
+            },
+            {
+                "id": 7,
+                "parentId": 1,
+                "time": jiff::Timestamp::now().to_string(),
+                "author": "Tests",
+                "agentId": "tests",
+                "recipients": [],
+                "text": "Third reply"
+            }
+        ]));
+        page.settle();
+
+        let count_alt_rects = |page: &mut Page| -> usize {
+            let fill = post_row_alt_fill(&page.state.palette);
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = page
+                .ctx
+                .run_ui(input, |ui| show_right_explorer(ui, &mut page.state));
+            let count = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
+                .count();
+            out.drop_without_applying_deltas();
+            count
+        };
+
+        // 4 visible root posts -> odd rows (2nd and 4th) get the alternating tint.
+        assert_eq!(count_alt_rects(&mut page), 2);
+
+        // Filtering down to two even-ID posts still alternates adjacent visible rows.
+        page.state.board.query = "match".into();
+        page.state.board.filter();
+        page.settle();
+        assert_eq!(count_alt_rects(&mut page), 1);
+
+        // Thread view with 3 replies tints the 2nd reply.
+        page.state.board.query.clear();
+        page.state.board.filter();
+        page.state.board.detail = Some(1);
+        page.settle();
+        assert_eq!(count_alt_rects(&mut page), 1);
+
+        // High-contrast themes keep AAA text contrast on alternating rows and separate them from
+        // both the base sidebar and hover fills.
+        for kind in [
+            crate::theme::ThemeKind::HighContrastDark,
+            crate::theme::ThemeKind::HighContrastLight,
+        ] {
+            let palette = Palette::for_theme(kind);
+            let alt = post_row_alt_fill(&palette);
+            assert_ne!(alt, palette.surface_sidebar, "{kind:?}");
+            assert_ne!(alt, hover_fill(&palette), "{kind:?}");
+            assert!(
+                crate::theme::contrast(palette.foreground, alt) >= crate::high_contrast::TEXT,
+                "{kind:?}"
+            );
+            assert!(
+                crate::theme::contrast(palette.foreground_muted, alt) >= crate::high_contrast::TEXT,
+                "{kind:?}"
+            );
+        }
     }
 }

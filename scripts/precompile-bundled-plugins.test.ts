@@ -42,7 +42,7 @@ linux("builds each staged client once with TPUI entry precedence and writes its 
   for (const id of ["tsx", "ts", "jsx", "js", "server"]) {
     const dir = join(release, "src", id);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ id }));
+    writeFileSync(join(dir, "paseo-plugin.json"), JSON.stringify({ id, optional: id === "jsx" }));
     writeFileSync(join(dir, "index.server.ts"), "");
     if (id !== "server") writeFileSync(join(dir, "index.client." + id), id);
     if (id === "tsx") writeFileSync(join(dir, "index.client.ts"), "lower priority");
@@ -52,11 +52,31 @@ linux("builds each staged client once with TPUI entry precedence and writes its 
   precompileBundledPlugins(release, (entry, library) => writeFileSync(library, readFileSync(entry)));
   expect(readdirSync(out)).toHaveLength(8);
   for (const id of ["tsx", "ts", "jsx", "js"]) {
-    const hash = sourceHash(join(release, "plugins", id));
-    const lib = join(out, `${id}.v1-linux-x86_64-${hash}.so`);
+    const hash = sourceHash(join(release, "plugins", id === "jsx" ? ".jsx" : id));
+    const lib = join(out, `${id}.v2-linux-x86_64-${hash}.so`);
     expect(readFileSync(lib, "utf8")).toBe(id);
     expect(readFileSync(lib + ".sha256", "utf8").trim()).toBe(createHash("sha256").update(id).digest("hex"));
   }
+});
+
+linux("stages and discovers the client of each example SDK", () => {
+  const release = fixture();
+  stageBundledPlugins(join(import.meta.dir, "../examples/plugins"), join(release, "plugins"));
+  const entries: string[] = [];
+  precompileBundledPlugins(release, (entry, library) => {
+    entries.push(entry.slice(join(release, "plugins").length + 1));
+    writeFileSync(library, "compiled");
+  });
+  expect(entries).toEqual(["dsh-notes/lib/client.js", "paseo-notes/index.client.tsx", "tpui-notes/index.tpui.tsx"]);
+});
+
+linux("rejects DSH package exports outside the staged tree", () => {
+  const release = fixture();
+  const dir = join(release, "plugins/demo");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "../outside.js"), "");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ dsh: { client: {} }, exports: { "./client": "../outside.js" } }));
+  expect(() => precompileBundledPlugins(release, () => { throw new Error("unexpected build"); })).toThrow("DSH client export");
 });
 
 linux("a failed build stops packaging before publishing a checksum", () => {

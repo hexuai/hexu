@@ -1,6 +1,25 @@
 // Only the bundled copy advertises local handoff support. Keep the upstream checkout unchanged.
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { validatePluginMetadata } from "./plugin-host/metadata.mjs";
+
+// These RPCs handle sign-in material or return live login challenges. Keep them in the account UI.
+const privateActions = [
+  "subscriptions.state",
+  "subscriptions.login.start",
+  "subscriptions.login.code",
+  "subscriptions.login.cancel",
+  "subscriptions.accounts.api.add",
+  "subscriptions.accounts.api.update",
+  "subscriptions.accounts.azure.add",
+  "subscriptions.accounts.azure.update",
+  "subscriptions.accounts.bedrock.add",
+  "subscriptions.accounts.bedrock.update",
+  "subscriptions.accounts.proxy",
+  "subscriptions.accounts.vertex.save",
+  "subscriptions.accounts.import",
+  "subscriptions.accounts.pi.import",
+];
 
 function extend(file: string, edits: [string, string][]) {
   let source = readFileSync(file, "utf8");
@@ -12,6 +31,14 @@ function extend(file: string, edits: [string, string][]) {
 }
 
 export function stageSubscriptionImport(root: string) {
+  const path = join(root, "paseo-plugin.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.managerActions ??= {};
+  for (const id of privateActions) {
+    manifest.managerActions[id] = { ...manifest.managerActions[id], hidden: true };
+  }
+  validatePluginMetadata(manifest, path);
+  writeFileSync(path, JSON.stringify(manifest, null, 2) + "\n");
   copyFileSync(new URL("./subscription-handoff.ts", import.meta.url), join(root, "server/subscription-handoff.ts"));
   extend(join(root, "shared/model.ts"), [
     ["browserSignIn: z.boolean().default(true),", "\n  localSignInImport: z.boolean().optional(),"],

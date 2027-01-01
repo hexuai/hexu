@@ -1,15 +1,11 @@
-//! Has an agent find the cause of a crash or of a bug that the user reports, and takes the result to
-//! an issue and a pull request.
+//! Orchestrates crash/bug triage through four optional steps (Cause, Issue, Fix, PR).
 //!
-//! A case goes through four steps. Each can wait for the user, go on by itself, or be left out. The
-//! agent works in a folder of its own and only writes files. The app checks them, shows them and
-//! publishes them, so nothing leaves the computer that was not cleaned and, unless the user turned
-//! that off, approved.
-//!
-//! [`tick`] drives everything from the UI thread. Files, programs and GitHub are for [`Desk`] jobs on
-//! threads of their own. What the page wants done goes through [`BugReports::act`].
+//! The agent writes only inside its isolated workspace; TPUI redacts, previews, and publishes
+//! (confirming unless disabled). [`tick`] runs on the UI thread, [`Desk`] runs file/process/GitHub
+//! work off-thread, and UI actions enter via [`BugReports::act`].
 
 pub mod github;
+pub mod housekeeping;
 pub mod needs;
 pub mod prompts;
 pub mod sandbox;
@@ -22,7 +18,7 @@ mod ugit;
 
 use crate::alerts::AlertTarget;
 use crate::ask::Ask;
-use crate::client::UiCommand;
+use crate::client::{ArchiveTarget, UiCommand};
 use crate::crash::{self, Component, CrashLog};
 use crate::protocol::{AgentSnapshot, CreateAgentParams, ProjectDescriptor, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
@@ -600,6 +596,10 @@ pub enum Action {
     TestCrash,
     DeleteCheckout(String),
     Delete(String),
+    /// Scans local files and daemon projects/workspaces for bug report housekeeping.
+    ScanHousekeeping(housekeeping::Scope),
+    /// Cleans the selected housekeeping item keys.
+    RunHousekeeping(Vec<String>),
 }
 
 /// What the user is writing.
@@ -650,6 +650,8 @@ enum Outcome {
     Ready(Result<Looked, String>),
     Diff(Result<Vec<String>, String>),
     Deleted(Result<(), String>),
+    HousekeepingScanned(housekeeping::Report),
+    HousekeepingCleaned(housekeeping::CleanOutcome),
 }
 
 struct Opened {
@@ -692,6 +694,8 @@ pub struct BugReports {
     pub form: Form,
     /// The case that the page shows.
     pub open_case: Option<String>,
+    /// Housekeeping scan/cleanup sub-view state.
+    pub housekeeping: housekeeping::State,
     saved: Saved,
     crashes: HashMap<String, CrashLog>,
     /// Failures collected while the report store opens or waits for its lock.
@@ -746,6 +750,7 @@ pub struct BugReports {
     answers: Option<(crossbeam_channel::Sender<Answer>, crossbeam_channel::Receiver<Answer>)>,
     writer: Option<crossbeam_channel::Sender<Write>>,
     outbox: Vec<UiCommand>,
+    daemon_cleanup: Vec<housekeeping::DaemonCleanup>,
     /// What the user is told: the case, the news and what it is about.
     notices: Vec<(String, String, String)>,
     #[cfg(test)]
@@ -1229,6 +1234,15 @@ impl BugReports {
 
     pub fn is_refreshing(&self, id: &str) -> bool {
         self.refreshing.contains(id)
+    }
+
+    /// Whether `case` currently has an active Paseo workspace on the connected local daemon.
+    pub fn has_case_workspace(&self, case: &Case, state: &AppState) -> bool {
+        if obstacle(state).is_some() {
+            return false;
+        }
+        let catalog = WorkspaceCatalog::new(&state.projects, &state.empty_projects, &state.workspaces);
+        !workspace::case_workspace_ids(&catalog, case).is_empty()
     }
 
     /// Whether another window takes care of the cases.
@@ -1967,6 +1981,38 @@ impl BugReports {
                 }
                 Err(error) => self.notices.push((id, "The checkout is still there".into(), error)),
             },
+            Outcome::HousekeepingScanned(report) => {
+                if !is_cancelled {
+                    self.housekeeping.apply_scan(report);
+                    self.touch();
+                }
+            }
+            Outcome::HousekeepingCleaned(result) => {
+                self.housekeeping.cleaning = false;
+                for case_id in &result.cleared_case_checkouts {
+                    if let Some(case) = self.case_mut(case_id) {
+                        case.place = PathBuf::new();
+                        case.workspace_id = None;
+                        case.note("Cleaned up the checkout", "");
+                    }
+                }
+                for case_id in &result.cleared_case_workspaces {
+                    if let Some(case) = self.case_mut(case_id) {
+                        case.workspace_id = None;
+                    }
+                }
+                let has_changes = !result.cleared_case_checkouts.is_empty()
+                    || !result.cleared_case_workspaces.is_empty();
+                self.housekeeping.last_result = Some(result);
+                if has_changes {
+                    self.save();
+                } else {
+                    self.touch();
+                }
+                if self.housekeeping.open {
+                    self.todo.push(Action::ScanHousekeeping(self.housekeeping.scope));
+                }
+            }
         }
     }
 
@@ -2488,25 +2534,179 @@ impl BugReports {
             }
             Action::DeleteCheckout(id) => {
                 let Some(case) = self.case(&id).filter(|case| !case.is_under_way()).cloned() else { return };
-                self.job(&id, settings, ctx, move |desk| Outcome::Deleted(desk.delete(&case)));
+                let archived_ws = self.queue_case_daemon_cleanup(&case, state, true);
+                if case.place.as_os_str().is_empty() {
+                    if archived_ws {
+                        if let Some(case) = self.case_mut(&id) {
+                            case.workspace_id = None;
+                            case.note("Archived the workspace", "");
+                        }
+                        self.save();
+                    }
+                } else {
+                    self.job(&id, settings, ctx, move |desk| Outcome::Deleted(desk.delete(&case)));
+                }
             }
             Action::Delete(id) => {
                 self.stop(&id, "Deleted");
                 self.questions.retain(|other| *other != id);
                 self.crashes.remove(&id);
                 self.diffs.remove(&id);
+                if self.open_case.as_deref() == Some(id.as_str()) {
+                    self.open_case = None;
+                }
                 let Some(at) = self.saved.cases.iter().position(|case| case.id == id) else { return };
                 let case = self.saved.cases.remove(at);
+                self.queue_case_daemon_cleanup(&case, state, true);
                 self.save();
                 self.job(&id, settings, ctx, move |desk| {
                     crash::forget(&desk.state, &case.id);
-                    if case.id.starts_with("tpui-") && !case.id.contains(['/', '\\']) {
+                    if workspace::is_bug_id(&case.id) {
                         let _ = std::fs::remove_dir_all(desk.dir().join(&case.id));
                     }
                     Outcome::Deleted(desk.delete(&case))
                 });
             }
+            Action::ScanHousekeeping(scope) => {
+                if let Some(job) = self.jobs.get("housekeeping-scan") {
+                    job.store(true, Relaxed);
+                }
+                self.housekeeping.scope = scope;
+                self.housekeeping.scanning = true;
+                self.touch();
+                let Some(state_dir) = self.dir.clone() else {
+                    self.housekeeping.apply_scan(housekeeping::Report {
+                        scope,
+                        items: Vec::new(),
+                        local_daemon: obstacle(state).is_none(),
+                        scanned_at: now(),
+                    });
+                    return;
+                };
+                let snapshot = housekeeping::ScanSnapshot {
+                    cases: self.saved.cases.clone(),
+                    crashes: self.crashes.clone(),
+                    projects: state.projects.clone(),
+                    empty_projects: state.empty_projects.clone(),
+                    workspaces: state.workspaces.clone(),
+                    agents: state.agents.values().map(|entry| entry.snapshot.clone()).collect(),
+                    root: settings.folder(),
+                    state_dir,
+                    repository: settings.repository.clone(),
+                    local_daemon: obstacle(state).is_none(),
+                    now: now(),
+                };
+                self.job("housekeeping-scan", settings, ctx, move |desk| {
+                    Outcome::HousekeepingScanned(housekeeping::scan(&snapshot, scope, &desk.cancelled))
+                });
+            }
+            Action::RunHousekeeping(keys) => {
+                if self.housekeeping.cleaning {
+                    return;
+                }
+                let Some(report) = self.housekeeping.report.as_ref() else { return };
+                let selected: HashSet<String> = keys.into_iter().collect();
+                let live_agents: Vec<AgentSnapshot> =
+                    state.agents.values().map(|entry| entry.snapshot.clone()).collect();
+                let plan = housekeeping::build_plan(
+                    report,
+                    &selected,
+                    &self.saved.cases,
+                    &live_agents,
+                    &state.workspaces,
+                    obstacle(state).is_none(),
+                );
+                let deleted_count = plan.deleted_case_ids.len();
+                for case_id in &plan.deleted_case_ids {
+                    self.questions.retain(|other| other != case_id);
+                    self.crashes.remove(case_id);
+                    self.diffs.remove(case_id);
+                    self.saved.cases.retain(|case| case.id != *case_id);
+                    if self.open_case.as_deref() == Some(case_id.as_str()) {
+                        self.open_case = None;
+                    }
+                }
+                for case_id in &plan.archived_case_workspaces {
+                    if let Some(case) = self.case_mut(case_id) {
+                        case.workspace_id = None;
+                    }
+                }
+                let daemon_count = plan.daemon.count();
+                if !plan.daemon.is_empty() {
+                    self.daemon_cleanup.push(plan.daemon);
+                }
+                if plan.disk.is_empty() {
+                    self.housekeeping.last_result = Some(housekeeping::CleanOutcome {
+                        cleared_case_workspaces: plan.archived_case_workspaces,
+                        daemon_items: daemon_count,
+                        deleted_cases: deleted_count,
+                        skipped_active: plan.skipped_active,
+                        ..Default::default()
+                    });
+                    self.save();
+                    if self.housekeeping.open {
+                        self.todo.push(Action::ScanHousekeeping(self.housekeeping.scope));
+                    }
+                } else {
+                    self.housekeeping.cleaning = true;
+                    self.save();
+                    let disk = plan.disk;
+                    let archived_ws_cases = plan.archived_case_workspaces;
+                    let skipped = plan.skipped_active;
+                    self.job("housekeeping-clean", settings, ctx, move |desk| {
+                        Outcome::HousekeepingCleaned(housekeeping::execute_disk(
+                            &desk.state,
+                            &disk,
+                            daemon_count,
+                            deleted_count,
+                            archived_ws_cases,
+                            skipped,
+                        ))
+                    });
+                }
+            }
         }
+    }
+
+    /// Queues archival of idle Paseo workspaces/agents linked to `case` on the local daemon.
+    /// Returns whether any daemon cleanup was queued.
+    fn queue_case_daemon_cleanup(&mut self, case: &Case, state: &AppState, force_workspace: bool) -> bool {
+        if obstacle(state).is_some() {
+            return false;
+        }
+        let catalog = WorkspaceCatalog::new(&state.projects, &state.empty_projects, &state.workspaces);
+        let ws_ids = workspace::case_workspace_ids(&catalog, case);
+        let mut cleanup = housekeeping::DaemonCleanup::default();
+        let mut covered_ws = HashSet::new();
+        for ws_id in ws_ids {
+            let has_running = state.agents.values().any(|entry| {
+                let agent = &entry.snapshot;
+                agent.archived_at.is_none()
+                    && !agent.is_finished()
+                    && agent.workspace_id.as_deref() == Some(ws_id.as_str())
+            });
+            if !has_running {
+                covered_ws.insert(ws_id.clone());
+                cleanup.archive_workspaces.push((ws_id, force_workspace));
+            }
+        }
+        if let Some(run) = &case.run
+            && let Some(entry) = state.agents.get(&run.agent)
+        {
+            let agent = &entry.snapshot;
+            let in_covered = agent
+                .workspace_id
+                .as_deref()
+                .is_some_and(|ws_id| covered_ws.contains(ws_id));
+            if agent.archived_at.is_none() && agent.is_finished() && !in_covered {
+                cleanup.archive_agents.push(run.agent.clone());
+            }
+        }
+        let any = !cleanup.is_empty();
+        if any {
+            self.daemon_cleanup.push(cleanup);
+        }
+        any
     }
 
     /// The user began the work on `step`, so the agent can talk to somebody.
@@ -2543,7 +2743,7 @@ impl BugReports {
         }
         let has_resumed = self.listed && !self.resuming.is_empty();
         let looks = (self.look_at_daemon || !self.ugit_failures.is_empty()) && self.lock.is_some();
-        if !self.opened || self.working > 0 || looks || !self.todo.is_empty() || !self.outbox.is_empty() || has_resumed {
+        if !self.opened || self.working > 0 || looks || !self.todo.is_empty() || !self.outbox.is_empty() || !self.daemon_cleanup.is_empty() || has_resumed {
             return Ok(());
         }
         if self.is_elsewhere() {
@@ -2784,6 +2984,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         reports.todo.clear();
     }
     let commands = std::mem::take(&mut reports.outbox);
+    let daemon_cleanups = std::mem::take(&mut reports.daemon_cleanup);
     let notices = std::mem::take(&mut reports.notices);
     let chat = reports.talks.iter().find(|agent| state.agents.contains_key(*agent)).cloned();
     if let Some(agent) = &chat {
@@ -2806,6 +3007,29 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
             state.closed_tabs.extend(params.agent_id.clone());
         }
         state.send_cmd(command);
+    }
+    for cleanup in daemon_cleanups {
+        for (project_id, force) in cleanup.remove_projects {
+            if state.pending_project_removals.insert(project_id.clone()) {
+                state.ask(Ask::RemoveProject { project_id, force });
+            }
+        }
+        for (workspace_id, force) in cleanup.archive_workspaces {
+            if state.workspaces.contains_key(&workspace_id) {
+                state.archive_workspace(workspace_id, force);
+            }
+        }
+        if !cleanup.archive_agents.is_empty() {
+            let targets: Vec<ArchiveTarget> = cleanup
+                .archive_agents
+                .into_iter()
+                .filter(|id| state.agents.get(id).is_some_and(|entry| entry.snapshot.archived_at.is_none()))
+                .map(ArchiveTarget::Agent)
+                .collect();
+            if !targets.is_empty() {
+                state.request_archives(targets, "agent");
+            }
+        }
     }
     if let Some(agent) = chat {
         state.select_agent(agent);

@@ -266,13 +266,13 @@ impl Fixture {
         let cwd = state.selected_directory().unwrap().to_owned();
         for i in 0..8 {
             let id = state.spydr.submit(
-                &crate::spydr::Draft {
+                &crate::hive::Draft {
                     title: format!("Review fixture module {i}"),
                     description:
                         "Inspect the source, compare the diff, and summarize the findings.".into(),
                     ..Default::default()
                 },
-                crate::spydr::Place {
+                crate::hive::Place {
                     workspace: "wks_0".into(),
                     cwd: cwd.clone(),
                 },

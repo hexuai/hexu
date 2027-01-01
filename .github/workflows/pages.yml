@@ -4,9 +4,9 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', 'AGENTS.md', 'scripts/verify-docs.ts', 'scripts/verify-docs.test.ts', 'scripts/doc-budgets.manifest.json', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', 'AGENTS.md', 'scripts/verify-docs.ts', 'scripts/verify-docs.test.ts', 'scripts/doc-budgets.manifest.json', '.github/workflows/pages.yml']
   workflow_run:
     workflows: ['Porffor release', 'TPUI release', 'TP release']
     types: [completed]
@@ -80,6 +80,8 @@ jobs:
         run: make tpui-web-check
       - name: Build TPUI Web
         run: make tpui-web
+      - name: Verify documentation structure and links
+        run: bun scripts/verify-docs.ts && bun test scripts/verify-docs.test.ts
       - name: Test the build script
         run: bun test ./site
       - name: Build the site

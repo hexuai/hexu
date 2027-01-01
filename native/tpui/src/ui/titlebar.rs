@@ -1,14 +1,7 @@
-//! Theme-matched custom window titlebar, OS window theme sync, and edge resize chrome.
-//!
-//! Coordinates client-side decorations (`ViewportCommand::Decorations`) and OS dark/light
-//! titlebar hints (`ViewportCommand::SetTheme`) across every TPUI theme:
-//! - Windows 2000 delegates rendering to [`super::win2k_window`].
-//! - Windows XP Luna delegates rendering to [`super::winxp_window`].
-//! - Mac OS 9 centers the title between Platinum ridges and inset window controls.
-//! - Windows Vista Aero renders a translucent Aero glass titlebar with glossy glowing caption buttons.
-//! - macOS Liquid Glass renders a translucent crystal titlebar with left-aligned traffic-light orbs
-//!   and a centered title.
-//! - Standard light/dark themes render a compact `Palette`-matched titlebar.
+//! Custom theme-matched window titlebar, OS theme sync (`ViewportCommand::SetTheme`), client-side
+//! decorations (`ViewportCommand::Decorations`), and edge resize chrome:
+//! Win2k ([`super::win2k_window`]), WinXP ([`super::winxp_window`]), Mac OS 9 Platinum, Vista Aero
+//! glass, macOS Liquid Glass traffic lights, and standard `Palette` bar.
 
 use crate::config::TitlebarStyle;
 use crate::motion;
@@ -112,16 +105,13 @@ pub fn begin_window_resize(ctx: &Context, direction: ResizeDirection) {
     store_drag_handoff(ctx, handoff);
 }
 
-/// Handles primary drag and double-click maximize/restore on a custom titlebar grip widget.
-///
-/// Covers three cases that otherwise force a second click before dragging works:
-/// 1. Clears egui's active drag state and marks primary release reconciliation on `StartDrag`,
-///    so compositor pointer grabs (Wayland/X11/Windows/macOS) that consume mouse-up cannot leave
-///    egui stuck thinking the titlebar is still dragged.
-/// 2. Starts dragging immediately when press and motion past `max_click_dist` arrive in the same
-///    frame (where egui's `is_decidedly_dragging()` is still false due to `any_pressed()`).
-/// 3. Defers `StartDrag` if the drag begins before `window.has_focus()` becomes true (which
-///    `egui-winit` would otherwise drop) and retries as soon as focus arrives while primary is held.
+/// Handles primary drag and double-click maximize/restore on a custom titlebar grip:
+/// 1. Clears egui drag state and schedules primary-release reconciliation on `StartDrag` so
+///    compositor grabs swallowing mouse-up never leave egui stuck dragging.
+/// 2. Starts dragging immediately when press + motion past `max_click_dist` arrive in one frame
+///    (where `is_decidedly_dragging()` is still false due to `any_pressed()`).
+/// 3. Defers `StartDrag` until `window.has_focus()` (which `egui-winit` otherwise drops) and
+///    retries once focused while primary remains held.
 pub fn handle_titlebar_grip(ctx: &Context, grip: &Response, look: WindowLook) {
     let mut handoff = load_drag_handoff(ctx);
     let (primary_down, could_be_click, has_focus) = ctx.input(|i| {

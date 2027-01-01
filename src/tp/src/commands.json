@@ -1,5 +1,5 @@
 {
-  "clispec": "0.2",
+  "clispec": "0.3",
   "name": "tp",
   "version": "",
   "description": "Installs the native Paseo of turbopaseo and runs its daemon.",
@@ -7,7 +7,6 @@
     "tty": "text",
     "piped": "json"
   },
-  "command_layout": "flat",
   "global_args": [
     {
       "name": "--output",
@@ -3289,7 +3288,7 @@
       ],
       "cardinality": "single",
       "stdout_schema": {
-        "$ref": "https://clispec.dev/schema/v0.2.json"
+        "$ref": "https://clispec.dev/schema/v0.3.json"
       },
       "examples": [
         "tp schema",

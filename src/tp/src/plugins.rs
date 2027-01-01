@@ -45,7 +45,14 @@ fn valid(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
-pub fn bundled(release: &Path) -> Vec<(String, PathBuf)> {
+pub struct Bundle {
+    id: String,
+    src: PathBuf,
+    optional: bool,
+    version: u64,
+}
+
+pub fn bundled(release: &Path) -> Vec<Bundle> {
     let root = release.join("plugins");
     let mut found = vec![];
     if !dir(&root) {
@@ -54,15 +61,28 @@ pub fn bundled(release: &Path) -> Vec<(String, PathBuf)> {
     let mut seen = BTreeSet::new();
     for src in files::list(root) {
         let manifest = src.join("paseo-plugin.json");
-        if !dir(&src)
-            || src.file_name().unwrap().to_string_lossy().starts_with('.')
-            || !manifest.symlink_metadata().is_ok_and(|m| m.is_file())
-        {
+        if !dir(&src) || !manifest.symlink_metadata().is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let id = json_file(manifest).s("id").to_owned();
+        let manifest = json_file(manifest);
+        let id = manifest.s("id").to_owned();
+        let optional = match manifest.get("optional") {
+            None => false,
+            Some(Json::Bool(value)) => *value,
+            _ => continue,
+        };
+        // Staged opt-ins are hidden from launchers that enable every new bundle.
+        let name = src.file_name().unwrap().to_string_lossy();
+        if name.starts_with('.') && !(optional && name.strip_prefix('.') == Some(id.as_str())) {
+            continue;
+        }
         if valid(&id) && seen.insert(id.clone()) {
-            found.push((id, src))
+            found.push(Bundle {
+                id,
+                src,
+                optional,
+                version: manifest["bundleVersion"].as_u64().unwrap_or(0),
+            });
         }
     }
     found
@@ -344,7 +364,13 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
     let mut entries = Vec::new();
     let mut path_migrations: Vec<(String, PathBuf, PathBuf)> = Vec::new();
     let tpui_root = root.join(".tpui");
-    for (id, src) in sources {
+    for Bundle {
+        id,
+        src,
+        optional,
+        version: src_bundle_ver,
+    } in sources
+    {
         recover(&root, &id)?;
         let target = root.join(&id);
         let marker = target.join(MARK);
@@ -363,7 +389,6 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         } else {
             None
         };
-        let src_bundle_ver = bundle_version(&src);
         let category = if let Some(tpui_ver) = tpui_bundle {
             if src_bundle_ver > tpui_ver && !bad {
                 let mut hash = Sha256::new();
@@ -406,7 +431,7 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
             if !points && !bad {
                 entries.push((
                     id.clone(),
-                    json!({"source":"directory","path":target,"enabled":enabled(&id,&p.home)}),
+                    json!({"source":"directory","path":target,"enabled":!optional && enabled(&id,&p.home)}),
                 ));
             }
             ids.insert(id.clone());
@@ -612,6 +637,53 @@ mod merge_tests {
         assert_eq!(saved["pluginsEnabled"], false);
         assert_eq!(saved["plugins"]["other"]["enabled"], true);
         assert_eq!(saved["plugins"]["sortie"]["enabled"], true);
+    }
+
+    #[test]
+    fn optional_bundle_is_off_until_enabled_by_user() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: temp.path().join("home"),
+            opt: temp.path().join("opt"),
+            prefix: temp.path().to_path_buf(),
+            bin: temp.path().join("bin"),
+        };
+        let tag = "v0.23.2-tp-9";
+        let plugins = paths.opt.join(tag).join("plugins");
+        for (name, id, optional) in [
+            (".recorder", "recorder", json!(true)),
+            ("plain", "plain", json!(true)),
+            ("normal", "normal", json!(false)),
+            (".hidden", "hidden", json!(false)),
+            (".other", "wrong", json!(true)),
+            ("broken", "broken", json!("false")),
+        ] {
+            let dir = plugins.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            files::save(
+                &dir.join("paseo-plugin.json"),
+                &json!({"id": id, "optional": optional}),
+            )
+            .unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tag, paths.opt.join("current")).unwrap();
+        #[cfg(windows)]
+        fs::write(paths.opt.join("current"), format!("{tag}\n")).unwrap();
+
+        let config = paths.home.join("config.json");
+        sync(&paths, tag).unwrap();
+        let mut saved = json_file(&config);
+        let entries = &mut saved["plugins"];
+        assert_eq!(entries.as_object().unwrap().len(), 3);
+        assert_eq!(entries["recorder"]["enabled"], false);
+        assert_eq!(entries["plain"]["enabled"], false);
+        assert_eq!(entries["normal"]["enabled"], true);
+        entries["recorder"]["enabled"] = json!(true);
+        files::save(&config, &saved).unwrap();
+        fs::write(plugins.join(".recorder/index.server.ts"), "changed").unwrap();
+        sync(&paths, tag).unwrap();
+        assert_eq!(json_file(config)["plugins"]["recorder"]["enabled"], true);
     }
 
     #[test]

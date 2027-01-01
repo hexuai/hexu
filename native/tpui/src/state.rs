@@ -286,7 +286,7 @@ impl Default for LanPairingState {
 
 pub struct AppState {
     pub arena: crate::arena::Arena,
-    pub spydr: crate::spydr::Spydr,
+    pub spydr: crate::hive::Spydr,
     pub bug_reports: crate::bug_reports::BugReports,
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
@@ -896,7 +896,7 @@ impl AppState {
             creating: false,
             daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
             arena: crate::arena::Arena::default(),
-            spydr: crate::spydr::Spydr::default(),
+            spydr: crate::hive::Spydr::default(),
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),

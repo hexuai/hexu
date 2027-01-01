@@ -819,3 +819,120 @@ fn crash_rows_and_details_show_each_component() {
         }
     }
 }
+
+#[test]
+fn housekeeping_view_scans_filters_toggles_and_confirms_cleanup() {
+    use crate::bug_reports::housekeeping::{Category, Item, ItemKind, Report, Scope, StateFileKind};
+
+    let mut screen = Screen::new(Vec::new());
+    screen.page(Vec::new());
+    screen.click("Housekeeping", Screen::page);
+    assert!(screen.state.bug_reports.housekeeping.open);
+    assert_eq!(screen.actions(), [Action::ScanHousekeeping(Scope::Finished)]);
+
+    // Populate a scan report with multiple categories.
+    let report = Report {
+        scope: Scope::Finished,
+        local_daemon: true,
+        scanned_at: 1_800_000_000,
+        items: vec![
+            Item {
+                key: "project:p-old".into(),
+                category: Category::Projects,
+                title: "tpui-old".into(),
+                detail: "Legacy bug project · 1 workspace".into(),
+                bytes: None,
+                default_selected: true,
+                kind: ItemKind::Project {
+                    project_id: "p-old".into(),
+                    name: "tpui-old".into(),
+                    path: "/bugs/tpui-old".into(),
+                    workspace_ids: vec!["ws-old".into()],
+                    legacy: true,
+                },
+            },
+            Item {
+                key: "checkout:/bugs/tpui-old".into(),
+                category: Category::Checkouts,
+                title: "Old crash".into(),
+                detail: "PR #12 merged · ~/turbopaseo-bugs/tpui-old".into(),
+                bytes: Some(50 * 1024 * 1024),
+                default_selected: true,
+                kind: ItemKind::Checkout {
+                    path: std::path::PathBuf::from("/bugs/tpui-old"),
+                    case_id: Some("tpui-old".into()),
+                    orphaned: false,
+                },
+            },
+            Item {
+                key: "state:/state/bug-reports/maci0--turbopaseo.git".into(),
+                category: Category::Files,
+                title: "Git cache for maci0/turbopaseo".into(),
+                detail: "Shared clone cache · re-downloaded on next bug report".into(),
+                bytes: Some(120 * 1024 * 1024),
+                default_selected: false,
+                kind: ItemKind::StateFile {
+                    path: std::path::PathBuf::from("/state/bug-reports/maci0--turbopaseo.git"),
+                    kind: StateFileKind::ActiveGitCache,
+                },
+            },
+        ],
+    };
+    screen.state.bug_reports.housekeeping.apply_scan(report);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("Old projects"), "{}", screen.texts);
+    assert!(screen.texts.contains("Checkout folders"), "{}", screen.texts);
+    assert!(screen.texts.contains("2 items of 3 selected"), "{}", screen.texts);
+
+    // Two-step confirmation: Keep cancels without emitting RunHousekeeping.
+    screen.click("Clean 2", Screen::page);
+    screen.page(Vec::new());
+    assert!(screen.actions().is_empty());
+    screen.click("Keep", Screen::page);
+    assert!(screen.actions().is_empty());
+
+    // Confirming Clean emits RunHousekeeping with the selected keys.
+    screen.click("Clean 2", Screen::page);
+    screen.click("Clean", Screen::page);
+    assert_eq!(
+        screen.actions(),
+        [Action::RunHousekeeping(vec![
+            "checkout:/bugs/tpui-old".into(),
+            "project:p-old".into(),
+        ])]
+    );
+
+    // Switching scope requests a fresh scan.
+    screen.click("All idle", Screen::page);
+    assert_eq!(screen.actions(), [Action::ScanHousekeeping(Scope::AllIdle)]);
+
+    // Returning to overview closes Housekeeping.
+    screen.click("All bug reports", Screen::page);
+    assert!(!screen.state.bug_reports.housekeeping.open);
+}
+
+#[test]
+fn single_case_removal_mentions_and_archives_linked_workspace() {
+    let mut done = case(Step::Cause, Stage::Done);
+    done.place = std::path::PathBuf::from("/bugs/tpui-0123456789abcdef");
+    done.workspace_id = Some("ws-1".into());
+    let mut screen = open(done);
+    screen.state.workspaces.insert(
+        "ws-1".into(),
+        serde_json::from_value(serde_json::json!({
+            "id": "ws-1",
+            "name": "ws-1",
+            "projectId": "p-triage",
+            "projectDisplayName": "TurboPaseo Bug Triage",
+            "workspaceDirectory": "/bugs/tpui-0123456789abcdef",
+        }))
+        .unwrap(),
+    );
+    screen.page(Vec::new());
+    assert!(screen.find("Clean up checkout & workspace").is_some(), "{}", screen.texts);
+    screen.click("Clean up checkout & workspace", Screen::page);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("archive its Paseo workspace"), "{}", screen.texts);
+    screen.click("Delete", Screen::page);
+    assert_eq!(screen.actions(), [Action::DeleteCheckout(ID.into())]);
+}

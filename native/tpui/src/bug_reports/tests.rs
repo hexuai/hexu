@@ -1698,3 +1698,116 @@ fn ugit_triage_uses_the_existing_daily_limit() {
     assert_eq!(reports.saved.starts.len(), 1);
     assert!(reports.cases().iter().all(|case| !case.alone));
 }
+
+#[test]
+fn housekeeping_run_cleans_projects_workspaces_agents_checkouts_and_non_tpui_cases() {
+    let mut app = App::new(Level::Triage);
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    app.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+
+    let base = std::env::temp_dir().join(format!("tpui-hk-int-{}", crate::browser::new_uuid_v4()));
+    let state_dir = base.join("state");
+    let bugs_root = base.join("bugs");
+    let checkout_dir = bugs_root.join("paseo-0123456789abcdef");
+    std::fs::create_dir_all(checkout_dir.join("skills/tpui-bug-triage")).unwrap();
+    std::fs::write(checkout_dir.join("skills/tpui-bug-triage/SKILL.md"), b"skill").unwrap();
+    std::fs::write(checkout_dir.join("big.bin"), vec![3u8; 32_768]).unwrap();
+    let case_state = state_dir.join(FOLDER).join("paseo-0123456789abcdef");
+    std::fs::create_dir_all(&case_state).unwrap();
+    std::fs::write(case_state.join("1.png"), b"png").unwrap();
+
+    app.state.config.bug_reports.folder = bugs_root.to_string_lossy().into_owned();
+    app.state.projects.insert(
+        "p-triage".into(),
+        ProjectDescriptor {
+            project_id: "p-triage".into(),
+            project_display_name: TRIAGE_PROJECT_NAME.into(),
+            project_root_path: bugs_root.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    );
+    app.state.workspaces.insert(
+        "ws-paseo".into(),
+        serde_json::from_value(json!({
+            "id": "ws-paseo",
+            "name": "ws-paseo",
+            "projectId": "p-triage",
+            "projectDisplayName": TRIAGE_PROJECT_NAME,
+            "workspaceDirectory": checkout_dir.to_string_lossy(),
+        }))
+        .unwrap(),
+    );
+
+    let mut case = Case {
+        id: "paseo-0123456789abcdef".into(),
+        is_crash: true,
+        component: Component::Paseo,
+        title: "daemon crash".into(),
+        stage: Stage::Done,
+        created: now() - 100,
+        updated: now() - 100,
+        place: checkout_dir.clone(),
+        workspace_id: Some("ws-paseo".into()),
+        ..Case::default()
+    };
+    case.pull_link = Some(link(17, LinkState::Merged));
+
+    app.state.bug_reports = BugReports {
+        dir: Some(state_dir.clone()),
+        lock: take_lock(&state_dir.join(FOLDER)),
+        opened: true,
+        listed: true,
+        next_cli_scan: i64::MAX,
+        saved: Saved { cases: vec![case], starts: Vec::new() },
+        ..Default::default()
+    };
+    app.state.bug_reports.housekeeping.open = true;
+    app.state.bug_reports.act(Action::ScanHousekeeping(housekeeping::Scope::Finished));
+
+    // Wait for background scan to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        tick(&mut app.state, &app.ctx);
+        if app.state.bug_reports.housekeeping.report.is_some()
+            && !app.state.bug_reports.housekeeping.scanning
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let report = app.state.bug_reports.housekeeping.report.as_ref().expect("scan report");
+    let mut keys: Vec<String> = report.default_selection().into_iter().collect();
+    keys.push("case:paseo-0123456789abcdef".into());
+    keys.sort();
+    app.state.bug_reports.act(Action::RunHousekeeping(keys));
+
+    // Wait for background disk cleanup to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        tick(&mut app.state, &app.ctx);
+        if app.state.bug_reports.housekeeping.last_result.is_some()
+            && !app.state.bug_reports.housekeeping.cleaning
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let sent: Vec<UiCommand> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    assert!(
+        sent.iter().any(|cmd| matches!(
+            cmd,
+            UiCommand::Ask(Ask::ArchiveWorkspace { workspace_id, force: true }) if workspace_id == "ws-paseo"
+        )),
+        "expected forced archive for ws-paseo, got {sent:?}"
+    );
+    assert!(!checkout_dir.exists(), "paseo checkout dir must be removed");
+    assert!(!case_state.exists(), "paseo per-case state dir must be removed");
+    assert!(app.state.bug_reports.cases().is_empty(), "case record must be deleted");
+    let outcome = app.state.bug_reports.housekeeping.last_result.as_ref().expect("clean outcome");
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(outcome.freed_bytes > 0);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

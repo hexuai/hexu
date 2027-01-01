@@ -16,6 +16,8 @@ Add optional `managerSummary` in `paseo-plugin.json`:
 }
 ```
 
+Discovery ignores declarations unless the configuration key, manifest ID and `managerSummary.id` match. Built-in adapters remain available under their own IDs.
+
 Register read-only RPC `manager.summary` (input `{}`), returning:
 - `version` (`1`, opt): contract version.
 - `id` (`string`): MUST match plugin ID (mismatch → `unavailable`).
@@ -32,7 +34,7 @@ Register read-only RPC `manager.summary` (input `{}`), returning:
 - `action: "list"`: discovers built-in + manifest-declared summaries (`enabled`, `installed`, `source`, `hasAdapter`, `rpcMethod`).
 - `action: "read"` (opt `pluginId`, opt `timeoutMs` `200`–`3000`, default `2500`): reads one or all in parallel.
 
-Precedence: prefers plugin `manager.summary` RPC when RPC caller exists (e.g. `paseo.invokePluginRpc`), preserving valid `status: "unavailable"`. Falls back to built-in read-only adapter if unimplemented or no RPC caller.
+Precedence: prefers plugin `manager.summary` RPC when RPC caller exists (e.g. `paseo.invokePluginRpc`), preserving valid `status: "unavailable"`. A missing caller or failed RPC can fall back to a built-in adapter. A malformed reply or ID mismatch returns `unavailable` without fallback.
 
 ## Isolation, redaction, and limits
 

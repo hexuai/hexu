@@ -37,8 +37,8 @@ Verify port 6770; [connect TPUI](tpui.md#connect-to-a-daemon) to `ws://127.0.0.1
 
 ## Bundled plugins
 
-[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](tpui.md#manager), [Subscriptions](tpui.md#subscriptions), YOLO, [Sortie](../../plugins/sortie/README.md).
-- **Fresh home:** `tp install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Sortie if CLI found, Daybreak if eligible hardware-key session exists.
+[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](tpui.md#manager), [Subscriptions](tpui.md#subscriptions), YOLO, [Sortie](../../plugins/sortie/README.md), [Visual Ask](../../plugins/visual-ask/README.md) and [Parquet](../../plugins/parquet/README.md).
+- **Fresh home:** `tp install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset. Sortie requires its CLI for automatic enablement. Daybreak requires an eligible hardware-key session. Parquet stays off until you install the writer and enable recording.
 - **Existing Paseo home:** pre-migration, current launchers skip plugin/config edits on install/update/rollback; opt in via [`tp migrate`](#migrate-from-paseo-or-paseo-bun) or `tp plugins sync [--home <path>]`.
 - **Updates:** refreshes `.turbopaseo-bundled` dirs, preserves enablement, tracks IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
 

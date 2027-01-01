@@ -72,8 +72,8 @@ export function docUrl(target: string): string {
   const file = [
     "README.md",
     "docs/README.md",
-    "plugins/paseo-manager/README.md",
-    "plugins/paseo-visual-ask/README.md",
+    "plugins/manager/README.md",
+    "plugins/visual-ask/README.md",
     "plugins/sortie/README.md",
   ].includes(name) ? join(ROOT, name) : findDoc(name);
   if (!file) throw new Error(`docs/ has no ${name}`);
@@ -608,6 +608,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   mkdirSync(join(OUT, "images"), { recursive: true });
   cpSync(join(import.meta.dir, "assets"), join(OUT, "assets"), { recursive: true });
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
+  cpSync(join(ROOT, "docs/research/daemon-atlas"), join(OUT, "architecture"), { recursive: true });
   copyBadges(OUT);
   if (!copyWebApp(OUT, undefined, { required: process.env.REQUIRE_WEB_APP === "1" })) {
     console.warn("Skipping builds/site/app (run `make tpui-web` to bundle the browser app)");

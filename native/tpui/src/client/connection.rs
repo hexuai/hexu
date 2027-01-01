@@ -1727,7 +1727,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
     }
 }
 
-fn handle_offline_command(
+pub(super) fn handle_offline_command(
     cmd: UiCommand,
     requests: &mut Requests,
     event_tx: &Sender<DaemonEvent>,

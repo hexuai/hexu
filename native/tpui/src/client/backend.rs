@@ -4,6 +4,8 @@
 
 #[cfg(test)]
 mod tests;
+mod local;
+pub(super) mod unsupported;
 
 use super::paseo::Paseo;
 use super::{DaemonEvent, UiCommand};
@@ -14,7 +16,7 @@ use tokio::sync::mpsc;
 
 /// All backends. An address goes to the first that takes it, and Paseo takes every address, so it
 /// stays last.
-static BACKENDS: &[&dyn Backend] = &[&Paseo];
+static BACKENDS: &[&dyn Backend] = &[&local::GHOSTEX, &local::MAUSBOT, &Paseo];
 
 pub(super) type Running<'a> = Pin<Box<dyn Future<Output = Exit> + Send + 'a>>;
 

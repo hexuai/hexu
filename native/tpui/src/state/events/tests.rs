@@ -5,6 +5,43 @@ use crate::state::{ActiveView, AppState, ComposerDraft};
 use crate::theme::ThemeKind;
 
 #[test]
+fn blank_provider_entries_cannot_replace_or_trap_the_draft_selection() {
+    use crate::protocol::ProviderSnapshotEntry;
+
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    let codex: ProviderSnapshotEntry = serde_json::from_value(serde_json::json!({
+        "provider": "codex", "models": [{"id": "chosen"}]
+    })).unwrap();
+    state.new_workspace.provider.clear();
+    events.send(DaemonEvent::ProvidersSnapshot(vec![
+        ProviderSnapshotEntry::default(),
+        ProviderSnapshotEntry { provider: " ".into(), ..Default::default() },
+        ProviderSnapshotEntry { provider: "offline".into(), status: Some("unavailable".into()), ..Default::default() },
+        codex,
+    ])).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.new_workspace.provider, "codex");
+    assert_eq!(state.providers.len(), 2);
+
+    state.new_workspace.model = Some("chosen".into());
+    events.send(DaemonEvent::ProvidersSnapshot(vec![ProviderSnapshotEntry::default()])).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.new_workspace.provider, "codex");
+    assert_eq!(state.new_workspace.model.as_deref(), Some("chosen"));
+    assert_eq!(state.providers[1].models.as_ref().unwrap()[0].id, "chosen");
+
+    events.send(DaemonEvent::ProvidersSnapshot(Vec::new())).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.providers.is_empty());
+}
+
+#[test]
 fn schedule_failure_keeps_the_editor_and_board_failure_keeps_the_reply() {
     let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

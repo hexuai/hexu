@@ -194,7 +194,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
-        id: crate::spydr::PLUGIN_ID,
+        id: crate::hive::PLUGIN_ID,
         name: "Hive",
         summary: "Split work across agents and review the combined result.",
         adds: &[(Place::Page, "Task hive, activity and run settings")],

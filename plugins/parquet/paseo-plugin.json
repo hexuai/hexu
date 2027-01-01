@@ -1,0 +1,7 @@
+{
+  "id": "paseo-parquet",
+  "optional": true,
+  "name": "Parquet recorder",
+  "description": "Records conversations and events in unencrypted local files. Requires the paseo-parquet writer on Linux or macOS.",
+  "requirements": { "paseo": ">=0.23.2" }
+}

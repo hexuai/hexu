@@ -156,7 +156,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     visual_ask::sync(state);
     state.sync_resource_qos(&ctx);
     crate::arena::tick(state, &ctx);
-    crate::spydr::tick(state, &ctx);
+    crate::hive::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
     state.watch_import(&ctx);
     state.poll_browser_events(&ctx);

@@ -1,6 +1,19 @@
 # TPUI backends
 
-Backends connect TPUI to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
+Backends connect TPUI to agent servers. Desktop TPUI supports Paseo and two read-only local sources. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
+
+See the [daemon adapter proposal](../research/daemon-adapters.md) for Ghostex, OpenMausBot and custom servers.
+
+## Local session history
+
+Enter a local address in the desktop connection settings. Each connection lists sessions and loads recent text on demand. Reconnect to refresh the list.
+
+| Address | Source | Limits |
+| --- | --- | --- |
+| `ghostex://local` | Installed `ghostex` CLI on PATH | Agent sessions with global references. History requires JSON rows with role and text. CLI timeout is 12 seconds. |
+| `mausbot://local` | OpenMausBot's `~/.openmausbot/messages.db` opened read-only | Threads with user or bot text. Activity and interactive cards are excluded. |
+
+Each request reads at most 500 recent rows. These adapters provide snapshots. They do not stream changes, send messages or manage the source process. Local daemon controls still manage Paseo.
 
 ## Choose a route
 
@@ -54,7 +67,7 @@ Local-only commands (no server; see `handle_offline_command` in `client/connecti
 
 `ServerFeatures` fields default off (window hides/disables dependents). Keep `turbopaseo` at `0` (Paseo binary protocol version).
 
-Ungated features (files, diffs, terminals, schedules, plugins, model lists, daemon settings): answer via `command_error(cmd, reason)`. It returns nothing for the commands below (Paseo re-requests on reconnect); connected backends MUST answer them directly or UI hangs waiting:
+Ungated features (files, diffs, terminals, schedules, plugins, model lists, daemon settings): use the [shared refusal handler](../../native/tpui/src/client/backend/unsupported.rs). Connected backends MUST finish the requests below even when unsupported. The offline handler omits them because Paseo re-requests them on reconnect.
 
 - `FetchTimeline` → `TimelineLoaded` / `TimelineFailed`
 - `ReadHistory` → `HistoryRead` (`read: None`)
@@ -76,7 +89,7 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/tpui/src/answers.rs)).
 - **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo names; populate directly.
 - **Plugins:** Manager, subscriptions, aliases, Computer Use, Board are Paseo plugins/features (otherwise empty/off).
-- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
+- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
 - **Port forwarding:** [port_forward.rs](../../native/tpui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
 - **Local files:** transcript cache, storage, session import, process pages read local `PASEO_HOME`; unknown schemes count as remote.
 - **Setup, updates, daemon control:** manage local Paseo/TurboPaseo regardless of shown host.

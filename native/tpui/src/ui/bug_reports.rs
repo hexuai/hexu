@@ -1,6 +1,7 @@
 //! The Bug reports page, the question after a crash, and the settings of both.
 
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
+use crate::bug_reports::housekeeping::{Category, Item, ItemKind, Scope, StateFileKind};
 use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
@@ -43,6 +44,14 @@ enum Do {
     Edit { id: String, step: Step, title: String, body: String, done: bool },
     Settings,
     Form(bool),
+    Housekeeping(bool),
+    HousekeepingScope(Scope),
+    HousekeepingToggle(String),
+    HousekeepingSelectAll,
+    HousekeepingSelectDefault,
+    HousekeepingClearSelection,
+    HousekeepingSelectCategory(Category, bool),
+    HousekeepingRun,
 }
 
 const fn step_icon(step: Step) -> Icon {
@@ -133,14 +142,20 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     crate::pane::changes_in(60);
     let mut form_text = std::mem::take(&mut state.bug_reports.form.text);
     let mut pictures = std::mem::take(&mut state.bug_reports.form.pictures);
-    let open = state.bug_reports.open_case.clone().filter(|id| state.bug_reports.case(id).is_some());
-    page(ui, "paseo_bug_reports", PAGE_WIDTH, |ui| match &open {
-        Some(id) => {
+    let show_hk = state.bug_reports.housekeeping.open;
+    let open = (!show_hk)
+        .then(|| state.bug_reports.open_case.clone().filter(|id| state.bug_reports.case(id).is_some()))
+        .flatten();
+    page(ui, "paseo_bug_reports", PAGE_WIDTH, |ui| {
+        if show_hk {
+            show_housekeeping(ui, &p, state, &mut todo);
+        } else if let Some(id) = &open {
             if let Some(case) = state.bug_reports.case(id) {
                 show_case(ui, &p, state, case, &mut todo);
             }
+        } else {
+            show_overview(ui, &p, state, (&mut form_text, &mut pictures), &mut todo);
         }
-        None => show_overview(ui, &p, state, (&mut form_text, &mut pictures), &mut todo),
     });
     let form = &mut state.bug_reports.form;
     (form.text, form.pictures) = (form_text, pictures);
@@ -185,6 +200,40 @@ fn perform(ui: &Ui, state: &mut AppState, what: Do) {
                 state.bug_reports.form = Default::default();
             }
         }
+        Do::Housekeeping(open) => {
+            state.bug_reports.housekeeping.open = open;
+            if open {
+                state.bug_reports.open_case = None;
+                state.bug_reports.housekeeping.last_result = None;
+                let scope = state.bug_reports.housekeeping.scope;
+                state.bug_reports.act(Action::ScanHousekeeping(scope));
+            }
+        }
+        Do::HousekeepingScope(scope) => {
+            if state.bug_reports.housekeeping.scope != scope {
+                state.bug_reports.housekeeping.scope = scope;
+                state.bug_reports.housekeeping.last_result = None;
+                state.bug_reports.act(Action::ScanHousekeeping(scope));
+            }
+        }
+        Do::HousekeepingToggle(key) => {
+            if !state.bug_reports.housekeeping.selected.remove(&key) {
+                state.bug_reports.housekeeping.selected.insert(key);
+            }
+        }
+        Do::HousekeepingSelectAll => state.bug_reports.housekeeping.select_all(),
+        Do::HousekeepingSelectDefault => state.bug_reports.housekeeping.select_default(),
+        Do::HousekeepingClearSelection => state.bug_reports.housekeeping.clear_selection(),
+        Do::HousekeepingSelectCategory(category, select) => {
+            state.bug_reports.housekeeping.select_category(category, select);
+        }
+        Do::HousekeepingRun => {
+            let mut keys: Vec<String> = state.bug_reports.housekeeping.selected.iter().cloned().collect();
+            keys.sort();
+            if !keys.is_empty() {
+                state.bug_reports.act(Action::RunHousekeeping(keys));
+            }
+        }
     }
 }
 
@@ -215,6 +264,12 @@ fn show_overview(
         ui.add_enabled_ui(!reports.form.open && !reports.is_elsewhere(), |ui| {
             if report.show(ui, p).clicked() {
                 todo.push(Do::Form(true));
+            }
+        });
+        let housekeeping = TextButton::new(ButtonKind::Secondary, "Housekeeping").icon(Icon::BrushCleaning);
+        ui.add_enabled_ui(!reports.is_elsewhere(), |ui| {
+            if housekeeping.show(ui, p).clicked() {
+                todo.push(Do::Housekeeping(true));
             }
         });
         if IconButton::new(Icon::Settings, "Settings of Bug reports").show(ui, p).clicked() {
@@ -708,7 +763,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     }
     show_evidence(ui, p, state, case, todo);
     show_history(ui, p, state, case, todo);
-    show_removal(ui, p, case, todo);
+    show_removal(ui, p, state, case, todo);
 }
 
 /// The step that the page puts first once nothing goes on by itself.
@@ -1546,20 +1601,32 @@ fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
     ui.add_space(16.0);
 }
 
-fn show_removal(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
+fn show_removal(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
     let key = egui::Id::unique(("bug_removal", &case.id));
     let asked: Option<bool> = ui.data(|data| data.get_temp(key));
     let has_folder = !case.place.as_os_str().is_empty();
+    let has_workspace = state.bug_reports.has_case_workspace(case, state);
     if let Some(is_all) = asked {
-        let what = match (is_all, has_folder) {
-            (true, true) => format!("Delete this report, its crash log and {}?", home_relative(&case.place)),
-            (true, false) => "Delete this report and its crash log?".to_owned(),
-            (false, _) => format!("Delete {}? What the agent did there and was not published is lost.", home_relative(&case.place)),
+        let what = match (is_all, has_folder, has_workspace) {
+            (true, true, true) => format!(
+                "Delete this report, its crash log, {}, and archive its Paseo workspace?",
+                home_relative(&case.place)
+            ),
+            (true, true, false) => format!("Delete this report, its crash log and {}?", home_relative(&case.place)),
+            (true, false, true) => "Delete this report, its crash log, and archive its Paseo workspace?".to_owned(),
+            (true, false, false) => "Delete this report and its crash log?".to_owned(),
+            (false, true, true) => format!(
+                "Delete {} and archive its Paseo workspace? What the agent did there and was not published is lost.",
+                home_relative(&case.place)
+            ),
+            (false, true, false) => format!("Delete {}? What the agent did there and was not published is lost.", home_relative(&case.place)),
+            (false, false, _) => "Archive the Paseo workspace for this report?".to_owned(),
         };
         ui.add(egui::Label::new(muted(p, what)).wrap());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if let Some(remove) = confirm_removal(ui, p, "Delete") {
+            let verb = if !is_all && !has_folder && has_workspace { "Archive" } else { "Delete" };
+            if let Some(remove) = confirm_removal(ui, p, verb) {
                 ui.data_mut(|data| data.remove::<bool>(key));
                 ui.ctx().request_repaint();
                 if remove && is_all {
@@ -1578,14 +1645,391 @@ fn show_removal(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
                 ui.data_mut(|data| data.insert_temp(key, is_all));
                 ui.ctx().request_repaint();
             };
-            if has_folder && TextButton::new(ButtonKind::Ghost, "Delete the checkout").icon(Icon::Trash).show(ui, p).clicked() {
-                ask(ui, false);
+            if has_folder || has_workspace {
+                let (label, icon) = match (has_folder, has_workspace) {
+                    (true, true) => ("Clean up checkout & workspace", Icon::Trash),
+                    (true, false) => ("Delete the checkout", Icon::Trash),
+                    (false, true) => ("Archive the workspace", Icon::Archive),
+                    (false, false) => unreachable!(),
+                };
+                if TextButton::new(ButtonKind::Ghost, label).icon(icon).show(ui, p).clicked() {
+                    ask(ui, false);
+                }
             }
             if TextButton::new(ButtonKind::GhostDanger, "Delete this report").icon(Icon::Trash).show(ui, p).clicked() {
                 ask(ui, true);
             }
         });
     });
+}
+
+// ---------------------------------------------------------------------------
+// Housekeeping
+
+const HOUSEKEEPING_ROW_H: f32 = 52.0;
+
+fn housekeeping_item_icon(kind: &ItemKind) -> Icon {
+    match kind {
+        ItemKind::Project { .. } => Icon::Folder,
+        ItemKind::Workspace { .. } => Icon::GitBranch,
+        ItemKind::Agent { .. } => Icon::Bot,
+        ItemKind::Checkout { .. } => Icon::FolderGit2,
+        ItemKind::StateFile { kind: StateFileKind::ActiveGitCache | StateFileKind::UnusedGitCache, .. } => {
+            Icon::FolderGit2
+        }
+        ItemKind::StateFile { .. } => Icon::FileText,
+        ItemKind::CaseRecord { .. } => Icon::Bug,
+    }
+}
+
+fn show_housekeeping(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
+    let reports = &state.bug_reports;
+    let hk = &reports.housekeeping;
+    let back = TextButton::new(ButtonKind::Ghost, "All bug reports").icon(Icon::ArrowLeft);
+    if back.show(ui, p).clicked() {
+        todo.push(Do::Housekeeping(false));
+    }
+    ui.add_space(4.0);
+    page_header(
+        ui,
+        p,
+        "Housekeeping",
+        "Clean up old projects, workspaces, checkout folders, crash logs, and caches.",
+        |ui| {
+            let busy = hk.scanning || hk.cleaning;
+            let rescan = TextButton::new(
+                ButtonKind::Secondary,
+                if hk.scanning { "Scanning" } else { "Rescan" },
+            );
+            let rescan = if hk.scanning { rescan.busy() } else { rescan.icon(Icon::RefreshCw) };
+            ui.add_enabled_ui(!busy && !reports.is_elsewhere(), |ui| {
+                if rescan.show(ui, p).clicked() {
+                    todo.push(Do::Act(Action::ScanHousekeeping(hk.scope)));
+                }
+            });
+        },
+    );
+    if reports.is_elsewhere() {
+        notice(
+            ui,
+            p,
+            Icon::Info,
+            Tone::Info,
+            "Another TPUI window takes care of the bug reports, so housekeeping is disabled here.",
+        );
+        return;
+    }
+    if obstacle(state).is_some() {
+        notice(
+            ui,
+            p,
+            Icon::Info,
+            Tone::Info,
+            "Not connected to the local Paseo daemon. Local files can still be cleaned, while Paseo projects and workspaces are skipped.",
+        );
+        ui.add_space(12.0);
+    }
+
+    let confirm_key = egui::Id::unique("bug_housekeeping_confirm");
+    let mut confirming: bool = ui.data(|data| data.get_temp(confirm_key)).unwrap_or(false);
+    let busy = hk.scanning || hk.cleaning;
+
+    card(ui, p, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(next_scope) = segmented_control(ui, p, &Scope::ALL, hk.scope)
+                && !busy
+            {
+                confirming = false;
+                ui.data_mut(|data| data.remove::<bool>(confirm_key));
+                todo.push(Do::HousekeepingScope(next_scope));
+            }
+        });
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(muted(p, hk.scope.summary())).wrap());
+
+        if let Some(result) = &hk.last_result {
+            ui.add_space(10.0);
+            let (icon, tone) = if result.errors.is_empty() {
+                (Icon::CircleCheck, Tone::Success)
+            } else {
+                (Icon::TriangleAlert, Tone::Warning)
+            };
+            icon_line(ui, p, icon, tone.color(p), &result.summary());
+            for error in result.errors.iter().take(3) {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(muted(p, error)).wrap());
+            }
+        }
+
+        if let Some(report) = &hk.report {
+            ui.add_space(10.0);
+            hairline(ui, p);
+            ui.add_space(10.0);
+            let (selected_count, selected_bytes) = report.selected_stats(&hk.selected);
+            let total_count = report.items.len();
+            let total_bytes = report.total_bytes();
+            let summary_text = if hk.cleaning {
+                "Cleaning selected items…".to_owned()
+            } else if hk.scanning {
+                "Scanning bug report files and workspaces…".to_owned()
+            } else if total_count == 0 {
+                "Nothing found in this scope.".to_owned()
+            } else if selected_count == 0 {
+                if total_bytes > 0 {
+                    format!(
+                        "0 of {} selected · {} reclaimable",
+                        plural(total_count, "item"),
+                        crate::tp::format_size_bytes(total_bytes)
+                    )
+                } else {
+                    format!("0 of {} selected", plural(total_count, "item"))
+                }
+            } else if selected_bytes > 0 {
+                format!(
+                    "{} of {total_count} selected · {} to free",
+                    plural(selected_count, "item"),
+                    crate::tp::format_size_bytes(selected_bytes)
+                )
+            } else {
+                format!("{} of {total_count} selected", plural(selected_count, "item"))
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if confirming && selected_count > 0 && !busy {
+                        if let Some(yes) = confirm_removal(ui, p, "Clean") {
+                            ui.data_mut(|data| data.remove::<bool>(confirm_key));
+                            ui.ctx().request_repaint();
+                            if yes {
+                                todo.push(Do::HousekeepingRun);
+                            }
+                        }
+                        let ask = if selected_bytes > 0 {
+                            format!(
+                                "Clean {} and free {}?",
+                                plural(selected_count, "item"),
+                                crate::tp::format_size_bytes(selected_bytes)
+                            )
+                        } else {
+                            format!("Clean {}?", plural(selected_count, "item"))
+                        };
+                        ui.label(muted(p, ask));
+                    } else {
+                        let label = if hk.cleaning {
+                            "Cleaning".to_owned()
+                        } else if selected_count > 0 {
+                            format!("Clean {selected_count}")
+                        } else {
+                            "Clean selected".to_owned()
+                        };
+                        let clean = TextButton::new(ButtonKind::Primary, &label);
+                        let clean = if hk.cleaning {
+                            clean.busy()
+                        } else {
+                            clean.icon(Icon::BrushCleaning)
+                        };
+                        let resp = ui
+                            .add_enabled_ui(selected_count > 0 && !busy, |ui| clean.show(ui, p))
+                            .inner;
+                        if clicked_alone(&resp) {
+                            ui.data_mut(|data| data.insert_temp(confirm_key, true));
+                            ui.ctx().request_repaint();
+                        }
+                        if total_count > 0 && !busy {
+                            if selected_count > 0
+                                && TextButton::new(ButtonKind::Ghost, "Clear")
+                                    .show(ui, p)
+                                    .clicked()
+                            {
+                                todo.push(Do::HousekeepingClearSelection);
+                            }
+                            if selected_count < total_count
+                                && TextButton::new(ButtonKind::Ghost, "Select all")
+                                    .show(ui, p)
+                                    .clicked()
+                            {
+                                todo.push(Do::HousekeepingSelectAll);
+                            }
+                            let defaults = report.default_selection();
+                            if defaults != hk.selected
+                                && !defaults.is_empty()
+                                && TextButton::new(ButtonKind::Ghost, "Defaults")
+                                    .show(ui, p)
+                                    .clicked()
+                            {
+                                todo.push(Do::HousekeepingSelectDefault);
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(muted(p, summary_text));
+                    });
+                });
+            });
+        }
+    });
+    ui.add_space(16.0);
+
+    let Some(report) = &hk.report else {
+        card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(20.0)), Sense::hover());
+                paint_spinner(ui.painter(), rect.center(), 7.0, p.accent_text(), ui.input(|i| i.time));
+                ui.add_space(6.0);
+                ui.label(muted(p, "Scanning projects, workspaces, checkout folders, and crash logs…"));
+            });
+        });
+        return;
+    };
+
+    if report.is_empty() {
+        let detail = if hk.scope == Scope::AllIdle {
+            "No idle bug projects, workspaces, checkout folders, crash logs, or caches were found."
+        } else {
+            "Nothing matched this scope. Switch to “All idle” to inspect every inactive bug report."
+        };
+        empty_state(ui, p, Icon::ShieldCheck, "Nothing to clean up", detail, None);
+        return;
+    }
+
+    for category in Category::ALL {
+        let items: Vec<&Item> = report.by_category(category).collect();
+        if items.is_empty() {
+            continue;
+        }
+        show_housekeeping_category(ui, p, category, &items, &hk.selected, busy, todo);
+    }
+}
+
+fn show_housekeeping_category(
+    ui: &mut Ui,
+    p: &Palette,
+    category: Category,
+    items: &[&Item],
+    selected: &std::collections::HashSet<String>,
+    disabled: bool,
+    todo: &mut Vec<Do>,
+) {
+    let category_bytes: u64 = items
+        .iter()
+        .fold(0u64, |sum, item| sum.saturating_add(item.bytes.unwrap_or(0)));
+    let all_selected = items.iter().all(|item| selected.contains(&item.key));
+
+    ui.horizontal(|ui| {
+        ui.set_min_height(ui_row(CONTROL_HEIGHT));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new(category.title())
+                .font(ui_font(Weight::SemiBold, 13.0))
+                .color(p.foreground),
+        );
+        ui.label(muted(p, items.len().to_string()));
+        if category_bytes > 0 {
+            ui.label(muted(p, format!("· {}", crate::tp::format_size_bytes(category_bytes))));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = if all_selected { "Deselect all" } else { "Select all" };
+            ui.add_enabled_ui(!disabled, |ui| {
+                if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
+                    todo.push(Do::HousekeepingSelectCategory(category, !all_selected));
+                }
+            });
+        });
+    });
+    ui.add_space(6.0);
+
+    list_card(ui, p, |ui| {
+        let row_h = ui_row(HOUSEKEEPING_ROW_H);
+        let size = Vec2::new(ui.available_width(), row_h * items.len() as f32);
+        let (block, _) = ui.allocate_exact_size(size, Sense::hover());
+        let view = ui.clip_rect();
+        let first = ((view.top() - block.top()) / row_h).floor().max(0.0) as usize;
+        let last = ((view.bottom() - block.top()) / row_h).ceil().max(0.0) as usize;
+        for (i, item) in items.iter().enumerate().take(last).skip(first) {
+            let top = block.top() + row_h * i as f32;
+            let row = Rect::from_x_y_ranges(block.x_range(), top..=top + row_h);
+            if i > 0 {
+                ui.painter().hline(row.x_range(), row.top(), Stroke::new(1.0, p.border));
+            }
+            let checked = selected.contains(&item.key);
+            if show_housekeeping_row(ui, p, item, row, checked, disabled) {
+                todo.push(Do::HousekeepingToggle(item.key.clone()));
+            }
+        }
+    });
+    ui.add_space(18.0);
+}
+
+fn show_housekeeping_row(
+    ui: &mut Ui,
+    p: &Palette,
+    item: &Item,
+    row: Rect,
+    checked: bool,
+    disabled: bool,
+) -> bool {
+    let id = ui.scope_id().with(("bug_hk_row", &item.key));
+    let sense = if disabled { Sense::hover() } else { Sense::click() };
+    let resp = ui.interact(row, id, sense);
+    let hot = !disabled && (resp.hovered() || resp.has_focus());
+    paint_hover(ui, p, resp.id, row, CornerRadius::ZERO, hot);
+    paint_focus_ring(ui, p, row.shrink(1.0), &resp);
+
+    let cy = row.center().y;
+    let box_rect = Rect::from_center_size(Pos2::new(row.left() + 24.0, cy), Vec2::splat(16.0));
+    let fill = if checked { p.accent } else { Color32::TRANSPARENT };
+    let stroke_color = if checked { p.accent } else if hot { p.foreground_muted } else { p.border_accent };
+    ui.painter()
+        .rect(box_rect, CornerRadius::same(4), fill, Stroke::new(1.5, stroke_color), egui::StrokeKind::Inside);
+    if checked {
+        paint_icon(ui, Icon::Check, box_rect.center(), 11.0, p.on_accent(p.accent));
+    }
+
+    let icon_at = Pos2::new(row.left() + 48.0, cy);
+    paint_icon(ui, housekeeping_item_icon(&item.kind), icon_at, 15.0, p.foreground_muted);
+
+    let mut right = row.right() - 16.0;
+    if let Some(bytes) = item.bytes.filter(|bytes| *bytes > 0) {
+        let size_text = crate::tp::format_size_bytes(bytes);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(size_text, ui_mono(12.0), p.foreground_muted);
+        let width = galley.size().x;
+        let at = Pos2::new(right - width, cy - galley.size().y * 0.5);
+        ui.painter().galley(at, galley, p.foreground_muted);
+        right -= width + 14.0;
+    }
+
+    let left = row.left() + 64.0;
+    let line = ui_row(9.0);
+    let title_color = if disabled { p.foreground_muted } else { p.foreground };
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy - line,
+        (right - left).max(0.0),
+        &item.title,
+        ui_font(Weight::Medium, 13.0),
+        title_color,
+    );
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy + line,
+        (right - left).max(0.0),
+        &item.detail,
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_muted,
+    );
+
+    resp.widget_info(|| {
+        WidgetInfo::selected(
+            Role::CheckBox,
+            !disabled,
+            checked,
+            format!("{}, {}", item.title, item.detail),
+        )
+    });
+    !disabled && resp.clicked()
 }
 
 // ---------------------------------------------------------------------------
