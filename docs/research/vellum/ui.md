@@ -94,7 +94,7 @@ Share records across Explorer, Overview and workspace cards.
 | [Tabs](https://github.com/hexuai/hexu-ui/blob/main/src/tabs_layout.rs), splits, workspace presets and [session restore](https://github.com/hexuai/hexu-ui/blob/main/src/session.rs) | Explicitly saved templates with stable targets | Never control another device’s live tabs. Keep monitor geometry, cursor, scroll, open cards, last selection and unsent input local. |
 | [Stroll](https://github.com/hexuai/hexu-ui/blob/main/src/ui/stroll.rs), [Vibe](https://github.com/hexuai/hexu-ui/blob/main/src/band.rs), graph and visual themes | Status transitions and optional history buckets | Audio, animation timing, appearance previews, fonts, motion policy, textures and frame invalidation |
 | [Clipboard](https://github.com/hexuai/hexu-ui/blob/main/src/clipboard_sync.rs), voice, pairing, terminal, ports and uploads | No new payload | Preserve opt-in transport, filtering, OS permissions and short-lived capabilities. Never archive content. |
-| [Compact layout](https://github.com/hexuai/hexu-ui/blob/main/src/ui/phone.rs) and [mobile bridge](https://github.com/hexuai/hexu-ui/blob/main/mobile/src/lib.rs) | Small versioned read models if adopted | Distinct clients need separate integration beyond Rust bindings. Preserve stock connections. |
+| [Compact layout](https://github.com/hexuai/hexu-ui/blob/main/src/ui/phone.rs) and [mobile bridge](https://github.com/hexuai/hexu-ui/blob/6dd6afd3b90d2618176da97dcae17735b9740ca8/mobile/src/lib.rs) | Small versioned read models if adopted | Distinct clients need separate integration beyond Rust bindings. Preserve stock connections. |
 
 ## Five places where the rules matter
 

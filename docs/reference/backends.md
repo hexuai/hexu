@@ -83,4 +83,4 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - **Port forwarding:** [port_forward.rs](https://github.com/hexuai/hexu-ui/blob/main/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
 - **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/paseo`); unknown schemes count as remote.
 - **Setup, updates, daemon control:** manage the local `hexu-server` installation regardless of shown host.
-- **Mobile client:** [mobile client](https://github.com/hexuai/hexu-ui/blob/main/mobile/README.md) uses its own connection, not `Backend`.
+- **Mobile apps:** The [Android and iOS apps](../user/mobile.md) use client connections to the daemon. The server’s `Backend` trait runs on the host.
