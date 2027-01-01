@@ -363,34 +363,8 @@ pub struct IsolatedProfileOpenRequest {
 
 /// Default root directory where `paseo-subscriptions` stores isolated browser profiles.
 pub fn subscriptions_browser_profiles_dir() -> PathBuf {
-    if let Ok(paseo_home) = std::env::var("PASEO_HOME")
-        && !paseo_home.trim().is_empty()
-    {
-        return PathBuf::from(paseo_home)
-            .join("paseo-subscriptions")
-            .join("data")
-            .join("browser-profiles");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".paseo")
-            .join("paseo-subscriptions")
-            .join("data")
-            .join("browser-profiles");
-    }
-    #[cfg(windows)]
-    if let Ok(profile) = std::env::var("USERPROFILE")
-        && !profile.trim().is_empty()
-    {
-        return PathBuf::from(profile)
-            .join(".paseo")
-            .join("paseo-subscriptions")
-            .join("data")
-            .join("browser-profiles");
-    }
-    std::env::temp_dir()
+    crate::places::paseo_home()
+        .unwrap_or_else(std::env::temp_dir)
         .join("paseo-subscriptions")
         .join("data")
         .join("browser-profiles")
@@ -1079,23 +1053,9 @@ fn discover_browser_binary() -> Option<PathBuf> {
 }
 
 fn browser_profile_dir() -> PathBuf {
-    if let Ok(paseo_home) = std::env::var("PASEO_HOME")
-        && !paseo_home.trim().is_empty()
-    {
-        return PathBuf::from(paseo_home).join("hexu-ui-browser-profile");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(".paseo").join("hexu-ui-browser-profile");
-    }
-    #[cfg(windows)]
-    if let Ok(profile) = std::env::var("USERPROFILE")
-        && !profile.trim().is_empty()
-    {
-        return PathBuf::from(profile).join(".paseo").join("hexu-ui-browser-profile");
-    }
-    std::env::temp_dir().join("hexu-ui-browser-profile")
+    crate::session::state_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("hexu-ui"))
+        .join("browser-profile")
 }
 
 fn local_hostname() -> String {
@@ -1293,7 +1253,7 @@ fn prepare_profile_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
                 let fallback = primary
                     .parent()
                     .unwrap_or(&primary)
-                    .join("hexu-ui-browser-profiles")
+                    .join("more-browser-profiles")
                     .join(new_uuid_v4());
                 std::fs::create_dir_all(&fallback).map_err(|err| {
                     format!("Cannot create fallback browser profile {}: {err}", fallback.display())

@@ -138,18 +138,7 @@ fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
     if cfg!(test) || std::env::var("HEXU_UI_RESUME_CACHE").as_deref() == Ok("0") {
         return None;
     }
-    let home = std::env::var("PASEO_HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|h| std::path::PathBuf::from(h).join(".paseo"))
-                .filter(|p| p.is_absolute())
-        })?;
+    let home = crate::places::paseo_home().filter(|home| home.is_absolute())?;
     Some(home.join("tp3-snapshot-cache.db"))
 }
 

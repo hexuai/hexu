@@ -41,7 +41,7 @@ const GROUPS: &[Destination] = &[
     group(Animations, "Interface transitions", "hover selection tab pill glide fade"),
     group(Animations, "Glass lighting", "liquid glass vista aero pointer sheen"),
     group(Animations, "Ambient motion", "home new workspace backdrop vibe orb"),
-    group(Animations, "Home animation", "turbine logo new workspace backdrop"),
+    group(Animations, "Home animation", "logo hexagon new workspace backdrop"),
     group(Animations, "Arena visualizations", "agent arena duel battle sounds"),
     group(Animations, "Status motion", "working spinner pulse lightbox"),
     group(Animations, "Agent graph and arena", "agent graph orbit travel arena"),
@@ -245,7 +245,7 @@ const GROUPS: &[Destination] = &[
         "Updates",
         "hexu-ui check auto update download updates restart automatically install version release github rollback roll back earlier skipped",
     ),
-    group(Updates, "hexu daemon", "paseo hexu launcher check install restart reload update rollback roll back skipped"),
+    group(Updates, "hexu daemon", "paseo hexud launcher cli check install restart reload update rollback roll back skipped"),
     advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
 ];
 

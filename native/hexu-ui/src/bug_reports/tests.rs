@@ -1376,8 +1376,7 @@ fn distinct_bugs_share_one_hexu_bug_triage_project_with_one_workspace_per_bug() 
 }
 
 #[test]
-fn reuses_existing_hexu_bug_triage_project_and_migrates_legacy_name() {
-    // 1. Existing "hexu Bug Triage" project is reused without add or rename.
+fn reuses_an_existing_bug_triage_project() {
     let mut app = App::new(Level::Pull);
     app.add_project_to_state("prj_existing", "hexu-bugs", Some("hexu Bug Triage"), "/other/root");
     app.crash(1);
@@ -1389,26 +1388,6 @@ fn reuses_existing_hexu_bug_triage_project_and_migrates_legacy_name() {
         [UiCommand::Ask(Ask::BugTriageCreateWorkspace { project_id, path, .. })]
             if project_id == "prj_existing" && path == "/work/bug"
     ));
-
-    // 2. Existing legacy "hexu-ui Bug Triage" or "hexu-ui Crash Triage" project is reused and renamed in place.
-    for legacy in ["hexu Bug Triage", "hexu Crash Triage"] {
-        let mut app = App::new(Level::Pull);
-        app.add_project_to_state("prj_legacy", "hexu-bugs", Some(legacy), "/other/root");
-        app.crash(1);
-        app.begin(Step::Cause);
-        app.answer(prepared());
-        let provisioned = app.drive_provisioning();
-        assert!(
-            matches!(
-                provisioned.as_slice(),
-                [
-                    UiCommand::Ask(Ask::BugTriageRenameProject { project_id, name }),
-                    UiCommand::Ask(Ask::BugTriageCreateWorkspace { project_id: ws_prj, .. }),
-                ] if project_id == "prj_legacy" && name == "hexu Bug Triage" && ws_prj == "prj_legacy"
-            ),
-            "legacy project {legacy} should be renamed in place and reused: {provisioned:?}"
-        );
-    }
 }
 
 #[test]
@@ -1584,7 +1563,7 @@ fn cli_crashes_make_one_case_and_route_agents_to_cli_source() {
     let fix = prompts::fix_prompt(1, &Task { component: case.component, ..Task::default() });
     assert!(triage.contains("a crash of the hexu CLI"));
     for prompt in [triage, fix] {
-        assert!(prompt.contains("`source/hexu/`") && prompt.contains("`source/src/hexu/`"));
+        assert!(prompt.contains("`source/src/hexu/`"));
         assert!(!prompt.contains("`source/paseo`"));
     }
 }

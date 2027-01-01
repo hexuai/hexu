@@ -26,7 +26,7 @@ pub fn is_flatpak() -> bool {
 
 /// The name of the desktop entry, which desktops also look up the icon and settings by.
 pub fn app_id() -> String {
-    std::env::var("FLATPAK_ID").ok().filter(|_| is_flatpak()).unwrap_or_else(|| "hexu-ui".to_owned())
+    std::env::var("FLATPAK_ID").ok().filter(|_| is_flatpak()).unwrap_or_else(|| "hexu".to_owned())
 }
 
 /// Tells running windows apart. Every Flatpak counts its processes from 1.

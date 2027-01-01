@@ -42,11 +42,16 @@ pub struct BiasContext {
     pub terms: Vec<BiasTerm>,
 }
 
+/// How speech engines write names that are not words, without spaces. Only in full: by sound, `hexu`
+/// is too close to `hex`.
+const HEARD_AS: [(&str, &str); 5] =
+    [("hexyou", "hexu"), ("hecksyou", "hexu"), ("hexoo", "hexu"), ("hexew", "hexu"), ("hexyouui", "hexuui")];
+
 /// High-signal core hexu and developer vocabulary included when context biasing is on.
 pub const CORE_DOMAIN_TERMS: &[&str] = &[
     "hexu",
     "Paseo",
-    "hexu",
+    "hexu-ui",
     "Vibe Mode",
     "Better Paseo",
     "Visual Ask",
@@ -780,7 +785,6 @@ pub fn extract_from_state(state: &AppState) -> BiasContext {
 
 /// Computes a deterministic, compact phonetic key (Metaphone-inspired) for ASCII text.
 /// Designed so common ASR homophones collapse together:
-/// - `"turbo pass eo"` / `"hexu"` -> `"TRBPS"`
 /// - `"poor for"` / `"por four"` / `"Porffor"` -> `"PRFR"`
 /// - `"ghost tea"` / `"Ghostty"` -> `"GSTI"`
 /// - `"sort ee"` / `"sore tee"` / `"Sortie"` -> `"SRTI"`
@@ -1135,6 +1139,11 @@ impl ContextBiaser {
                 }
             }
         }
+        for (heard, name) in HEARD_AS {
+            if let Some(&idx) = exact_compact.get(name) {
+                exact_compact.entry(heard.to_owned()).or_insert(idx);
+            }
+        }
 
         Self {
             terms,
@@ -1243,14 +1252,14 @@ impl ContextBiaser {
             consider(idx, score);
         }
 
-        // Strategy B: Spelled-out acronym / mixed initialism (`"tee pee you eye"` -> `hexu-ui`, `"web g p u"` -> `WebGPU`).
+        // Strategy B: Spelled-out acronym / mixed initialism (`"double you g p u"` -> `WGPU`, `"web g p u"` -> `WebGPU`).
         if span.len() >= 2
             && let Some((idx, score)) = self.match_spelled_acronym(span)
         {
             consider(idx, score);
         }
 
-        // Strategy C: Exact compacted alphanumeric match (`"turbo paseo"` -> `hexu`, `"micro vm"` -> `MicroVM`).
+        // Strategy C: Exact compacted alphanumeric match (`"hex you"` -> `hexu`, `"micro vm"` -> `MicroVM`).
         let mut span_compact = String::new();
         for tok in span {
             for ch in tok.core_lower.chars() {
@@ -1284,7 +1293,10 @@ impl ContextBiaser {
                     && !(term.is_filename && !span_has_ext_hint(span, &term.file_ext))
                 {
                     // Guard against accidental 2-word common-English collisions with a single common word.
-                    if is_distinctive_term(&term.canonical) || term.source == BiasSource::UserCustom {
+                    if is_distinctive_term(&term.canonical)
+                        || term.source == BiasSource::UserCustom
+                        || HEARD_AS.iter().any(|(heard, _)| *heard == span_compact)
+                    {
                         consider(idx, 1.45 + 0.15 * span.len() as f32);
                     }
                 }
@@ -1432,8 +1444,8 @@ impl ContextBiaser {
         if !has_spelled_or_short_signal || letters.len() < 3 {
             return None;
         }
-        // Require at least 3 spelled elements for all-word acronyms like `"tee pee you eye"`,
-        // or at least 1 explicit single-letter/acronym token (`"hexu ui"`, `"micro v m"`, `"web g p u"`).
+        // Require at least 3 spelled elements for all-word acronyms like `"ess dee kay"`,
+        // or at least 1 explicit single-letter/acronym token (`"micro v m"`, `"web g p u"`).
         let has_short_token = span
             .iter()
             .any(|t| t.core_lower.len() <= 2 && t.core_lower.chars().all(|c| c.is_ascii_alphanumeric()));
@@ -1666,9 +1678,9 @@ fn extract_spoken_filename_parts<'a>(span: &'a [Token<'a>]) -> Option<(&'a [Toke
 fn spoken_letter_is_explicit(tok: &str) -> bool {
     matches!(
         tok,
-        "tee" | "pee" | "teepee" | "vee" | "gee" | "dee" | "bee" | "ef" | "eff" | "el" | "ell"
+        "tee" | "pee" | "vee" | "gee" | "dee" | "bee" | "ef" | "eff" | "el" | "ell"
             | "em" | "en" | "es" | "ess" | "ex" | "kay" | "jay" | "cue" | "zee" | "zed" | "aitch"
-            | "aye" | "ee" | "ui" | "hexu" | "vm" | "gl" | "gpu" | "api" | "rpc"
+            | "aye" | "ee" | "ui" | "vm" | "gl" | "gpu" | "api" | "rpc"
     )
 }
 
@@ -1743,7 +1755,6 @@ fn spoken_letter_token(tok: &str, allow_digit_word: bool) -> Option<&'static str
         "ex" => Some("x"),
         "why" => Some("y"),
         "zee" | "zed" => Some("z"),
-        "teepee" | "hexu" => Some("hexu"),
         "ui" => Some("ui"),
         "vm" => Some("vm"),
         "gl" => Some("gl"),
@@ -2061,9 +2072,10 @@ mod tests {
         let b = test_biaser(&[], &["native/hexu-ui/src/ui/sidebar.rs", "native/hexu-ui/src/ui/voice_settings.rs", "site/build.ts"]);
 
         let cases = [
-            ("open turbo pass eo and check the logs", "open hexu and check the logs"),
-            ("rebuild tee pee you eye in release mode", "rebuild hexu in release mode"),
-            ("check hexu ui frame timing", "check hexu frame timing"),
+            ("open hex you and check the logs", "open hexu and check the logs"),
+            ("rebuild hex you ui in release mode", "rebuild hexu-ui in release mode"),
+            ("check hexu ui frame timing", "check hexu-ui frame timing"),
+            ("Hexu is open", "hexu is open"),
             ("run poor for tests on linux", "run Porffor tests on linux"),
             ("benchmark por four startup latency", "benchmark Porffor startup latency"),
             ("enable ghost tea terminal support", "enable Ghostty terminal support"),
@@ -2079,7 +2091,7 @@ mod tests {
             ("edit sidebar dot rs and voice settings dot rs", "edit sidebar.rs and voice_settings.rs"),
             ("run build dot ts for the site", "run build.ts for the site"),
             ("update cargo dot toml and package dot json", "update Cargo.toml and package.json"),
-            ("check turbo pass eo's voice settings dot rs", "check hexu's voice_settings.rs"),
+            ("check hex you's voice settings dot rs", "check hexu's voice_settings.rs"),
         ];
 
         for (raw, expected) in cases {
@@ -2123,6 +2135,7 @@ mod tests {
             "Please schedule a reminder for ten minutes from now.",
             "Open the voice settings and mute the speakers.",
             "Make sure you get the latest version before testing.",
+            "Use a hex color and a hex value for the border.",
             "The cargo ship arrived at the port on Tuesday.",
             "We saw a bee hive near the garden gate.",
             "Wait for the build to finish, then check the status.",
@@ -2230,7 +2243,7 @@ mod tests {
         state.apply_dictation_actions(
             &ctx,
             vec![crate::dictation::DictationAction::FinalTranscript(
-                "open sidebar dot rs in turbo pass eo with space time d b".into(),
+                "open sidebar dot rs in hex you with space time d b".into(),
             )],
         );
         assert_eq!(
@@ -2243,9 +2256,9 @@ mod tests {
         state.apply_dictation_actions(
             &ctx,
             vec![crate::dictation::DictationAction::FinalTranscript(
-                "open sidebar dot rs in turbo pass eo".into(),
+                "open sidebar dot rs in hex you".into(),
             )],
         );
-        assert_eq!(state.composer_text, "open sidebar dot rs in turbo pass eo");
+        assert_eq!(state.composer_text, "open sidebar dot rs in hex you");
     }
 }

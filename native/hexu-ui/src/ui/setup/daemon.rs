@@ -79,7 +79,7 @@ fn probe() -> Survey {
         .and_then(hexu_cli::StatusReport::listen)
         .and_then(local_url)
         .or_else(lock_url);
-    let switched = found.active == Some(Runtime::Hexu) && hexu_cli::look().is_ok_and(|local| local.is_switched);
+    let switched = found.active == Some(Runtime::Hexu) && hexu_cli::look().is_ok_and(|local| local.earlier.is_some());
     #[cfg(windows)]
     let mut sampler = crate::gpu::GpuSampler::new_portable();
     #[cfg(not(windows))]
@@ -469,9 +469,9 @@ impl Daemon {
                 });
                 row_rule(ui, p);
                 if self.offers_cli_install() {
-                    let detail = "hexu installs and updates the hexu daemon.";
-                    setting_row(ui, p, "hexu is not installed", detail, |ui| {
-                        if choose(ui, "Install hexu") {
+                    let detail = "It installs and updates the hexu daemon.";
+                    setting_row(ui, p, "The hexu CLI is not installed", detail, |ui| {
+                        if choose(ui, "Install hexu CLI") {
                             self.install_cli(ui.ctx());
                         }
                     });
@@ -585,7 +585,7 @@ fn start(
         send(Event::Status("Switching services"));
         match choice {
             Runtime::Hexu if !local.report.runs_hexu() => hexu_cli::switch(&local),
-            Runtime::StandardPaseo if local.is_switched => hexu_cli::go_back(local.service.as_deref().ok_or_else(|| START_FAILED.to_owned())?),
+            Runtime::StandardPaseo => hexu_cli::go_back(local.earlier.as_deref().ok_or_else(|| START_FAILED.to_owned())?),
             _ => return Err(START_FAILED.to_owned()),
         }
         .map_err(|_| START_FAILED.to_owned())?;
@@ -652,7 +652,7 @@ mod tests {
 
         assert_eq!(
             install_error(&hexu_cli::Trouble::Missing),
-            "hexu is not installed on this computer."
+            "The hexu CLI is not installed on this computer."
         );
     }
 

@@ -7,6 +7,7 @@ use crate::sidebar_tree::{
 use crate::state::AppState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Folders, each with the folder of its project.
 pub type Places = BTreeMap<String, String>;
@@ -62,11 +63,12 @@ pub fn with_worktrees(mut places: Places) -> Places {
     places
 }
 
-/// Where the daemon keeps its data.
+/// Where the daemon keeps its data: `PASEO_HOME`, or where `~/.hexu/paseo` leads.
 pub fn paseo_home() -> Option<PathBuf> {
+    static LINKED: OnceLock<Option<PathBuf>> = OnceLock::new();
     let set = std::env::var_os("PASEO_HOME").filter(|home| !home.is_empty());
     set.map(PathBuf::from)
-        .or_else(|| Some(std::env::home_dir()?.join(".paseo")))
+        .or_else(|| LINKED.get_or_init(|| Some(crate::paseo_home::linked(&std::env::home_dir()?))).clone())
 }
 
 /// `path` with links followed as far as it exists.

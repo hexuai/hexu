@@ -148,11 +148,11 @@ fn xdg_cache_home() -> Option<String> {
     std::env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty())
 }
 
-fn paseo_home_override() -> Option<String> {
+fn local_paseo_home() -> Option<String> {
     if cfg!(test) {
         return None;
     }
-    std::env::var("PASEO_HOME").ok().filter(|v| !v.is_empty())
+    crate::places::paseo_home()?.into_os_string().into_string().ok()
 }
 
 /// Whether a folder of the daemon's host, which may run another system, is for temporary or cache files.
@@ -188,7 +188,7 @@ fn is_temporary_in(folder: &str, xdg_cache: Option<&str>) -> bool {
 
 /// Whether a folder belongs to Paseo's own managed state (e.g. `~/.paseo/workspaces`, `~/.paseo/worktrees`, or `PASEO_HOME`).
 fn is_paseo_folder(folder: &str) -> bool {
-    is_paseo_folder_in(folder, paseo_home_override().as_deref())
+    is_paseo_folder_in(folder, local_paseo_home().as_deref())
 }
 
 fn is_paseo_folder_in(folder: &str, paseo_home: Option<&str>) -> bool {

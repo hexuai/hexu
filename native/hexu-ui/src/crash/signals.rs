@@ -397,8 +397,8 @@ mod tests {
         let mut names: Vec<_> = std::fs::read_dir(&dir).expect("the folder").map(|file| file.expect("a file").file_name()).collect();
         names.sort();
         assert_eq!(names.len(), 2, "{names:?}");
-        assert_eq!(names[0], "native-2-1.log");
-        assert!(names[1].to_string_lossy().starts_with("hexu-ui-"), "{names:?}");
+        assert!(names[0].to_string_lossy().starts_with("hexu-ui-"), "{names:?}");
+        assert_eq!(names[1], "native-2-1.log");
         std::fs::remove_dir_all(dir).expect("the folder");
     }
 

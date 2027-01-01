@@ -24,7 +24,7 @@ fn the_same_crash_has_the_same_id_in_the_next_version() {
     let later = ["core::slice::index", "hexu_ui::ui::tabs::show::hfedcba9876543210", "hexu_ui::ui::render_app"];
     let next = CrashLog { version: "1.1".into(), ..log("the len is 12 but the index is 12", "src/ui/tabs.rs:44:9", &later) };
     assert_eq!(first.id(), next.id());
-    assert!(first.id().len() == 21 && first.id().starts_with("hexu-ui-"));
+    assert!(first.id().len() == 24 && first.id().starts_with("hexu-ui-"));
 }
 
 #[test]
@@ -189,25 +189,12 @@ fn detects_and_groups_cli_records_alongside_gui_and_daemon_logs() {
     assert_eq!(logs.iter().map(|(_, log)| log.component()).collect::<Vec<_>>(),
         [Component::Hexu, Component::Hexu, Component::Paseo, Component::HexuUi]);
     let (id, cli_log) = &logs[1];
-    assert!(id.starts_with("hexu-"));
+    assert!(id.starts_with("hexu-cli-"));
     assert_ne!(*id, logs[0].0);
     assert_eq!((cli_log.times.as_slice(), cli_log.count, cli_log.version.as_str()), (&[30, 40][..], 2, "1.2.3"));
     assert_eq!(load(&state), logs, "reading again does not count the same events twice");
     forget(&state, id);
     assert_eq!(load(&state).len(), 3);
     assert!(cli.join("50.json").is_file(), "forgetting this case leaves the other CLI crash");
-    std::fs::remove_dir_all(state).expect("removed");
-}
-
-#[test]
-fn existing_daemon_logs_keep_their_bug_id_when_the_crash_returns() {
-    let state = folder("legacy-daemon");
-    let dir = state.join(FOLDER);
-    let daemon = CrashLog { kind: Kind::Daemon, count: 1, times: vec![20], ..log("uncaught", "", &[]) };
-    let legacy = daemon.id().replacen("paseo-", "hexu-ui-", 1);
-    write_private(&dir, &format!("{legacy}.json"), &serde_json::to_vec(&daemon).expect("JSON")).expect("legacy log");
-    add(&dir, daemon, 30).expect("repeat");
-    let [(id, log)] = load(&state).try_into().expect("one crash");
-    assert_eq!((id, log.component(), log.count), (legacy, Component::Paseo, 2));
     std::fs::remove_dir_all(state).expect("removed");
 }

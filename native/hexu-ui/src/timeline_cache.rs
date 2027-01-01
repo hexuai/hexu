@@ -3,7 +3,7 @@
 //! Combines two local storage tiers off the UI thread:
 //! 1. Read-only SQLite reads from the local daemon's `paseo.db` (`timeline_scopes`,
 //! `timeline_rows`, `timeline_text`), which bypass the daemon's event loop.
-//! 2. A private compressed SQLite LRU cache (`$XDG_STATE_HOME/hexu-ui/timeline-cache.db`) that keeps
+//! 2. A private compressed SQLite LRU cache (`~/.hexu/ui/timeline-cache.db`) that keeps
 //! recently viewed conversations across restarts and for remote daemons.
 //!
 //! SQLite I/O, JSON decoding, markdown parsing, diff-stat calculation, and row indexing run on the

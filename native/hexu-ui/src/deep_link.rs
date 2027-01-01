@@ -12,7 +12,7 @@ use std::io;
 use std::time::Duration;
 use url::Url;
 
-const SCHEMES: [&str; 3] = ["hexu", "paseo", "hexu"];
+const SCHEMES: [&str; 2] = ["hexu", "paseo"];
 const MAX_URL_BYTES: usize = 4096;
 const MAX_ID_CHARS: usize = 256;
 #[cfg(any(unix, windows))]
@@ -68,7 +68,7 @@ impl fmt::Display for DeepLinkError {
             Self::Empty => f.write_str("empty deep link"),
             Self::TooLong => f.write_str("deep link exceeds maximum length"),
             Self::UnsafeCharacters => f.write_str("deep link contains control characters"),
-            Self::InvalidScheme => f.write_str("unsupported URL scheme (expected hexu://, paseo://, or hexu://)"),
+            Self::InvalidScheme => f.write_str("unsupported URL scheme (expected hexu:// or paseo://)"),
             Self::InvalidUrl => f.write_str("malformed deep-link URL"),
             Self::InvalidPairingLink(msg) => write!(f, "invalid pairing link: {msg}"),
             Self::MissingTarget => f.write_str("deep link is missing a target identifier"),
@@ -833,9 +833,7 @@ mod tests {
     };
     use serde_json::json;
 
-    const SCHEME_CASES: [&str; 9] = [
-        "hexu", "hexu", "hexu", "paseo", "PASEO", "Paseo", "hexu", "TP", "Tp",
-    ];
+    const SCHEME_CASES: [&str; 6] = ["hexu", "HEXU", "Hexu", "paseo", "PASEO", "Paseo"];
 
     #[test]
     fn deep_link_schemes_share_routes_and_validation() {
@@ -854,7 +852,7 @@ mod tests {
                 assert_eq!(parse(&link), parse(&format!("paseo://{route}")), "{link:?}");
             }
         }
-        assert!(!looks_like_deep_link("xtp://focus"));
+        assert!(!looks_like_deep_link("xhexu://focus"));
     }
 
     #[test]
@@ -1059,7 +1057,7 @@ mod tests {
 
         assert!(ipc::forward_to(&sock, "paseo://agent/ag-42"));
         assert!(ipc::forward_to(&sock, "hexu://workspace/ws-9"));
-        assert!(ipc::forward_to(&sock, "TP://focus"));
+        assert!(ipc::forward_to(&sock, "HEXU://focus"));
         assert!(!ipc::forward_to(&sock, "javascript:alert(1)"));
         assert!(!ipc::forward_to(&sock, "paseo://exec/whoami"));
 

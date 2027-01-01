@@ -1297,7 +1297,7 @@ impl Default for AnimationEffects {
     }
 }
 
-/// Persistent hexu-ui configuration stored at `$XDG_CONFIG_HOME/hexu-ui/config.json`.
+/// Persistent hexu-ui configuration stored at `~/.hexu/ui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
@@ -1890,18 +1890,9 @@ impl AppConfig {
         Self::aot_cache_dir_opt().unwrap_or_default()
     }
 
-    /// Resolves `$XDG_CONFIG_HOME/hexu-ui/config.json`, `%APPDATA%\hexu-ui\config.json` on Windows, or
-    /// `~/.config/hexu-ui/config.json` of the real home when `$HOME` is overridden by
-    /// `paseo-subscriptions`. Returns `None` if no absolute base directory is known.
+    /// Resolves `~/.hexu/ui/config.json`. Returns `None` if no absolute base directory is known.
     pub(crate) fn config_path_opt() -> Option<PathBuf> {
-        let home = crate::plugins::real_user_home();
-        resolve_config_path_with(
-            cfg!(windows),
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            std::env::var_os("APPDATA").as_deref(),
-            std::env::var_os("LOCALAPPDATA").as_deref(),
-            (!home.as_os_str().is_empty()).then_some(home.as_path()),
-        )
+        crate::session::state_dir().map(|dir| dir.join("config.json"))
     }
 
     /// Resolves the local `config.json` path (empty when no absolute directory is known).
@@ -2299,8 +2290,8 @@ impl AppConfig {
             }
         }
         // 2. Daemon `~/.paseo/hosts.json`
-        let hosts_path = crate::plugins::real_user_home().join(".paseo/hosts.json");
-        if let Ok(raw) = std::fs::read_to_string(hosts_path)
+        if let Some(hosts_path) = crate::places::paseo_home().map(|home| home.join("hosts.json"))
+            && let Ok(raw) = std::fs::read_to_string(hosts_path)
             && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
         {
             for entry in arr {
@@ -2548,6 +2539,26 @@ fn write_config_atomic(path: &std::path::Path, json: &str) {
     }
 }
 
+/// Checks whether `path` is absolute for the target platform.
+/// Recognizes Windows drive (`C:\...`) and UNC (`\\server\...`) paths on Unix, and POSIX leading
+/// `/` paths on Windows, so cross-platform path resolution tests run on every OS.
+fn is_absolute_for_platform(path: &std::path::Path, is_windows: bool) -> bool {
+    if is_windows == cfg!(windows) {
+        return path.is_absolute();
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if is_windows {
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let is_unc = bytes.len() >= 2 && bytes[0] == b'\\' && bytes[1] == b'\\';
+        has_drive || is_unc
+    } else {
+        bytes.starts_with(b"/")
+    }
+}
+
 fn absolute_dir_var(raw: Option<&std::ffi::OsStr>, is_windows: bool, ignore_subs: bool) -> Option<PathBuf> {
     let raw = raw?;
     if let Some(text) = raw.to_str()
@@ -2556,28 +2567,7 @@ fn absolute_dir_var(raw: Option<&std::ffi::OsStr>, is_windows: bool, ignore_subs
         return None;
     }
     let path = PathBuf::from(raw);
-    crate::session::is_absolute_for_platform(&path, is_windows).then_some(path)
-}
-
-fn resolve_config_path_with(
-    is_windows: bool,
-    xdg_config: Option<&std::ffi::OsStr>,
-    appdata: Option<&std::ffi::OsStr>,
-    local_appdata: Option<&std::ffi::OsStr>,
-    home: Option<&std::path::Path>,
-) -> Option<PathBuf> {
-    if let Some(xdg) = absolute_dir_var(xdg_config, is_windows, true) {
-        return Some(xdg.join("hexu-ui").join("config.json"));
-    }
-    if is_windows {
-        if let Some(base) = absolute_dir_var(appdata, true, false)
-            .or_else(|| absolute_dir_var(local_appdata, true, false))
-        {
-            return Some(base.join("hexu-ui").join("config.json"));
-        }
-    }
-    let home = home.filter(|h| crate::session::is_absolute_for_platform(h, is_windows))?;
-    Some(home.join(".config").join("hexu-ui").join("config.json"))
+    is_absolute_for_platform(&path, is_windows).then_some(path)
 }
 
 fn resolve_aot_cache_dir_with(
@@ -2594,7 +2584,7 @@ fn resolve_aot_cache_dir_with(
     {
         return Some(base.join("hexu-ui").join("aot-plugins"));
     }
-    let home = home.filter(|h| crate::session::is_absolute_for_platform(h, is_windows))?;
+    let home = home.filter(|h| is_absolute_for_platform(h, is_windows))?;
     Some(home.join(".cache").join("hexu-ui").join("aot-plugins"))
 }
 
@@ -3193,38 +3183,12 @@ mod tests {
     }
 
     #[test]
-    fn windows_config_and_cache_paths_use_appdata_and_never_fall_back_to_relative_paths() {
+    fn cache_paths_use_appdata_on_windows_and_never_fall_back_to_relative_paths() {
         use std::ffi::OsStr;
         use std::path::Path;
 
-        let appdata = OsStr::new(r"C:\Users\Alice\AppData\Roaming");
         let local = OsStr::new(r"C:\Users\Alice\AppData\Local");
         let home = Path::new(r"C:\Users\Alice");
-
-        // Windows config prefers %APPDATA%\hexu-ui\config.json, falling back to %LOCALAPPDATA%.
-        assert_eq!(
-            resolve_config_path_with(true, None, Some(appdata), Some(local), Some(home)),
-            Some(PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("hexu-ui").join("config.json"))
-        );
-        assert_eq!(
-            resolve_config_path_with(true, None, None, Some(local), Some(home)),
-            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local").join("hexu-ui").join("config.json"))
-        );
-        // Explicit absolute XDG_CONFIG_HOME overrides on Windows too; relative paths are rejected.
-        assert_eq!(
-            resolve_config_path_with(
-                true,
-                Some(OsStr::new(r"D:\Cfg")),
-                Some(appdata),
-                Some(local),
-                Some(home),
-            ),
-            Some(PathBuf::from(r"D:\Cfg").join("hexu-ui").join("config.json"))
-        );
-        assert_eq!(
-            resolve_config_path_with(true, Some(OsStr::new("relative")), None, None, None),
-            None
-        );
 
         // Windows AOT cache uses %LOCALAPPDATA%\hexu-ui\aot-plugins and rejects relative paths.
         assert_eq!(
@@ -3233,16 +3197,6 @@ mod tests {
         );
         assert_eq!(
             resolve_aot_cache_dir_with(true, Some(OsStr::new("relative")), None, None),
-            None
-        );
-
-        // Unix keeps XDG_CONFIG_HOME / ~/.config and ignores Windows AppData vars.
-        assert_eq!(
-            resolve_config_path_with(false, None, Some(appdata), Some(local), Some(Path::new("/home/alice"))),
-            Some(PathBuf::from("/home/alice").join(".config").join("hexu-ui").join("config.json"))
-        );
-        assert_eq!(
-            resolve_config_path_with(false, None, None, None, None),
             None
         );
     }

@@ -260,9 +260,9 @@ pub fn triage_prompt(facts: &Facts) -> String {
 
 fn add_component_source(text: &mut String, component: Component) {
     text.push_str(match component {
-        Component::HexuUi => "- The hexu source is in `source/native/hexu-ui/`.\n",
+        Component::HexuUi => "- The source of the app is in `source/native/hexu-ui/`.\n",
         Component::Paseo => "",
-        Component::Hexu => "- The hexu CLI launcher is in `source/hexu/`. If the checkout uses `source/src/hexu/`, look there. Run CLI tests with `bun test hexu/` in the current layout.\n",
+        Component::Hexu => "- The source of the hexu CLI is in `source/src/hexu/`. Run its tests there with `cargo test --locked`.\n",
     });
 }
 

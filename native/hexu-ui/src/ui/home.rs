@@ -1,4 +1,4 @@
-//! The new conversation page. Moving toward the turbine spins it up.
+//! The new conversation page. Moving toward the logo spins its hexagon up.
 
 use crate::motion;
 use crate::theme::{Palette, ui_font, ui_row};
@@ -12,7 +12,7 @@ const MARK: f32 = 128.0;
 /// Room the mark and its orbit take in the layout.
 const HERO_H: f32 = 176.0;
 const LENS_RADIUS: f32 = 240.0;
-/// Maximum travel of the bolt over the rotor.
+/// Maximum travel of the letter over the hexagon.
 const MAX_BEND: f32 = 4.0;
 const DUST: usize = 34;
 const STARS: usize = 56;
@@ -256,8 +256,8 @@ pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate:
         }
     };
     paint(true, Color32::from_rgb(81, 176, 255));
-    paint_turbine(&painter, center, MARK, motion.angle, bend(center, motion.pointer, motion.lens));
-    paint(false, Color32::from_rgb(255, 139, 44));
+    paint_logo(&painter, center, MARK, motion.angle, bend(center, motion.pointer, motion.lens), p.dark);
+    paint(false, Color32::from_rgb(245, 158, 11));
 }
 
 /// A soft glow in the accent colour behind the mark, `reach` wide to each side.
@@ -321,26 +321,35 @@ fn dust(i: usize, motion: &Motion, center: Pos2) -> Grain {
     }
 }
 
-pub(super) fn paint_turbine(painter: &egui::Painter, center: Pos2, width: f32, angle: f32, at: Pos2) {
+/// The logo: its hexagon turned by `angle`, and the letter with its cursor upright at `at`. `dark` is
+/// whether the surface behind it is.
+pub(super) fn paint_logo(painter: &egui::Painter, center: Pos2, width: f32, angle: f32, at: Pos2, dark: bool) {
+    const SHEET: Vec2 = Vec2::new(768.0, 288.0);
+    const INK: Color32 = Color32::from_rgb(0x14, 0x15, 0x18);
     let ctx = painter.ctx();
-    let id = egui::Id::unique("home_turbine");
+    let id = egui::Id::unique("logo_parts");
     let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-        let png = include_bytes!("../../assets/icons/turbine.png");
-        let rgba = image::load_from_memory(png).expect("hexu turbine").into_rgba8();
-        let image = egui::ColorImage::from_rgba_unmultiplied([512, 256], rgba.as_raw());
-        let texture = ctx.load_texture("turbine", image, egui::TextureOptions::LINEAR);
+        let png = include_bytes!("../../assets/icons/logo-parts.png");
+        let rgba = image::load_from_memory(png).expect("the parts of the logo").into_rgba8();
+        let image = egui::ColorImage::from_rgba_unmultiplied([SHEET.x as usize, SHEET.y as usize], rgba.as_raw());
+        let texture = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
         ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
     });
 
-    // Rotate just the left half of the atlas. The bolt stays upright over the blades.
-    let mut mesh = egui::Mesh::with_texture(texture.id());
+    // The second row has simpler shapes for small sizes.
+    let (top, side) = if width > 32.0 { (0.0, 256.0) } else { (256.0, 32.0) };
+    let part = |column: f32| {
+        let corner = Vec2::new(column * side, top);
+        Rect::from_min_max((corner / SHEET).to_pos2(), ((corner + Vec2::splat(side)) / SHEET).to_pos2())
+    };
+    let (hexagon, letter) = if dark { (Color32::WHITE, INK) } else { (INK, Color32::WHITE) };
     let size = Vec2::splat(width);
-    let rotor = Rect::from_min_max(Pos2::ZERO, Pos2::new(0.5, 1.0));
-    mesh.add_rect_with_uv(Rect::from_center_size(center, size), rotor, Color32::WHITE);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    mesh.add_rect_with_uv(Rect::from_center_size(center, size), part(0.0), hexagon);
     mesh.rotate(egui::emath::Rot2::from_angle(angle), center);
-    let bolt = rotor.translate(Vec2::new(0.5, 0.0));
-    mesh.add_rect_with_uv(Rect::from_center_size(at, size), bolt, Color32::WHITE);
+    mesh.add_rect_with_uv(Rect::from_center_size(at, size), part(1.0), letter);
+    mesh.add_rect_with_uv(Rect::from_center_size(at, size), part(2.0), Color32::WHITE);
     painter.add(Shape::mesh(mesh));
 }
 
@@ -384,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn approaching_the_rotor_speeds_it_up_and_disabling_motion_stops_it_immediately() {
+    fn approaching_the_logo_spins_it_up_and_disabling_motion_stops_it_immediately() {
         let mut near = Motion::default();
         let mut far = Motion::default();
         for step in 1..30 {

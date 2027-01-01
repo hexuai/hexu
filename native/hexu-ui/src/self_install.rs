@@ -725,8 +725,8 @@ mod tests {
             let entry = fs::read_to_string(plan.share.join("applications/hexu.desktop")).unwrap();
             let path = plan.destination.display().to_string().replace('%', "%%");
             assert!(entry.contains(&format!("Exec=\"{path}\" %u\n")));
-            assert!(entry.contains("Icon=hexu-ui\n"));
-            assert!(entry.contains("MimeType=x-scheme-handler/hexu;x-scheme-handler/paseo;x-scheme-handler/hexu;"));
+            assert!(entry.contains("Icon=hexu\n"));
+            assert!(entry.contains("MimeType=x-scheme-handler/hexu;x-scheme-handler/paseo;"));
             assert!(plan.share.join("icons/hicolor/512x512/apps/hexu.png").is_file());
             assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
         }

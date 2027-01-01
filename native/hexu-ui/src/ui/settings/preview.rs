@@ -189,7 +189,7 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
     if p.win2k || p.winxp {
         let right = crate::ui::setup::preview::paint_windows_bar(ui.painter(), p, bar);
         let mark = Pos2::new(bar.left() + 14.0, bar.center().y);
-        crate::ui::home::paint_turbine(ui.painter(), mark, 18.0, 0.0, mark);
+        crate::ui::home::paint_logo(ui.painter(), mark, 18.0, 0.0, mark, true);
         let start = bar.left() + 28.0;
         let font = ui_font(Weight::Bold, 12.0);
         let color = Color32::WHITE;
@@ -214,7 +214,7 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
         (bar.center().x - ui_row(40.0)).max(bar.left() + 62.0)
     } else if custom {
         let mark = Pos2::new(bar.left() + 16.0, y);
-        crate::ui::home::paint_turbine(ui.painter(), mark, 15.0, 0.0, mark);
+        crate::ui::home::paint_logo(ui.painter(), mark, 15.0, 0.0, mark, p.dark);
         bar.left() + 32.0
     } else {
         bar.left() + (bar.width() / 2.0 - ui_row(40.0)).max(10.0)

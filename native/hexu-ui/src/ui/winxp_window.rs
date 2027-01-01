@@ -102,7 +102,7 @@ fn show_titlebar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Window
 
     let cy = bar.center().y;
     let mark = Rect::from_center_size(Pos2::new(bar.left() + 14.0, cy), Vec2::splat(18.0));
-    super::home::paint_turbine(ui.painter(), mark.center(), mark.width(), 0.0, mark.center());
+    super::home::paint_logo(ui.painter(), mark.center(), mark.width(), 0.0, mark.center(), true);
 
     let toggle_size = ViewportCommand::Maximized(!look.maximized);
     // Glossy XP Luna caption buttons on the right (Minimize, Maximize/Restore, Coral-Red Close).

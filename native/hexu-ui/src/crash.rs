@@ -106,7 +106,7 @@ impl Component {
         match self {
             Self::HexuUi => "hexu-ui",
             Self::Paseo => "paseo",
-            Self::Hexu => "hexu",
+            Self::Hexu => "hexu-cli",
         }
     }
 }
@@ -429,14 +429,7 @@ fn add(dir: &Path, mut log: CrashLog, at: i64) -> std::io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let id = log.id();
-    let mut name = format!("{id}.json");
-    if let Some(hash) = id.strip_prefix("paseo-") {
-        // Keep the Bug ID of a daemon crash already stored under its old prefix.
-        let legacy = format!("hexu-ui-{hash}.json");
-        if dir.join(&legacy).is_file() {
-            name = legacy;
-        }
-    }
+    let name = format!("{id}.json");
     if let Some(known) = read(&dir.join(&name)) {
         log.times = known.times;
         log.count = known.count;
@@ -455,7 +448,7 @@ fn read(path: &Path) -> Option<CrashLog> {
 /// Removes what is known about a crash.
 pub fn forget(state: &Path, id: &str) {
     let dir = state.join(FOLDER);
-    if id.starts_with("hexu-") {
+    if id.starts_with("hexu-cli-") {
         for (path, log) in cli_records(&dir) {
             if log.id() == id {
                 let _ = std::fs::remove_file(path);

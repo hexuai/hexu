@@ -154,7 +154,7 @@ fn the_daemon_is_updated_with_a_click_and_reloaded_after_a_question() {
     let (ctx, mut state) = state();
     state.hexu_updates = found("v0.23.0-hexu-8", "v0.23.0-hexu-9", SkippedReleases::default());
     let text = settle(&ctx, &mut state).expect("a notice");
-    assert!(text.contains("Daemon 0.23.0-hexu-9") && !text.contains("hexu"), "hexu-ui updates itself: {text}");
+    assert!(text.contains("Daemon 0.23.0-hexu-9, hexu CLI 0.23.0-hexu-9"), "hexu-ui updates itself: {text}");
     assert!(!text.contains("restart"), "hexu-ui goes on: {text}");
     click(&ctx, &mut state, CARD);
     assert!(state.hexu_updates.progress.is_some());

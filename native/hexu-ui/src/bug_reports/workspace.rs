@@ -10,9 +10,6 @@ use std::path::Path;
 /// Canonical Paseo project name for all Bug Reports / Crash Triage workspaces.
 pub const TRIAGE_PROJECT_NAME: &str = "hexu Bug Triage";
 
-/// Older project names recognized and renamed in place instead of creating a duplicate project.
-const LEGACY_TRIAGE_PROJECT_NAMES: [&str; 2] = ["hexu Bug Triage", "hexu Crash Triage"];
-
 /// Read-only view of the daemon's current projects and workspaces.
 pub struct WorkspaceCatalog<'a> {
     pub projects: &'a HashMap<String, ProjectDescriptor>,
@@ -82,14 +79,7 @@ pub fn find_triage_project(
     if let Some(entry) = entries.iter().find(|entry| entry.name.trim().eq_ignore_ascii_case(TRIAGE_PROJECT_NAME)) {
         return Some((entry.id.to_owned(), needs_rename(entry)));
     }
-    // 2. Existing project using a legacy bug triage name: reuse and rename in place.
-    if let Some(entry) = entries.iter().find(|entry| {
-        let name = entry.name.trim();
-        LEGACY_TRIAGE_PROJECT_NAMES.iter().any(|legacy| name.eq_ignore_ascii_case(legacy))
-    }) {
-        return Some((entry.id.to_owned(), needs_rename(entry)));
-    }
-    // 3. Existing project rooted at the configured bug reports directory.
+    // 2. Existing project rooted at the configured bug reports directory.
     if !root.as_os_str().is_empty()
         && let Some(entry) = entries.iter().find(|entry| !entry.root.is_empty() && paths_match(entry.root, root))
     {

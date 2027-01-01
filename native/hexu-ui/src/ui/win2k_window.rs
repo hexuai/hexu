@@ -92,7 +92,7 @@ fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowL
     win2k::paint_caption(ui.painter(), bar, colors);
     let cy = bar.center().y;
     let mark = Rect::from_center_size(Pos2::new(bar.left() + 11.0, cy), Vec2::splat(18.0));
-    super::home::paint_turbine(ui.painter(), mark.center(), mark.width(), 0.0, mark.center());
+    super::home::paint_logo(ui.painter(), mark.center(), mark.width(), 0.0, mark.center(), true);
 
     let toggle_size = ViewportCommand::Maximized(!look.maximized);
     let size = Vec2::new(bar.height() - 2.0, bar.height() - 4.0);

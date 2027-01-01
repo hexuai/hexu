@@ -1264,7 +1264,7 @@ fn paint_title_and_mark(
     look: WindowLook,
 ) {
     if let Some(mark_center) = layout.mark_center {
-        super::home::paint_turbine(painter, mark_center, 15.0, 0.0, mark_center);
+        super::home::paint_logo(painter, mark_center, 15.0, 0.0, mark_center, p.dark);
     }
 
     let title = super::window_title(state);

@@ -839,7 +839,7 @@ fn show_status_card(
         p,
         Icon::Server,
         "Local daemon",
-        "Manage the daemon on this computer with hexu.",
+        "Manage the daemon on this computer with the hexu CLI.",
     );
     card(ui, p, |ui| {
         if matches!(state.status, Some(Err(Trouble::Missing))) {
@@ -847,13 +847,13 @@ fn show_status_card(
                 ui,
                 p,
                 (
-                    "hexu is not installed",
-                    "Install hexu to manage the local hexu daemon from here.",
+                    "The hexu CLI is not installed",
+                    "Install it to manage the local hexu daemon from here.",
                     p.dot_warning,
                 ),
                 |ui| {
                     let enabled = !state.loading_status && installer.progress.is_none();
-                    let label = installer.progress.unwrap_or("Install hexu");
+                    let label = installer.progress.unwrap_or("Install hexu CLI");
                     let button = busy_button(TextButton::new(ButtonKind::Primary, label), !enabled);
                     if ui.add_enabled_ui(enabled, |ui| button.show(ui, p)).inner.clicked() {
                         installer.install_missing_cli(ui.ctx());
@@ -1178,7 +1178,7 @@ fn runtime_option_card(
             .map_or_else(|| "Installed".to_owned(), str::to_owned)
     } else {
         match runtime {
-            DaemonRuntime::Hexu => "Install hexu to use the native daemon.".to_owned(),
+            DaemonRuntime::Hexu => "Install the hexu CLI to use the native daemon.".to_owned(),
             DaemonRuntime::StandardPaseo if is_active => "Runs from a folder hexu does not know.".to_owned(),
             DaemonRuntime::StandardPaseo => "Not on PATH or in a usual folder.".to_owned(),
         }
@@ -2346,7 +2346,7 @@ mod tests {
             output.textures_delta.clear();
             output
         };
-        let label = "Install hexu";
+        let label = "Install hexu CLI";
         let out = frame(vec![], &mut state, &mut installer);
         let button = button_center(&out, label).expect("missing hexu download button");
         frame(click_at(button), &mut state, &mut installer);

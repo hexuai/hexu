@@ -8,7 +8,7 @@ fn fixture() -> (egui::Context, AppState) {
     let (_, event_rx) = crossbeam_channel::unbounded();
     state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
     state.connection = crate::state::ConnectionState::Connected(Default::default());
-    for (id, name) in [("ws-1", "hexu"), ("ws-2", "billing api")] {
+    for (id, name) in [("ws-1", "hexu docs"), ("ws-2", "billing api")] {
         let workspace = WorkspaceDescriptor { id: id.into(), name: name.into(), ..Default::default() };
         state.workspaces.insert(id.into(), workspace);
     }
@@ -88,7 +88,7 @@ fn common_commands_are_understood() {
         ("set the terminal theme to Tokyo Night", vec![setting("terminalTheme", "tokyoNight")]),
         ("open voice settings", vec![Step::SettingsSection("voice")]),
         ("switch to the billing API workspace", vec![Step::Workspace("ws-2".into())]),
-        ("Go to the Turbo Paceo workspace.", vec![Step::Workspace("ws-1".into())]),
+        ("Go to the Hexo docs workspace.", vec![Step::Workspace("ws-1".into())]),
         ("open release notes", vec![Step::Agent("b".into())]),
     ] {
         assert_eq!(steps(&state, text), Some(expected), "{text}");

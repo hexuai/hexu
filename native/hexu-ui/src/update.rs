@@ -257,33 +257,9 @@ fn watch_target(exe: &Path) -> PathBuf {
     exe.to_owned()
 }
 
-/// If `target` points inside a legacy `hexu-ui.app` bundle that has been migrated to `hexu.app`
-/// in the same folder, returns the corresponding executable inside `hexu.app`.
-fn resolve_mac_bundle_exe(target: &Path) -> Option<PathBuf> {
-    let exe_name = target.file_name()?;
-    let macos_dir = target.parent()?;
-    if macos_dir.file_name() != Some(std::ffi::OsStr::new("MacOS")) {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.file_name() != Some(std::ffi::OsStr::new("Contents")) {
-        return None;
-    }
-    let bundle = contents_dir.parent()?;
-    if bundle.file_name() != Some(std::ffi::OsStr::new("hexu.app")) {
-        return None;
-    }
-    let migrated = bundle.with_file_name("hexu.app").join("Contents").join("MacOS").join(exe_name);
-    migrated.is_file().then_some(migrated)
-}
-
 /// Resolves the on-disk executable for `target`, handling Windows where `opt/hexu/current`
-/// is a text file naming the active release folder rather than a directory symlink, and macOS
-/// migrations from `hexu-ui.app` to `hexu.app`.
+/// is a text file naming the active release folder rather than a directory symlink.
 fn resolve_hexu_target(target: &Path) -> PathBuf {
-    if let Some(migrated) = resolve_mac_bundle_exe(target) {
-        return migrated;
-    }
     let Some(name) = target.file_name() else {
         return target.to_owned();
     };
@@ -770,28 +746,6 @@ mod tests {
         let bin_link = bin_dir.join("hexu-ui");
         std::os::unix::fs::symlink(current.join("hexu-ui"), &bin_link).unwrap();
         assert_eq!(watch_target(&bin_link), current.join("hexu-ui"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn migrated_mac_bundle_resolves_from_hexu_ui_app_to_hexu_app() {
-        let root = std::env::temp_dir().join(format!("hexu-ui-update-mac-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let old_exe = root.join("Applications/hexu.app/Contents/MacOS/hexu-ui");
-        let new_exe = root.join("Applications/hexu.app/Contents/MacOS/hexu-ui");
-        std::fs::create_dir_all(old_exe.parent().unwrap()).unwrap();
-        std::fs::write(&old_exe, "old").unwrap();
-
-        // Before migration, stays on hexu-ui.app.
-        assert_eq!(resolve_hexu_target(&old_exe), old_exe);
-
-        // After migration creates hexu.app and removes hexu-ui.app, resolves to hexu.app.
-        std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
-        std::fs::write(&new_exe, "new").unwrap();
-        std::fs::remove_dir_all(root.join("Applications/hexu.app")).unwrap();
-        assert_eq!(resolve_hexu_target(&old_exe), new_exe);
-        assert_eq!(resolve_hexu_target(&new_exe), new_exe);
-
         let _ = std::fs::remove_dir_all(&root);
     }
 

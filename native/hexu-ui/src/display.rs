@@ -1,7 +1,11 @@
 use crate::protocol::ProviderSnapshotEntry;
 use std::time::Duration;
 
+/// `text` with a capital at its start. The name hexu has none anywhere.
 pub fn capitalize(text: &str) -> String {
+    if text.starts_with("hexu") {
+        return text.to_owned();
+    }
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -353,6 +357,7 @@ mod tests {
     fn a_reason_starts_with_a_capital_unless_a_name_does_not() {
         assert_eq!(as_sentence("waiting for the key"), "Waiting for the key");
         assert_eq!(as_sentence("iOS build fails"), "iOS build fails");
+        assert_eq!(as_sentence("hexud stopped"), "hexud stopped");
         assert_eq!(as_sentence("`npm test` fails"), "`npm test` fails");
         assert_eq!(as_sentence(""), "");
     }

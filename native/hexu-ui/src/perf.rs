@@ -614,13 +614,13 @@ mod tests {
 
     #[test]
     fn usage_is_read_from_the_status_file() {
-        let status = "Name:\ttpui\nVmRSS:\t  145408 kB\nThreads:\t14\n";
+        let status = "Name:\thexu-ui\nVmRSS:\t  145408 kB\nThreads:\t14\n";
         let usage = ProcessUsage {
             memory: 145_408 * 1024,
             threads: 14,
         };
         assert_eq!(parse_usage(status), Some(usage));
-        assert_eq!(parse_usage("Name:\ttpui\n"), None);
+        assert_eq!(parse_usage("Name:\thexu-ui\n"), None);
     }
 
     #[test]

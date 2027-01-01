@@ -594,18 +594,18 @@ fn show_hexu_ui_card(
                 hexu_updates
                     .progress
                     .clone()
-                    .unwrap_or_else(|| "Updating via hexu".into())
+                    .unwrap_or_else(|| "Updating with the hexu CLI".into())
             } else if hexu_updates.is_checking() {
                 "Checking for hexu updates.".into()
             } else if let Some(tag) = &hexu_ui_update_tag {
-                format!("{tag} is available via hexu update.")
+                format!("{tag} is available.")
             } else if hexu_ready {
-                "Installed and updated by hexu. hexu restarts into the new build once updated.".into()
+                "Installed and updated by the hexu CLI. The app restarts into the new build once updated.".into()
             } else {
-                "Installed in a hexu prefix. Check local hexu installation to update from here.".into()
+                "Installed by the hexu CLI. Check the local installation to update from here.".into()
             };
             let has_hexu_ui_update = hexu_ui_update_tag.is_some();
-            setting_row(ui, p, "hexu updates (managed by hexu)", &detail, |ui| {
+            setting_row(ui, p, "App updates", &detail, |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if hexu_updates.is_updating() {
                     ui.add_enabled_ui(false, |ui| {
@@ -740,11 +740,11 @@ fn show_daemon_card(
                 setting_row(
                     ui,
                     p,
-                    "hexu is not installed",
-                    "hexu installs and updates the hexu daemon.",
+                    "The hexu CLI is not installed",
+                    "It installs and updates the hexu daemon.",
                     |ui| {
                         let progress = hexu_updates.installer.progress;
-                        let label = progress.unwrap_or("Install hexu and hexud");
+                        let label = progress.unwrap_or("Install hexu CLI and daemon");
                         if ui.add_enabled_ui(progress.is_none(), |ui| {
                             busy_button(TextButton::new(ButtonKind::Primary, label), progress.is_some())
                                 .show(ui, p)
@@ -889,7 +889,7 @@ fn show_daemon_card(
         });
 
         if let Some(skipped) = check_ok.and_then(|check| check.skipped.as_ref()) {
-            for (name, only, skipped) in [("Daemon", "hexud", &skipped.daemon), ("hexu", "hexu", &skipped.hexu)] {
+            for (name, only, skipped) in [("Daemon", "hexud", &skipped.daemon), ("hexu CLI", "hexu", &skipped.hexu)] {
                 let Some(skipped) = skipped else { continue };
                 row_rule(ui, p);
                 if skipped_row(ui, p, name, skipped, hexu_updates.is_checking()) {
@@ -1066,7 +1066,7 @@ pub(crate) mod tests {
                 issues,
             },
             service: None,
-            is_switched: false,
+            earlier: None,
         };
         let update_available = tag != latest;
         HexuUpdateSnapshot {
@@ -1385,7 +1385,7 @@ pub(crate) mod tests {
             update_ready: false,
             updates_itself: false,
             managed_by_hexu: true,
-            package_label: "managed by hexu",
+            package_label: "managed by the hexu CLI",
             skipped: None,
             status: &ReleaseStatus::Idle,
         };

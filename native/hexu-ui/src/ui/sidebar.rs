@@ -5052,7 +5052,7 @@ mod tests {
             let dashes = dashes.count();
             out.textures_delta.clear();
             let names = update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned));
-            let name = names.into_iter().find(|name| name.starts_with("harbour")).expect("the row");
+            let name = names.into_iter().find(|name| name == "harbour" || name.starts_with("harbour, waiting")).expect("the row");
             (name, count.is_some(), dashes)
         };
         assert_eq!(row(&mut state, 37), ("harbour, waiting for 37".to_owned(), true, 8));

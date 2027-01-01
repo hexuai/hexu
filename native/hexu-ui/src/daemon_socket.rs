@@ -831,11 +831,7 @@ fn auto_discover_local_unix_socket(input: &str) -> Option<String> {
             return Some(p.to_owned());
         }
     }
-    let home = std::env::var("PASEO_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("HOME").ok().map(|h| format!("{h}/.paseo")))?;
-    socket_in(std::path::Path::new(&home), trimmed)
+    socket_in(&crate::places::paseo_home()?, trimmed)
 }
 
 /// The socket of the daemon in `home`, if that is the one at the address `url`. Another daemon on this

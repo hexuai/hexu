@@ -371,8 +371,9 @@ fn show_user_bubble_resize_handle(
     tooltip(handle_resp, p, &tip, None);
 }
 
-const HEXU_UI_CONTEXT_OPEN: &str = "<hexu-ui-context>";
-const HEXU_UI_CONTEXT_CLOSE: &str = "</hexu-ui-context>";
+/// The tags around the UI context of a message. Chats from before the rename have the second pair.
+const CONTEXT_TAGS: [(&str, &str); 2] =
+    [("<hexu-ui-context>", "</hexu-ui-context>"), ("<tpui-context>", "</tpui-context>")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct HexuUiContextBlock<'a> {
@@ -388,16 +389,17 @@ fn context_open_key(row_id: u64) -> String {
 /// `<hexu-ui-context>...</hexu-ui-context>` block without modifying the stored wire text.
 pub(in crate::ui) fn split_hexu_ui_context(text: &str) -> (&str, Option<HexuUiContextBlock<'_>>) {
     let trimmed_end = text.trim_end();
-    let Some(before_close) = trimmed_end.strip_suffix(HEXU_UI_CONTEXT_CLOSE) else {
+    let tagged = CONTEXT_TAGS.iter().find_map(|(open, close)| Some((*open, trimmed_end.strip_suffix(close)?)));
+    let Some((open, before_close)) = tagged else {
         return (text, None);
     };
     let mut search_end = before_close.len();
     let open_start = loop {
-        let Some(pos) = before_close[..search_end].rfind(HEXU_UI_CONTEXT_OPEN) else {
+        let Some(pos) = before_close[..search_end].rfind(open) else {
             return (text, None);
         };
         let at_line_start = pos == 0 || before_close.as_bytes()[pos - 1] == b'\n';
-        let after = &before_close[pos + HEXU_UI_CONTEXT_OPEN.len()..];
+        let after = &before_close[pos + open.len()..];
         let eol_or_empty = after.is_empty() || after.starts_with('\n') || after.starts_with("\r\n");
         if at_line_start && eol_or_empty {
             break pos;
@@ -414,7 +416,7 @@ pub(in crate::ui) fn split_hexu_ui_context(text: &str) -> (&str, Option<HexuUiCo
     }
     let user_text = if head.trim().is_empty() { "" } else { head };
 
-    let inner = before_close[open_start + HEXU_UI_CONTEXT_OPEN.len()..]
+    let inner = before_close[open_start + open.len()..]
         .trim_matches(|c| c == '\r' || c == '\n');
     let block = if inner.is_empty() {
         HexuUiContextBlock { note: None, payload: "" }
@@ -1462,6 +1464,10 @@ mod tests {
                 }),
             )
         );
+
+        // A message from before the rename.
+        let earlier = with_note.replace("hexu-ui-context>", "tpui-context>");
+        assert_eq!(split_hexu_ui_context(&earlier), split_hexu_ui_context(with_note));
 
         // Only <hexu-ui-context> with no user text.
         let only_ctx = "<hexu-ui-context>\nNote\n{\"a\":1}\n</hexu-ui-context>";

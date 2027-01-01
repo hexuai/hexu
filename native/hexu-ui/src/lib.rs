@@ -44,6 +44,8 @@ mod folder_sizes;
 mod font_cache;
 mod frame_pacer;
 mod frame_stats;
+#[cfg(not(target_arch = "wasm32"))]
+mod from_tpui;
 mod fs_stats;
 mod gpu;
 mod highlight;
@@ -76,6 +78,9 @@ mod pane;
 #[cfg(not(target_arch = "wasm32"))]
 mod paseo_tables;
 mod perf;
+#[path = "../install/paseo_home.rs"]
+#[allow(dead_code, reason = "hexu makes the link")]
+mod paseo_home;
 mod places;
 mod plugin_aot;
 mod plugin_facts;
@@ -1612,8 +1617,11 @@ pub fn run_native() -> eframe::Result {
     host::load_keyboard_libraries();
     perf::boost_ui_thread_priority();
     startup_perf::mark("after_env_logger");
-    let mut config = AppConfig::load_fast();
     let args = parse_args();
+    if let Some(ui) = session::state_dir() {
+        from_tpui::adopt(&ui);
+    }
+    let mut config = AppConfig::load_fast();
     startup_perf::mark("after_config_and_args");
     if args.no_builtin_plugins {
         config.builtin_plugin_uis.enabled = false;
@@ -1821,7 +1829,7 @@ mod vsync_tests {
 
     #[test]
     fn cli_parses_positional_and_flag_deep_links() {
-        for scheme in ["hexu", "paseo", "TP"] {
+        for scheme in ["hexu", "paseo", "HEXU"] {
             let link = format!("{scheme}://agent/ag-1");
             let positional = super::parse_args_from([link.clone()]);
             assert_eq!(positional.deep_link.as_deref(), Some(link.as_str()));

@@ -246,7 +246,7 @@ fn show_overview(
         ("History", cases.iter().copied().filter(|case| case.stage == Stage::Done || (case.stage == Stage::New && case.muted)).collect()),
     ];
     if cases.is_empty() && !reports.form.open {
-        let detail = "Crash logs from hexu, hexud, and the hexu CLI appear here. You can also describe something that is broken.";
+        let detail = "Crash logs from the app, the daemon, and the hexu CLI appear here. You can also describe something that is broken.";
         let report = TextButton::new(ButtonKind::Secondary, "Report a bug").icon(Icon::Bug);
         let can_report = !reports.is_elsewhere();
         if empty_state(ui, p, Icon::ShieldCheck, "No crashes", detail, can_report.then_some(report)) {
@@ -1756,7 +1756,7 @@ pub fn show_settings(
     let mut todo = Vec::new();
     crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how hexu handles crashes, Git failures, and reports you file.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Bug reports", "Show hexu, hexud, and hexu CLI crashes and have an agent look for the cause.", |ui| {
+        setting_row(ui, p, "Bug reports", "Show crashes of the app, the daemon, and the hexu CLI, and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {

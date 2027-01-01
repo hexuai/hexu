@@ -145,11 +145,7 @@ impl Versions {
         if let Some(opt) = crate::releases::hexu_folder_of_app(&program) {
             return Some(Self { dir: opt.join("versions").join("hexu-ui"), program });
         }
-        #[cfg(target_os = "macos")]
-        let path = crate::releases::mac_app_target(&program); // the same for an app that an update renames
-        #[cfg(not(target_os = "macos"))]
-        let path = &program;
-        let name = crate::releases::short_sum(path.to_string_lossy().as_bytes());
+        let name = crate::releases::short_sum(program.to_string_lossy().as_bytes());
         let dir = crate::session::state_dir()?.join("versions").join(name).join("hexu-ui");
         Some(Self { dir, program })
     }

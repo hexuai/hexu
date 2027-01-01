@@ -620,7 +620,7 @@ impl Command {
             Self::ExperimentalSettings => "Open Experimental settings",
             Self::SetupWizard => "Setup wizard",
             Self::FeatureTour => "Feature tour",
-            Self::LocalDaemonControl => "Local daemon: Control panel (hexu)",
+            Self::LocalDaemonControl => "Local daemon: Control panel",
             Self::LocalDaemonStart => "Local daemon: Start",
             Self::LocalDaemonStop => "Local daemon: Stop",
             Self::LocalDaemonRestart => "Local daemon: Restart",
@@ -4667,7 +4667,7 @@ mod tests {
         assert_eq!(finds("chkout", "Redesign checkout flow"), Some(vec![9, 10, 13, 14, 15, 16]));
         assert_eq!(finds("pr12", "Review PR #12"), Some(vec![7, 8, 11, 12]));
         assert_eq!(finds("ccm", "openCommandCenter main"), Some(vec![4, 11, 18]));
-        assert_eq!(finds("na/tabs", "native/hexu-ui/src/ui/tabs.rs"), Some(vec![0, 1, 6, 19, 20, 21, 22]));
+        assert_eq!(finds("na/tabs", "native/hexu-ui/src/ui/tabs.rs"), Some(vec![0, 1, 6, 22, 23, 24, 25]));
         assert_eq!(finds("arch", "Compare address providers and their pricing for the country with this"), None);
         assert_eq!(finds("eign", "Write release notes in English again"), None);
         assert_eq!(finds(&format!("{}z", "a".repeat(30)), &format!("{}xz", "aab ".repeat(40))), None, "gives up in time");

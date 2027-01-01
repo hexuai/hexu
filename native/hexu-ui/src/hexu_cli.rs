@@ -26,8 +26,8 @@ const START: Duration = Duration::from_secs(6 * 60);
 const CHANGE: Duration = Duration::from_secs(180);
 /// How long the daemon of a service may take until it answers.
 const READY: Duration = Duration::from_secs(45);
-/// Sorts after the other files that change a service, so that it has the last word.
-const OVERRIDE: &str = "zz-hexu.conf";
+/// The systemd service of hexu.
+const UNIT: &str = "hexu.service";
 
 /// What `hexu doctor` says about the installation and the daemon of this computer.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -156,29 +156,20 @@ pub struct UpdateOutcome {
     pub changed: bool,
 }
 
-/// Older installers used this prefix to keep the existing Paseo command.
-const APART: &str = ".local/hexu";
-
-/// Where `hexu` is, or its name if it can only be on the PATH. An installation next to another Paseo
-/// has to be told its folder, which comes second.
-fn program() -> (PathBuf, Option<PathBuf>) {
+/// Where `hexu` is, or its name if it can only be on the PATH.
+fn program() -> PathBuf {
     let name = if cfg!(windows) { "hexu.exe" } else { "hexu" };
     let in_folder = |folder: &Path| Some(folder.join("bin").join(name)).filter(|path| path.is_file());
     if let Some(folder) = std::env::var_os("HEXU_PREFIX").filter(|value| !value.is_empty()).map(PathBuf::from) {
-        return (in_folder(&folder).unwrap_or_else(|| name.into()), None);
+        return in_folder(&folder).unwrap_or_else(|| name.into());
     }
     let home = std::env::home_dir().unwrap_or_default();
-    if let Some(path) = in_folder(&home.join(".local")) {
-        return (path, None);
-    }
-    let apart = home.join(APART);
-    in_folder(&apart).map_or_else(|| (name.into(), None), |path| (path, Some(apart)))
+    in_folder(&home.join(".local")).unwrap_or_else(|| name.into())
 }
 
 #[cfg(not(test))]
 pub(crate) fn bundled_skills(home: &Path) -> PathBuf {
     let prefix = std::env::var_os("HEXU_PREFIX").map(PathBuf::from)
-        .or_else(|| program().1)
         .unwrap_or_else(|| home.join(".local"));
     let opt = prefix.join("opt/hexu");
     let current = opt.join("current");
@@ -219,7 +210,7 @@ pub enum Trouble {
 impl Trouble {
     pub fn display_message(&self) -> &str {
         match self {
-            Self::Missing => "hexu is not installed on this computer.",
+            Self::Missing => "The hexu CLI is not installed on this computer.",
             Self::Failed(message) => message,
         }
     }
@@ -734,11 +725,10 @@ impl RuntimeProbePaths {
             }
         }
         if let Some(home) = &home {
-            for prefix in [home.join(".local"), home.join(APART)] {
-                for name in hexu_names {
-                    hexu_candidates.push(prefix.join("bin").join(name));
-                    hexu_candidates.push(prefix.join("opt").join("hexu").join("current").join(name));
-                }
+            let prefix = home.join(".local");
+            for name in hexu_names {
+                hexu_candidates.push(prefix.join("bin").join(name));
+                hexu_candidates.push(prefix.join("opt").join("hexu").join("current").join(name));
             }
         }
         for dir in &path_dirs {
@@ -859,11 +849,7 @@ pub(crate) fn is_hexu_binary(path: &Path) -> bool {
 }
 
 fn version_looks_like_hexu(version: &str) -> bool {
-    let lower = version.to_ascii_lowercase();
-    lower.contains("hexu")
-        || lower.contains("hexud")
-        || lower.contains("-hexu-")
-        || lower.ends_with("-hexu")
+    version.to_ascii_lowercase().contains("hexu")
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -1049,8 +1035,8 @@ fn is_already_stopped_error(detail: &str) -> bool {
         || lower.contains("already stopped")
 }
 
-/// Runner for `hexu` CLI subcommands. Defaults to auto-detected `hexu` (`HEXU_PREFIX`, `~/.local`,
-/// `~/.local/hexu`, or `PATH`); tests inject a fake executable via [`TpCli::with_program`].
+/// Runner for `hexu` CLI subcommands. Defaults to auto-detected `hexu` (`HEXU_PREFIX`, `~/.local` or
+/// `PATH`); tests inject a fake executable via [`HexuCli::with_program`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HexuCli {
     pub program: Option<PathBuf>,
@@ -1383,8 +1369,7 @@ impl HexuCli {
                 if cfg!(test) {
                     return Err(Trouble::Missing);
                 }
-                let (detected_bin, detected_prefix) = program();
-                (detected_bin, self.prefix.clone().or(detected_prefix))
+                (program(), self.prefix.clone())
             }
         };
         let label = args.first().map_or("hexu", String::as_str);
@@ -1558,15 +1543,17 @@ pub struct Local {
     pub report: Report,
     /// The systemd service of this user that runs the daemon.
     pub service: Option<String>,
-    /// Whether the service runs hexu because [`switch`] told it to.
-    pub is_switched: bool,
+    /// The Paseo service that `hexu.service` took over from, for [`go_back`].
+    pub earlier: Option<String>,
 }
 
 pub fn look() -> Result<Local, Trouble> {
     let (report, _) = doctor()?;
     let service = report.pid().and_then(|pid| service_of(Path::new("/proc"), pid));
-    let is_switched = service.as_deref().and_then(override_file).is_some_and(|file| file.exists());
-    Ok(Local { report, service, is_switched })
+    let earlier = service.as_deref().and_then(|unit| {
+        earlier_of(unit, |name, field| systemctl(&["show", "--value", "-p", field, "--", name]).ok())
+    });
+    Ok(Local { report, service, earlier })
 }
 
 fn service_of(proc: &Path, pid: u32) -> Option<String> {
@@ -1586,13 +1573,6 @@ fn service_from(path: &str, group: std::io::Result<Option<cpu_limit::Group>>) ->
         // without a service would be stopped, and its service with it.
         Err(_) => cpu_limit::service_in(path).map(str::to_owned),
     }
-}
-
-/// The file with which `unit` runs hexu.
-fn override_file(unit: &str) -> Option<PathBuf> {
-    let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
-    let config = set.or_else(|| Some(std::env::home_dir()?.join(".config")))?;
-    Some(config.join("systemd").join("user").join(format!("{unit}.d")).join(OVERRIDE))
 }
 
 /// Builds a `hexu` command targeting the prefix of a known `Report`.
@@ -1794,85 +1774,76 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
 }
 
 /// Has the daemon of hexu take over from the one that runs, or start if none does. Returns once
-/// it answers. A service goes back to the daemon it had if that fails.
+/// it answers. `hexu migrate` moves a service to `hexu.service`, and the earlier one runs again if
+/// that fails.
 pub fn switch(local: &Local) -> Result<(), String> {
+    let home = local.report.home.as_str();
+    let words: &[&str] = if local.service.is_some() {
+        &["migrate", "--fix", "--yes", "--include-daemon", "--home", home, "--json"]
+    } else if local.report.pid().is_some() {
+        &["restart", "--force", "--home", home, "--json"]
+    } else {
+        &["start", "--home", home, "--json"]
+    };
+    // The folder is that of the report, whatever the user's shell sets.
+    let folder = format!("HEXU_PREFIX={}", local.report.prefix);
+    let hexu = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "hexu.exe" } else { "hexu" });
+    let mut command = in_shell(hexu.as_os_str(), &folder, words);
+    let done = cpu_limit::run_within(&mut command, START)
+        .map_err(|error| message_of(&crate::display::error_text(&error)));
     let Some(unit) = &local.service else {
-        let home = local.report.home.as_str();
-        let words: &[&str] = if local.report.pid().is_some() {
-            &["restart", "--force", "--home", home, "--json"]
-        } else {
-            &["start", "--home", home, "--json"]
-        };
-        // The folder is that of the report, whatever the user's shell sets.
-        let folder = format!("HEXU_PREFIX={}", local.report.prefix);
-        let hexu = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "hexu.exe" } else { "hexu" });
-        let mut command = in_shell(hexu.as_os_str(), &folder, words);
-        cpu_limit::run_within(&mut command, START).map_err(|error| message_of(&crate::display::error_text(&error)))?;
+        done?;
         return wait_until_ready(Report::runs_hexu);
     };
-    let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
-    let paseo = service_cli(Path::new(&local.report.prefix))?;
-    let text = service_override(&shell(), &paseo.to_string_lossy(), &local.report.home);
-    let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
-    let previous = match std::fs::read(&file) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("Could not read the override for {unit}: {error}")),
-    };
-    write_override_atomic(folder, &file, text.as_bytes())
-        .map_err(|error| format!("Could not change {unit}: {error}"))?;
-    let changed = restart_service(unit).and_then(|()| wait_until_ready(Report::runs_hexu));
-    changed.map_err(|error| match restore_override(unit, previous.as_deref()) {
-        Ok(()) => format!("{error}. The service runs its earlier daemon again"),
-        Err(back) => format!("{error}. Going back failed too: {back}"),
+    done.and_then(|text| service_change(&text)).and_then(|()| wait_until_ready(Report::runs_hexu)).map_err(|error| {
+        if unit == UNIT {
+            return error;
+        }
+        match go_back(unit) {
+            Ok(()) => format!("{error}. {unit} runs again"),
+            Err(back) => format!("{error}. Going back failed too: {back}"),
+        }
     })
 }
 
-fn write_override_atomic(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(folder)?;
-    let temporary = crate::session::write_beside(file, bytes, 0o600)?;
-    std::fs::rename(&temporary, file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })?;
-    #[cfg(unix)]
-    if let Ok(dir) = std::fs::File::open(folder) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+/// Whether `hexu migrate` could change the service, from its report.
+fn service_change(text: &str) -> Result<(), String> {
+    let report: MigrateReport = parse_json(text, "hexu migrate").map_err(|error| error.display_message().to_owned())?;
+    let failed = report.skipped.iter().find_map(|outcome| {
+        outcome.detail.as_deref().filter(|_| outcome.id.starts_with("service."))?.strip_prefix("failed: ")
+    });
+    failed.map_or(Ok(()), |reason| Err(reason.to_owned()))
 }
 
-fn restore_override(unit: &str, previous: Option<&[u8]>) -> Result<(), String> {
-    let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
-    match previous {
-        Some(bytes) => {
-            let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
-            write_override_atomic(folder, &file, bytes)
-                .map_err(|error| format!("Could not restore {unit}: {error}"))?;
-        }
-        None => match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("Could not change {unit}: {error}"));
-            }
-            _ => {}
-        },
+/// Runs the service `earlier` in place of `hexu.service`, also on login if that one started there.
+/// Returns once its daemon answers.
+pub fn go_back(earlier: &str) -> Result<(), String> {
+    if systemctl(&["is-enabled", "--quiet", "--", UNIT]).is_ok() {
+        systemctl(&["disable", "--", UNIT])?;
+        systemctl(&["enable", "--", earlier])?;
     }
-    restart_service(unit)?;
+    // The units conflict, so systemd stops the other one.
+    systemctl(&["start", "--", earlier])?;
     wait_until_ready(|_| true)
 }
 
-/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
-pub fn go_back(unit: &str) -> Result<(), String> {
-    restore_override(unit, None)
+fn systemctl(words: &[&str]) -> Result<String, String> {
+    let mut command = host::command("systemctl", &[]);
+    command.arg("--user").args(words);
+    cpu_limit::run_within(&mut command, CHANGE)
+        .map_err(|error| format!("systemctl failed: {}", crate::display::error_text(&error)))
 }
 
-fn restart_service(unit: &str) -> Result<(), String> {
-    for words in [&["daemon-reload"][..], &["restart", "--", unit]] {
-        let mut command = host::command("systemctl", &[]);
-        command.arg("--user").args(words);
-        cpu_limit::run_within(&mut command, CHANGE)
-            .map_err(|error| format!("systemctl failed: {}", crate::display::error_text(&error)))?;
-    }
-    Ok(())
+/// The service that `unit` took over from, if it is still there and does not run hexu itself.
+fn earlier_of(unit: &str, field: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    let conflicts = (unit == UNIT).then(|| field(unit, "Conflicts"))??;
+    let mut services = conflicts.split_whitespace().filter(|name| name.ends_with(".service"));
+    services
+        .find(|name| {
+            field(name, "LoadState").is_some_and(|state| state.trim() == "loaded")
+                && field(name, "ExecStart").is_some_and(|command| !command.contains("hexud"))
+        })
+        .map(str::to_owned)
 }
 
 fn wait_until_ready(is_wanted: impl Fn(&Report) -> bool) -> Result<(), String> {
@@ -1957,37 +1928,6 @@ fn in_shell_optional_env(program: &OsStr, prefix: Option<&Path>, words: &[&str])
     command
 }
 
-/// Only switch a service to a launcher managed by hexu. A rollback can pair the new name with the old binary.
-fn service_cli(prefix: &Path) -> Result<PathBuf, String> {
-    let current = prefix.join("opt/hexu/current");
-    for name in ["hexud", "paseo"] {
-        let link = prefix.join("bin").join(name);
-        let Ok(target) = link.read_link() else { continue };
-        if (target == current.join(name) || target == current.join("paseo")) && target.is_file() {
-            return Ok(link);
-        }
-    }
-    Err("No native CLI launcher found. Run hexu install before switching the service.".to_owned())
-}
-
-/// Run the selected native launcher from the user's systemd service.
-fn service_override(shell: &str, paseo: &str, home: &str) -> String {
-    // systemd reads quotes, backslashes, variables and `%` itself.
-    let quote = |word: &str| {
-        let word = word.replace('\\', r"\\").replace('"', "\\\"")
-            .replace('\n', r"\n").replace('\r', r"\r").replace('%', "%%").replace('$', "$$");
-        format!("\"{word}\"")
-    };
-    let words = [shell, "-ilc", EXEC, paseo, "daemon", "run", "--home", home].map(quote);
-    let reload_words = [paseo, "daemon", "restart", "--home", home].map(quote);
-    format!(
-        "# Written by the setup wizard of hexu-ui. Without this file the service runs its earlier daemon.\n\
-         [Service]\nType=exec\nKillMode=process\nExecStop=\nExecStart=\nExecStart={}\nExecReload=\nExecReload={}\n",
-        words.join(" "),
-        reload_words.join(" ")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2029,56 +1969,36 @@ mod tests {
         assert!(!stopped.runs_hexu());
     }
 
-    #[test]
-    fn a_service_starts_the_daemon_in_the_users_shell() {
-        let text = service_override("/bin/zsh", "/opt/my apps/100%/paseo", "/home/me/.paseo");
-        let start = text
-            .lines()
-            .find(|line| line.starts_with("ExecStart=") && line.len() > "ExecStart=".len())
-            .unwrap();
-        assert_eq!(
-            start,
-            r#"ExecStart="/bin/zsh" "-ilc" "exec \"$$0\" \"$$@\"" "/opt/my apps/100%%/paseo" "daemon" "run" "--home" "/home/me/.paseo""#
-        );
-        // Without an empty one before it, systemd would add the command to the earlier one.
-        assert!(text.contains("\nExecStart=\nExecStart="), "{text}");
-        assert!(text.contains("\nKillMode=process\n"), "{text}");
-        assert!(
-            text.contains(
-                r#"ExecReload="/opt/my apps/100%%/paseo" "daemon" "restart" "--home" "/home/me/.paseo""#
-            ),
-            "{text}"
-        );
-    }
-
     #[cfg(unix)]
     #[test]
-    fn service_uses_only_the_native_launcher_across_upgrades_and_rollbacks() {
-        use std::fs;
-        use std::os::unix::fs::symlink;
+    fn a_switch_names_the_change_of_the_service_that_failed() {
+        let report = |skipped: &str| format!(r#"{{"applied":[],"skipped":[{skipped}]}}"#);
+        let other = r#"{"id":"home.fix_permissions","detail":"failed: not yours"}"#;
+        let service = r#"{"id":"service.start_hexu_service","detail":"failed: the unit is masked"}"#;
+        let declined = r#"{"id":"service.take_over_paseo","detail":"declined by user"}"#;
+        assert_eq!(service_change(&report("")), Ok(()));
+        assert_eq!(service_change(&report(other)), Ok(()), "the daemon can still move");
+        assert_eq!(service_change(&report(declined)), Ok(()));
+        assert_eq!(service_change(&report(&format!("{other},{service}"))), Err("the unit is masked".to_owned()));
+        assert!(service_change("no report").is_err());
+    }
 
-        let root = std::env::temp_dir().join(format!("hexu-ui-service-cli-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let current = root.join("opt/hexu/current");
-        fs::create_dir_all(&current).unwrap();
-        fs::create_dir(root.join("bin")).unwrap();
-        let old = root.join("bin/paseo");
-        let new = root.join("bin/hexud");
-        fs::write(current.join("paseo"), "").unwrap();
-        fs::write(current.join("hexud"), "").unwrap();
-        symlink(current.join("paseo"), &old).unwrap();
-        assert_eq!(service_cli(&root).unwrap(), old);
-        symlink(current.join("hexud"), &new).unwrap();
-        assert_eq!(service_cli(&root).unwrap(), new);
-        fs::remove_file(&old).unwrap();
-        fs::write(&old, "another installation").unwrap();
-        fs::remove_file(&new).unwrap();
-        symlink(current.join("paseo"), &new).unwrap();
-        assert_eq!(service_cli(&root).unwrap(), new);
-        fs::remove_file(&new).unwrap();
-        symlink(&old, &new).unwrap();
-        assert!(service_cli(&root).is_err());
-        fs::remove_dir_all(root).unwrap();
+    #[test]
+    fn the_way_back_is_the_service_that_hexu_took_over() {
+        let units = |name: &str, field: &str| match (name, field) {
+            ("hexu.service", "Conflicts") => Some("shutdown.target gone.service paseo.service".to_owned()),
+            ("paseo.service", "LoadState") => Some("loaded".to_owned()),
+            ("paseo.service", "ExecStart") => Some("{ path=/usr/bin/paseo ; argv[]=/usr/bin/paseo start }".to_owned()),
+            ("gone.service", "LoadState") => Some("not-found".to_owned()),
+            _ => None,
+        };
+        assert_eq!(earlier_of("hexu.service", units).as_deref(), Some("paseo.service"));
+        assert_eq!(earlier_of("paseo.service", units), None, "nothing was taken over");
+        let fork = |name: &str, field: &str| match field {
+            "ExecStart" => Some("{ path=/home/me/.local/bin/hexud ; }".to_owned()),
+            _ => units(name, field),
+        };
+        assert_eq!(earlier_of("hexu.service", fork), None, "it runs hexu too");
     }
 
     #[test]
@@ -2095,8 +2015,8 @@ mod tests {
     fn a_typed_command_names_an_unusual_folder() {
         let typed = |folder: &str| typed_in(Path::new(folder), Path::new("/home/me"), "stop");
         assert_eq!(typed("/home/me/.local"), "hexu stop");
-        let apart = r#"HEXU_PREFIX="$HOME/.local/hexu" "$HOME/.local/hexu/bin/hexu" stop"#;
-        assert_eq!(typed("/home/me/.local/hexu"), apart);
+        let apart = r#"HEXU_PREFIX="$HOME/.local/trial" "$HOME/.local/trial/bin/hexu" stop"#;
+        assert_eq!(typed("/home/me/.local/trial"), apart);
         assert_eq!(typed("/opt/my tools"), r#"HEXU_PREFIX="/opt/my tools" "/opt/my tools/bin/hexu" stop"#);
     }
 

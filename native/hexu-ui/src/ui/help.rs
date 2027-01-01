@@ -454,7 +454,7 @@ mod tests {
                     ..Default::default()
                 },
                 service: None,
-                is_switched: false,
+                earlier: None,
             },
             check: None,
             checked_at: String::new(),

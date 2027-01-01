@@ -1,6 +1,7 @@
 //! The notice about updates of hexu-ui, `hexu` and `hexud` in the bottom left corner. A click updates
 //! and restarts, and [`poll`] decides what there is to tell.
 
+use crate::hexu_cli::UpdateCheck;
 use crate::icons::Icon;
 use crate::releases::{ReleaseStatus, is_newer};
 use crate::state::{ActiveView, AppState};
@@ -73,6 +74,10 @@ pub(super) fn number(tag: &str) -> &str {
     crate::releases::version_from_tag(tag).unwrap_or(tag)
 }
 
+fn app_version(check: &UpdateCheck) -> String {
+    format!("hexu {}", number(check.effective_hexu_ui_tag()))
+}
+
 /// The names and versions of what `hexu` can install.
 fn tools_available(updates: &HexuUpdatesState, with_ui: bool) -> Vec<String> {
     let Some(check) = updates.latest() else { return Vec::new() };
@@ -81,13 +86,13 @@ fn tools_available(updates: &HexuUpdatesState, with_ui: bool) -> Vec<String> {
     let (ui, hexu) = (check.effective_hexu_ui_tag(), check.hexu_tag.as_deref().unwrap_or(&check.tag));
     let mut names = Vec::new();
     if with_ui && check.hexu_ui_update_available && is_new(ui, &check.current_hexu_ui_tag) {
-        names.push(format!("hexu {}", number(ui)));
+        names.push(app_version(check));
     }
     if check.paseo_update_available && is_new(&check.tag, &check.current_tag) {
         names.push(format!("Daemon {}", number(&check.tag)));
     }
     if check.hexu_update_available {
-        names.push(format!("hexu {}", number(hexu)));
+        names.push(format!("hexu CLI {}", number(hexu)));
     }
     names
 }
@@ -120,7 +125,7 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
     let failed = [
         ("hexu", state.update_skipped.as_ref()),
         ("Daemon", skipped.daemon.as_ref()),
-        ("hexu", skipped.hexu.as_ref()),
+        ("hexu CLI", skipped.hexu.as_ref()),
     ];
     for (name, skipped) in failed {
         let Some(skipped) = skipped.filter(|skipped| !skipped.is_by_hand()) else { continue };
@@ -156,9 +161,9 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
     // One that `hexu` installed is updated without a click when that is automatic.
     let with_ui = state.managed_by_hexu && !state.update_ready && !updates.installs_hexu_ui(state.config.updates_automatically());
     let tools = tools_available(updates, with_ui);
+    let restarts = own.is_some() || with_ui && updates.latest().is_some_and(|check| tools.contains(&app_version(check)));
     if (own.is_some() || !tools.is_empty()) && !updates.is_updating() {
         let act = Act::Update { own: own.is_some(), tools: !tools.is_empty() };
-        let restarts = own.is_some() || with_ui && tools[0].starts_with("hexu");
         let end = if restarts { "Click to update and restart." } else { "Click to update." };
         let names: Vec<String> = own.map(|tag| version(tag)).into_iter().chain(tools).collect();
         let names = names.join(", ");
@@ -331,7 +336,7 @@ fn paint(ui: &mut Ui, p: &Palette, notice: &Notice, width: f32, anim_time: f64) 
     let text_left = f32::from(TOAST_LEFT) + MARK;
     let can_close = !notice.id.is_empty();
     let text_width = width - text_left - if can_close { CLOSE + 11.0 } else { 14.0 };
-    let title = lines_galley(ui, &notice.title, ui_font(Weight::Medium, 13.0), p.foreground, text_width, 2);
+    let title = lines_galley(ui, &notice.title, ui_font(Weight::Medium, 13.0), p.foreground, text_width, 3);
     let detail = lines_galley(ui, &notice.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, text_width, 4);
     let height = (pad + title.size().y + 1.0 + detail.size().y + pad).ceil();
     let can_click = notice.act != Act::Nothing;

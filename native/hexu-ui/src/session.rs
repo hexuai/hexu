@@ -1,6 +1,6 @@
 //! The view as it was left, so that a restart comes back to it.
 //!
-//! [`Session`] is written to `$XDG_STATE_HOME/hexu-ui/session.json` while the app runs. View
+//! [`Session`] is written to `~/.hexu/ui/session.json` while the app runs. View
 //! state that belongs to one widget, such as a scroll position or an open card, goes through
 //! [`remember`] and [`recall`] instead of having a field here.
 
@@ -791,53 +791,10 @@ fn restored_images(state: &mut AppState, names: &[String], dir: &Path) -> Vec<Pa
 // Saving
 // ---------------------------------------------------------------------------
 
-/// Checks whether `path` is absolute for the target platform.
-/// Recognizes Windows drive (`C:\...`) and UNC (`\\server\...`) paths on Unix, and POSIX leading
-/// `/` paths on Windows, so cross-platform path resolution tests run on every OS.
-pub(crate) fn is_absolute_for_platform(path: &Path, is_windows: bool) -> bool {
-    if is_windows == cfg!(windows) {
-        return path.is_absolute();
-    }
-    let bytes = path.as_os_str().as_encoded_bytes();
-    if is_windows {
-        let has_drive = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/');
-        let is_unc = bytes.len() >= 2 && bytes[0] == b'\\' && bytes[1] == b'\\';
-        has_drive || is_unc
-    } else {
-        bytes.starts_with(b"/")
-    }
-}
-
-/// `$XDG_STATE_HOME/hexu-ui`, `%LOCALAPPDATA%\hexu-ui` on Windows, or `~/.local/state/hexu-ui`.
+/// `~/.hexu/ui`, for settings and state. Also inside a home that paseo-subscriptions manages.
 pub fn state_dir() -> Option<PathBuf> {
-    resolve_state_dir(
-        cfg!(windows),
-        std::env::var_os("XDG_STATE_HOME").as_deref(),
-        std::env::var_os("LOCALAPPDATA").as_deref(),
-        std::env::home_dir().as_deref(),
-    )
-}
-
-fn resolve_state_dir(
-    is_windows: bool,
-    xdg_state: Option<&std::ffi::OsStr>,
-    local_appdata: Option<&std::ffi::OsStr>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    let absolute = |raw: Option<&std::ffi::OsStr>| {
-        let path = PathBuf::from(raw?);
-        is_absolute_for_platform(&path, is_windows).then_some(path)
-    };
-    let base = absolute(xdg_state)
-        .or_else(|| is_windows.then(|| absolute(local_appdata)).flatten())
-        .or_else(|| {
-            let home = home.filter(|h| is_absolute_for_platform(h, is_windows))?;
-            Some(home.join(".local").join("state"))
-        })?;
-    Some(base.join("hexu-ui"))
+    let user = crate::plugins::real_user_home();
+    Some(crate::paseo_home::hexu_home(&user).join("ui")).filter(|dir| dir.is_absolute())
 }
 
 fn image_dir(dir: &Path) -> PathBuf {
@@ -1804,39 +1761,6 @@ mod tests {
         // From here on the position is the user's.
         assert_eq!(offset_with(300.0), 200.0);
         assert_eq!(offset_with(2_000.0), 200.0);
-    }
-
-    #[test]
-    fn windows_state_dir_uses_local_appdata_and_never_falls_back_to_relative_path() {
-        use std::ffi::OsStr;
-        let local = OsStr::new(r"C:\Users\Alice\AppData\Local");
-        let home = Path::new(r"C:\Users\Alice");
-        assert_eq!(
-            resolve_state_dir(true, None, Some(local), Some(home)),
-            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local").join("hexu-ui"))
-        );
-        // Explicit XDG_STATE_HOME still overrides when absolute.
-        let xdg = OsStr::new(r"D:\State");
-        assert_eq!(
-            resolve_state_dir(true, Some(xdg), Some(local), Some(home)),
-            Some(PathBuf::from(r"D:\State").join("hexu-ui"))
-        );
-        // Without LOCALAPPDATA, falls back to <home>/.local/state/hexu-ui.
-        assert_eq!(
-            resolve_state_dir(true, None, None, Some(home)),
-            Some(PathBuf::from(r"C:\Users\Alice").join(".local").join("state").join("hexu-ui"))
-        );
-        // Relative env values and missing home must never produce a path relative to Desktop/cwd.
-        assert_eq!(
-            resolve_state_dir(true, Some(OsStr::new("relative")), Some(OsStr::new("also-rel")), None),
-            None
-        );
-        // Unix ignores LOCALAPPDATA and uses XDG_STATE_HOME or ~/.local/state.
-        assert_eq!(
-            resolve_state_dir(false, None, Some(local), Some(Path::new("/home/alice"))),
-            Some(PathBuf::from("/home/alice").join(".local").join("state").join("hexu-ui"))
-        );
-        assert_eq!(resolve_state_dir(false, Some(OsStr::new("relative")), None, None), None);
     }
 
     #[test]

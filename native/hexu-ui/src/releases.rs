@@ -42,10 +42,8 @@ const MAX_API_RESPONSE: u64 = 4 << 20;
 const LOCK: &str = "update.lock";
 /// The last release installed for each package.
 const INSTALLED: &str = "updates.json";
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const MAC_APP_NAME: &str = "hexu.app";
-#[cfg(any(target_os = "macos", test))]
-const LEGACY_MAC_APP_NAME: &str = "hexu.app";
 #[cfg(target_os = "macos")]
 pub(crate) const MAC_APP_EXE_REL: &str = "Contents/MacOS/hexu-ui";
 
@@ -67,7 +65,7 @@ pub fn version_from_tag(tag: &str) -> Option<&str> {
     (!stripped.is_empty()).then_some(stripped)
 }
 
-/// The version to show. Independent hexu-ui releases use `hexu-ui-vX.Y.Z` tags; legacy combined
+/// The version to show. Independent hexu-ui releases use `hexu-ui-vX.Y.Z` tags; full
 /// releases use `vX.Y.Z-hexu-N` tags.
 pub fn version() -> &'static str {
     release_tag()
@@ -98,7 +96,7 @@ pub(crate) fn hexu_folder_of_app(app: &Path) -> Option<PathBuf> {
     let record = std::fs::read(opt.join("hexu-ui-macos.json")).ok()?;
     let record: serde_json::Value = serde_json::from_slice(&record).ok()?;
     let path = record.get("path").and_then(serde_json::Value::as_str).map(Path::new);
-    (path == Some(app) || path == Some(&mac_app_target(app))).then_some(opt)
+    (path == Some(app)).then_some(opt)
 }
 
 /// Whether this running `hexu-ui` binary (or AppImage) was installed and is managed by `hexu`.
@@ -113,9 +111,9 @@ pub fn is_managed_by_hexu() -> bool {
 pub fn package_label() -> &'static str {
     if is_managed_by_hexu() {
         return if crate::host::appimage().is_some() {
-            "AppImage, managed by hexu"
+            "AppImage, managed by the hexu CLI"
         } else {
-            "managed by hexu"
+            "managed by the hexu CLI"
         };
     }
     #[cfg(target_os = "linux")]
@@ -231,7 +229,7 @@ impl Package {
             #[cfg(target_os = "linux")]
             Self::Flatpak => "flatpak".into(),
             #[cfg(target_os = "macos")]
-            Self::App(bundle) => mac_app_target(bundle).to_string_lossy().into_owned(),
+            Self::App(bundle) => bundle.to_string_lossy().into_owned(),
         }
     }
 
@@ -263,13 +261,12 @@ impl Package {
             }
             #[cfg(target_os = "macos")]
             Self::App(bundle) => {
-                let target = mac_app_target(bundle);
-                // On the same disk as the app, for the swap or rename. Made first, as it shows
-                // whether this user may replace the app at all.
-                let stage = beside(&target)?;
+                // On the same disk as the app, for the swap. Made first, as it shows whether this
+                // user may replace the app at all.
+                let stage = beside(bundle)?;
                 let stage = stage.with_extension(crate::client::next_req_id("update"));
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
-                let done = install_app(base, tag, bundle, &target, &stage, keep);
+                let done = install_app(base, tag, bundle, &stage, keep);
                 cleanup_mac_stage(&stage);
                 done
             }
@@ -503,89 +500,19 @@ pub(crate) fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Target `.app` path for a macOS self-update. Legacy `hexu-ui.app` installs migrate in place to
-/// `hexu.app` in the same folder; other bundle names stay unchanged.
+/// Updates `opt/hexu/hexu-ui-macos.json` if it tracks `app`, so that `hexu update` knows its release.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn mac_app_target(bundle: &Path) -> PathBuf {
-    if bundle.file_name() == Some(std::ffi::OsStr::new(LEGACY_MAC_APP_NAME)) {
-        bundle.with_file_name(MAC_APP_NAME)
-    } else {
-        bundle.to_owned()
-    }
-}
-
-/// Finds `hexu.app` (or legacy `hexu-ui.app` from older releases) inside a mounted DMG.
-#[cfg(any(target_os = "macos", test))]
-fn find_dmg_app(disk: &Path) -> Result<PathBuf> {
-    for name in [MAC_APP_NAME, LEGACY_MAC_APP_NAME] {
-        let candidate = disk.join(name);
-        if candidate.is_dir() {
-            return Ok(candidate);
-        }
-    }
-    Err(format!(
-        "{}: neither {MAC_APP_NAME} nor {LEGACY_MAC_APP_NAME} found in disk image",
-        disk.display()
-    ))
-}
-
-/// Moves or swaps `staged` into `target`, then removes any legacy `hexu-ui.app` after `target` is
-/// safely in place.
-#[cfg(any(target_os = "macos", test))]
-fn install_staged_mac_bundle(
-    staged: &Path,
-    running_bundle: &Path,
-    target: &Path,
-    swap_existing: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    sync_tree(staged).map_err(failed(staged.display()))?;
-    if target.exists() {
-        swap_existing(staged, target).map_err(failed(target.display()))?;
-    } else {
-        std::fs::rename(staged, target).map_err(failed(target.display()))?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(err) = sync_bundle_parents(staged, target) {
-            log::warn!(
-                "could not sync installed bundle {}: {err}",
-                target.display()
-            );
-            return Err(format!("Could not sync {}", target.display()));
-        }
-    }
-    if running_bundle != target && running_bundle.exists() {
-        if let Err(err) = std::fs::remove_dir_all(running_bundle) {
-            log::warn!("could not remove old {}: {err}", running_bundle.display());
-        }
-    } else if target.file_name() == Some(std::ffi::OsStr::new(MAC_APP_NAME)) {
-        let sibling = target.with_file_name(LEGACY_MAC_APP_NAME);
-        if sibling.is_dir()
-            && let Err(err) = std::fs::remove_dir_all(&sibling)
-        {
-            log::warn!("could not remove old {}: {err}", sibling.display());
-        }
-    }
-    Ok(())
-}
-
-/// Updates `opt/hexu/hexu-ui-macos.json` if it already exists and tracks `running_bundle` or
-/// `target`, keeping `hexu update` in sync after a macOS self-update or `hexu-ui.app` migration.
-#[cfg(any(target_os = "macos", test))]
-fn sync_mac_record(prefix: &Path, running_bundle: &Path, target: &Path, tag: &str, sha256: &str) {
+fn sync_mac_record(prefix: &Path, app: &Path, tag: &str, sha256: &str) {
     let opt = prefix.join("opt").join("hexu");
     let record_path = opt.join("hexu-ui-macos.json");
     let Ok(bytes) = std::fs::read(&record_path) else { return };
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
     let Some(obj) = value.as_object_mut() else { return };
-    let tracked = obj.get("path").and_then(serde_json::Value::as_str).map(Path::new);
-    if tracked != Some(running_bundle) && tracked != Some(target) {
+    if obj.get("path").and_then(serde_json::Value::as_str).map(Path::new) != Some(app) {
         return;
     }
     obj.insert("tag".into(), serde_json::Value::String(tag.to_owned()));
     obj.insert("sha256".into(), serde_json::Value::String(sha256.to_owned()));
-    obj.insert("path".into(), serde_json::Value::String(target.to_string_lossy().into_owned()));
     let Ok(mut out) = serde_json::to_vec(&value) else { return };
     out.push(b'\n');
     if let Err(err) = write_private(&opt, "hexu-ui-macos.json", &out) {
@@ -640,13 +567,11 @@ pub(crate) fn sync_bundle_parents(staged: &Path, target: &Path) -> std::io::Resu
 }
 
 /// Takes the app out of the disk image of the release `tag` and installs it at `target`,
-/// migrating legacy `hexu-ui.app` bundles to `hexu.app`.
 #[cfg(target_os = "macos")]
 fn install_app(
     base: &str,
     tag: &str,
     bundle: &Path,
-    target: &Path,
     stage: &Path,
     keep: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -662,16 +587,21 @@ fn install_app(
         let mut attach = Command::new("hdiutil");
         attach.args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]);
         run(attach.arg(&disk).arg(&image))?;
-        let copied = find_dmg_app(&disk).and_then(|source| run(Command::new("ditto").arg(source).arg(&app)));
+        let copied = run(Command::new("ditto").arg(disk.join(MAC_APP_NAME)).arg(&app));
         copied.and(eject()).map(|()| sha256)
     });
     let _ = std::fs::remove_dir_all(&work);
     let sha256 = done?;
     crate::update::probe(&app.join(MAC_APP_EXE_REL)).map_err(failed("the download does not start"))?;
     keep()?;
-    install_staged_mac_bundle(&app, bundle, target, swap_bundles)?;
+    sync_tree(&app).map_err(failed(app.display()))?;
+    swap_bundles(&app, bundle).map_err(failed(bundle.display()))?;
+    if let Err(err) = sync_bundle_parents(&app, bundle) {
+        log::warn!("could not sync installed bundle {}: {err}", bundle.display());
+        return Err(format!("Could not sync {}", bundle.display()));
+    }
     if let Some(prefix) = mac_hexu_prefix() {
-        sync_mac_record(&prefix, bundle, target, tag, &sha256);
+        sync_mac_record(&prefix, bundle, tag, &sha256);
     }
     Ok(())
 }
@@ -747,7 +677,7 @@ fn is_valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Whether `tag` belongs to a release track that can ship hexu-ui (`hexu-ui-v*` or legacy `v*`),
+/// Whether `tag` belongs to a release track that can ship hexu-ui (`hexu-ui-v*` or a full release `v*`),
 /// excluding CLI-only `hexu-v*` tags.
 fn is_ui_tag(tag: &str) -> bool {
     is_valid_tag(tag) && (tag.starts_with("hexu-ui-v") || tag.starts_with('v'))
@@ -821,7 +751,7 @@ fn header_str<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a 
 }
 
 /// Picks the newest non-draft, non-prerelease UI release containing `asset`, supporting both
-/// `hexu-ui-v*` and legacy `v*-hexu-*` tags and excluding `hexu-v*` CLI releases.
+/// `hexu-ui-v*` and full `v*-hexu-*` tags and excluding `hexu-v*` CLI releases.
 fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> {
     let mut best: Option<&str> = None;
     for release in releases {
@@ -1046,7 +976,7 @@ fn is_combined_hexu_tag(tag: &str) -> bool {
 }
 
 /// Compares two release tags for hexu-ui updates. Dedicated `hexu-ui-v*` tags (independent hexu-ui semver)
-/// sort ahead of legacy `v*-hexu-*` tags so `v0.23.0-hexu-12 -> hexu-ui-v1.0.0 -> hexu-ui-v1.0.1` is
+/// sort ahead of full `v*-hexu-*` tags so `v0.23.0-hexu-12 -> hexu-ui-v1.0.0 -> hexu-ui-v1.0.1` is
 /// strictly monotonic and never collides with daemon release tags.
 pub fn is_newer(tag: &str, than: &str) -> bool {
     let key = |tag: &str| -> (u8, Vec<u64>) {
@@ -1208,21 +1138,14 @@ pub(crate) fn note_return(program: &Path, version: &str) {
     #[cfg(target_os = "macos")]
     if let Some(prefix) = mac_hexu_prefix() {
         // The sum is that of a disk image, which this app no longer has.
-        sync_mac_record(&prefix, program, program, version, "");
+        sync_mac_record(&prefix, program, version, "");
     }
     #[cfg(not(target_os = "macos"))]
     let _ = version;
     let Some(state) = state_dir().filter(|_| !cfg!(test)) else { return };
     let Ok(text) = std::fs::read(state.join(INSTALLED)) else { return };
     let mut installed: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut removed = installed.remove(program.to_string_lossy().as_ref()).is_some();
-    #[cfg(target_os = "macos")]
-    {
-        let migrated = mac_app_target(program);
-        removed |= installed.remove(migrated.to_string_lossy().as_ref()).is_some();
-    }
-    if removed
+    if installed.remove(program.to_string_lossy().as_ref()).is_some()
         && let Ok(text) = serde_json::to_vec(&installed)
         && let Err(error) = write_private(&state, INSTALLED, &text)
     {
@@ -1317,7 +1240,7 @@ fn check_with_cache(
     let tag = lookup.tag;
     if !is_update_available(&tag, own, own_pkg_version) {
         // When running a dedicated `hexu-ui-v*` build, a degraded fallback to `/releases/latest`
-        // pointing at a legacy `v*` tag cannot prove no newer `hexu-ui-v*` exists.
+        // pointing at a full `v*` tag cannot prove no newer `hexu-ui-v*` exists.
         if strict_track_fallback
             && let Some(api_err) = lookup.degraded
             && own.starts_with("hexu-ui-v")
@@ -2067,118 +1990,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mac_app_target_migrates_legacy_hexu_ui_bundle_and_keeps_other_names() {
-        assert_eq!(
-            mac_app_target(Path::new("/Applications/hexu.app")),
-            PathBuf::from("/Applications/hexu.app")
-        );
-        assert_eq!(
-            mac_app_target(Path::new("/Users/me/Applications/hexu.app")),
-            PathBuf::from("/Users/me/Applications/hexu.app")
-        );
-        assert_eq!(
-            mac_app_target(Path::new("/Applications/hexu.app")),
-            PathBuf::from("/Applications/hexu.app")
-        );
-        assert_eq!(
-            mac_app_target(Path::new("/Applications/Custom.app")),
-            PathBuf::from("/Applications/Custom.app")
-        );
-    }
-
-    #[test]
-    fn find_dmg_app_supports_hexu_and_legacy_hexu_ui_bundles() {
-        let root = std::env::temp_dir().join(format!("hexu-ui-releases-dmg-{}", std::process::id()));
+    fn a_mac_update_notes_its_release_only_for_the_app_of_hexu() {
+        let root = std::env::temp_dir().join(format!("hexu-ui-releases-mac-record-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let legacy_disk = root.join("legacy");
-        let new_disk = root.join("new");
-        let both_disk = root.join("both");
-        let empty_disk = root.join("empty");
-        std::fs::create_dir_all(legacy_disk.join("hexu.app")).unwrap();
-        std::fs::create_dir_all(new_disk.join("hexu.app")).unwrap();
-        std::fs::create_dir_all(both_disk.join("hexu.app")).unwrap();
-        std::fs::create_dir_all(both_disk.join("hexu.app")).unwrap();
-        std::fs::create_dir_all(&empty_disk).unwrap();
-
-        assert_eq!(find_dmg_app(&legacy_disk), Ok(legacy_disk.join("hexu.app")));
-        assert_eq!(find_dmg_app(&new_disk), Ok(new_disk.join("hexu.app")));
-        assert_eq!(find_dmg_app(&both_disk), Ok(both_disk.join("hexu.app")));
-        assert!(find_dmg_app(&empty_disk).is_err());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn install_staged_mac_bundle_migrates_legacy_app_and_syncs_record() {
-        let root = std::env::temp_dir().join(format!("hexu-ui-releases-mac-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let apps = root.join("Applications");
-        let legacy = apps.join("hexu.app");
-        let target = apps.join("hexu.app");
-        let stage = apps.join(".hexu.app.update");
-        let staged = stage.join("hexu.app");
-        std::fs::create_dir_all(legacy.join("Contents/MacOS")).unwrap();
-        std::fs::write(legacy.join("Contents/MacOS/hexu-ui"), "old").unwrap();
-        std::fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
-        std::fs::write(staged.join("Contents/MacOS/hexu-ui"), "new").unwrap();
-
-        let prefix = root.join("prefix");
-        let opt = prefix.join("opt/hexu");
-        std::fs::create_dir_all(&opt).unwrap();
-        std::fs::write(
-            opt.join("hexu-ui-macos.json"),
-            serde_json::json!({
-                "tag": "v0.23.0-hexu-10",
-                "sha256": "oldsum",
-                "path": legacy.to_string_lossy(),
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        install_staged_mac_bundle(&staged, &legacy, &target, |_, _| {
-            panic!("swap_existing should not run when target does not yet exist")
-        })
-        .expect("migration succeeds");
-        assert!(target.join("Contents/MacOS/hexu-ui").is_file());
-        assert_eq!(std::fs::read_to_string(target.join("Contents/MacOS/hexu-ui")).unwrap(), "new");
-        assert!(!legacy.exists(), "legacy hexu.app should be removed after hexu.app is in place");
-
-        sync_mac_record(&prefix, &legacy, &target, "v0.23.0-hexu-11", "newsum");
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(opt.join("hexu-ui-macos.json")).unwrap()).unwrap();
-        assert_eq!(record["tag"], "v0.23.0-hexu-11");
-        assert_eq!(record["sha256"], "newsum");
-        assert_eq!(record["path"], target.to_string_lossy().as_ref());
-
-        // Subsequent in-place update swaps with existing hexu.app and removes any leftover hexu-ui.app.
-        std::fs::create_dir_all(legacy.join("Contents/MacOS")).unwrap();
-        std::fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
-        std::fs::write(staged.join("Contents/MacOS/hexu-ui"), "v3").unwrap();
-        install_staged_mac_bundle(&staged, &target, &target, |from, to| {
-            let tmp = root.join("swap-old");
-            std::fs::rename(to, &tmp)?;
-            std::fs::rename(from, to)?;
-            std::fs::rename(&tmp, from)
-        })
-        .expect("in-place swap succeeds");
-        assert_eq!(std::fs::read_to_string(target.join("Contents/MacOS/hexu-ui")).unwrap(), "v3");
-        assert!(!legacy.exists(), "leftover hexu.app should be cleaned up");
-
-        // Record pointing to an unrelated path must be left untouched.
-        let other_prefix = root.join("other-prefix");
-        let other_opt = other_prefix.join("opt/hexu");
-        std::fs::create_dir_all(&other_opt).unwrap();
-        std::fs::write(
-            other_opt.join("hexu-ui-macos.json"),
-            r#"{"tag":"v1","sha256":"s1","path":"/Elsewhere/hexu.app"}"#,
-        )
-        .unwrap();
-        sync_mac_record(&other_prefix, &legacy, &target, "v2", "s2");
-        let untouched: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(other_opt.join("hexu-ui-macos.json")).unwrap()).unwrap();
-        assert_eq!(untouched["path"], "/Elsewhere/hexu.app");
-        assert_eq!(untouched["tag"], "v1");
-
+        let record = root.join("opt/hexu/hexu-ui-macos.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, r#"{"tag":"v1","sha256":"s1","path":"/Applications/hexu.app"}"#).unwrap();
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&record).unwrap()).unwrap();
+        sync_mac_record(&root, Path::new("/Elsewhere/hexu.app"), "v2", "s2");
+        assert_eq!(read()["tag"], "v1");
+        sync_mac_record(&root, Path::new("/Applications/hexu.app"), "v2", "s2");
+        assert_eq!(read(), serde_json::json!({"tag": "v2", "sha256": "s2", "path": "/Applications/hexu.app"}));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2190,7 +2012,7 @@ pub(crate) mod tests {
             ("v0.23.1", "v0.23.0-hexu-6"),
             ("v0.23.0", "v0.22.4-14"),
             ("v0.0.1", "v0"),
-            // Decoupled hexu-ui releases: legacy v0.23.0-hexu-12 -> hexu-ui-v1.0.0 -> hexu-ui-v1.0.1
+            // Decoupled hexu-ui releases: full v0.23.0-hexu-12 -> hexu-ui-v1.0.0 -> hexu-ui-v1.0.1
             ("hexu-ui-v1.0.0", "v0.23.0-hexu-12"),
             ("hexu-ui-v1.0.1", "hexu-ui-v1.0.0"),
             ("hexu-ui-v1.0.0-1", "hexu-ui-v1.0.0"),
@@ -2205,7 +2027,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn version_from_tag_strips_hexu_ui_and_legacy_prefixes() {
+    fn version_from_tag_strips_the_prefix_of_both_tracks() {
         assert_eq!(version_from_tag("hexu-ui-v1.0.0"), Some("1.0.0"));
         assert_eq!(version_from_tag("hexu-ui-v1.0.1"), Some("1.0.1"));
         assert_eq!(version_from_tag("v0.23.0-hexu-12"), Some("0.23.0-hexu-12"));
@@ -2274,15 +2096,15 @@ pub(crate) mod tests {
             select_latest_ui_tag(&releases, "hexu-ui-linux-x64.AppImage").as_deref(),
             Some("hexu-ui-v1.0.1")
         );
-        // macOS DMG is missing from hexu-ui-v1.0.1, so it picks hexu-ui-v1.0.0 over legacy v0.23.1-hexu-1.
+        // macOS DMG is missing from hexu-ui-v1.0.1, so it picks hexu-ui-v1.0.0 over full v0.23.1-hexu-1.
         assert_eq!(
             select_latest_ui_tag(&releases, "hexu-ui-macos.dmg").as_deref(),
             Some("hexu-ui-v1.0.0")
         );
-        // Before any hexu-ui-v* release exists, legacy v*-hexu-* releases still resolve cleanly.
-        let legacy_only = vec![releases[3].clone(), releases[5].clone()];
+        // Before any hexu-ui-v* release exists, full v*-hexu-* releases still resolve cleanly.
+        let full_only = vec![releases[3].clone(), releases[5].clone()];
         assert_eq!(
-            select_latest_ui_tag(&legacy_only, "hexu-ui-linux-x64.AppImage").as_deref(),
+            select_latest_ui_tag(&full_only, "hexu-ui-linux-x64.AppImage").as_deref(),
             Some("v0.23.1-hexu-1")
         );
     }
@@ -2801,7 +2623,7 @@ pub(crate) mod tests {
         assert!(is_update_available("hexu-ui-v1.1.11-1", "v0.23.2-hexu-9", "1.1.11"));
         assert!(!is_update_available("hexu-ui-v1.1.11", "v0.23.2-hexu-9", ""));
 
-        // Dedicated hexu-ui-v* and legacy v*-hexu-* comparisons remain unchanged.
+        // Dedicated hexu-ui-v* and full v*-hexu-* comparisons remain unchanged.
         assert!(is_update_available("hexu-ui-v1.1.12", "hexu-ui-v1.1.11", "1.1.11"));
         assert!(!is_update_available("hexu-ui-v1.1.11", "hexu-ui-v1.1.11", "1.1.11"));
         assert!(!is_update_available("v0.23.2-hexu-10", "hexu-ui-v1.1.11", "1.1.11"));
