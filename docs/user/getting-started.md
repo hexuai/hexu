@@ -51,7 +51,7 @@ For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional
 
 Choose **Connect** in `hexu-ui` or run `hexu-ui --url ws://<host>:<port>/ws`. Local or remote `hexu-server`, [custom backends](../reference/backends.md) and Paseo require no migration.
 
-`~/.hexu` (`HEXU_HOME`) holds launcher and UI state. Backend data lives under `~/.hexu/<backend>`. [Paseo](../reference/paseo-compatibility.md) links `~/.hexu/paseo` to `~/.paseo`.
+`~/.hexu` (`HEXU_HOME`) holds launcher and UI state. Backend data lives under `~/.hexu/server/<backend>`. For [Paseo](../reference/paseo-compatibility.md), `~/.hexu/server/paseo` and `~/.paseo` are one folder.
 
 [Switch installations](../guides/daemon.md#switch-between-hexu-and-paseo) or preview conflicts with `hexu migrate --dry-run` before `hexu migrate`.
 

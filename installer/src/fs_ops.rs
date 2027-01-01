@@ -101,17 +101,11 @@ pub fn default_prefix() -> PathBuf {
 }
 
 pub fn default_paseo_home() -> PathBuf {
-    match env_non_empty("PASEO_HOME") {
-        Some(dir) => {
-            if dir == "~" {
-                user_home()
-            } else if let Some(tail) = dir.strip_prefix("~/") {
-                user_home().join(tail)
-            } else {
-                resolve_path(dir)
-            }
-        }
-        None => paseo_home::linked(&user_home()),
+    let user = user_home();
+    let layout = paseo_home::Layout::new(&user);
+    match paseo_home::named(&user) {
+        Some(dir) => layout.rebase(&dir),
+        None => layout.current(),
     }
 }
 

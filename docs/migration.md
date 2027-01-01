@@ -8,13 +8,34 @@ Hexu is designed as a drop-in upgrade over your existing daemon state:
 
 | Data | Legacy location | Hexu location | Preserved? |
 | --- | --- | --- | --- |
-| Daemon home (`paseo.db`, `daemon-keypair.json`, `hosts.json`, `worktrees/`, attachments, subscriptions) | `~/.paseo/` | `~/.hexu/paseo` -> `~/.paseo/` (symlink on Linux/macOS; unprivileged NTFS junction on Windows) | Yes, shared in place |
+| Daemon home (`paseo.db`, `daemon-keypair.json`, `hosts.json`, `worktrees/`, attachments, subscriptions) | `~/.paseo/` | `~/.hexu/server/paseo/`, a link to `~/.paseo/` (symlink on Linux/macOS; unprivileged NTFS junction on Windows) | Yes, shared in place |
 | Desktop UI settings & client identity (`config.json`, `device-key.json`) | Linux: `~/.config/tpui/`<br>macOS: `~/Library/Application Support/tpui/`<br>Windows: `%APPDATA%\tpui\` | `~/.hexu/ui/` (or OS equivalent) | Copy explicitly in Step 3 |
-| CLI settings (`config.json`) | `~/.config/turbopaseo/config.json` | `~/.config/hexu/config.json` | Copy explicitly in Step 3 |
-| Manager memories | `~/.paseo/plugin-data/paseo-manager/memory.json` | `~/.paseo/plugin-data/manager/memory.json` | Yes (auto-migrated; copy in Step 3 as extra safety) |
-| Manager dedicated workspace | Old project workspace or `paseo-manager` | `~/.paseo/plugin-data/manager/manager` (`0700`) | Created cleanly on first connect |
+| CLI settings (`config.json`) | `~/.config/turbopaseo/config.json` | `~/.hexu/config.json` | Copy explicitly in Step 3 |
+| Manager memories | `~/.paseo/plugin-data/paseo-manager/memory.json` | `~/.hexu/server/paseo/plugin-data/manager/memory.json` | Yes (auto-migrated; copy in Step 3 as extra safety) |
+| Manager dedicated workspace | Old project workspace or `paseo-manager` | `~/.hexu/server/paseo/plugin-data/manager/manager` (`0700`) | Created cleanly on first connect |
 
 Because `daemon-keypair.json`, `server-id`, and `device-key.json` stay intact, your paired mobile/desktop clients and remote hosts continue working without re-pairing.
+
+### One folder for both daemons
+
+`~/.hexu/server/paseo` and `~/.paseo` are two names of one folder. `hexu-server` (`--home ~/.hexu/server/paseo`) and upstream `paseo` (`--home ~/.paseo`) therefore use the same database, keys, settings, worktrees, and plugins, and you can [switch between them](guides/daemon.md#switch-between-hexu-and-paseo) at any time. Only one runs at once.
+
+- **Existing `~/.paseo`:** it stays where it is, and `~/.hexu/server/paseo` links to it.
+- **New installation:** `~/.hexu/server/paseo` is the folder, and `~/.paseo` links to it for a Paseo you install later. Deleting `~/.hexu` then deletes your sessions.
+- **Link of hexu 1.1.10 and older (`~/.hexu/paseo`):** `hexu install`, `hexu start`, and `hexu migrate --fix` create `~/.hexu/server/paseo` for the same folder. The old link stays for `hexu-ui`.
+
+`hexu migrate --fix` also changes `--home ~/.paseo` in `hexu.service` or the LaunchAgent to `~/.hexu/server/paseo`.
+
+Moving the folder itself is optional. Stop the daemon first:
+
+```sh
+hexu stop
+hexu migrate --move-home --dry-run
+hexu migrate --move-home --fix
+hexu start
+```
+
+`~/.paseo` becomes a link to `~/.hexu/server/paseo`, so upstream `paseo` keeps working. Skip the move if agents work in `~/.paseo/worktrees`: the real path of those worktrees changes, and agents that file their sessions by real path may not find earlier ones.
 
 ---
 
@@ -99,7 +120,7 @@ hexu --version
 hexu-ui --version
 ```
 
-The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/paseo` to `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and universal macOS DMG) are consolidated in [hexuai/hexu Releases](https://github.com/hexuai/hexu/releases) and linked directly from [hexu.ai](https://hexu.ai), while raw component binaries live in `hexuai/hexu-cli`, `hexuai/hexu-ui`, and `hexuai/hexu-server`.
+The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/server/paseo` to an existing `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and universal macOS DMG) are consolidated in [hexuai/hexu Releases](https://github.com/hexuai/hexu/releases) and linked directly from [hexu.ai](https://hexu.ai), while raw component binaries live in `hexuai/hexu-cli`, `hexuai/hexu-ui`, and `hexuai/hexu-server`.
 
 ### Windows
 
@@ -107,7 +128,7 @@ Download and run `hexu-installer-windows-x64.exe` from [hexu.ai](https://hexu.ai
 
 The native Windows installer:
 - Verifies SHA-256 checksums for every downloaded release asset.
-- Creates an unprivileged NTFS directory junction `%USERPROFILE%\.hexu\paseo -> %USERPROFILE%\.paseo` (no Administrator rights or Developer Mode required).
+- Creates an unprivileged NTFS directory junction `%USERPROFILE%\.hexu\server\paseo -> %USERPROFILE%\.paseo` for an existing Paseo home, or the reverse for a new one (no Administrator rights or Developer Mode required).
 - Installs `hexu.exe`, `hexu-ui.exe`, and `hexu-server.exe`, registers the `hexu://` URL handler, creates Start Menu shortcuts, and updates your user `PATH`.
 
 ---
@@ -119,7 +140,7 @@ The native Windows installer:
 ### Linux
 
 ```sh
-mkdir -p "$HOME/.hexu/ui" "$HOME/.config/hexu" "$HOME/.paseo/plugin-data/manager"
+mkdir -p "$HOME/.hexu/ui" "$HOME/.paseo/plugin-data/manager"
 
 # Copy UI settings & client keypair (avoids re-pairing remote hosts)
 if [ -d "$HOME/.config/tpui" ]; then
@@ -143,7 +164,7 @@ fi
 
 # Copy CLI settings
 if [ -f "$HOME/.config/turbopaseo/config.json" ]; then
-  cp -a "$HOME/.config/turbopaseo/config.json" "$HOME/.config/hexu/config.json"
+  cp -a "$HOME/.config/turbopaseo/config.json" "$HOME/.hexu/config.json"
 fi
 
 # Copy Manager memories explicitly (singular memory.json)
@@ -250,8 +271,8 @@ hexu doctor
 Confirm:
 1. `hexu status` reports your original `server-id` online on port `6767`.
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
-3. Bundled plugins start cleanly with zero runtime native compilation (`~/.paseo/native-plugins` stays empty).
-4. Open Manager chat and confirm your saved memories from `~/.paseo/plugin-data/manager/memory.json` are present.
+3. Bundled plugins start cleanly with zero runtime native compilation (`~/.hexu/server/paseo/native-plugins` stays empty).
+4. Open Manager chat and confirm your saved memories from `~/.hexu/server/paseo/plugin-data/manager/memory.json` are present.
 5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
 
 ---
@@ -308,7 +329,7 @@ Note that `alias`, `subscriptions`, and `yolo` are already built into `hexu-serv
 
 ## Emergency rollback
 
-Because `~/.paseo/paseo.db` remains compatible and you backed up configs and service units in Step 1, rolling back on Linux takes seconds:
+Because `~/.paseo` still leads to the same `paseo.db`, also after `--move-home`, and you backed up configs and service units in Step 1, rolling back on Linux takes seconds:
 
 ```sh
 BACKUP_DIR="$(ls -dt "$HOME"/hexu-migration-backup-* | head -n 1)"

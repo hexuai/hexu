@@ -46,7 +46,7 @@ flowchart LR
 3. The Tokio gateway binds the client-facing TCP listener at `127.0.0.1:6767` or a configured loopback address. It forwards bytes in both directions to a private ephemeral loopback port opened by the backend worker. Tokio sets `TCP_NODELAY` on both legs and copies directly with one 64 KiB buffer per direction. On Unix, `SIGHUP` requests backend reload and `SIGTERM` or `SIGINT` initiates graceful shutdown through the backend.
 4. The backend owns the local Unix socket / shared-memory fast path, non-loopback listeners, and configured Unix or named-pipe listeners. It also handles protocol negotiation, device admission, grants, schedules, plugins, and agent sessions.
 
-Client and launcher state lives under `HEXU_HOME` (default `~/.hexu`). The managed Paseo backend uses `~/.hexu/paseo`, typically linked to the existing `~/.paseo`. See [shared Paseo home](guides/daemon.md#shared-paseo-home) for overrides and coexistence.
+Client and launcher state lives under `HEXU_HOME` (default `~/.hexu`). The managed Paseo backend uses `~/.hexu/server/paseo`, one folder with `~/.paseo`. See [shared Paseo home](guides/daemon.md#shared-paseo-home) for overrides and coexistence.
 
 ## Paseo protocol and pairing in 1.0
 
