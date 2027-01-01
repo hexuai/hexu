@@ -1,0 +1,6 @@
+{
+  "id": "build-monitor",
+  "name": "Build Monitor",
+  "description": "Follow and retry builds using a self-contained demo feed.",
+  "requirements": { "paseo": ">=0.22.4" }
+}

@@ -3605,7 +3605,17 @@ pub fn find_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    dsh_client_entry(plugin_dir)
+    dsh_client_entry(plugin_dir).or_else(|| headless_action_entry(plugin_dir))
+}
+
+fn headless_action_entry(plugin_dir: &Path) -> Option<PathBuf> {
+    if !plugin_dir.join("index.server.ts").is_file() {
+        return None;
+    }
+    let path = plugin_dir.join("paseo-plugin.json");
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let actions = manifest["managerActions"].as_object()?;
+    actions.values().any(|action| action["rpc"] == true && action["hidden"] != true).then_some(path)
 }
 
 fn dsh_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
@@ -4388,6 +4398,15 @@ mod tests {
         assert_eq!(found(), Some("index.client.tsx".into()));
         std::fs::write(root.join("index.hexu.tsx"), "").unwrap();
         assert_eq!(found(), Some("index.hexu.tsx".into()));
+        std::fs::remove_file(root.join("index.hexu.tsx")).unwrap();
+        std::fs::remove_file(root.join("index.client.tsx")).unwrap();
+        let manifest = root.join("paseo-plugin.json");
+        std::fs::write(&manifest, r#"{"managerActions":{"test":{"rpc":true}}}"#).unwrap();
+        assert_eq!(found(), None, "requires a server entry");
+        std::fs::write(root.join("index.server.ts"), "").unwrap();
+        assert_eq!(found(), Some("paseo-plugin.json".into()));
+        std::fs::write(&manifest, r#"{"managerActions":{"test":{"rpc":true,"hidden":true}}}"#).unwrap();
+        assert_eq!(found(), None, "hidden RPCs do not require a bridge");
         std::fs::remove_dir_all(root).unwrap();
     }
 

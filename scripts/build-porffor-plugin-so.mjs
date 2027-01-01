@@ -67,7 +67,9 @@ try {
   // can AOT-compile it without runtime `new Function`.
   let absInput = path.resolve(inputPath);
   const rawSrc = fs.readFileSync(absInput, "utf8");
-  const wrappedMatch = rawSrc.match(
+  const headless = path.basename(absInput) === "paseo-plugin.json";
+  if (headless) absInput = path.join(hostDir, "headless-entry.js");
+  const wrappedMatch = !headless && rawSrc.match(
     /new Function\(\s*"require"\s*,\s*"module"\s*,\s*"exports"\s*,\s*("(?:[^"\\]|\\.)*")\s*\)/s,
   );
   if (wrappedMatch) {
@@ -114,7 +116,7 @@ try {
   if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
 
   // Which SDK the plugin was written for.
-  const kind = path.basename(inputPath).startsWith("index.hexu.")
+  const kind = headless || path.basename(inputPath).startsWith("index.hexu.")
     ? "hexu"
     : rawSrc.includes("window.__ModuleLoader__") ? "dsh" : "paseo";
   const dsh = kind === "dsh"

@@ -1,6 +1,6 @@
 # `hexu-ui` plugin interface
 
-`hexu-ui` runs plugins via an internal interface; adapters translate each plugin SDK so UI and Manager stay SDK-agnostic. To build/port plugins, see [plugin UI guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md) or [examples](../../examples/plugins/README.md). This reference is for `hexu-ui` maintainers.
+Adapters translate plugin SDKs into a common interface for UI and Manager. To build a plugin, see [Write and ship a plugin](../guides/writing-plugins.md). For UI porting details, see the [plugin UI guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md).
 
 ## Parts
 
@@ -28,6 +28,8 @@ Files in `scripts/plugin-host`:
 - `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](../../scripts/plugin-host/hexu.d.ts))
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
 - `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (DeepSeek Harness, React + HTML)
+
+With no client entry, hexu-ui can compile a Manager bridge for a server-only plugin that opts in through its manifest.
 
 Every plugin requires `paseo-plugin.json` and installs on the Paseo daemon (which runs `index.server.ts`).
 
@@ -66,6 +68,7 @@ Registration:
 - Direct (`hexu/plugin`): `hexu-ui.action`.
 - Paseo adapter (automatic): `defineRpc` in code that the client imports (request + zod schema); `defineSettings` excl. device settings (`settings.ID.read`, `settings.ID.change` preserving omitted fields); commands/slash commands (text args).
 - DSH adapter: settings same as Paseo; routes declared via `managerActions` (`"route": "POST /notes"`, `title`, `input`).
+- Server-only: a manifest action with `"rpc": true` maps its ID to an RPC on the same plugin. Its metadata supplies the title and input schema. Requires `index.server.ts` and applies when there is no client entry. See [Snippet Vault](../../examples/plugins/snippet-vault/).
 
 `paseo-plugin.json` `managerActions` augments metadata (ignored by Paseo):
 
@@ -92,4 +95,4 @@ Hide actions returning secrets/images (`hidden` hides from Manager only; plugin 
 - Timeouts: 10 s describe, 80 s act (on timeout, Manager is told to check state because action may still complete).
 - Libraries compiled pre-actions do not answer (`list` reports under `didNotAnswer`; recompile).
 - Manager treats everything from the plugin as untrusted data, strips secret-bearing fields, caps output at 32 KB.
-- Requires client-running compiled plugin (**Settings → Plugins → Run compiled plugins** on, exactly one connected `hexu-ui` window, Linux only). Otherwise use [summaries](plugin-summaries.md).
+- Actions require a running compiled library, including server-only actions. Enable **Settings → Plugins → Run compiled plugins** and connect exactly one `hexu-ui` window on Linux. Otherwise use [summaries](plugin-summaries.md).
