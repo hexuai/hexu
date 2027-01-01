@@ -43,5 +43,5 @@ If `cua-driver` is missing on a remote daemon, the Desktop tab displays host set
 
 ## Mobile and web clients
 
-- **iOS and Android:** Native mobile clients sharing `protocol.rs` for direct (`wss://`) or paired (`hexu pair --relay`) connections. See [mobile README](../../native/hexu-ui/mobile/README.md).
-- **Web (experimental):** Full `hexu-ui` compiled to WebAssembly (`wasm32-unknown-unknown`, WebGL2/WebGPU) with an in-page `?demo` mode. See [web README](../../native/hexu-ui/web/README.md).
+- **iOS and Android:** Native mobile clients sharing `protocol.rs` for direct (`wss://`) or paired (`hexu pair --relay`) connections. See [mobile README](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md).
+- **Web (experimental):** Full `hexu-ui` compiled to WebAssembly (`wasm32-unknown-unknown`, WebGL2/WebGPU) with an in-page `?demo` mode. See [web README](https://github.com/maci0/hexu-ui/blob/main/web/README.md).

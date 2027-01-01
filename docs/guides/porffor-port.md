@@ -18,7 +18,7 @@ make daemon
 make dist
 ```
 
-Outputs `dist/` (`UI=` omits `hexu-ui`). First build patches `.scratch/porffor/` from [patches/porffor](../../patches/porffor/). Overrides: `PORF` (compiler), `PORFFOR_OPT` (flags), `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](../../.github/workflows/porffor-latest.yml).
+Outputs `dist/` (`UI=` omits `hexu-ui`). First build patches `.scratch/porffor/` from [patches/porffor](https://github.com/maci0/hexu-server/tree/main/porffor/patches). Overrides: `PORF` (compiler), `PORFFOR_OPT` (flags), `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](https://github.com/maci0/hexu-server/blob/main/.github/workflows/porffor-latest.yml).
 
 ## Record and replay
 
@@ -54,7 +54,7 @@ Failures/skips: `$prefix/summary.json`.
 
 ## Verification targets
 
-[Makefile](../../Makefile):
+[Makefile](https://github.com/maci0/hexu-server/blob/main/Makefile):
 - `make porffor-parity-check`: replay, daemon lifecycle, standard client, focused CLI (`PORFFOR_TEST_CLI` override).
 - `make porffor-cli-suite`: upstream suite with `PORFFOR_TEST_CLI` as `PASEO_TEST_CLI` (Node baseline: `npm run test:local --workspace=@getpaseo/cli` in `HEXU_PASEO_DIR` / `../hexu-paseo` without `PASEO_TEST_CLI`).
 - `make porffor-speech-check`: Silero IPC (`PORFFOR_SPEECH_MODELS` adds Piper Alba to Whisper Tiny EN).
@@ -69,4 +69,4 @@ Daemon check: `python3 scripts/porffor-daemon-check.py /path/to/installed/hexud`
 
 ## Static Linux builds
 
-[static-libs.sh](../../scripts/static-libs.sh) builds [pinned sources](../../native/static/sources.sha256) via Zig+musl (glibc speech worker excepted). Patch `32` maps `node:ffi` in [native/static](../../native/static/) (SQLite, PTY, speech; add new FFI there; `node:sqlite` uses it on Linux, system elsewhere). [libuv-spawn-chdir.patch](../../native/static/libuv-spawn-chdir.patch) avoids `fork` on `chdir`. Patch `35` forks large-heap marks on Linux (stop-the-world elsewhere; [figures](../performance/performance.md#daemon-latency-with-a-large-heap)).
+[static-libs.sh](../../scripts/static-libs.sh) builds [pinned sources](https://github.com/maci0/hexu-server/blob/main/deps/static/sources.sha256) via Zig+musl (glibc speech worker excepted). Patch `32` maps `node:ffi` in [native/static](https://github.com/maci0/hexu-server/tree/main/deps/static) (SQLite, PTY, speech; add new FFI there; `node:sqlite` uses it on Linux, system elsewhere). [libuv-spawn-chdir.patch](https://github.com/maci0/hexu-server/blob/main/deps/static/libuv-spawn-chdir.patch) avoids `fork` on `chdir`. Patch `35` forks large-heap marks on Linux (stop-the-world elsewhere; [figures](../performance/performance.md#daemon-latency-with-a-large-heap)).

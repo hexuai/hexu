@@ -7,7 +7,7 @@
 
 **[Website](https://hexu.ai/)** · **[Docs](docs/README.md)** · [Quickstart](#quickstart) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Releases](https://github.com/maci0/hexu/releases)
 
-[![hexu-ui](https://img.shields.io/github/v/release/maci0/hexu?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/maci0/hexu/releases) [![hexu CLI](https://img.shields.io/github/v/release/maci0/hexu?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/maci0/hexu/releases) [![hexud daemon](https://img.shields.io/github/v/release/maci0/hexu?label=hexud&filter=v*-hexu-*&sort=date&color=bd5200)](https://github.com/maci0/hexu/releases) [![hexu-ui checks](https://img.shields.io/github/actions/workflow/status/maci0/hexu/hexu-ui-check.yml?branch=main&label=hexu-ui%20checks)](https://github.com/maci0/hexu/actions/workflows/hexu-ui-check.yml?query=branch%3Amain) [![hexu-paseo tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/maci0/hexu/main/docs/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
+[![hexu-ui](https://img.shields.io/github/v/release/maci0/hexu-ui?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/maci0/hexu-ui/releases) [![hexu CLI](https://img.shields.io/github/v/release/maci0/hexu-cli?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/maci0/hexu-cli/releases) [![hexu-server](https://img.shields.io/github/v/release/maci0/hexu-server?label=hexu-server&sort=date&color=bd5200)](https://github.com/maci0/hexu-server/releases) [![hexu-ui checks](https://img.shields.io/github/actions/workflow/status/maci0/hexu-ui/ci.yml?branch=main&label=hexu-ui%20checks)](https://github.com/maci0/hexu-ui/actions/workflows/ci.yml?query=branch%3Amain) [![hexu-paseo tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/maci0/hexu/main/docs/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
 </div>
 
@@ -28,17 +28,19 @@ Then open `hexu-ui` (`open -a hexu` on macOS). The setup wizard detects installe
 
 ### Windows x64
 
-Download `hexu-installer.exe` from [Releases](https://github.com/maci0/hexu/releases) for guided installation (SHA-256 verified downloads, Start Menu shortcut, and `PATH` setup), or download `hexu-windows-x64.exe` and run `hexu install`.
+Download `hexu-installer-windows-x64.exe` from [`maci0/hexu-cli` Releases](https://github.com/maci0/hexu-cli/releases) for guided installation (SHA-256 verified downloads, Start Menu shortcut, and `PATH` setup), or download `hexu-windows-x64.exe` and run `hexu install`.
 
 ### Run from source
 
+Each component lives in its own standalone repository:
+
 ```sh
-make hexu                      # build the hexu CLI
-make hexu-ui                   # build the hexu-ui desktop app
-cd native/hexu-ui && gust cargo test --locked -j 64
+cd ../hexu-cli && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-ui  && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-server && HOME=/home/maci gust cargo test --locked -j 64
 ```
 
-See [Development](docs/development.md) for prerequisites, `gust` + `sortie` workflows, and building `hexu-server` / `hexud` with `hexu-paseo`.
+See [Development](docs/development.md) for prerequisites, `gust` + `sortie` workflows, and building `hexu-server` with `hexu-paseo`.
 
 ### Service management
 
@@ -56,10 +58,10 @@ Keep the local daemon starting across reboots with `hexu service`:
 
 | Component | Path / repo | Role |
 | --- | --- | --- |
-| **`hexu` CLI** | [`src/hexu/`](src/hexu/) | Standalone Rust CLI for installs, updates, daemon control, resource limits, SSH tunnels, skills, and `hexu doctor`. |
-| **`hexu-ui`** | [`native/hexu-ui/`](native/hexu-ui/) | Native Rust desktop app (fastframe, egui, wgpu, libghostty-vt; no Electron/WebView), plus mobile and experimental web targets. |
-| **`hexu-installer`** | [`src/installer/`](src/installer/) | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`). |
-| **`hexu-server` (`hexud`)** | [`Makefile`](Makefile), [`patches/`](patches/), [`native/`](native/) | Optional experimental native background service compiled ahead of time with Porffor (no Node.js). |
+| **`hexu` CLI** | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust CLI for installs, updates, daemon control, resource limits, SSH tunnels, skills, and `hexu doctor`. |
+| **`hexu-installer`** | [`maci0/hexu-cli` (`installer/`)](https://github.com/maci0/hexu-cli/tree/main/installer) | Standalone native Windows GUI onboarding installer (`hexu-installer-windows-x64.exe`). |
+| **`hexu-ui`** | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust desktop app (fastframe, egui, wgpu, libghostty-vt; no Electron/WebView), plus mobile and experimental web targets. |
+| **`hexu-server`** | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Optional experimental native background service compiled ahead of time with Porffor (no Node.js). |
 | **`hexu-paseo` backend** | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | First supported agent backend (Paseo protocol compatible), kept as a separate sibling repository. |
 | **Plugins** | [`plugins/`](plugins/) | Bundled extensions: Manager, Computer Use (`cua-driver`), Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO. |
 

@@ -1,6 +1,6 @@
 # `hexu-ui` plugin interface
 
-Adapters translate plugin SDKs into a common interface for UI and Manager. To build a plugin, see [Write and ship a plugin](../guides/writing-plugins.md). For UI porting details, see the [plugin UI guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md).
+Adapters translate plugin SDKs into a common interface for UI and Manager. To build a plugin, see [Write and ship a plugin](../guides/writing-plugins.md). For UI porting details, see the [plugin UI guide](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md).
 
 ## Parts
 
@@ -20,7 +20,7 @@ Files in `scripts/plugin-host`:
 - [hexu.js](../../scripts/plugin-host/hexu.js), [paseo.js](../../scripts/plugin-host/paseo.js), [dsh.js](../../scripts/plugin-host/dsh.js): adapters
 - [main.js](../../scripts/plugin-host/main.js): `hexu-ui` entrypoints
 
-[build-porffor-plugin-so.mjs](../../scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](../../native/hexu-ui/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
+[build-porffor-plugin-so.mjs](../../scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](https://github.com/maci0/hexu-ui/blob/main/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
 
 ## Adapters
 

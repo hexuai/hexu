@@ -2,7 +2,7 @@
 
 Native Rust desktop app (fastframe, egui, wgpu) for coding agents across pluggable [backends](../reference/backends.md): run agents and review work beside terminals or browsers. Screenshots show demo data.
 
-[All docs](../README.md) · [Daemon](daemon.md) · [Mobile](../../native/hexu-ui/mobile/)
+[All docs](../README.md) · [Daemon](daemon.md) · [Mobile](https://github.com/maci0/hexu-ui/tree/main/mobile)
 
 - **Start:** [Install/build](#install-or-build) · [Wizard](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Compatibility](#daemon-compatibility) · [Runtimes](#local-daemon-control)
 - **Navigate:** [Workspaces](#workspaces-and-agents) · [Find](#finding-a-workspace) · [Sweep](#sweep) · [Import](#importing-sessions) · [Changes](#agents-and-changes)
@@ -19,7 +19,7 @@ Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases
 | Platform | Steps and requirements |
 | --- | --- |
 | Linux x64 | `hexu-ui-linux-x64` or `hexu-ui-linux-x64.AppImage`; `chmod +x` (or properties). Needs glibc 2.28+, Vulkan/OpenGL, Wayland/X11. |
-| Linux Flatpak | `flatpak install --user ./hexu-ui-linux-x64.flatpak`, then `flatpak run ai.hexu.app` ([details](../../native/hexu-ui/linux/README.md#flatpak)). |
+| Linux Flatpak | `flatpak install --user ./hexu-ui-linux-x64.flatpak`, then `flatpak run ai.hexu.app` ([details](https://github.com/maci0/hexu-ui/blob/main/linux/README.md#flatpak)). |
 | macOS 13+ | Universal `hexu-ui-macos.dmg`; run `hexu.app` or drag to Applications. Unnotarized: **System Settings → Privacy & Security**. |
 | Windows 10+ x64 | `hexu-ui-windows-x64.exe` from writable folder (in-place updates). Unsigned: verify SHA-256; in Edge choose **… → Keep**, then **Delete ⌄ → Keep anyway** (on launch: **More info → Run anyway**). State: `%APPDATA%\hexu-ui`, `%LOCALAPPDATA%\hexu-ui`. |
 
@@ -45,12 +45,12 @@ hexu keeps its current version and the 3 before it: in [`versions/hexu-ui`](daem
 
 A version that hangs without a window is not ended. End it and start hexu again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
-[Source build](../../native/hexu-ui) (Rust 1.98+, Zig 0.17+):
+[Source build](https://github.com/maci0/hexu-ui) (Rust 1.98+, Zig 0.17+):
 1. `make hexu-ui` (or `make hexu-ui HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
 2. Launch `./builds/hexu-ui/hexu-ui` (`hexu-ui.exe`); [connect](#connect-to-a-daemon).
 3. `make hexu-ui-check` tests desktop and mobile.
 
-Swift AppKit shell: [macOS builds](../../native/hexu-ui/macos/).
+Swift AppKit shell: [macOS builds](https://github.com/maci0/hexu-ui/tree/main/macos).
 
 ### Deep links
 
@@ -188,11 +188,11 @@ For offline installation and scripted updates, see [manage local skills](daemon.
 **Settings → Skills**: **Install hexu skills** (local Linux/macOS) and **Install built-in skills** (daemon).
 
 - [hexu](../../skills/hexu/SKILL.md), [hexu-advisor](../../skills/hexu-advisor/SKILL.md), [hexu-committee](../../skills/hexu-committee/SKILL.md), [hexu-handoff](../../skills/hexu-handoff/SKILL.md), [hexu-help](../../skills/hexu-help/SKILL.md), [hexu-plugin](../../skills/hexu-plugin/SKILL.md): core Hexu orchestration, help, and plugin skills (with `paseo` / `paseo-*` backwards compatibility).
-- [hexu-ui](../../native/hexu-ui/skills/hexu-ui/SKILL.md): desktop guide covering Manager actions, Visual Ask, Computer Use, split panes, embedded browser, Arena, Hive, Kanban, themes, and shortcuts.
-- [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
-- [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt plugin UIs for `hexu-ui` (Bun, Node.js, repo checkout).
-- [hexu-tidy](../../native/hexu-ui/skills/hexu-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun; keeps existing `paseo-tidy` installs updatable).
-- [hexu-ui-bug-triage](../../native/hexu-ui/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](../../native/hexu-ui/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu bugs (used by **Bug reports** agents).
+- [hexu-ui](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui/SKILL.md): desktop guide covering Manager actions, Visual Ask, Computer Use, split panes, embedded browser, Arena, Hive, Kanban, themes, and shortcuts.
+- [hexu-ui-tabbar](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
+- [hexu-ui-plugin](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md): adapt plugin UIs for `hexu-ui` (Bun, Node.js, repo checkout).
+- [hexu-tidy](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun; keeps existing `paseo-tidy` installs updatable).
+- [hexu-ui-bug-triage](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu bugs (used by **Bug reports** agents).
 
 **Doctor** and **Skills** flag modified/outdated copies (**Open Skills** shows their folders). **Update** overwrites bundled files (incl. local edits), backs up to `.hexu-ui-backup-<name>-<timestamp>/original`, and rechecks. Reload agent skills afterward.
 
@@ -495,7 +495,7 @@ Right-click disc, orb, or minimize button (or `Shift+F10` focused) for voice, ag
 
 Hold `Space` to dictate and release to send; tap `Space` to record until `Enter`. Music halves during dictation (check [system audio muting](#budgets-and-voice)). Entry/exit leaves YOLO unchanged; lightning button enables it.
 
-Top bar / `S` crossfades (2 s) 9 styles ([notes](../../native/hexu-ui/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums). **Random** rotates to a different style every 8–12 minutes at a chord boundary while Vibe Mode is open and unmuted, showing the playing style in the menu; picking any named style turns it off.
+Top bar / `S` crossfades (2 s) 9 styles ([notes](https://github.com/maci0/hexu-ui/blob/main/assets/instruments) + synth; macOS/Windows default audio, macOS mic prompt once; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (bars, hand drums), **Erhu** (erhu, guzheng, dizi, pipa tremolo), **Classic** (read bells, edit plucks by size, command drums). **Random** rotates to a different style every 8–12 minutes at a chord boundary while Vibe Mode is open and unmuted, showing the playing style in the menu; picking any named style turns it off.
 
 Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync to Resources**). `V`: mood/key/tempo. `P`/**Potato**: [low-power panel](../images/screenshots/hexu-ui-vibe-potato.png) (black dark/cream light; name/paddle selects lamp, hex freezes/resumes); panel/sound/sync persist. Shows 10 agents (`[`/`]`, `PgUp`/`PgDn`; audio/rim cover all), <=4 voices/step (2 Focus); questions/failures prioritize.
 
