@@ -46,10 +46,13 @@ impl Args {
                 "-h" | "--help" => args.show_help = true,
                 "-V" | "--version" => args.show_version = true,
                 "--dir" => {
-                    let value = it.next().ok_or_else(|| {
-                        InstallerError::new("usage", "--dir requires a directory path")
-                            .hint("example: hexu-installer --dir C:\\Users\\you\\.local")
-                    })?;
+                    let value = it
+                        .next()
+                        .filter(|value| !value.as_ref().starts_with('-'))
+                        .ok_or_else(|| {
+                            InstallerError::new("usage", "--dir requires a directory path")
+                                .hint("example: hexu-installer --dir C:\\Users\\you\\.local")
+                        })?;
                     let value = value.as_ref().trim();
                     if value.is_empty() {
                         return Err(InstallerError::new("usage", "--dir cannot be empty"));
@@ -899,9 +902,10 @@ pub fn run_install(
     })
 }
 
-pub fn launch_ui(ui_exe: &Path) -> Result {
+pub fn launch_ui(ui_exe: &Path, prefix: &Path) -> Result {
     let mut cmd = Command::new(ui_exe);
-    cmd.stdin(Stdio::null())
+    cmd.env("HEXU_PREFIX", prefix)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
@@ -995,7 +999,7 @@ pub fn run_headless(args: &Args) -> i32 {
                     true
                 };
                 if should_launch {
-                    if let Err(err) = launch_ui(ui_exe) {
+                    if let Err(err) = launch_ui(ui_exe, &outcome.prefix) {
                         eprintln!("warning: {err}");
                     }
                 }
@@ -1026,6 +1030,11 @@ mod tests {
         assert!(eq.headless);
 
         assert!(Args::parse(["--dir"]).is_err());
+        assert!(Args::parse(["--dir", "--no-launch"]).is_err());
+        assert_eq!(
+            Args::parse(["--dir=--scratch"]).unwrap().dir,
+            Some(PathBuf::from("--scratch"))
+        );
         assert!(Args::parse(["--dir="]).is_err());
         assert!(Args::parse(["--unknown"]).is_err());
     }
