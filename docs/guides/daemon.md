@@ -206,10 +206,15 @@ Installation preserves external `bin/paseo`. An external `bin/hexu-server` stops
 
 ## Pair another device
 
-**Keep QR codes and links private. Either grants daemon access.** On the host, `hexu pair` invokes managed backend pairing. Scan with hexu or Paseo mobile, or copy the link.
+For relay pairing, run `hexu pair --relay` on the host to enable relay and print
+its QR code and link. Once relay is enabled, `hexu pair` prints the offer.
+Scan the code or paste the link in the client. Keep both private.
 
-- `--home <path>` selects another local home, `--host <endpoint>` a running daemon, `--relay` relay pairing.
-- Redirected output defaults to JSON. Offline offers activate at startup.
+- `--home <path>` selects another local daemon home. `--host <endpoint>` selects a running daemon. Use one or the other.
+- A local offer can be generated while the daemon is stopped. Start it before connecting.
+- Output is text in a terminal and JSON when redirected. Use `--output text` or `--json` to choose a format explicitly.
+
+For a direct connection, enter a [WebSocket address the client can reach](../user/cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
 
 ## Connect over SSH (`hexu ssh`)
 
