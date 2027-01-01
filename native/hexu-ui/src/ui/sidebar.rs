@@ -3946,13 +3946,9 @@ fn draw_workspace_row(
     }
 }
 
-/// The text about a spent quota on a row, readable also on its own tint. The other themes keep the
-/// color of the dot, which is fainter on a selected row.
+/// The text about a spent quota on a row, readable also on its own tint.
 fn quota_ink(p: &Palette, selected: bool, lit: bool) -> egui::Color32 {
     let ink = p.dot_rate_limit;
-    if !(p.high_contrast || p.eink || p.nextstep) {
-        return ink;
-    }
     let row = if selected {
         p.surface_sidebar.blend(super::widgets::selected_fill(p))
     } else if lit {
@@ -5046,9 +5042,9 @@ mod tests {
     }
 
     #[test]
-    fn a_spent_quota_is_readable_on_every_row_of_the_themes_that_adjust_it() {
+    fn a_spent_quota_is_readable_on_every_row_of_every_theme() {
         use crate::theme::ThemeKind;
-        for kind in [ThemeKind::HighContrastDark, ThemeKind::HighContrastLight, ThemeKind::EInk, ThemeKind::NextStep] {
+        for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
             for (selected, lit) in [(false, false), (false, true), (true, false)] {
                 let p = p.in_row(selected);
