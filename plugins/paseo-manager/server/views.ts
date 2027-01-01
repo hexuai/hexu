@@ -27,7 +27,7 @@ export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
     return bridge.request("layout", args);
   }
   if (["order_tabs", "order_groups", "set_group_color", "set_group_collapsed", "resize_split"].includes(action)) {
-    // TPUI plans these previews from the same live state used for execution.
+    // hexu-ui plans these previews from the same live state used for execution.
     return workspaceTarget(paseo, input).then((ws) =>
       bridge.request("layout", { ...input, workspaceId: ws?.id }),
     );

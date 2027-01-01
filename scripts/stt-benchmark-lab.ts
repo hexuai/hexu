@@ -15,7 +15,7 @@ const ROOT = path.resolve(import.meta.dir, "..");
 // Audio from the samples/ directory of transcribe.cpp v0.6.0, fetched once.
 const SAMPLES_URL =
   "https://raw.githubusercontent.com/handy-computer/transcribe.cpp/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/samples";
-const SAMPLES = path.join(os.homedir(), ".cache/turbopaseo/stt-samples");
+const SAMPLES = path.join(os.homedir(), ".cache/hexu/stt-samples");
 const SAMPLE_SHA256: Record<string, string> = {
   "jfk.wav": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
   "fleurs-en.wav": "7835bd6ffb54ce38a2a9bcde3905ba424faed94d50a474f21a9cbe9209b869df",

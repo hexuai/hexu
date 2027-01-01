@@ -13,7 +13,7 @@ describe("bundled plugins standalone build and regressions", () => {
       const entry = join(src, "index.server.ts");
       expect(existsSync(entry)).toBe(true);
 
-      const isolated = mkdtempSync(join(tmpdir(), `tp-plugin-check-${name}-`));
+      const isolated = mkdtempSync(join(tmpdir(), `hexu-plugin-check-${name}-`));
       try {
         cpSync(src, isolated, {
           recursive: true,
@@ -49,8 +49,8 @@ describe("bundled plugins standalone build and regressions", () => {
     });
   }
 
-  test("native/tpui/manager-files.txt lists valid files with zero @getpaseo/client imports", () => {
-    const listPath = join(ROOT, "native", "tpui", "manager-files.txt");
+  test("native/hexu-ui/manager-files.txt lists valid files with zero @getpaseo/client imports", () => {
+    const listPath = join(ROOT, "native", "hexu-ui", "manager-files.txt");
     const files = readFileSync(listPath, "utf8")
       .split(/\r?\n/)
       .map((l) => l.trim())

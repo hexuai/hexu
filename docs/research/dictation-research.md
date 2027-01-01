@@ -1,8 +1,8 @@
 # Dictation research
 
-2026-12-29. Next: [roadmap](dictation-roadmap.md). Sources: **Code**=TPUI `b756f50` + Paseo `f5703a450`; **Bench**=[transcription benchmark](transcription-benchmark.md) (Dec 2026); **Measured**=Aug 2026, Ryzen 9 9950X CPU, `sherpa-onnx` 1.13 (no scripts/raw data in repo; re-verify before defaults); **Pub**=linked (unverified).
+2026-12-29. Next: [roadmap](dictation-roadmap.md). Sources: **Code**=hexu-ui `b756f50` + Paseo `f5703a450`; **Bench**=[transcription benchmark](transcription-benchmark.md) (Dec 2026); **Measured**=Aug 2026, Ryzen 9 9950X CPU, `sherpa-onnx` 1.13 (no scripts/raw data in repo; re-verify before defaults); **Pub**=linked (unverified).
 
-[Docs](../README.md) · [Voice settings](../guides/tpui.md#budgets-and-voice) · [Latency](#where-the-time-goes-today) · [Live text](#text-while-speaking) · [Evaluation](#measuring-it)
+[Docs](../README.md) · [Voice settings](../guides/hexu-ui.md#budgets-and-voice) · [Latency](#where-the-time-goes-today) · [Live text](#text-while-speaking) · [Evaluation](#measuring-it)
 
 ## Settings
 

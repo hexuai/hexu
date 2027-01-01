@@ -801,8 +801,8 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     });
 
     const fake = createFakePaseo({
-      projects: [{ id: "p-1", displayName: "turbopaseo", rootPath: "/repo", kind: "git" }],
-      workspaces: [{ id: "ws-1", name: "feat", projectId: "p-1", projectDisplayName: "turbopaseo", branch: "main", kind: "worktree", workspaceDirectory: "/repo/wt" }],
+      projects: [{ id: "p-1", displayName: "hexu", rootPath: "/repo", kind: "git" }],
+      workspaces: [{ id: "ws-1", name: "feat", projectId: "p-1", projectDisplayName: "hexu", branch: "main", kind: "worktree", workspaceDirectory: "/repo/wt" }],
       agents: [
         { id: "a-1", workspaceId: "ws-1", parentAgentId: null, title: "Lead", provider: "claude", status: "running", requiresAttention: false },
         { id: "a-2", workspaceId: "ws-1", parentAgentId: "a-1", title: "Worker", provider: "codex", status: "idle", requiresAttention: true, attentionReason: "finished" },
@@ -822,7 +822,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
                 machine: "running",
                 backend: "grok",
                 profile: "shell",
-                repo: "maci0/turbopaseo",
+                repo: "maci0/hexu",
                 branch: "main",
                 created: "2026-12-30T01:58:00Z",
               },
@@ -873,7 +873,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
             explorerTab: "cua", resources: { view: "AutoOptimize", qosAvailable: true, autoOptimize: true },
             daemonUrl: "wss://user:hidden@host/?token=hidden",
             daemon: { serverId: "srv", hostname: "dev", version: "1", local: true,
-              turboPaseo: true, tpManaged: true, password: "hidden" },
+              hexu: true, hexuManaged: true, password: "hidden" },
             installedPlugins: [{ id: "test", name: "Test", status: "running", enabled: true, token: "hidden" }],
           },
         });
@@ -887,7 +887,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(snapshot.uiState).toMatchObject({
       activeView: "hive", zenMode: true, vibeMode: true,
       theme: "custom", tabsOnLeft: true, explorerTab: "cua", resources: { view: "AutoOptimize" },
-      daemon: { version: "1", tpManaged: true },
+      daemon: { version: "1", hexuManaged: true },
     });
     expect(snapshot.summary).toMatchObject({ pluginCount: 1, enabledPluginCount: 1 });
     expect(snapshot.uiState).not.toHaveProperty("hive");
@@ -998,7 +998,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
   test("keeps the operating prompt compact and puts detail in the guide", () => {
     const prompt = buildManagerSystemPrompt([]);
     expect(prompt.length).toBeLessThan(3800);
-    for (const term of ["Ctrl+Space", "tp service", "tp doctor", "tp config", "paseo-tp", "Porffor",
+    for (const term of ["Ctrl+Space", "hexu service", "hexu doctor", "hexu config", "hexud", "Porffor",
       "Execution Timeline", "Arena", "Auto-optimize", "CUA", "manager_context_snapshot",
       "manager_list_settings", "dryRun: true", "manager_views_action", "Experimental",
       "Memory", "manager_memory_recall", "manager_memory_list", "manager_memory_remember",
@@ -1008,7 +1008,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     }
     expect(prompt).not.toContain("spaceHoldDictationDelayMs");
     for (const [query, id] of [["Execution Timeline", "hive"], ["Auto-optimize", "resource-qos"],
-      ["workspace-cpu", "tp-config"], ["cache-mount", "tp-config"], ["Arena", "views"],
+      ["workspace-cpu", "hexu-config"], ["cache-mount", "hexu-config"], ["Arena", "views"],
       ["CUA", "explorer-panels"], ["split_pane_gap", "views"]]) {
       expect(searchSettingsGuide({ query }).entries[0]?.id).toBe(id);
     }
@@ -1040,7 +1040,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     const now = Date.parse("2026-12-30T10:00:00.000Z");
     const fake = createFakePaseo({
       workspaces: [
-        { id: "ws-1", name: "turbopaseo", projectDisplayName: "TurboPaseo", branch: "main" },
+        { id: "ws-1", name: "hexu", projectDisplayName: "hexu", branch: "main" },
         { id: "ws-2", name: "infra", projectDisplayName: "Infra", branch: "deploy" },
       ],
       agents: [
@@ -1059,7 +1059,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
           title: "Sortie cargo test runner debugging",
           provider: "codex",
           status: "idle",
-          cwd: "/repo/tp",
+          cwd: "/repo/hexu",
           lastActivityAt: "2026-12-29T08:00:00.000Z",
         },
       ],
@@ -1162,7 +1162,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
               machine: "running",
               backend: "grok",
               profile: "shell",
-              repo: "maci0/turbopaseo",
+              repo: "maci0/hexu",
               branch: "main",
               created: "2026-12-30T01:58:00Z",
             },
@@ -1326,7 +1326,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(offline.isError).toBe(true);
   });
 
-  test("MicroVM agent tool requires live TPUI and follows a task with a bounded untrusted tail", async () => {
+  test("MicroVM agent tool requires live hexu and follows a task with a bounded untrusted tail", async () => {
     const bridge = new UiBridge();
     const { paseo } = createFakePaseo({
       workspaces: [{ id: "ws", name: "test", workspaceDirectory: "/repo" }],
@@ -1336,7 +1336,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       host: { id: "local", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
     }).find((item) => item.name === "manager_microvm_action")!;
     const call = (request: unknown) => tool.execute(tool.input.parse(request), context);
-    expect(tool.description).toContain("open TPUI window");
+    expect(tool.description).toContain("open hexu window");
     expect((await call({ action: "inspect" })).isError).toBe(true);
     const taskId = "ea0f1133-0bea-430e-9bf8-c89314674dcd";
     const storedCommand = "sudo pacman -S smolvm";
@@ -1638,7 +1638,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     const bridge = new UiBridge();
     const fake = createFakePaseo({
       workspaces: [
-        { id: "ws-xyz", name: "xyz-feature", projectDisplayName: "TurboPaseo", branch: "feat/xyz", workspaceDirectory: "/repo/xyz" },
+        { id: "ws-xyz", name: "xyz-feature", projectDisplayName: "hexu", branch: "feat/xyz", workspaceDirectory: "/repo/xyz" },
         { id: "ws-other", name: "billing", projectDisplayName: "Payments", branch: "main", workspaceDirectory: "/repo/billing" },
       ],
       agents: [
@@ -1752,7 +1752,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     expect(byQuery.ok).toBe(true);
     expect(byQuery.succeeded.map((s) => s.agentId)).toEqual(["child-b1"]);
 
-    // Fallback to TPUI detach_subagents UI action when SDK ref lacks detach().
+    // Fallback to hexu-ui detach_subagents UI action when SDK ref lacks detach().
     const bridgeFallback = new UiBridge();
     const fakeNoDetach = createFakePaseo({
       workspaces: [{ id: "ws-1", name: "alpha", workspaceDirectory: "/repo/alpha" }],
@@ -1842,7 +1842,7 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     const fake = createFakePaseo({
       workspaces: [
         { id: "ws-mgr", name: "home-mgr", workspaceDirectory: "/repo/home" },
-        { id: "ws-feat", name: "search-redesign", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/search" },
+        { id: "ws-feat", name: "search-redesign", projectDisplayName: "hexu", workspaceDirectory: "/repo/search" },
       ],
       agents: [
         { id: "mgr-1", workspaceId: "ws-mgr", title: "Manager", provider: "claude", status: "idle", labels: { role: "paseo-manager" } },
@@ -2084,7 +2084,7 @@ describe("Inbox awareness, triage, mark-read, archive-finished, and permission r
     const bridge = new UiBridge();
     const fake = createFakePaseo({
       workspaces: [
-        { id: "ws-1", name: "xyz-app", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/xyz" },
+        { id: "ws-1", name: "xyz-app", projectDisplayName: "hexu", workspaceDirectory: "/repo/xyz" },
       ],
       agents: [
         {

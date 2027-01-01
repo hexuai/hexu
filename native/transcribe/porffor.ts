@@ -21,7 +21,7 @@ export class TranscribeModel {
   static async load(path, options = {}) {
     const root = dirname(process.execPath);
     const library = join(root, "transcribe");
-    if (!existsSync(library)) throw new Error("transcribe.cpp is not installed here: tp install fetches it");
+    if (!existsSync(library)) throw new Error("transcribe.cpp is not installed here: hexu install fetches it");
     const { version } = JSON.parse(readFileSync(join(root, "transcribe.json"), "utf8"));
     const device = options.device ? "gpu" : options.backend === "cpu" ? "cpu" : "auto";
     const model = new TranscribeModel();

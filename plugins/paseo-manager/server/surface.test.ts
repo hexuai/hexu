@@ -20,7 +20,7 @@ import { resources } from "./resources";
 import { compressAliasEntries } from "./aliases";
 import { compressPrompt, scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
-import { microvm, subscriptions, system } from "./system";
+import { microvm, subscriptions, system, repositoryAction } from "./system";
 import { terminals } from "./terminals";
 import { browser, layout, views } from "./views";
 import { runSortieAction } from "./sortie-bridge";
@@ -354,7 +354,7 @@ describe("actions of plugins", () => {
     expect(result.data).not.toHaveProperty("output");
   });
 
-  test("a request without its plugin or action does not reach TPUI", async () => {
+  test("a request without its plugin or action does not reach hexu", async () => {
     const { bridge, sent } = answering({});
     for (const input of [
       { action: "run", pluginId: "p" }, { action: "describe", actionId: "a" }, { action: "list", input: {} },
@@ -362,7 +362,7 @@ describe("actions of plugins", () => {
     expect(sent).toEqual([]);
   });
 
-  test("a confirmation that TPUI asks for reaches the Manager", async () => {
+  test("a confirmation that hexu asks for reaches the Manager", async () => {
     const { bridge } = answering({ ok: false, dryRun: false, requiresConfirmation: true, data: { effect: "change" } });
     const tool = surfaceTools(bridge).find((t) => t.name === "manager_plugin_actions")!;
     const result = await tool.execute({ action: "run", pluginId: "p", actionId: "a" }, { paseo: api } as never);
@@ -371,7 +371,7 @@ describe("actions of plugins", () => {
 });
 
 describe("Manager interface organization", () => {
-  test("forwards ordering previews to live TPUI at the matching scope", async () => {
+  test("forwards ordering previews to live hexu at the matching scope", async () => {
     const { bridge, api, events } = setup();
     const pinned = layoutAction.input.parse({
       action: "order_pinned_workspaces", id: "w", moveAfter: "w2", dryRun: true,
@@ -396,7 +396,7 @@ describe("Manager interface organization", () => {
     expect(bridge.pollActions()).toEqual([]);
   });
 
-  test("accepts tabbar colors, explicit collapse state and split ratios for TPUI to clamp", async () => {
+  test("accepts tabbar colors, explicit collapse state and split ratios for hexu to clamp", async () => {
     const { bridge, api, events } = setup();
     const requests = [
       { action: "set_group_color", groupId: "grp-1", color: "slate" },
@@ -429,7 +429,7 @@ describe("MicroVM settings and lifecycle", () => {
     expect(bridge.pollActions()).toEqual([]);
   });
 
-  test("returns TPUI setup checks and the exact command from inspect", async () => {
+  test("returns hexu setup checks and the exact command from inspect", async () => {
     const { bridge, api, unsubscribe } = setup();
     unsubscribe();
     const checks = [
@@ -482,7 +482,7 @@ describe("MicroVM settings and lifecycle", () => {
     expect(events).toEqual([{ domain: "microvm", action: "destroy", workspaceId: "w", confirm: true }]);
   });
 
-  test("requests TPUI previews for every mutation and sends no separate execution", async () => {
+  test("requests hexu previews for every mutation and sends no separate execution", async () => {
     const { bridge, api, events } = setup();
     const taskId = "ea0f1133-0bea-430e-9bf8-c89314674dcd";
     const actions = [
@@ -501,12 +501,12 @@ describe("MicroVM settings and lifecycle", () => {
     expect(events).toEqual(actions.map((request) => ({ ...request, domain: "microvm", dryRun: true, confirm: true })));
   });
 
-  test("passes TPUI policy refusals and includes orphaned machines in the inventory", async () => {
+  test("passes hexu policy refusals and includes orphaned machines in the inventory", async () => {
     const { bridge, api, unsubscribe } = setup();
     unsubscribe();
     const machines = [
-      { name: "tp-a", workspaceId: "w", status: "running", image: "guest", limits: { cpus: 2 }, diskUsedBytes: 8192, orphaned: false },
-      { name: "tp-z", workspaceId: null, status: "stopped", image: "old", limits: { cpus: 4 }, diskUsedBytes: 4096, orphaned: true },
+      { name: "hexu-a", workspaceId: "w", status: "running", image: "guest", limits: { cpus: 2 }, diskUsedBytes: 8192, orphaned: false },
+      { name: "hexu-z", workspaceId: null, status: "stopped", image: "old", limits: { cpus: 4 }, diskUsedBytes: 4096, orphaned: true },
     ];
     const stop = bridge.subscribe({
       signal: new AbortController().signal, replies: true,
@@ -541,7 +541,7 @@ describe("terminals and forwarding", () => {
       { action: "close" },
     ] as const) {
       expect(await terminals(api, bridge, { ...request, terminalId: "install", confirm: true }))
-        .toMatchObject({ ok: false, message: "Use the visible TPUI terminal to interact with the smolvm installer." });
+        .toMatchObject({ ok: false, message: "Use the visible hexu terminal to interact with the smolvm installer." });
     }
     expect(writes).toEqual([]);
   });
@@ -895,7 +895,7 @@ describe("Resources", () => {
     ]) expect(resourceAction.input.safeParse(bad).success).toBe(false);
   });
 
-  test("dry runs and unconfirmed actions never reach TPUI", async () => {
+  test("dry runs and unconfirmed actions never reach hexu", async () => {
     const { api, bridge, events } = setup();
     for (const args of [
       { action: "compact_database", mode: "checkpoint" },
@@ -1167,5 +1167,54 @@ describe("Vibe Mode vibe_options regression and full control coverage", () => {
     expect(() => views(api, bridge, { action: "step_workspace" })).toThrow();
     expect(() => views(api, bridge, { action: "yolo_set" })).toThrow();
     expect((await system(api, bridge, { action: "reload_plugin" })).ok).toBe(false);
+  });
+});
+
+describe("repository plugins", () => {
+  test("all writes require exact confirmation and respect dryRun before staging", async () => {
+    const bridge = new UiBridge();
+    for (const action of ["install_plugin", "link_plugin", "enable_plugin", "disable_plugin", "remove_plugin", "reload_plugin"] as const) {
+      const input = { action, source: "/work/gust", pluginId: "gust" };
+      expect(systemAction.input.safeParse({ ...input, confirm: "yes" }).success).toBe(false);
+      expect((await system({} as PaseoApi, bridge, input)).requiresConfirmation).toBe(true);
+      expect((await system({} as PaseoApi, bridge, { ...input, confirm: true, dryRun: true })).dryRun).toBe(true);
+    }
+  });
+
+  test("a missing window prevents confirmed staging", async () => {
+    let ran = false;
+    const result = await repositoryAction(new UiBridge(), {
+      action: "install_plugin", source: "/work/gust", pluginId: "gust", confirm: true,
+    }, async () => {
+      ran = true;
+      throw Error("unexpected command");
+    });
+    expect(result.ok).toBe(false);
+    expect(ran).toBe(false);
+  });
+
+  test("discovery labels metadata and confirmed links use only the staged path", async () => {
+    const bridge = new UiBridge();
+    const calls: unknown[] = [];
+    bridge.request = async (domain, payload) => {
+      calls.push([domain, payload]);
+      return { ok: true, message: "requested" };
+    };
+    const source = "/work/gust folder";
+    const run: Parameters<typeof repositoryAction>[2] = async (program, args) => {
+      expect(program).toBe("hexu");
+      expect(args.slice(-2)).toEqual(["--", source]);
+      const reply = args[1] === "discover"
+        ? { local: true, plugins: [{ id: "gust", permissions: ["disk"] }] }
+        : { linked: args.includes("--link"), id: "gust", path: "/staged/gust" };
+      return { stdout: JSON.stringify(reply), stderr: "" };
+    };
+    const result = await repositoryAction(bridge, { action: "discover_plugins", source }, run);
+    expect(result.data).toMatchObject({ untrusted: true, local: true, plugins: [{ id: "gust" }] });
+    expect(calls).toHaveLength(0);
+    for (const action of ["link_plugin", "install_plugin"] as const) {
+      await repositoryAction(bridge, { action, source, path: "tools", pluginId: "gust", confirm: true }, run);
+      expect(calls.at(-1)).toEqual(["system", { action, pluginId: "gust", path: "/staged/gust", confirm: true }]);
+    }
   });
 });

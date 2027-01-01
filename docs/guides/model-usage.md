@@ -1,8 +1,8 @@
-# Model and reasoning usage in TPUI
+# Model and reasoning usage in hexu
 
 Model picker displays prices without enabling Fast; reasoning menu shows effort hints beside levels and prices below (hover rates for unit, baseline, conditions).
 
-[All docs](../README.md) · [Usage statistics](tpui.md#statistics) · [Budgets](tpui.md#budgets-and-voice) · [Refresh table](#refresh-the-api-table)
+[All docs](../README.md) · [Usage statistics](hexu-ui.md#statistics) · [Budgets](hexu-ui.md#budgets-and-voice) · [Refresh table](#refresh-the-api-table)
 
 ## Interpreting the numbers
 
@@ -26,11 +26,11 @@ ACP catalog (Auggie, Autohand, Cline, CodeBuddy, CodeWhale, Cortex Code, Corust,
 
 ## Refresh the API table
 
-2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](../../native/tpui/assets/prices/LICENSE)).
+2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](../../native/hexu-ui/assets/prices/LICENSE)).
 
-1. `bun scripts/tpui-mode-rates.ts /path/to/api.json` (repo root)
-2. Review [catalog.rs](../../native/tpui/src/ui/mode_rates/catalog.rs).
+1. `bun scripts/hexu-ui-mode-rates.ts /path/to/api.json` (repo root)
+2. Review [catalog.rs](../../native/hexu-ui/src/ui/mode_rates/catalog.rs).
 3. Update date, hash, counts above.
-4. Check rules/dated offers in [mode_rates.rs](../../native/tpui/src/ui/mode_rates.rs).
+4. Check rules/dated offers in [mode_rates.rs](../../native/hexu-ui/src/ui/mode_rates.rs).
 
-[Statistics refresh](tpui.md#statistics) = reporting only.
+[Statistics refresh](hexu-ui.md#statistics) = reporting only.

@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const completions = 'native/tpui/src/ui/completions.rs';
-const protocol = 'native/tpui/src/protocol.rs';
+const completions = 'native/hexu-ui/src/ui/completions.rs';
+const protocol = 'native/hexu-ui/src/protocol.rs';
 const args = process.argv.slice(2);
 const options = {
     baseline: '4d7c17e',

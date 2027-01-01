@@ -5,7 +5,7 @@ type WebElement = {
   setAttribute(name: string, value: string): void;
 };
 
-/** The browser element behind a ref. Null on phones, and in TurboPaseo's native client, which has no refs. */
+/** The browser element behind a ref. Null on phones, and in hexu's native client, which has no refs. */
 function element(target: View | null | undefined) {
   return Platform.OS === "web" && target
     ? (target as unknown as WebElement)

@@ -78,7 +78,7 @@
 <text x="342.6" y="207.5" class="val-sm mono" style="fill:#ff7b72">46.3%</text>
 <rect x="210" y="212" width="3.0" height="11" rx="2.5" fill="#3fb950"/>
 <text x="219.0" y="221.5" class="val-sm mono" style="fill:#56d364">0.6%</text>
-<text x="200" y="252" text-anchor="end" class="lbl">Core TurboPaseo (20)</text>
+<text x="200" y="252" text-anchor="end" class="lbl">Core hexu (20)</text>
 <rect x="210" y="236" width="114.1" height="11" rx="2.5" fill="#f85149" opacity="0.9"/>
 <text x="330.1" y="245.5" class="val-sm mono" style="fill:#ff7b72">41.7%</text>
 <rect x="210" y="250" width="0.0" height="11" rx="2.5" fill="#3fb950"/>
@@ -132,7 +132,7 @@
 <text x="840.7" y="213.5" class="val-sm mono" style="fill:#9ea7b3">5.7%</text>
 <rect x="816" y="218" width="322.7" height="11" rx="2.5" fill="#39c5cf"/>
 <text x="1144.7" y="227.5" class="val-sm mono" style="fill:#56d4dd">98.4%</text>
-<text x="806" y="263" text-anchor="end" class="lbl">Core TurboPaseo (29)</text>
+<text x="806" y="263" text-anchor="end" class="lbl">Core hexu (29)</text>
 <rect x="816" y="247" width="33.9" height="11" rx="2.5" fill="#8b949e" opacity="0.85"/>
 <text x="855.9" y="256.5" class="val-sm mono" style="fill:#9ea7b3">10.3%</text>
 <rect x="816" y="261" width="328.0" height="11" rx="2.5" fill="#39c5cf"/>
@@ -195,12 +195,12 @@
 <text x="665" y="564" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
 <text x="692" y="564" class="sample-muted mono">open turbo pass eo and check...</text>
 <text x="936" y="564" class="arrow">→</text>
-<text x="952" y="564" class="sample-ok mono" style="fill:#56d364">open TurboPaseo and check...</text>
+<text x="952" y="564" class="sample-ok mono" style="fill:#56d364">open hexu and check...</text>
 <rect x="646" y="577" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
 <text x="665" y="588" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
 <text x="692" y="588" class="sample-muted mono">rebuild tee pee you eye with...</text>
 <text x="936" y="588" class="arrow">→</text>
-<text x="952" y="588" class="sample-ok mono" style="fill:#56d364">rebuild TPUI with locked...</text>
+<text x="952" y="588" class="sample-ok mono" style="fill:#56d364">rebuild hexu-ui with locked...</text>
 <rect x="646" y="601" width="38" height="15" rx="3" fill="#3fb950" opacity="0.16" stroke="#3fb950" stroke-opacity="0.5"/>
 <text x="665" y="612" text-anchor="middle" class="badge mono" style="fill:#3fb950">FIX</text>
 <text x="692" y="612" class="sample-muted mono">run poor for smoke tests on linux</text>
@@ -224,5 +224,5 @@
 
 
   <!-- Footer -->
-  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/tpui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
+  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/hexu-ui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
 </svg>

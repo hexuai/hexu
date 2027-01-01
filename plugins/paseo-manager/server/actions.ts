@@ -33,11 +33,11 @@ export class UiBridge {
   request(domain: string, payload: Record<string, unknown>) {
     return this.requests.request(this.subscribers, domain, payload);
   }
-  listSettings(input: { query?: string; scope?: "tpui" | "daemon" }) {
+  listSettings(input: { query?: string; scope?: "hexu-ui" | "daemon" }) {
     return this.request("settings", { ...input, action: "list" });
   }
 
-  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "hexu-ui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
     return this.request("settings", { ...input, action: "set" });
   }
 
@@ -207,7 +207,7 @@ export async function setManagerNameAction(
         await ref.rename(name);
       }
     } catch {
-      // TPUI also syncs the display name locally and updates agent metadata on receipt.
+      // hexu-ui also syncs the display name locally and updates agent metadata on receipt.
     }
   }
 

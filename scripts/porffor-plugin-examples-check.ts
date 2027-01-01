@@ -172,7 +172,7 @@ async function use(name: string, entry: string) {
 
 try {
   await Promise.all([
-    use("tpui-notes", "index.tpui.tsx"),
+    use("hexu-ui-notes", "index.hexu.tsx"),
     use("paseo-notes", "index.client.tsx"),
     use("dsh-notes", "lib/client.js"),
   ]);

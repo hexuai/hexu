@@ -345,8 +345,8 @@
 <text text-anchor="" x="1164.47" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui (2,929,694 estimated instructions/op, 100.00%)</title><rect x="10.0" y="109" width="1180.0" height="15.0" fill="rgb(249,6,47)" rx="2" ry="2" />
-<text text-anchor="" x="13.00" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui</text>
+<title>hexu_ui (2,929,694 estimated instructions/op, 100.00%)</title><rect x="10.0" y="109" width="1180.0" height="15.0" fill="rgb(249,6,47)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >hexu_ui</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>realloc (41,674 estimated instructions/op, 1.42%)</title><rect x="1169.9" y="93" width="16.7" height="15.0" fill="rgb(229,60,38)" rx="2" ry="2" />
@@ -361,7 +361,7 @@
 <text text-anchor="" x="60.00" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::ui::widgets::GalleyCache&gt;::get (4,167 estimated instructions/op, 0.14%)</title><rect x="57.0" y="77" width="1.7" height="15.0" fill="rgb(231,86,49)" rx="2" ry="2" />
+<title>&lt;hexu_ui::ui::widgets::GalleyCache&gt;::get (4,167 estimated instructions/op, 0.14%)</title><rect x="57.0" y="77" width="1.7" height="15.0" fill="rgb(231,86,49)" rx="2" ry="2" />
 <text text-anchor="" x="60.00" y="87.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">

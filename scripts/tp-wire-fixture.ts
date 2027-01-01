@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
-// Compares the TypeScript codec of the TP wire format with the Rust one of tpui.
+// Compares the TypeScript codec of the TP wire format with the Rust one of hexu-ui.
 //
 //   bun scripts/tp-wire-fixture.ts write <folder>   what a daemon sends, as tp1.bin and tp3.bin
-//   bun scripts/tp-wire-fixture.ts read <folder>    checks tp1-c2s.bin and tp3-c2s.bin from tpui
+//   bun scripts/tp-wire-fixture.ts read <folder>    checks tp1-c2s.bin and tp3-c2s.bin from hexu-ui
 //
-// `cargo test` reads the first two files from `native/tpui/testdata`: write them again when the
-// format changes. `make tpui-wire-check` compares both directions with the current submodule.
+// `cargo test` reads the first two files from `native/hexu-ui/testdata`: write them again when the
+// format changes. `make hexu-ui-wire-check` compares both directions with the current submodule.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -274,7 +274,7 @@ function read(folder: string): void {
     .map((inbound) => inbound.message as Json);
   assert.deepEqual(joined(decoded), joined(expected), "batched messages");
   assert.ok(compared > 0 && expected.length > 0);
-  console.log(`the daemon reads ${compared + expected.length} messages of tpui as they were meant`);
+  console.log(`the daemon reads ${compared + expected.length} messages of hexu-ui as they were meant`);
 }
 
 const [mode, folder] = process.argv.slice(2);

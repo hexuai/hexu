@@ -1,6 +1,6 @@
 # Vellum research · shared agent history and UI state
 
-**Keep SQLite on desktop read path.** Evaluate opt. SpacetimeDB service for cross-device decisions/workflows surviving TPUI close. Pre-cleanup history capture requires independent host collector with either DB.
+**Keep SQLite on desktop read path.** Evaluate opt. SpacetimeDB service for cross-device decisions/workflows surviving hexu-ui close. Pre-cleanup history capture requires independent host collector with either DB.
 
 ## Experiments and measurements
 
@@ -16,7 +16,7 @@ Deferring workspace cleanup on 1 device hides it on another; both decide quiet/o
 
 ## Connecting a native client
 
-[Rust SDK](https://spacetimedb.com/docs/clients/rust/) bindings generated/inspected; proposed integration (not compiled into TPUI): (1) on opt-in, separate connection worker registers `mine()` insert/update/delete callbacks pre-sub, initial apply sends full replacement snapshot (drops stale local rows), tags messages with conn gen so old hosts can’t overwrite current state; (2) per-host confirmed rev/deadline map→UI event queue→update [navigate.rs](../../../native/tpui/src/navigate.rs) `sweep_later`/`sweep_version` for active host, invalidate pane, schedule repaint at nearest visible expiry (never query SDK in render loop); (3) click keeps confirmed row, updates list immediately, enqueues `defer_then(host,workspace,expected,seconds,callback)`—generated callback separates transport failure vs reducer rejection; client rolls back rejected pending edit only if current, reconciles snapshot after ambiguous disconnect pre-retry; (4) keep [session.rs](../../../native/tpui/src/session.rs) for offline boot, store sync revs separately (expired deadline stops hiding, server keeps rev—discarding both breaks next edit), never propagate deferral as archive command. [history.md](history.md#how-the-ui-reads-history) applies this to a host collector (not implemented/validated here).
+[Rust SDK](https://spacetimedb.com/docs/clients/rust/) bindings generated/inspected; proposed integration (not compiled into hexu-ui): (1) on opt-in, separate connection worker registers `mine()` insert/update/delete callbacks pre-sub, initial apply sends full replacement snapshot (drops stale local rows), tags messages with conn gen so old hosts can’t overwrite current state; (2) per-host confirmed rev/deadline map→UI event queue→update [navigate.rs](../../../native/hexu-ui/src/navigate.rs) `sweep_later`/`sweep_version` for active host, invalidate pane, schedule repaint at nearest visible expiry (never query SDK in render loop); (3) click keeps confirmed row, updates list immediately, enqueues `defer_then(host,workspace,expected,seconds,callback)`—generated callback separates transport failure vs reducer rejection; client rolls back rejected pending edit only if current, reconciles snapshot after ambiguous disconnect pre-retry; (4) keep [session.rs](../../../native/hexu-ui/src/session.rs) for offline boot, store sync revs separately (expired deadline stops hiding, server keeps rev—discarding both breaks next edit), never propagate deferral as archive command. [history.md](history.md#how-the-ui-reads-history) applies this to a host collector (not implemented/validated here).
 
 ## Reproduce locally
 

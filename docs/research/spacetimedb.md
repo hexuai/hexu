@@ -1,16 +1,16 @@
-# Could SpacetimeDB carry Paseo’s server logic and preserve TPUI history?
+# Could SpacetimeDB carry Paseo’s server logic and preserve hexu-ui history?
 
-**Pilot shared session catalog + usage + lineage in 1 SpacetimeDB module.** Keep SQLite for startup, timeline reads, disposable caches. Run an independent host collector for closed-TPUI history (collector-owned SQLite w/ same capture policy suffices if only surviving Claude/Codex cleanup).
+**Pilot shared session catalog + usage + lineage in 1 SpacetimeDB module.** Keep SQLite for startup, timeline reads, disposable caches. Run an independent host collector for closed-hexu-ui history (collector-owned SQLite w/ same capture policy suffices if only surviving Claude/Codex cleanup).
 
 Why: 1 tx could accept a turn, update activity, attribute tokens to a model, link child agents, and change visible rows for connected clients. Refs: [live delivery](vellum/sync.md) (retirable sync vs remaining reconciliation), [SQLite vs SpacetimeDB](vellum/probe/native/sqlite.md) (local paths), [research index](vellum/README.md) (retention/inventory/prototype), [libSQL/Turso](turso-vs-sqlite.md).
 
 ## What survives today
 
 If a provider dir vanishes 6 mo after last turn:
-- **[Statistics store](../../native/tpui/src/statistics/store.rs):** Usage by slot/context (model, session, effort, cache tokens, edits). *Limit:* aggregates cannot reconstruct turns; prompts stored separately (own retention decision).
-- **[Agent graph](../../native/tpui/src/agent_graph/store.rs):** Keyed by `(server, agent)` + observed history (newer snapshot without history keeps prior). *Limit:* observed graph only.
+- **[Statistics store](../../native/hexu-ui/src/statistics/store.rs):** Usage by slot/context (model, session, effort, cache tokens, edits). *Limit:* aggregates cannot reconstruct turns; prompts stored separately (own retention decision).
+- **[Agent graph](../../native/hexu-ui/src/agent_graph/store.rs):** Keyed by `(server, agent)` + observed history (newer snapshot without history keeps prior). *Limit:* observed graph only.
 - **Paseo catalog (`paseo/packages/server/src/server/agent/agent-catalog-storage.ts`) & timeline (`paseo/packages/server/src/server/agent/timeline/internal/sqlite-backend.ts`):** Persist while daemon retains them. *Limit:* provider sessions may never enter Paseo; stored conversation != resumable.
-- **[Session import](../../native/tpui/src/session_import.rs) & [timeline cache](../../native/tpui/src/timeline_cache.rs):** Recently viewed content. *Limit:* evicts; cannot import vanished sources.
+- **[Session import](../../native/hexu-ui/src/session_import.rs) & [timeline cache](../../native/hexu-ui/src/timeline_cache.rs):** Recently viewed content. *Limit:* evicts; cannot import vanished sources.
 
 **Gap:** creation-to-capture window. CLI-only session created+deleted while all collectors offline may leave no evidence (no DB fixes this). Track per-source last successful scan, gaps, original availability.
 
@@ -18,7 +18,7 @@ If a provider dir vanishes 6 mo after last turn:
 
 One [module](https://spacetimedb.com/docs/databases) holds tables + server functions for atomic writes (by priority; last 2 fork-only):
 - **Session catalog:** *In:* provider aliases, newer field revisions, title/workspace history, recent/archived lists (replace archive filter/merge first). *Out:* `paseo/packages/server/src/server/agent/agent-manager.ts` (live processes, provider switch, resume checks; operational catalog stays authoritative during pilot).
-- **Usage & graph:** *In:* event dedup, usage buckets, parent/child links, late edges, last activity (replaces per-client accumulation for covered hosts). *Out:* [provider readers](../../native/tpui/src/statistics/readers.rs) decode files; TPUI formats costs/lays out graph; keep raw counts for price changes.
+- **Usage & graph:** *In:* event dedup, usage buckets, parent/child links, late edges, last activity (replaces per-client accumulation for covered hosts). *Out:* [provider readers](../../native/hexu-ui/src/statistics/readers.rs) decode files; hexu-ui formats costs/lays out graph; keep raw counts for price changes.
 - **Live lists:** *In:* authorized workspace summaries, per-viewer unread, recent activity; subscriptions replace initial fetch + custom delta delivery. *Out:* socket ownership (`paseo/packages/server/src/server/session/owned-subscriptions/index.ts`) for legacy clients, terminals, streaming, cancellation.
 - **Schedules (fork-only):** *In:* cadence, single-claim due slots, leases, completion, next wake (`claimDueRun`/`finishRun`, `paseo/packages/server/src/server/schedule/service.ts`). *Out:* workers (worktrees, launch, surviving-run checks, cleanup; keep missed-run/restart semantics first).
 - **Command receipts (fork-only):** *In:* atomically validate fingerprint, reserve ID, enqueue; expose completion by ID (`paseo/packages/server/src/server/message-receipts/receipts-table.ts`). *Out:* daemon provider delivery (receipt cannot prove external exactly-once; defer until recovery tested).
@@ -42,35 +42,35 @@ Migration: backfill surviving sources first; import graph-only w/ provenance; ke
 
 ## Keeping upstream Paseo compatible
 
-Optional companion w/ own connection; TPUI speaks Paseo directly; stock clients see normal changes (unaware of TPUI prefs/archive). Links reflect this checkout; stock releases need integration tests.
+Optional companion w/ own connection; hexu-ui speaks Paseo directly; stock clients see normal changes (unaware of hexu-ui prefs/archive). Links reflect this checkout; stock releases need integration tests.
 
-- **Stock alone:** existing TPUI + local persistence; no shared archive/pref sync.
-- **Stock + TPUI→SpacetimeDB:** shared UI prefs + client-captured history; may miss remote CLI-only & offline gaps.
-- **Stock + host collector:** closed-TPUI provider capture + authenticated-client Paseo observations; needs host access; limited to provider/negotiated-API fields.
-- **TurboPaseo + companion:** same + optional advertised richer events; no fork field needed for baseline reads.
+- **Stock alone:** existing hexu-ui + local persistence; no shared archive/pref sync.
+- **Stock + hexu-ui→SpacetimeDB:** shared UI prefs + client-captured history; may miss remote CLI-only & offline gaps.
+- **Stock + host collector:** closed-hexu-ui provider capture + authenticated-client Paseo observations; needs host access; limited to provider/negotiated-API fields.
+- **hexu + companion:** same + optional advertised richer events; no fork field needed for baseline reads.
 
 Collector stays outside Paseo checkout: no triggers, `paseo.db` writes, server internals, or private SQLite schemas. One collector/source or cross-client dedup. Bind connections to verified `(host, user)` before joining; sidecar login never grants Paseo access.
 
 - **Paseo owns live state:** messages, renames, workspace archive, permissions via Paseo only. Update projection from confirmed observations; stale projection never overrides live responses or enables commands; archive-only is read-only.
-- **Independent negotiation:** [wire negotiation](../../native/tpui/src/protocol.rs) & [state.features()](../../native/tpui/src/state.rs) for daemon; version companion schema separately; missing config/mismatch/login failure leaves Paseo usable.
+- **Independent negotiation:** [wire negotiation](../../native/hexu-ui/src/protocol.rs) & [state.features()](../../native/hexu-ui/src/state.rs) for daemon; version companion schema separately; missing config/mismatch/login failure leaves Paseo usable.
 - **Single writer/rule:** w/ stock compatibility, keep schedules, receipts, operational subscriptions in Paseo (moving requires every writer to participate; else stock clients could bypass or double-execute).
 
 ## Which UI logic could move?
 
-See [desktop inventory & migration designs](vellum/ui.md) (views, Explorer tabs, shared rules). Move multi-device shared-fact decisions; keep frame building/immediate interaction in TPUI. Much state lives in [session.json](../../native/tpui/src/session.rs), untouched by SQLite swap alone.
+See [desktop inventory & migration designs](vellum/ui.md) (views, Explorer tabs, shared rules). Move multi-device shared-fact decisions; keep frame building/immediate interaction in hexu-ui. Much state lives in [session.json](../../native/hexu-ui/src/session.rs), untouched by SQLite swap alone.
 
-- **Sidebar/history:** *Module:* per-workspace activity, model/usage summaries, archive filters, saved searches. *TPUI:* merge live rows by `(host, agent ID)`, freshness, selection/scroll, virtualization.
-- **Workspace cleanup:** *Module:* per-user deferrals, candidates from activity/pins/deadlines. *TPUI:* recheck live eligibility, confirm before archiving.
-- **Graph & stats:** *Module:* resolve edges, aggregate buckets, bounded neighborhoods. *TPUI:* layout, charts, zoom, display prefs.
-- **Cross-device setup:** *Module:* opt-in saved tab groups & named layout presets by stable workspace IDs. *TPUI:* explicit apply, screen adapt, skip unavailable workspaces.
-- **Composer/window:** *Module:* none by default. *TPUI:* drafts, pasted images, cursor, focus, open cards, active tabs, geometry, permission modes.
+- **Sidebar/history:** *Module:* per-workspace activity, model/usage summaries, archive filters, saved searches. *hexu-ui:* merge live rows by `(host, agent ID)`, freshness, selection/scroll, virtualization.
+- **Workspace cleanup:** *Module:* per-user deferrals, candidates from activity/pins/deadlines. *hexu-ui:* recheck live eligibility, confirm before archiving.
+- **Graph & stats:** *Module:* resolve edges, aggregate buckets, bounded neighborhoods. *hexu-ui:* layout, charts, zoom, display prefs.
+- **Cross-device setup:** *Module:* opt-in saved tab groups & named layout presets by stable workspace IDs. *hexu-ui:* explicit apply, screen adapt, skip unavailable workspaces.
+- **Composer/window:** *Module:* none by default. *hexu-ui:* drafts, pasted images, cursor, focus, open cards, active tabs, geometry, permission modes.
 
 ### A first UI experiment
 
-Test via [workspace cleanup](../../native/tpui/src/navigate.rs) (excludes pinned/deferred from 1-week-idle list): deferring on laptop A removes it on desktop B without changing active tabs.
+Test via [workspace cleanup](../../native/hexu-ui/src/navigate.rs) (excludes pinned/deferred from 1-week-idle list): deferring on laptop A removes it on desktop B without changing active tabs.
 1. A updates locally immediately, submits user-scoped deferral `(request ID, expected revision)`; on reject, restore confirmed value + show error; drop superseded replies.
 2. Module checks ownership+revision, stores deadline, publishes; scheduled call reconsiders at expiry (checks revision before applying old timer); time passing alone needs no update.
-3. B receives on worker, applies via normal state path, dirties [retained panes](../../native/tpui/src/pane.rs), requests repaint; keep network/queries/full scans off input-to-frame path.
+3. B receives on worker, applies via normal state path, dirties [retained panes](../../native/hexu-ui/src/pane.rs), requests repaint; keep network/queries/full scans off input-to-frame path.
 4. Sync deferrals first; keep eligibility local until companion has full activity/pin data; disabled = local behavior; outages = mark unsynced, reconcile by revision on reconnect.
 
 Payoff: shared cross-device decisions; per-changed-row render cost unchanged unless measured; cuts duplicate derivation only for module-owned/reliably-observed inputs.
@@ -86,8 +86,8 @@ Keep timeline search, compressed conversation cache, direct local reads on SQLit
 ## Decision experiment
 
 Compare collector-owned SQLite vs SpacetimeDB on identical normalized input + 2 clients (production writes/schedules unchanged), isolated homes, synthetic sessions:
-- Pinned stock + fork w/ companion absent/connected/interrupted + concurrent upstream client: commands run once, both clients see changes, no companion data leaks to Paseo; 2 TPUI clients defer same workspace + reconnect post-expiry.
-- Capture parent, child, provider switch, CLI-only session while TPUI closed; delete roots, clear caches, connect fresh client: identical metadata/edges/totals, no false resume promise.
+- Pinned stock + fork w/ companion absent/connected/interrupted + concurrent upstream client: commands run once, both clients see changes, no companion data leaks to Paseo; 2 hexu-ui clients defer same workspace + reconnect post-expiry.
+- Capture parent, child, provider switch, CLI-only session while hexu-ui closed; delete roots, clear caches, connect fresh client: identical metadata/edges/totals, no false resume promise.
 - Replay dupes, reorder updates, drop acks, DB offline during cleanup: recover from queue without double counting; unobserved stays unknown.
 - Cross-workspace denial, purge + replay, export/restore to fresh instance: revoked clients lose access; stale snapshots cannot resurrect forgotten records.
 - Measure capture lag, cold start, reconnect bytes, p95 visible-update latency, idle/peak RAM, disk growth, restore time; count deletable merge/sub/recovery paths; compare deployment, schema upgrades, rollback.

@@ -403,12 +403,12 @@ def detect_target_keys(compare: dict, opt_arg: str | None, base_arg: str | None,
 
     ref_key = ref_arg if ref_arg else ("node" if "node" in keys else None)
 
-    def tp_rank(k: str) -> tuple[int, str]:
-        m = re.match(r"^tp(\d+)$", k)
+    def hexu_rank(k: str) -> tuple[int, str]:
+        m = re.match(r"^hexu(\d+)$", k)
         return (int(m.group(1)), k) if m else (-1, k)
 
-    non_ref = sorted([k for k in keys if k != ref_key], key=tp_rank)
-    opt_key = opt_arg if opt_arg else (non_ref[-1] if non_ref else next(iter(keys), "tp"))
+    non_ref = sorted([k for k in keys if k != ref_key], key=hexu_rank)
+    opt_key = opt_arg if opt_arg else (non_ref[-1] if non_ref else next(iter(keys), "hexu"))
     base_candidates = [k for k in non_ref if k != opt_key]
     base_key = base_arg if base_arg else ("tp3" if "tp3" in base_candidates else (base_candidates[0] if base_candidates else None))
     return opt_key, base_key, ref_key
@@ -716,7 +716,7 @@ def run_read_sweep(porf_micro: Path | None, node_bin: str, micro_js: Path, max_s
     if max_meas_exp == 8:
         steps.append((None, 30_000_000, 5, 1))  # Post-LLC DRAM anchor for held-out validation.
 
-    with tempfile.TemporaryDirectory(prefix="tp-read-sweep-") as td:
+    with tempfile.TemporaryDirectory(prefix="hexu-read-sweep-") as td:
         for idx, (exp, scale, samples, batch) in enumerate(steps):
             fp = Path(td) / f"blob_{idx}.bin"
             chunk = b"P" * min(scale, 1024 * 1024)
@@ -810,7 +810,7 @@ def _measure_daemon_http_target(binary: str, is_node: bool, node_bin: str, web_u
     measured: dict[int, dict] = {}
     aux: list[tuple[int, float]] = []
     counts = [1, 10, 100, 1000, 3000, 10000]
-    with tempfile.TemporaryDirectory(prefix="tp-http-sweep-") as td:
+    with tempfile.TemporaryDirectory(prefix="hexu-http-sweep-") as td:
         env = _make_daemon_env(td, is_node, node_bin, web_ui)
         for k, v in (("daemon.listen", "127.0.0.1:0"), ("daemon.relay.enabled", "false"), ("features.webUi.enabled", "true")):
             subprocess.run([binary, "daemon", "config", "set", k, v], env=env, cwd=td, check=True, capture_output=True, timeout=30)
@@ -913,12 +913,12 @@ def run_git_sweep(porf_micro: Path | None, node_bin: str, micro_js: Path, max_st
     aux: dict[str, list[tuple[int, float]]] = {"porf": [], "node": []}
     steps: list[tuple[int | None, int, int]] = [(0, 1, 7), (1, 10, 7), (2, 100, 7), (3, 1000, 7), (None, 3000, 5), (4, 10000, 5)]
 
-    with tempfile.TemporaryDirectory(prefix="tp-git-sweep-", ignore_cleanup_errors=True) as td:
+    with tempfile.TemporaryDirectory(prefix="hexu-git-sweep-", ignore_cleanup_errors=True) as td:
         repo = Path(td) / "repo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-        subprocess.run(["git", "config", "user.email", "bench@turbopaseo.local"], cwd=repo, check=True)
-        subprocess.run(["git", "config", "user.name", "TurboPaseo Bench"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "bench@hexu.local"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "hexu Bench"], cwd=repo, check=True)
         subprocess.run(["git", "config", "gc.auto", "0"], cwd=repo, check=True)
         created = 0
         for idx, (exp, scale, samples) in enumerate(steps):
@@ -1778,7 +1778,7 @@ def render_html_report(report: dict) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TurboPaseo Benchmark &amp; 12-Decade Scaling Report ({html.escape(opt_lbl)})</title>
+<title>hexu Benchmark &amp; 12-Decade Scaling Report ({html.escape(opt_lbl)})</title>
 <style>
 :root {{
   --bg: #f8fafc; --card: #ffffff; --ink: #0f172a; --muted: #475569; --line: #e2e8f0;
@@ -1854,7 +1854,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 <header>
   <div class="head-row">
     <div>
-      <h1>TurboPaseo Benchmark &amp; 12-Decade Scaling Report</h1>
+      <h1>hexu Benchmark &amp; 12-Decade Scaling Report</h1>
       <div class="muted">Targets: <strong>{html.escape(opt_lbl)}</strong>{f' vs {html.escape(base_lbl)}' if base_lbl else ''}{f' vs {html.escape(ref_lbl)}' if ref_lbl else ''} • Generated {html.escape(meta['generated_utc'])} • Offline self-contained</div>
     </div>
     <nav>
@@ -1959,7 +1959,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
     const blob = new Blob([document.getElementById("report-data").textContent], {{ type: "application/json" }});
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "turbopaseo-scale-report.json";
+    a.download = "hexu-scale-report.json";
     a.click();
     URL.revokeObjectURL(a.href);
   }});
@@ -1973,7 +1973,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input", type=Path, help="Saved compare benchmark JSON (e.g. compare-tp3-tp7-node.json)")
-    p.add_argument("--porf-bin", type=Path, help="Target Porffor Paseo binary (e.g. ~/.local-tp7/bin/paseo-tp)")
+    p.add_argument("--porf-bin", type=Path, help="Target Porffor Paseo binary (e.g. ~/.local-tp7/bin/hexud)")
     p.add_argument("--baseline-bin", type=Path, help="Optional baseline Paseo binary (defaults from compare JSON)")
     p.add_argument("--node-paseo-bin", type=Path, help="Optional Node Paseo binary (defaults from compare JSON)")
     p.add_argument("--node-bin", type=Path, help="Node 24 binary for JS microbenchmarks and HTTP driver")
@@ -1987,7 +1987,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--reference-key", type=str, help="Override reference target key in compare JSON")
     p.add_argument("--max-step-seconds", type=float, default=5.0, help="Per-step wall-time budget in seconds")
     p.add_argument("--max-mem-mb", type=int, default=512, help="Per-step memory budget in MB")
-    p.add_argument("--cache-dir", type=Path, default=Path("/tmp/tp-scale-cache"), help="Cache dir for compiled Porffor microbench")
+    p.add_argument("--cache-dir", type=Path, default=Path("/tmp/hexu-scale-cache"), help="Cache dir for compiled Porffor microbench")
     return p.parse_args()
 
 
@@ -2021,7 +2021,7 @@ def main() -> int:
         print(f"[scale] Preparing Porffor microbench via {porf_compiler}...", file=sys.stderr)
         porf_micro = compile_porffor_micro(porf_compiler, node_bin, args.cache_dir)
 
-    with tempfile.TemporaryDirectory(prefix="tp-micro-js-") as td:
+    with tempfile.TemporaryDirectory(prefix="hexu-micro-js-") as td:
         micro_js = Path(td) / "micro.mjs"
         micro_js.write_text(MICRO_BENCH_JS)
 

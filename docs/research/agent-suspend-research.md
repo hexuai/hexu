@@ -1,12 +1,12 @@
 # Suspending agents across a host reboot
 
-2026-12-29. Goal: save running agents+children, reboot into new host kernel, resume same processes (untested w/ TurboPaseo). Sources: **Host**=RO dev-host (CachyOS, kernel 7.4.0, `v0.23.0-tp-6`); **Code**=pinned Paseo `6634e555f`; **Pub**=linked docs (unverified).
+2026-12-29. Goal: save running agents+children, reboot into new host kernel, resume same processes (untested w/ hexu). Sources: **Host**=RO dev-host (CachyOS, kernel 7.4.0, `v0.23.0-tp-6`); **Code**=pinned Paseo `6634e555f`; **Pub**=linked docs (unverified).
 
 [Docs](../README.md) · [Recommendation](#recommendation) · [Restart recovery](#restart-recovery-today) · [Options](#options) · [VM limits](#limits-of-any-virtual-machine) · [Test plan](#test-plan)
 
 ## Recommendation
 
-Run daemon, agents, repos in 1 KVM VM (TPUI remote host); suspend pre-reboot:
+Run daemon, agents, repos in 1 KVM VM (hexu-ui remote host); suspend pre-reboot:
 1. **libvirt + QEMU** (only candidate documenting restore across host reboots).
 2. **smolvm** (1 cmd saves RAM/disks/state without K8s).
 3. Skip **Firecracker** (cross-kernel snapshots documented unstable).
@@ -18,7 +18,7 @@ Host-resident agents cannot migrate into VM without restarting; use [restart rec
 New processes from saved sessions; RAM/commands/terminals lost (Code unless marked):
 - `agents.resumeOnStartup`: reopens mid-turn agents, sends resume prompts (4 at a time); queued messages survive.
 - Agents awaiting background commands post-turn count as idle (no prompt).
-- `tp stop` records running agents pre-exit. Plain reboots signal daemon systemd scope immediately, SIGKILL @ 10 s (Host); agents exiting pre-record may count as failed & skip resume (unreproduced). Run `tp stop` from external terminal pre-reboot.
+- `hexu stop` records running agents pre-exit. Plain reboots signal daemon systemd scope immediately, SIGKILL @ 10 s (Host); agents exiting pre-record may count as failed & skip resume (unreproduced). Run `hexu stop` from external terminal pre-reboot.
 
 ## Options
 
@@ -71,12 +71,12 @@ Provider connections drop (waiting agents retry/fail; local cmds continue); cloc
 New VM + isolated `PASEO_HOME` (never touch port 6767):
 1. Start 1 Claude + 1 Codex mid-turn, counter shell, build, terminal; record PIDs, guest boot ID, counter.
 2. Suspend/resume w/o host reboot: PIDs & boot ID unchanged, counter gap-free.
-3. TPUI reconnects, agents finish/recover on new message, 0 dup messages/commands.
+3. hexu-ui reconnects, agents finish/recover on new message, 0 dup messages/commands.
 4. Repeat across same-kernel & new-kernel host reboots; record image size, save/resume times, clock drift.
 5. Reject if step 4 fails or failed resume loses saved state.
 
-## Possible TurboPaseo features
+## Possible hexu features
 
-- **`tp reboot`:** list affected commands/terminals/agents, confirm, stop daemon cleanly, reboot (no VM).
+- **`hexu reboot`:** list affected commands/terminals/agents, confirm, stop daemon cleanly, reboot (no VM).
 - **Safe plain reboot:** record running agents before systemd signals them.
-- **Suspendable host:** TPUI-managed VM daemon suspend/resume (only if test plan passes).
+- **Suspendable host:** hexu-ui-managed VM daemon suspend/resume (only if test plan passes).

@@ -108,7 +108,7 @@ export async function buildContextSnapshot(
   const live = liveRes.status === "fulfilled" && liveRes.value.ok
     ? uiStateSnapshotSchema.safeParse(liveRes.value.data) : null;
   const uiState = live?.success ? live.data : deps.bridge.getUiState(includeHive);
-  if (!live?.success) errors.uiState = "Live TPUI unavailable. UI state may be stale.";
+  if (!live?.success) errors.uiState = "Live hexu unavailable. UI state may be stale.";
   const { hive, tabGroups, installedPlugins, ...uiSummary } = uiState ?? {};
   const hiveSection = includeHive
     ? buildSpydrContextSection(
