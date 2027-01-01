@@ -1,6 +1,6 @@
 # SQLite and SpacetimeDB on the same 10× history workload
 
-**Keep SQLite for local conversation reads.** Latest 100: 0.37 ms (SQLite) vs 3.20 ms (new SpacetimeDB sub), same JSON decode. SpacetimeDB’s value is cross-device sync/cutting TPUI sync code.
+**Keep SQLite for local conversation reads.** Latest 100: 0.37 ms (SQLite) vs 3.20 ms (new SpacetimeDB sub), same JSON decode. SpacetimeDB’s value is cross-device sync/cutting hexu-ui sync code.
 
 ## What the user waits for
 
@@ -32,7 +32,7 @@ Catalog/graph consume bodies+check counts (no full parse/layout/render); Spaceti
 
 ## What this comparison can decide
 
-[sqlite.rs](src/workload/sqlite.rs)+[workload.rs](src/workload.rs) share gen, calibration, scope pick, decode (SpacetimeDB predated extraction). Exact match: 260,720 base pages, 301,798,032 encoded B, 150 calibrated pages; parsed 18,368,425 B (latest), 37,178,644 B (warm), 18,810,219 B (older); SQLite passed `PRAGMA quick_check`. Warm open conns (SQLite: read tx/query; SpacetimeDB: new sub/query; stops pre-tx-close/unsub). Excludes subscribed cache hits, remote SQLite, shipped TPUI schema, concurrent writers, cold boot—not general speed ratio. TPUI: local reads for history, keep small shared views subscribed while visible ([sync.md](../../sync.md), [history.md](../../history.md#capture-and-storage)).
+[sqlite.rs](src/workload/sqlite.rs)+[workload.rs](src/workload.rs) share gen, calibration, scope pick, decode (SpacetimeDB predated extraction). Exact match: 260,720 base pages, 301,798,032 encoded B, 150 calibrated pages; parsed 18,368,425 B (latest), 37,178,644 B (warm), 18,810,219 B (older); SQLite passed `PRAGMA quick_check`. Warm open conns (SQLite: read tx/query; SpacetimeDB: new sub/query; stops pre-tx-close/unsub). Excludes subscribed cache hits, remote SQLite, shipped hexu-ui schema, concurrent writers, cold boot—not general speed ratio. hexu-ui: local reads for history, keep small shared views subscribed while visible ([sync.md](../../sync.md), [history.md](../../history.md#capture-and-storage)).
 
 ## Reproduction
 

@@ -18,7 +18,7 @@ function cleanDescription(value: unknown, depth = 0): unknown {
   );
 }
 
-/** Forwards to TPUI, which asks the plugin itself what an action does and whether it changes something. */
+/** Forwards to hexu-ui, which asks the plugin itself what an action does and whether it changes something. */
 export async function runPluginActions(
   _paseo: PaseoApi,
   bridge: UiBridge,
@@ -31,7 +31,7 @@ export async function runPluginActions(
   const result = await bridge.request("plugins", input);
   const message = redactUntrustedText(result.message, 1000);
   if (!result.data) return { ...result, message };
-  // TPUI sets dryRun on what it only checked.
+  // hexu-ui sets dryRun on what it only checked.
   const ran = input.action === "run" && result.dryRun === undefined;
   const data = (ran ? sanitizeUntrustedValue(result.data, OUTPUT_LIMITS) : cleanDescription(result.data)) as Record<string, unknown>;
   const bytes = new TextEncoder().encode(JSON.stringify(data)).length;

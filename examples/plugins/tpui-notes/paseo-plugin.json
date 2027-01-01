@@ -1,6 +1,0 @@
-{
-  "id": "tpui-notes",
-  "name": "TPUI Notes",
-  "description": "Example plugin written for TPUI itself.",
-  "requirements": { "paseo": ">=0.22.4" }
-}

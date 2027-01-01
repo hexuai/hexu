@@ -772,7 +772,7 @@ export async function bulkAgentAction(
     );
   }
   if (dispatchedToUi) {
-    parts.push(`Dispatched ${action} for ${fallbackIds.length} target(s) to TPUI`);
+    parts.push(`Dispatched ${action} for ${fallbackIds.length} target(s) to hexu`);
   }
   if (failed.length > 0) {
     parts.push(`${failed.length} failed`);
@@ -870,7 +870,7 @@ export async function workspaceActionHandler(
         workspace: null,
         ambiguousWorkspaces: [],
         createdAgentId: null,
-        message: dryRun ? "Would open New Workspace." : "Opened the New Workspace page in TPUI.",
+        message: dryRun ? "Would open New Workspace." : "Opened the New Workspace page in hexu.",
       };
     }
     if (dryRun) {
@@ -960,7 +960,7 @@ export async function workspaceActionHandler(
       workspace: null,
       ambiguousWorkspaces: [],
       createdAgentId: null,
-      message: "Opened the New Workspace page in TPUI.",
+      message: "Opened the New Workspace page in hexu.",
     };
   }
 

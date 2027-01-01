@@ -1,14 +1,14 @@
-# Computer Use for Paseo and TurboPaseo
+# Computer Use for Paseo and hexu
 
 Agent screen control via [Cua Driver](https://cua.ai) (host screen or container Linux desktop) with live view+user takeover.
 
 ## Install
 
-Needs Paseo 0.23.0+. Enable **Settings → Plugins**, repo root: `paseo plugin install "$PWD/plugins/cua-driver"`. TPUI: **Computer Use** Explorer tab, active composer pill, **Explorer: Computer Use** command. Web/mobile: workspace panel+sidebar screen.
+Needs Paseo 0.23.0+. Enable **Settings → Plugins**, repo root: `paseo plugin install "$PWD/plugins/cua-driver"`. hexu-ui: **Computer Use** Explorer tab, active composer pill, **Explorer: Computer Use** command. Web/mobile: workspace panel+sidebar screen.
 
 ## Set up the daemon host
 
-**Setup** panel (and non-failing `computer_use` in `tp doctor`/`tp doctor --json`) shows readiness+install commands:
+**Setup** panel (and non-failing `computer_use` in `hexu doctor`/`hexu doctor --json`) shows readiness+install commands:
 - **This computer:** `cua-driver`, Linux graphical session, macOS Accessibility+Screen Recording permissions.
 - **Its own desktop:** Podman (preferred) or Docker, desktop image (**Pull desktop image** pulls `docker.io/trycua/xfce-cua:latest`).
 `@trycua/cua-driver` lacks `cua-driver` binary; use shown installer.
@@ -23,7 +23,7 @@ Per agent or workspace default:
 
 ## Watch and take control
 
-Tiles stream while visible. **Take control** pauses the agent in both modes and grants no new agent Computer Use until **Hand back**; on its own desktop, driver suspends (calls wait/time out) and TPUI forwards mouse/keyboard (web/mobile pause only).
+Tiles stream while visible. **Take control** pauses the agent in both modes and grants no new agent Computer Use until **Hand back**; on its own desktop, driver suspends (calls wait/time out) and hexu-ui forwards mouse/keyboard (web/mobile pause only).
 
 ## Use another driver or socket
 

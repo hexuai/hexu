@@ -295,11 +295,11 @@ const objectsOrder = [
   "creation_receipts",
   "message_receipts",
   "access_mcp_secrets",
-  "tpui_stores",
+  "hexu_ui_stores",
 ];
 
 const OBJECT_TITLES: Record<string, string> = {
-  seen: "TPUI Statistics `seen` (Integer PK — Extreme Physical 1B Scale)",
+  seen: "hexu-ui Statistics `seen` (Integer PK — Extreme Physical 1B Scale)",
   timeline_source_ranges: "Paseo `timeline_source_ranges` (4-Int Composite PK)",
   timeline_text: "Paseo `timeline_text` (Streamed Assistant Chunks)",
   timeline_rows: "Paseo `timeline_rows` (9 Partial/Expr Indexes + JSON)",
@@ -311,7 +311,7 @@ const OBJECT_TITLES: Record<string, string> = {
   creation_receipts: "Paseo `creation_receipts` + `creation_claims` (`CASCADE` + Prune)",
   message_receipts: "Paseo `message_receipts` (Delivery Receipts + Partial Prune Index)",
   access_mcp_secrets: "Paseo `device_credentials` + `mcp_server_credentials` + `secrets`",
-  tpui_stores: "TPUI `cached_timelines` (BLOB LRU) + `statistics.usage` (`WITHOUT ROWID`)",
+  hexu_ui_stores: "hexu-ui `cached_timelines` (BLOB LRU) + `statistics.usage` (`WITHOUT ROWID`)",
 };
 
 const groupedObjects: any[] = [];
@@ -583,7 +583,7 @@ const qpRowsHtml = (unified.query_plans as any[]).map((q) => {
   </tr>`;
 }).join("");
 
-// 52 actual production Paseo/TPUI queries audit rows (3-way)
+// 52 actual production Paseo/hexu-ui queries audit rows (3-way)
 const actualQueryRowsHtml = (unified.paseo_actual_queries as any[]).map((q) => {
   const s10 = q.scales?.["10000"] ?? {};
   const sqUs = s10.sqlite?.cpu_us;
@@ -626,7 +626,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Turso 0.8.4 vs SQLite 3.55.0 — Paseo &amp; TurboPaseo Scale Report (1 → 100B)</title>
+<title>Turso 0.8.4 vs SQLite 3.55.0 — Paseo &amp; hexu Scale Report (1 → 100B)</title>
 <style>
   :root { --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --sq:#58a6ff; --ls:#3fb950; --tu:#f97316; --ok:#3fb950; --bad:#f85149; }
   * { box-sizing:border-box; }
@@ -680,7 +680,7 @@ const html = `<!doctype html>
 </style>
 </head>
 <body>
-<h1>SQLite 3.55.0 vs libSQL 0.10.0 vs Turso 0.8.4 — Paseo &amp; TurboPaseo Scale Report (1 → 100B)</h1>
+<h1>SQLite 3.55.0 vs libSQL 0.10.0 vs Turso 0.8.4 — Paseo &amp; hexu Scale Report (1 → 100B)</h1>
 <div class="meta">
   Host: ${esc(unified.meta.cpu)} · SQLite ${esc(unified.meta.sqlite_version)} vs libSQL ${esc(unified.meta.libsql_rust_version)} vs Turso ${esc(unified.meta.turso_version)} · Node ${esc(unified.meta.node_version)} · Bun ${esc(unified.meta.bun_version)} · Load-independent metric: user-space retired CPU instructions (<code>perf_event_open</code> <code>instructions:u</code>).
 </div>
@@ -700,13 +700,13 @@ const html = `<!doctype html>
   ${suiteRowsHtml}
 </table></div>
 
-<h2>3. Exhaustive 52-Query Paseo &amp; TPUI Production SQL Audit (N = 100 → 10,000)</h2>
+<h2>3. Exhaustive 52-Query Paseo &amp; hexu-ui Production SQL Audit (N = 100 → 10,000)</h2>
 <div class="scroll"><table>
   <tr><th>Production Query</th><th>Turso Status</th><th>SQLite @ 10K</th><th>libSQL @ 10K</th><th>Turso @ 10K</th><th>Turso 1K→10K</th><th>EXPLAIN QUERY PLAN Diff</th></tr>
   ${actualQueryRowsHtml}
 </table></div>
 
-<h2>4. Simulated WAL Contention (Streaming Daemon Writer + Concurrent TPUI Readers, 100K Rows)</h2>
+<h2>4. Simulated WAL Contention (Streaming Daemon Writer + Concurrent hexu-ui Readers, 100K Rows)</h2>
 <div class="scroll"><table>
   <tr><th>Engine</th><th>Readers</th><th>Read Ops</th><th>Write Ops</th><th>Read Ins/op</th><th>Read CPU/op</th><th>Read Wall p50 / p99</th><th>Write Ins/op</th></tr>
   ${walRowsHtml}

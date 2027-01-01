@@ -219,7 +219,7 @@ export const uiStateSnapshotSchema = z.object({
   }).optional(),
   daemon: z.object({
     serverId: z.string(), hostname: z.string(), version: z.string(), local: z.boolean(),
-    turboPaseo: z.boolean(), tpManaged: z.boolean().nullable(),
+    hexu: z.boolean(), hexuManaged: z.boolean().nullable(),
   }).optional(),
   installedPlugins: z.array(z.object({
     id: z.string(), name: z.string().nullable(), enabled: z.boolean(), status: z.string(),

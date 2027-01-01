@@ -1,6 +1,6 @@
-// The browser half of a DSH plugin. Nothing in this file knows about TPUI.
+// The browser half of a DSH plugin. Nothing in this file knows about hexu-ui.
 window.__ModuleLoader__.load({
-  id: '@turbopaseo-examples/dsh-notes',
+  id: '@hexu-examples/dsh-notes',
   factory: (require) => {
     const React = require('react')
     const e = React.createElement

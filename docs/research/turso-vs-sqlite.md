@@ -1,10 +1,10 @@
-# SQLite 3.55.0 vs libSQL vs Turso 0.8.4: Paseo & TurboPaseo Scale, Query & Compatibility Study
+# SQLite 3.55.0 vs libSQL vs Turso 0.8.4: Paseo & hexu Scale, Query & Compatibility Study
 
-[Charts & tables, 1→100B](../performance/benchmarks/turso-vs-sqlite.html) · [JSON](../performance/benchmarks/turso-vs-sqlite.json) · [All docs](../README.md) · [Verdict](#verdict) · [Compatibility](#blocking-bugs-crashes--compatibility-gaps) · [Queries](#exhaustive-52-query-paseo--tpui-production-sql-audit) · [Server tests](#real-paseo-server-test-suite-matrix-14-suites-48-runs) · [Scaling](#12-decade-scaling-study-1--100b-objects-across-all-13-object-types) · [Recommendations](#recommendations) · [Reproduction](#reproduction)
+[Charts & tables, 1→100B](../performance/benchmarks/turso-vs-sqlite.html) · [JSON](../performance/benchmarks/turso-vs-sqlite.json) · [All docs](../README.md) · [Verdict](#verdict) · [Compatibility](#blocking-bugs-crashes--compatibility-gaps) · [Queries](#exhaustive-52-query-paseo--hexu-ui-production-sql-audit) · [Server tests](#real-paseo-server-test-suite-matrix-14-suites-48-runs) · [Scaling](#12-decade-scaling-study-1--100b-objects-across-all-13-object-types) · [Recommendations](#recommendations) · [Reproduction](#reproduction)
 
 ## Verdict
 
-**Keep upstream SQLite 3.55.0 (`node:sqlite` daemon, `rusqlite` TPUI). Do not migrate to `turso 0.8.4` (`tursodatabase/turso`) or `libsql` (`tursodatabase/libsql`).**
+**Keep upstream SQLite 3.55.0 (`node:sqlite` daemon, `rusqlite` hexu-ui). Do not migrate to `turso 0.8.4` (`tursodatabase/turso`) or `libsql` (`tursodatabase/libsql`).**
 
 - **SQLite `3.55.0`:** 52/52 queries OK; 491/505 `vitest` (302.3G ins); 1.00× Rust bulk/read/write (1 alloc/160B); 986,803R/1,960W WAL 1W+16R (37.6µs p50); O(1) 10.3K-ins `TRUNCATE` ckpt; 100% 64-bit keys.
 - **libSQL (`0.10.0` Rust/`0.5.29` JS; SQLite `3.45.1` fork):** 51/52 queries (1 `SLOW_5X+` 8.25×, med 1.68×); 476/505 `vitest` (319.4G; 1 `SIGABRT`/12 aborted, 2 tx, 1 plan); bulk 1.21-1.45×, reads 1.20-4.14×, writes 1.17-1.72× (308 allocs/13.3KB); 79,029R/442W WAL (712.4µs, 12.5× fewer reads); 15.6K-ins ckpt (1.52× O(1)); live WAL interop; 100% 64-bit.
@@ -18,13 +18,13 @@ Shared Ryzen 9 9950X (16C/32T), Linux `7.4.0-6-cachyos`, NVMe (868GB free/5.4TB)
 
 - **Turso `0.8.4`:**
   - *Critical:* `ALTER TABLE ... DROP COLUMN` w/>1 index `Arc` panics `core/vdbe/execute.rs:17254:49` (`this should be the only strong reference`, `SIGABRT`; `accessSchema` V2 `accounts.kind` crashes `access`, `creation`, `message-receipts`); `IoBackend::IoUring` livelocks concurrent WAL readers (1W+4R `experimental_multiprocess_wal`: 351% CPU >4min).
-  - *Blockers:* `PRAGMA auto_vacuum = INCREMENTAL` breaks 100% of fresh `openDaemonDatabase` (`daemon-database.ts:124`: `Autovacuum is not enabled`; w/ `experimental: ['autovacuum']`, `Incremental auto-vacuum is not supported`); `WITHOUT ROWID` needs experimental flag, rejects `CREATE INDEX`/`ON CONFLICT DO UPDATE`/`INSERT OR REPLACE`/`DELETE` (`Parse error`), PK full-scans 5,258×@100K (`timeline_search_pages`, TPUI `statistics.db`, `agent-catalog-storage.test.ts`); `INDEXED BY` fails on partial indexes (`Parse error: no query solution`, `FIND_SUBMITTED_PROMPT_RECORD_SQL`, `timeline_rows_client_message`); WAL sidecar `-tshm` bypasses `ensurePrivateDatabaseFiles` (`daemon-database.test.ts`, `credential-store.test.ts`).
+  - *Blockers:* `PRAGMA auto_vacuum = INCREMENTAL` breaks 100% of fresh `openDaemonDatabase` (`daemon-database.ts:124`: `Autovacuum is not enabled`; w/ `experimental: ['autovacuum']`, `Incremental auto-vacuum is not supported`); `WITHOUT ROWID` needs experimental flag, rejects `CREATE INDEX`/`ON CONFLICT DO UPDATE`/`INSERT OR REPLACE`/`DELETE` (`Parse error`), PK full-scans 5,258×@100K (`timeline_search_pages`, hexu-ui `statistics.db`, `agent-catalog-storage.test.ts`); `INDEXED BY` fails on partial indexes (`Parse error: no query solution`, `FIND_SUBMITTED_PROMPT_RECORD_SQL`, `timeline_rows_client_message`); WAL sidecar `-tshm` bypasses `ensurePrivateDatabaseFiles` (`daemon-database.test.ts`, `credential-store.test.ts`).
   - *High/Med:* `checkpoint_fullfsync`/`data_version` return `undefined`; 5 planner regressions <=4,064×; `multiprocess_wal` rejects `:memory:`; Rust `execute_batch` rejects row-returning PRAGMAs (`journal_mode=WAL`→`unexpected row during execution`); default `fts` fails rustc 1.101 (`turso_core-0.8.4/index_method/fts/directory.rs:345` `DynVec::new_in`).
 - **libSQL (`0.10.0`/`0.5.29`):**
   - *Critical:* JS NAPI panic `src/statement.rs:396:62` (`Option::unwrap() on None`, `SIGABRT`; aborts 12 tests in `daemon-database.test.ts` #22).
   - *High/Med/Low:* unfinalized stmts block `COMMIT` (`cannot commit transaction - SQL statements in progress` in `creation` 22/23, `message-receipts` 9/10); Rust 16-reader WAL lock serialization (12.5× fewer reads)+`async_trait`/`Value` alloc churn (`agents.point_get` 4.14×); unprefixed `sqlite3_*` collides w/ `rusqlite`; SQLite `3.45.1` planner (5 diffs, `span_start_at_or_before` 8.25×, fails `sqlite-backend.test.ts:1238`); `.get()` adds enumerable `_metadata: { duration }`.
 
-## Exhaustive 52-Query Paseo & TPUI Production SQL Audit
+## Exhaustive 52-Query Paseo & hexu-ui Production SQL Audit
 
 52 verbatim queries (`EXPLAIN QUERY PLAN`+CPU@`100/1K/10K`, JSON `paseo_actual_queries`):
 - **libSQL `0.5.29`:** 10K CPU `0.62-8.25×` (med 1.68×, p90 2.35×; 4 <1×); 5 plan diffs: `search_cover` over `span` (`span_start_at_or_before` 17.1 vs 2.1µs) or `active` (`rows_before_cursor` 1.97×, `shapes_row_bytes_correlated` 1.88×), no Bloom filter (`find_delivered_tool_calls_json_each` 1.85×), correlated `EXISTS` (`readOrdered_label_exists` 1.50×).
@@ -63,7 +63,7 @@ Rust, Turso syscall, PRAGMAs `WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `ca
 - `agent_subscriptions` (`1M/1M/1M`): `1.21/3.99×`; `by_target` `2.45/1.81×`; `upsert_edge` `1.21/3.62×`; `239³`
 - `creation_receipts` (`1M/1M/1M`): `1.29/4.07×`; `point_get` `2.14/3.35×`; `save_claim` `1.37/4.24×`; `304³`
 - `timeline_rows` (`1M/1M/100K⁴`): `1.25/4.81×`; `tail_page_50` `1.79/1.95×`; `stream_app` `1.17/3.88×`; `343³`
-- `tpui_stores`² (`100K/10M/100K`): `1.23/4.17×`; `blob_get` `1.48/3.13×`; `cache_upsert` `1.27/3.87×`; `412³`
+- `hexu_ui_stores`² (`100K/10M/100K`): `1.23/4.17×`; `blob_get` `1.48/3.13×`; `cache_upsert` `1.27/3.87×`; `412³`
 - `access_mcp_secrets` (`1M/1M/1M`): `1.31/3.46×`; `pubkey` `2.61/3.07×`; `secret_ups` `1.55/4.25×`; `524³`
 - `workspaces` (`1M/1M/1M`): `1.22/4.04×`; `active_50` `1.20/7.75×`; `upsert_tx` `1.69/4.43×`; `944³`
 - `agents`+sessions (`1M/1M/1M`): `1.37/4.02×`; `point_get` `4.14/3.23×`; `upsert_tx` `1.49/3.29×`; `1,429³`
@@ -102,7 +102,7 @@ Compiled Paseo TS stores (8: `WorkspaceRegistryTable`, `AgentStorageTable`, `Sql
 
 ### 5. Cross-Engine On-Disk & Live WAL Interoperability
 
-`libsql↔sqlite`: bidirectional live WAL+checkpointed (`integrity_check=ok`). `turso↔sqlite`: checkpointed `TRUNCATE` only (14/14: 7 Paseo/TPUI tables×2 directions); `-tshm` breaks live WAL.
+`libsql↔sqlite`: bidirectional live WAL+checkpointed (`integrity_check=ok`). `turso↔sqlite`: checkpointed `TRUNCATE` only (14/14: 7 Paseo/hexu-ui tables×2 directions); `-tshm` breaks live WAL.
 
 ## Recommendations
 

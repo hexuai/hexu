@@ -1,0 +1,1022 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_hexu");
+struct Fixture(TempDir);
+impl Fixture {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self, part: &str) -> PathBuf {
+        self.0.path().join(part)
+    }
+    fn cmd(&self, argv: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.current_dir(self.0.path())
+            .args(argv)
+            .env("HEXU_PREFIX", self.path("prefix"))
+            .env("HOME", self.0.path())
+            .env("USERPROFILE", self.0.path())
+            .env("PASEO_HOME", self.path("test home"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CONFIG_HOME", self.path("cfg"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env("HEXUD_DIR", self.path("unpacked"))
+            .env("HEXU_GITHUB", "http://127.0.0.1:9")
+            .env_remove("PASEO_HOST")
+            .env_remove("PASEO_PASSWORD")
+            .env_remove("HEXU_SSH_CONFIG")
+            .env_remove("HEXU_DEBUG")
+            .env_remove("HEXU_APPIMAGE_PATH")
+            .env_remove("HEXU_UPDATED");
+        #[cfg(unix)]
+        c.env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", self.path("prefix/bin").display()),
+        );
+        c
+    }
+    fn run(&self, argv: &[&str]) -> Output {
+        self.cmd(argv).output().unwrap()
+    }
+    fn data(&self, argv: &[&str]) -> Value {
+        data(self.run(argv))
+    }
+    fn fails(&self, argv: &[&str], code: i32, kind: &str) {
+        let o = self.run(argv);
+        assert_eq!(o.status.code(), Some(code), "{argv:?} {o:?}");
+        assert!(o.stdout.is_empty());
+        let j: Value =
+            serde_json::from_str(String::from_utf8_lossy(&o.stderr).lines().last().unwrap())
+                .unwrap();
+        assert_eq!(j["error"]["kind"], kind);
+    }
+    fn put(&self, name: &str, body: &str) -> PathBuf {
+        let f = self.path(name);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, body).unwrap();
+        f
+    }
+}
+fn data(o: Output) -> Value {
+    assert!(o.status.success(), "{o:?}");
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{o:?}: {e}"))
+}
+fn command_error(o: Output, code: i32) -> Value {
+    assert_eq!(o.status.code(), Some(code), "{o:?}");
+    assert!(o.stdout.is_empty(), "{o:?}");
+    serde_json::from_slice::<Value>(&o.stderr).unwrap()["error"].clone()
+}
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap()
+}
+#[test]
+fn schema_help_and_aliases() {
+    let f = Fixture::new();
+    let spec = f.data(&["schema"]);
+    let mut expected: Value = serde_json::from_str(include_str!("../src/commands.json")).unwrap();
+    let version = String::from_utf8(f.run(&["--version"]).stdout).unwrap();
+    let base = include_str!("../../../hexu/VERSION").trim();
+    assert!(version.trim() == base || version.trim().starts_with(&format!("hexu-v{base}")));
+    assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
+    expected["version"] = json!(version.trim());
+    let commands = expected["commands"].as_array_mut().unwrap();
+    assert_eq!(commands.len(), 34);
+    for item in commands {
+        item.as_object_mut().unwrap().shift_remove("examples");
+        let name = item["name"].as_str().unwrap();
+        let mut args = vec!["help"];
+        args.extend(name.split(' '));
+        let output = f.run(&args);
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains(&format!("USAGE\n  hexu {name}"))
+        );
+        args[0] = "schema";
+        assert_eq!(f.data(&args)["commands"], json!([item]));
+    }
+    assert_eq!(spec, expected);
+    assert_eq!(
+        f.data(&["schema", "upgrade"]),
+        f.data(&["schema", "update"])
+    );
+    assert_eq!(
+        f.data(&["schema", "term"])["commands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(f.run(&["--help"]).stdout, f.run(&["help"]).stdout);
+    assert_eq!(f.data(&["settings"]), f.data(&["config", "list"]));
+}
+#[test]
+fn errors_choose_format_before_validation() {
+    let f = Fixture::new();
+    for args in [
+        &["pair", "--host", "a", "--home", "b"][..],
+        &["ssh", "--host", "foo"],
+        &["status", "--follow"],
+        &["update", "--only-ui", "--only", "hexu"],
+        &["logs", "--lines", "-1"],
+        &["term", "send", "id"],
+        &["term", "kill", "--orphans", "x"],
+        &["pair", "--home", "--json"],
+    ] {
+        f.fails(args, 2, "usage")
+    }
+    for (args, n, k) in [
+        (&["rollback"][..], 3, "not_found"),
+        (&["start"], 3, "not_found"),
+    ] {
+        f.fails(args, n, k)
+    }
+    let text = f.run(&["stats", "-otext"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(
+        String::from_utf8(text.stderr)
+            .unwrap()
+            .contains("did you mean: hexu status")
+    );
+    f.put(
+        "prefix/opt/.hexu.lock",
+        &format!("{}\n", std::process::id()),
+    );
+    f.fails(&["start"], 12, "locked");
+}
+
+#[test]
+fn missing_option_values_keep_later_format_flags_and_get_help() {
+    let f = Fixture::new();
+    let e = command_error(f.run(&["logs", "-otext", "--lines", "--json"]), 2);
+    assert_eq!(e["message"], "--lines needs a value");
+    assert!(e["hint"].as_str().unwrap().contains("hexu --help"));
+    let e = command_error(f.run(&["term", "capture"]), 2);
+    assert_eq!(e["message"], "missing <target>");
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hexu term capture --help")
+    );
+    let e = command_error(f.run(&["term"]), 2);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing subcommand")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("hexu term --help"));
+}
+
+#[test]
+fn dry_run_cannot_send_a_single_terminal_kill() {
+    let f = Fixture::new();
+    let args = ["term", "kill", "x", "--dry-run", "--host", "127.0.0.1:0"];
+    let e = command_error(f.run(&args), 2);
+    assert_eq!(e["message"], "--dry-run requires --orphans");
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hexu term kill --orphans --dry-run")
+    );
+}
+#[test]
+fn output_auto_restores_default_after_explicit_override() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.data(&["-otext", "releases", "--output=auto"]),
+        f.data(&["releases"])
+    );
+    let e = command_error(f.run(&["-otext", "--bogus", "-oauto"]), 2);
+    assert_eq!(e["kind"], "usage");
+    let runs = ["config", "--quiet"];
+    assert!(f.run(&runs).stderr.is_empty());
+    assert!(!f.run(&["config"]).stderr.is_empty());
+    let e = command_error(f.run(&["term", "--quiet"]), 2);
+    assert!(e["hint"].is_string());
+}
+#[test]
+fn help_and_schema_resolve_exact_commands_and_aliases() {
+    let f = Fixture::new();
+    for name in ["version", "computer-use"] {
+        let help = f.run(&[name, "--help"]);
+        assert!(help.status.success());
+        assert!(
+            String::from_utf8(help.stdout)
+                .unwrap()
+                .contains(&format!("hexu {name} [options]"))
+        );
+        assert_eq!(f.data(&["schema", name])["commands"][0]["name"], name);
+    }
+    for command in ["help", "schema"] {
+        let e = command_error(f.run(&[command, "status", "mistyped"]), 2);
+        assert!(e["message"].as_str().unwrap().contains("status mistyped"));
+    }
+    assert_eq!(
+        f.run(&["help", "upgrade"]).stdout,
+        f.run(&["update", "--help"]).stdout
+    );
+    assert_eq!(
+        f.run(&["settings", "--help"]).stdout,
+        f.run(&["config", "--help"]).stdout
+    );
+    f.fails(&["computer-use", "--home", "ignored"], 2, "usage");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_unicode_arguments_fail_without_a_panic() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let e = command_error(
+        f.cmd(&["logs", "-otext", "--home"])
+            .arg(std::ffi::OsStr::from_bytes(b"bad\xff"))
+            .arg("--json")
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("argument 4 contains invalid Unicode")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("hexu --help"));
+    assert!(!f.path("state/hexu-ui/crashes").exists());
+}
+
+#[test]
+fn corrupt_config_and_lock_report_recovery_without_overwriting() {
+    let f = Fixture::new();
+    let log = f.put("test home/daemon.log", "old log");
+    let config = f.put("test home/config.json", "{");
+    for args in [&["logs"][..], &["config", "list"], &["term", "list"]] {
+        let e = command_error(f.run(args), 8);
+        assert!(e["message"].as_str().unwrap().contains("config.json"));
+        assert!(e["hint"].as_str().unwrap().contains("hexu doctor"));
+    }
+    assert_eq!(read(config), "{");
+    assert_eq!(read(log), "old log");
+    let launcher = f.put("cfg/hexu/config.json", "");
+    fs::write(&launcher, [0xff]).unwrap();
+    let e = command_error(f.run(&["config", "list"]), 8);
+    assert!(e["message"].as_str().unwrap().contains("hexu"));
+    assert!(e["hint"].as_str().unwrap().contains("hexu config list"));
+    assert_eq!(fs::read(launcher).unwrap(), [0xff]);
+    let lock = f.put("prefix/opt/.hexu.lock", "");
+    fs::write(&lock, [0xff]).unwrap();
+    let e = command_error(f.run(&["start"]), 9);
+    assert!(e["message"].as_str().unwrap().contains(".hexu.lock"));
+    assert!(e["hint"].as_str().unwrap().contains("hexu doctor"));
+    assert_eq!(fs::read(lock).unwrap(), [0xff]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_desktop_binary_and_log_have_recovery_commands() {
+    let f = Fixture::new();
+    let e = command_error(f.run(&["rollback", "--only", "hexu-ui"]), 3);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("hexu-ui is not installed")
+    );
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hexu update --only hexu-ui")
+    );
+    let e = command_error(f.run(&["logs"]), 3);
+    assert!(e["message"].as_str().unwrap().contains("no daemon log"));
+    assert!(e["hint"].as_str().unwrap().contains("hexu doctor"));
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_daemon_subprocess_output_points_to_doctor() {
+    for (child, message) in [
+        ("echo not-json", "did not answer with JSON"),
+        ("echo null", "did not return a JSON object"),
+        ("echo child-error >&2; exit 1", "child-error"),
+    ] {
+        let f = Fixture::new();
+        f.release(child);
+        let e = command_error(f.run(&["status"]), 11);
+        assert!(e["message"].as_str().unwrap().contains(message));
+        assert!(e["hint"].as_str().unwrap().contains("hexu doctor"));
+    }
+}
+#[test]
+fn config_round_trip_preserves_other_values() {
+    let f = Fixture::new();
+    let first = f.data(&["config"]);
+    assert_eq!(first["items"].as_array().unwrap().len(), 17);
+    assert_eq!(
+        first["path"],
+        json!(f.path("cfg").join("hexu/config.json"))
+    );
+    for (k, v) in [
+        ("memory", "2G"),
+        ("cpu", "0.5"),
+        ("tasks", "200"),
+        ("swap", "0"),
+        ("sandbox", "none"),
+    ] {
+        assert_eq!(f.data(&["config", "set", k, v])["changed"], true);
+        assert_eq!(f.data(&["config", "set", k, v])["changed"], false);
+        assert_eq!(f.data(&["config", "get", k])["value"], v)
+    }
+    f.fails(&["config", "set", "workspace-cpu", "0"], 2, "usage");
+    f.fails(&["config", "set", "cache-mount", "bad"], 2, "usage");
+    let file = f.path("cfg/hexu/config.json");
+    #[cfg(unix)]
+    private(&file);
+    assert_eq!(f.data(&["config", "unset", "memory"])["value"], "80%");
+    assert_eq!(f.data(&["settings", "get", "tasks"])["value"], "200");
+    fs::write(&file, "{").unwrap();
+    f.fails(&["config", "list"], 8, "parse");
+    assert_eq!(read(file), "{")
+}
+#[test]
+fn home_overrides_and_logs() {
+    let f = Fixture::new();
+    f.put("custom/daemon.log", "line1\nline2\nline3\n");
+    f.put(
+        "custom/config.json",
+        r#"{"daemon":{"listen":"127.0.0.1:23827"}}"#,
+    );
+    let expected_home = |rel: &str| {
+        let p = f.path(rel);
+        #[cfg(target_os = "macos")]
+        {
+            p.canonicalize().unwrap_or(p)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            p
+        }
+    };
+    let j = f.data(&["status", "--home", "custom"]);
+    assert_eq!(j["home"], json!(expected_home("custom")));
+    assert_eq!(j["configured_endpoint"], "127.0.0.1:23827");
+    let j = f.data(&["logs", "--home", "custom", "--lines", "2"]);
+    assert_eq!(j["text"], "line2\nline3\n");
+    let j = f.data(&["status"]);
+    assert_eq!(j["home"], json!(expected_home("test home")));
+    assert!(j["daemon"].is_null());
+    let j = data(
+        f.cmd(&["status"])
+            .env_remove("HEXU_PREFIX")
+            .env_remove("PASEO_HOME")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        j["home"],
+        json!(
+            f.path(".paseo")
+                .canonicalize()
+                .unwrap_or_else(|_| f.path(".paseo"))
+        )
+    );
+}
+#[cfg(unix)]
+fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    )
+}
+#[cfg(unix)]
+impl Fixture {
+    fn exe(&self, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.put(name, &format!("#!/bin/sh\nset -eu\n{script}\n"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+    fn release(&self, script: &str) -> PathBuf {
+        let path = self.exe("prefix/opt/hexu/paseo-test/hexud", script);
+        self.put("prefix/opt/hexu/paseo-test/.hexu-tag", "v1-hexu-1\n");
+        std::os::unix::fs::symlink("paseo-test", self.path("prefix/opt/hexu/current"))
+            .unwrap();
+        path.parent().unwrap().into()
+    }
+    fn bundled(&self) {
+        self.put(
+            "prefix/opt/hexu/paseo-test/plugins/demo/paseo-plugin.json",
+            r#"{"id":"demo"}"#,
+        );
+        self.put(
+            "prefix/opt/hexu/paseo-test/plugins/demo/main.js",
+            "v1",
+        );
+    }
+}
+#[cfg(unix)]
+#[test]
+fn pair_forwards_exact_arguments_and_exit_status() {
+    let f = Fixture::new();
+    f.release("printf '%s\\n' \"$@\";exit 37");
+    for (args, expected) in [
+        (
+            &["pair", "--host", "wss://a", "--relay"][..],
+            "pair\n--host\nwss://a\n--relay\n--json\n",
+        ),
+        (
+            &["pair", "--home", "./a b", "-otext"],
+            "pair\n--home\n./a b\n",
+        ),
+        (&["pair", "-otext"], "pair\n"),
+    ] {
+        let o = f.run(args);
+        assert_eq!(o.status.code(), Some(37));
+        assert_eq!(o.stdout, expected.as_bytes())
+    }
+}
+#[cfg(unix)]
+#[test]
+fn daemon_config_preserves_types_and_home() {
+    let f = Fixture::new();
+    f.release("printf '%s\\n' \"$@\" > \"$HOME/args\"; echo '{\"applied\":true}'");
+    for (name, v, typed) in [
+        ("ugit", "true", true),
+        ("worktrees-root", "/my work", false),
+        ("workspace-tasks", "17", true),
+        ("workspace-sandbox", "auto", false),
+        ("workspace-memory", "2G", false),
+    ] {
+        assert_eq!(f.data(&["config", "set", name, v])["changed"], true);
+        let args = read(f.path("args"));
+        assert!(args.starts_with("daemon\nconfig\nset\n"));
+        assert_eq!(args.contains("--string\n"), !typed);
+        assert!(args.ends_with(&format!(
+            "--home\n{}\n--json\n",
+            f.path("test home").display()
+        )));
+    }
+}
+#[cfg(unix)]
+#[test]
+fn plugins_sync_preserves_user_edits_and_deletions() {
+    let f = Fixture::new();
+    let r = f.release("echo '{}'");
+    f.bundled();
+    let sync = || f.data(&["plugins", "sync"]);
+    assert_eq!(sync()["seeded"], json!(["demo"]));
+    for name in [
+        "config.json",
+        "plugins/.hexu-seeded.json",
+        "plugins/demo/.hexu-bundled",
+    ] {
+        private(&f.path("test home").join(name))
+    }
+    assert_eq!(sync()["unchanged"], json!(["demo"]));
+
+    fs::write(r.join(".hexu-tag"), "v2-hexu-1").unwrap();
+    fs::write(r.join("plugins/demo/main.js"), "v2").unwrap();
+    assert_eq!(sync()["updated"], json!(["demo"]));
+    assert_eq!(read(f.path("test home/plugins/demo/main.js")), "v2");
+    fs::remove_file(f.path("test home/plugins/demo/.hexu-bundled")).unwrap();
+    f.put("test home/plugins/demo/main.js", "mine");
+    assert_eq!(sync()["skipped_user"], json!(["demo"]));
+    assert_eq!(read(f.path("test home/plugins/demo/main.js")), "mine");
+    fs::remove_dir_all(f.path("test home/plugins/demo")).unwrap();
+    assert_eq!(sync()["skipped_removed"], json!(["demo"]));
+}
+#[cfg(unix)]
+#[test]
+fn migration_preserves_home_and_custom_desktop() {
+    let f = Fixture::new();
+    let r = f.release("echo '{\"pid\":null}'");
+    f.bundled();
+    let db = f.put("test home/paseo.db", "existing db");
+    let config = f.put(
+        "test home/config.json",
+        r#"{"name":"user","daemon":{"listen":"127.0.0.1:29343"}}"#,
+    );
+    let original = read(&config);
+    f.put("prefix/bin/paseo", "user");
+    f.put("prefix/bin/paseo.pre-hexu-migrate.bak", "earlier");
+    fs::write(r.join("hexu-ui"), "ui").unwrap();
+    fs::write(
+        r.join("hexu-ui.desktop"),
+        "[Desktop Entry]\nExec=old\nIcon=old\n",
+    )
+    .unwrap();
+    let legacy = f.put(
+        "prefix/share/applications/hexu-ui.desktop",
+        "X-hexu-Managed=true\n",
+    );
+    let dry = f.data(&["migrate", "--apply", "--dry-run"]);
+    assert_eq!(dry["changed"], false);
+    assert!(!dry["skipped"].as_array().unwrap().is_empty());
+    assert_eq!(read(&config), original);
+    assert!(legacy.exists());
+    let j = f.data(&["migrate", "--fix", "--yes"]);
+    assert_eq!(j["changed"], true);
+    assert_eq!(
+        read(f.path("prefix/bin/paseo.pre-hexu-migrate.bak.2")),
+        "user"
+    );
+    assert_eq!(
+        read(f.path("prefix/bin/paseo.pre-hexu-migrate.bak")),
+        "earlier"
+    );
+    assert!(!legacy.exists());
+    let entry = f.path("prefix/share/applications/hexu.desktop");
+    assert!(read(&entry).contains("X-hexu-Managed=true"));
+    assert_eq!(read(db), "existing db");
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(config)).unwrap()["name"],
+        "user"
+    );
+    assert!(f.path("test home/plugins/demo/main.js").exists());
+    fs::write(&legacy, "custom").unwrap();
+    let stale = "[Desktop Entry]\nExec=/old/hexu-ui\n";
+    fs::write(&entry, stale).unwrap();
+    let fixed = f.data(&["migrate", "--fix"]);
+    let ui = fixed["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "links.relink_hexu_ui")
+        .unwrap();
+    assert_eq!(read(ui["backup_path"].as_str().unwrap()), stale);
+    assert!(read(&entry).contains("X-hexu-Managed=true"));
+    let custom = format!(
+        "Exec=\"{}\" %u\nName=Other\n",
+        f.path("prefix/bin/hexu-ui").display()
+    );
+    fs::write(&entry, &custom).unwrap();
+    assert_eq!(f.data(&["migrate", "--fix"])["changed"], false);
+    assert_eq!(read(legacy), "custom");
+    assert_eq!(read(entry), custom)
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn migration_disables_only_old_paseo_autostarts() {
+    let f = Fixture::new();
+    f.release("echo '{\"pid\":null}'");
+    let original = "[Desktop Entry]\nExec=paseo\nHidden=false\n";
+    let excluded = [
+        "hexu.desktop",
+        "hexu-ui-paseo.desktop",
+        "other.desktop",
+        "paseo.conf",
+    ]
+    .map(|n| f.put(&format!("cfg/autostart/{n}"), original));
+    let old = f.put("cfg/autostart/Paseo.desktop", original);
+    let j = f.data(&["migrate", "--fix"]);
+    assert_eq!(read(&old), original.replace("false", "true"));
+    let action = j["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "service.disable_autostart_Paseo_desktop")
+        .unwrap();
+    assert_eq!(read(action["backup_path"].as_str().unwrap()), original);
+    for path in excluded {
+        assert_eq!(read(path), original);
+    }
+}
+#[cfg(unix)]
+#[test]
+fn ssh_config_bootstrap_forward_and_register() {
+    let f = Fixture::new();
+    f.put(".ssh/config", "Host *\n User first\nInclude ~/.ssh/hosts\n");
+    f.put(
+        ".ssh/hosts",
+        "Host build\n HostName example.test\n Port 2222\n User last\nInclude ~/.ssh/config\n",
+    );
+    let row = &f.data(&["ssh", "--list"])["hosts"][0];
+    assert_eq!(row["alias"], "build");
+    assert_eq!(row["user"], "first");
+    assert_eq!(row["port"], 2222);
+    f.exe("prefix/bin/ssh",r#"printf "%s\n" "$*" >> "$HOME/ssh-args"
+case "$*" in
+ *PASEO_BIN=*) if [ -f "$HOME/ready" ]; then echo RUNNING=1; echo PORT=19931; echo 'HEALTH={"serverId":"srv"}'; else echo RUNNING=0;fi;;
+ *"hexu start"*) touch "$HOME/ready";;
+ *"-L "*) echo "$*" > "$HOME/forward";;
+ *) touch "$HOME/bootstrap";;
+ esac"#);
+    let failed = f.run(&["ssh", "build"]);
+    assert_eq!(failed.status.code(), Some(3));
+    let j = f.data(&[
+        "ssh",
+        "build",
+        "--bootstrap",
+        "--port",
+        "19932",
+        "--no-open",
+    ]);
+    assert_eq!(j["bootstrapped"], true);
+    assert_eq!(j["server_id"], "srv");
+    assert!(f.path("bootstrap").exists());
+    assert!(read(f.path("forward")).contains("127.0.0.1:19932:127.0.0.1:19931"));
+    let hosts = f.path("test home/hosts.json");
+    private(&hosts);
+    let old = read(&hosts);
+    f.data(&["ssh", "build", "--port", "19932"]);
+    assert_eq!(read(&hosts), old);
+    let custom = f.put("ssh config", "Host build\n HostName override.test\n");
+    let out = f
+        .cmd(&["ssh", "build", "--port", "19932"])
+        .env("HEXU_SSH_CONFIG", "~/ssh config")
+        .output()
+        .unwrap();
+    assert_eq!(data(out)["resolved_hostname"], "override.test");
+    assert!(read(f.path("ssh-args")).contains(&format!("-F {}", custom.display())));
+
+    for raw in ["{", "[null]"] {
+        fs::write(&hosts, raw).unwrap();
+        let e = command_error(f.run(&["ssh", "build", "--port", "19932", "--quiet"]), 8);
+        assert!(e["message"].as_str().unwrap().contains("hosts.json"));
+        assert!(e["hint"].as_str().unwrap().contains("retry hexu ssh"));
+        assert_eq!(read(&hosts), raw);
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn foreign_systemd_status_and_migration() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    let original = "[Service]\nExecStart=/usr/bin/paseo-bun daemon run\n";
+    let unit = f.put("cfg/systemd/user/paseo.service", original);
+    f.exe(
+        "prefix/bin/systemctl",
+        r#"case "$2" in
+            is-active) echo inactive; exit 3;;
+            is-enabled) echo static;;
+            daemon-reload) echo reload >> "$HOME/calls";;
+        esac"#,
+    );
+
+    let j = f.data(&["service"]);
+    assert_eq!(j["service"]["path"], json!(unit));
+    assert_eq!(j["service"]["exec"], "/usr/bin/paseo-bun daemon run");
+    assert_eq!(j["service"]["active"], "inactive");
+    assert_eq!(j["service"]["enabled"], "static");
+    assert_eq!(j["service"]["managed"], false);
+    let text = f.run(&["service", "status", "-o", "text"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    for expected in [
+        "running: inactive",
+        "boot: static",
+        "exec: /usr/bin/paseo-bun daemon run",
+        "not hexu-managed",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(text.contains(unit.to_str().unwrap()));
+
+    let dry = f.data(&["migrate", "--dry-run"]);
+    let finding = dry["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "service.stale_systemd_user")
+        .unwrap();
+    assert_eq!(finding["path"], json!(unit));
+    let detail = finding["detail"].as_str().unwrap();
+    assert!(detail.contains("inactive, static"));
+    assert!(detail.contains("ExecStart=/usr/bin/paseo-bun daemon run"));
+    assert_eq!(read(&unit), original);
+    assert!(!f.path("calls").exists());
+
+    let applied = f.data(&["migrate", "--apply"]);
+    let action = applied["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "service.update_systemd_paseo_service")
+        .unwrap();
+    assert_eq!(read(action["backup_path"].as_str().unwrap()), original);
+    assert!(read(&unit).contains("/bin/hexud daemon run"));
+    assert_eq!(read(f.path("calls")), "reload\n");
+    assert_eq!(f.data(&["service"])["service"]["managed"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn force_service_install_preserves_foreign_unit_and_rolls_back_on_failure() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    let original = "[Service]\nExecStart=/usr/bin/paseo daemon run\n";
+    let unit = f.put("cfg/systemd/user/paseo.service", original);
+    f.exe(
+        "prefix/bin/systemctl",
+        r#"echo "$*" >> "$HOME/calls"
+        case "$2" in
+            is-active) echo active;;
+            is-enabled) echo enabled;;
+            enable) test ! -f "$HOME/fail";;
+        esac"#,
+    );
+    let output = f.run(&["service", "install", "-o", "text"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for expected in [
+        "ExecStart=/usr/bin/paseo daemon run",
+        "hexu service install --force",
+        "hexu migrate --apply",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert_eq!(read(&unit), original);
+
+    fs::write(f.path("fail"), "").unwrap();
+    f.fails(&["service", "install", "--force"], 11, "daemon");
+    assert_eq!(read(&unit), original);
+    fs::remove_file(f.path("fail")).unwrap();
+    let status = f.data(&["service", "install", "--force"]);
+    assert_eq!(status["service"]["active"], "active");
+    assert_eq!(status["service"]["enabled"], "enabled");
+    assert_eq!(status["service"]["managed"], true);
+    assert!(
+        fs::read_dir(unit.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("paseo.service.backup-")
+                    && read(entry.path().join("paseo.service")) == original
+            })
+    );
+    f.put(
+        "cfg/systemd/user/paseo.service.d/override.conf",
+        "[Service]\nExecStart=\nExecStart=/usr/bin/paseo-bun daemon run\n",
+    );
+    let status = f.data(&["service", "status"]);
+    assert_eq!(status["service"]["exec"], "/usr/bin/paseo-bun daemon run");
+    assert_eq!(status["service"]["managed"], false);
+    f.fails(&["service", "install", "--force"], 4, "conflict");
+    let calls = read(f.path("calls"));
+    assert!(!calls.contains("--user stop"));
+    assert!(!calls.contains("--user restart"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn service_lifecycle_in_fake_user_manager() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    f.exe(
+        "prefix/bin/systemctl",
+        "echo \"$*\" >> \"$HOME/commands\"; echo active",
+    );
+    f.data(&["service", "install"]);
+    let unit = f.path("cfg/systemd/user/paseo.service");
+    let s = read(&unit);
+    assert!(s.contains("KillMode=process"));
+    assert!(s.contains("ExecReload="));
+    assert_eq!(
+        f.data(&["service", "status"])["service"]["manager"],
+        "systemd"
+    );
+    f.data(&["service", "uninstall"]);
+    assert!(!unit.exists());
+    let calls = read(f.path("commands"));
+    assert!(calls.contains("--user enable paseo.service"));
+    assert!(calls.contains("--user disable paseo.service"));
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_reports_foreign_executable_and_computer_use() {
+    let f = Fixture::new();
+    f.release(&format!(
+        "echo '{{\"pid\":{},\"listen\":\"127.0.0.1:9\"}}'",
+        std::process::id()
+    ));
+    let driver = f.exe("prefix/bin/cua-driver", "echo 'cua-driver 1.2.3'");
+    // Put a deterministic container runtime ahead of host podman/docker so a
+    // cold host podman startup cannot flip the runtime between the two calls.
+    f.exe(
+        "fakebin/podman",
+        "case \"$1\" in info) exit 0;; *) exit 1;; esac",
+    );
+    let path_env = format!(
+        "{}:{}",
+        f.path("fakebin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let doctor = data(
+        f.cmd(&["doctor"])
+            .env("CUA_DRIVER_PATH", &driver)
+            .env("PATH", &path_env)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        doctor["issues"]
+            .to_string()
+            .contains("another installation"),
+        "{doctor}"
+    );
+    assert!(doctor["issues"].to_string().contains("prefix"));
+    let checks = data(
+        f.cmd(&["computer-use"])
+            .env("CUA_DRIVER_PATH", driver)
+            .env("PATH", &path_env)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(doctor["computer_use"], checks["computer_use"]);
+    assert!(checks.to_string().contains("1.2.3"));
+    f.fails(&["restart"], 4, "conflict");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn restart_validates_before_stop_and_keeps_terminals() {
+    let f = Fixture::new();
+    f.release(
+        r#"echo "$*" >> "$HOME/commands"
+ case "$2" in
+ status) echo '{"pid":999999980,"listen":"127.0.0.1:20888"}';;
+ stop) case "$*" in *--keep-agents*) echo AGENTS_KEEP_UNSUPPORTED >&2;exit 1;;esac;echo '{}';;
+ start) echo '{"pid":999999981,"listen":"127.0.0.1:20888"}';;
+ restart) echo '{"workerPid":48,"previousWorkerPid":47}';;
+ esac"#,
+    );
+    f.data(&["config", "set", "sandbox", "none"]);
+    let path = f.put("test home/config.json", "{");
+    assert_eq!(f.run(&["restart"]).status.code(), Some(8));
+    assert!(!read(f.path("commands")).contains("daemon stop"));
+    fs::write(path, "{}").unwrap();
+    let reload = f.data(&["reload"]);
+    assert_eq!(reload["previous_worker_pid"], 47);
+    assert_eq!(reload["worker_pid"], 48);
+    let restarted = f.data(&["restart"]);
+    assert_eq!(restarted["pid"], 999999981);
+    let calls = read(f.path("commands"));
+    assert!(calls.contains("stop --keep-terminals --keep-agents --timeout 120"));
+    assert!(calls.contains("stop --keep-terminals --timeout 120"));
+    assert_eq!(f.data(&["start"])["changed"], false);
+    assert_eq!(f.data(&["stop"])["changed"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn versioned_local_installs_rollback_and_prune() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let bundle = f.exe(
+        "bundle",
+        r#"dir="$1"
+dir=$(echo "$dir" | cut -d= -f2-)
+mkdir "$dir"
+echo '{"version":"0.23.2"}' > "$dir/package.json"
+printf '#!/bin/sh\necho "{}"\n' > "$dir/hexud"
+chmod +x "$dir/hexud""#,
+    );
+    f.put("bundle.sha256", &"0".repeat(64));
+    assert_eq!(f.run(&["install", "bundle"]).status.code(), Some(7));
+    let sum = format!("{:x}", Sha256::digest(fs::read(&bundle).unwrap()));
+    f.put("bundle.sha256", &sum);
+    for _ in 0..3 {
+        let j = f.data(&["install", "bundle"]);
+        assert!(j["changed"] == true && j["tag"] == "local:bundle");
+    }
+    let list = f.data(&["releases"]);
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let was_previous = rows.iter().find(|r| r["rollback"] == true).unwrap();
+    let back = f.data(&["rollback"]);
+    assert_eq!(back["directory"], was_previous["directory"]);
+    assert_eq!(f.data(&["prune"])["changed"], false, "three may stay");
+    assert_eq!(
+        f.data(&["prune", "--dry-run", "--keep", "1"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(f.data(&["prune", "--keep", "1"])["changed"], true);
+    assert_eq!(f.data(&["releases"])["items"].as_array().unwrap().len(), 2);
+    assert_eq!(f.data(&["remove"])["changed"], true);
+    assert_eq!(f.data(&["remove"])["changed"], false);
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_migration_needs_separate_consent() {
+    let f = Fixture::new();
+    f.release(
+        r#"echo "$*" >> "$HOME/calls"
+echo '{"pid":999999978,"listen":"127.0.0.1:9"}'"#,
+    );
+    for flags in [
+        &["migrate", "--fix", "--yes"][..],
+        &["migrate", "--apply", "--include-daemon"],
+        &["migrate", "--fix", "--yes", "--include-daemon", "--dry-run"],
+    ] {
+        let j = f.data(flags);
+        assert!(
+            j["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "daemon.foreign_running")
+        );
+        assert!(!read(f.path("calls")).contains("daemon stop"));
+    }
+    let calls = read(f.path("calls"));
+    assert!(calls.contains("daemon status"));
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_service_enable_rolls_back_the_unit() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    f.exe(
+        "prefix/bin/systemctl",
+        "case \"$*\" in *enable*) exit 1;; esac",
+    );
+    let o = f.run(&["service", "install"]);
+    assert_eq!(o.status.code(), Some(11));
+    assert!(!f.path("cfg/systemd/user/paseo.service").exists());
+}
+#[cfg(unix)]
+#[test]
+fn invalid_home_protects_daemon_settings() {
+    let f = Fixture::new();
+    let file = f.put("test home/config.json", "[]");
+    f.fails(&["config", "set", "workspace-sandbox", "auto"], 8, "parse");
+    assert_eq!(read(file), "[]");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_checks_bundled_skills_without_modifying_them() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let r = f.release("echo '{}'");
+    f.put(
+        "prefix/opt/hexu/paseo-test/skills/paseo/SKILL.md",
+        "new",
+    );
+    let old = f.put(".agents/skills/paseo/SKILL.md", "old");
+    std::os::unix::fs::symlink(f.path(".agents"), f.path(".claude")).unwrap();
+    f.put(".cursor/skills/hexu-ui-plugin/SKILL.md", "new");
+    let sum = format!("{:x}", Sha256::digest("new"));
+    fs::write(
+        r.join("hexu-ui-skills.sha256"),
+        format!("{sum}  hexu-ui-plugin/SKILL.md\n{sum}  hexu-ui-plugin/scripts/preview.ts\n"),
+    )
+    .unwrap();
+    let count = || {
+        f.data(&["doctor"])["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s.as_str().unwrap().starts_with("Outdated local skill:"))
+            .count()
+    };
+    assert_eq!(count(), 2);
+    fs::write(r.join(".hexu-ui-tag"), "hexu-ui-v2").unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(read(old), "old");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ordinary_errors_do_not_write_crash_reports() {
+    let f = Fixture::new();
+    assert!(f.run(&["--version"]).status.success());
+    f.fails(&["unknown"], 2, "usage");
+    for args in [["--version"], ["--help"], ["schema"]] {
+        let out = f
+            .cmd(&args)
+            .stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        let e = command_error(out, 9);
+        assert_eq!(e["kind"], "io");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f.cmd(&args).stdout(writer).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(!f.path("state/hexu-ui/crashes").exists());
+}

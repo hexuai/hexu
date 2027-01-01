@@ -1,31 +1,31 @@
 # Agent isolation with microVMs
 
-Checked 2026-12-30. Use **Firecracker** (Linux) and **Tart** (Apple silicon) when TurboPaseo must own guest, disks, and resumable session. Start with **Docker Sandboxes** on Windows; keep WSL2+Firecracker where nested KVM passes.
+Checked 2026-12-30. Use **Firecracker** (Linux) and **Tart** (Apple silicon) when hexu must own guest, disks, and resumable session. Start with **Docker Sandboxes** on Windows; keep WSL2+Firecracker where nested KVM passes.
 
 For **one CLI + RAM resume across 3 OSes**, evaluate [smolvm](https://github.com/smol-machines/smolvm) first (Linux guest on Windows). [Docker Sandboxes](https://docs.docker.com/sandboxes-cli/) packages more tooling/auth; only cloud preserves processes across stop. Remote Linux hides host diffs when off-machine checkouts are acceptable.
 
-[Docs](../README.md) · [Try a job](#shipped-in-tpui) · [Comparison](#cross-os-abstraction-and-suspend-support) · [Lifecycle](#proposed-lifecycle) · [Roadmap](#roadmap-and-acceptance-tests)
+[Docs](../README.md) · [Try a job](#shipped-in-hexu-ui) · [Comparison](#cross-os-abstraction-and-suspend-support) · [Lifecycle](#proposed-lifecycle) · [Roadmap](#roadmap-and-acceptance-tests)
 
-## Shipped in TPUI
+## Shipped in hexu-ui
 
-TPUI runs smolvm directly on Linux/macOS/Windows: non-interactive guest cmd/prompt in local workspace, one-shot or [persistent](#keep-a-smolvm-machine).
+hexu-ui runs smolvm directly on Linux/macOS/Windows: non-interactive guest cmd/prompt in local workspace, one-shot or [persistent](#keep-a-smolvm-machine).
 
 1. Pick disposable, secret-free workspace first.
 2. **Settings → Experimental** (Experimental level): enable **Run agents in microVMs**, follow [setup checks](#set-up-smolvm).
 3. **Workspace**: **Protect host** (RO share) or **Read-write** (edits host). Both mount `/workspace`, expose hidden files, Git metadata, project config.
 4. **Network**: **Offline** or **Allow** (blocks private addrs; agents can still read hidden files like `.env` and send contents over net). Host image pulls and diagnostics can still use net.
-5. Use [default OpenCode image](#choose-an-image) or trusted custom image + JSON-array guest cmd (exe, args, any end-of-options); TPUI appends prompt as 1 arg.
+5. Use [default OpenCode image](#choose-an-image) or trusted custom image + JSON-array guest cmd (exe, args, any end-of-options); hexu-ui appends prompt as 1 arg.
 6. **Test run** (Settings): checks default image in empty temp project (`opencode --version`, **Protect host**, guest net off).
 7. [Log in inside persistent machine](#log-in-inside-the-machine) for provider. **New agent → New microVM agent → Run in microVM**.
 
-Text-only panel, separate draft (ordinary chat uses daemon); shows output tail on exit, keeps draft on failure, close clears in-memory result; 30-min job limit; keep TPUI open, check leftover VMs post-interrupt/timeout. Composer control shows workspace machine state when MicroVM agents enabled or persistent machine running/suspended (click/right-click/Shift+F10 focused to manage/open page; net/workspace/resource choices set new-machine defaults). Launcher inherits only OS profile, search path, runtime-dir, temp-dir vars; review runtime's own profile/integrations pre-run.
+Text-only panel, separate draft (ordinary chat uses daemon); shows output tail on exit, keeps draft on failure, close clears in-memory result; 30-min job limit; keep hexu-ui open, check leftover VMs post-interrupt/timeout. Composer control shows workspace machine state when MicroVM agents enabled or persistent machine running/suspended (click/right-click/Shift+F10 focused to manage/open page; net/workspace/resource choices set new-machine defaults). Launcher inherits only OS profile, search path, runtime-dir, temp-dir vars; review runtime's own profile/integrations pre-run.
 
 ### Set up smolvm
 
 **System checks** reports binary, runtime health, HW virt, hypervisor access separately (**Missing**=absent, **Failed**=problem, **Unknown**=insufficient evidence). Runtime needs smolvm ≥1.39.0, `smolvm machine ls` OK, resource-limit support; pass verifies prerequisite only.
 
 1. Review cmd: [Arch/CachyOS `extra`](https://archlinux.org/packages/extra/x86_64/smolvm/) (`sudo pacman -S smolvm`), Apple silicon [Homebrew](https://github.com/smol-machines/homebrew-tap) (`brew install smol-machines/tap/smolvm`), other supported Linux/Win x64 [pinned release](https://github.com/smol-machines/smolvm/releases/tag/v1.46.5) + SHA-256 pre-extract.
-2. **Install**+confirm (local TPUI terminal; enter sudo password there) or **Copy**.
+2. **Install**+confirm (local hexu-ui terminal; enter sudo password there) or **Copy**.
 3. Auto-rechecks on exit, returns to checks on success if viewing terminal. On fail: **View install terminal → Retry**. Use **Recheck** after manual firmware/hypervisor/perm edits.
 
 Linux: KVM + RW `/dev/kvm` (new login session post-group change). macOS: Hypervisor.framework + binary entitlement. Windows: WHP enabled + hypervisor running. Manager `manager_microvm_action` inspect returns `data.setup.checks` + `data.setup.install` (shell+cmd when available).
@@ -40,15 +40,15 @@ ghcr.io/anomalyco/opencode:2.7.0@sha256:eec89022e4457f0d8039f279ac30a12724c705a7
 
 OCI index: Linux amd64 (141,498,962 B) & arm64 (140,180,886 B) compressed. **Check for newer OpenCode** finds stable release; verify tag+digest in [OpenCode registry package](https://github.com/anomalyco/opencode/pkgs/container/opencode), enter pinned ref in **Image**; **Reset to default** restores bundled ref.
 
-smolvm uses explicit cmd for one-shot + persistent exec; TPUI passes `opencode run -- <prompt>` as separate args (OCI entrypoint if no explicit workload). New persistent default machine runs idle process for exec/interactive login. Alpine 3.25.1 + musl (**glibc-only programs fail**; use trusted glibc image if needed). Lacks Git, curl, system ripgrep (shell cmds/hooks calling them fail; no Git diff/clone/commit or OpenCode Git worktree mode).
+smolvm uses explicit cmd for one-shot + persistent exec; hexu-ui passes `opencode run -- <prompt>` as separate args (OCI entrypoint if no explicit workload). New persistent default machine runs idle process for exec/interactive login. Alpine 3.25.1 + musl (**glibc-only programs fail**; use trusted glibc image if needed). Lacks Git, curl, system ripgrep (shell cmds/hooks calling them fail; no Git diff/clone/commit or OpenCode Git worktree mode).
 
 ### Build an image with tools
 
-[Optional Dockerfile](../../native/tpui/microvm/Dockerfile) adds Git, curl, ripgrep, CA certs, Bash to pinned image. Build where GHCR+Alpine reachable; transfer archive if smolvm can't pull. From repo root:
+[Optional Dockerfile](../../native/hexu-ui/microvm/Dockerfile) adds Git, curl, ripgrep, CA certs, Bash to pinned image. Build where GHCR+Alpine reachable; transfer archive if smolvm can't pull. From repo root:
 
 ```sh
-docker build -t tpui-opencode:2.7.0-tools - < native/tpui/microvm/Dockerfile
-docker save -o tpui-opencode-tools.tar tpui-opencode:2.7.0-tools
+docker build -t hexu-ui-opencode:2.7.0-tools - < native/hexu-ui/microvm/Dockerfile
+docker save -o hexu-ui-opencode-tools.tar hexu-ui-opencode:2.7.0-tools
 ```
 
 Match host arch; put abs path in **Image**, keep OpenCode guest cmd; no creds in image. Existing persistent machine: follow [machine controls](#keep-a-smolvm-machine) first.
@@ -65,7 +65,7 @@ Persistent machine + **Allow** net:
 
 **Settings → Experimental → Default session** (**One-shot**/**Persistent**); sliders/resets under **Size of new machines**; binary units (1 GB=1024 MiB).
 
-|Setting|Default|TPUI range|Flag|
+|Setting|Default|hexu-ui range|Flag|
 |---|---|---|---|
 |CPUs|2|1–16 vCPUs|`--cpus`|
 |Memory|2 GB|0.5–32 GB|`--mem`|
@@ -75,7 +75,7 @@ Passed to `machine run`/`machine create`. **Disk**=image layers+guest data (excl
 
 ### Keep a smolvm machine
 
-**New microVM agent → Persistent** (needs `machine create --label`, `machine ls --json`); 1/canonical folder; survives panel/TPUI close.
+**New microVM agent → Persistent** (needs `machine create --label`, `machine ls --json`); 1/canonical folder; survives panel/hexu-ui close.
 1. **Create and start** (verify custom image default workload safe; verifies folder records via `smolvm machine ls --json` & attaches).
 2. **Running → Run in microVM** (`machine exec` in `/workspace`; guest files/procs persist; harness owns history).
 3. **Suspend**→**Suspended**; **Resume** restores RAM; **Stopped → Start** (disk boot, no RAM).
@@ -89,7 +89,7 @@ Probes [RAM pause/resume](https://github.com/smol-machines/smolvm/blob/main/docs
 
 ## Cross-OS abstraction and suspend support
 
-**Live pause**: halted, RAM in host. **Saved machine**: restores procs from RAM+devices+matching disks. **Disk persistence**: fresh boot. RAM snapshots can't roll back shared host dirs, ext services, expired creds. Host upgrades: [agent suspension](agent-suspend-research.md). Boot figures=upstream claims (differing endpoints/caches, not TPUI benches); "Measure"=no comparable guarantee; cold launch includes pull, provision, transfer, readiness, sign-in.
+**Live pause**: halted, RAM in host. **Saved machine**: restores procs from RAM+devices+matching disks. **Disk persistence**: fresh boot. RAM snapshots can't roll back shared host dirs, ext services, expired creds. Host upgrades: [agent suspension](agent-suspend-research.md). Boot figures=upstream claims (differing endpoints/caches, not hexu-ui benches); "Measure"=no comparable guarantee; cold launch includes pull, provision, transfer, readiness, sign-in.
 
 |Option|Isolation boundary|Suspend, resume & snapshots|Boot evidence / main cost|
 |---|---|---|---|
@@ -163,7 +163,7 @@ Execution-host supervisor should own session; client displays runtime, workspace
 
 ### Contract
 
-Execution host is capability authority (remote daemons can't trust desktop checks). Current [create-agent path](../../native/tpui/src/state/composer.rs) passes [provider config/env](../../native/tpui/src/protocol.rs) (can't require VMs). Negotiate daemon feature pre-VM requests; refuse unsupported ones incl. on reconnect.
+Execution host is capability authority (remote daemons can't trust desktop checks). Current [create-agent path](../../native/hexu-ui/src/state/composer.rs) passes [provider config/env](../../native/hexu-ui/src/protocol.rs) (can't require VMs). Negotiate daemon feature pre-VM requests; refuse unsupported ones incl. on reconnect.
 
 |Operation|Required result|Firecracker (Linux/WSL2)|Tart (Apple silicon)|
 |---|---|---|---|
@@ -217,7 +217,7 @@ Keep local execution optional; promote each capability only after host/guest pas
 |Linux|Firecracker cold boots, protected copies, TAP, guest output; add jailer+limits.|Unix API supervisor+full snapshots before diff; same-kernel first.|Docker Sandboxes/smolvm (CH if shared fs).|
 |macOS|Tart clone, agent, share, cleanup (Apple silicon); Apple container for Linux.|Suspendable macOS/Linux bases mountless; stable VZ config/ID.|Docker Sandboxes/smolvm.|
 |Windows|Native Docker Sandboxes (WHP)+paths; smolvm private disks for RAM resume.|WSL2 bridge after proving KVM create/restore; Hyper-V for Win tools.|Explicit remote Linux (Sortie).|
-|All hosts|Compare smolvm vs native adapters (same repo, task, policy).|Host supervisor+TPUI capability negotiation; resume tested combos only.|Ordinary chat (user choice).|
+|All hosts|Compare smolvm vs native adapters (same repo, task, policy).|Host supervisor+hexu-ui capability negotiation; resume tested combos only.|Ordinary chat (user choice).|
 
 Test each backend: disposable checkout (untracked marker, symlink, spaces, non-ASCII). Verify protected writes blocked, authorized writes scoped, synthetic creds/outside listeners denied. Test launch fail, timeout, disconnect, full disk, interrupted snapshot, incompatible restore; zero orphans/leaked mounts.
 

@@ -34,7 +34,7 @@ export default function contribute(client: PluginClientContext) {
     title: "Sortie",
     Component: SortieItem,
   });
-  // TPUI places the compiled screen itself in its Explorer.
+  // hexu-ui places the compiled screen itself in its Explorer.
   const cleanups = [screen, item];
   if (typeof client.workspaceLayout === "function" && typeof client.addComposerPillItem === "function") {
     cleanups.push(client.addWorkspacePanel({

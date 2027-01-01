@@ -1,6 +1,6 @@
 # Network and wire protocol performance
 
-2026-12-29 benchmark: Turbopaseo Binary Wire v3 (TP3) cut session payload 97.9% vs Standard Paseo JSON over WebSocket (labeled **Legacy JSON** in charts).
+2026-12-29 benchmark: hexu Binary Wire v3 (TP3) cut session payload 97.9% vs Standard Paseo JSON over WebSocket (labeled **Legacy JSON** in charts).
 
 [Performance log](performance.md#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Documentation index](../README.md#performance-and-benchmarks)
 
@@ -37,7 +37,7 @@ Cold timeline: 180 uncached entries. WAN frame: single 3,638 B update. Blank cel
 
 ## Local transport
 
-Same-host TP3 uses shared memory; [cross-process test](../../native/tpui/src/daemon_socket.rs) (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s) verifies:
+Same-host TP3 uses shared memory; [cross-process test](../../native/hexu-ui/src/daemon_socket.rs) (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s) verifies:
 
 - **Connect:** `tp3.sock` → `server_info`.
 - **Share memory:** daemon sends `memfd` FD via `flushThenSendFds` + `SCM_RIGHTS`.

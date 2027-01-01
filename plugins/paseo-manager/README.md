@@ -1,6 +1,6 @@
 # Paseo Manager
 
-Operates workspaces, agents, schedules, and live TPUI controls from a persistent chat (`tp` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/tpui.md#manager) for the shortcut and attachment review.
+Operates workspaces, agents, schedules, and live hexu-ui controls from a persistent chat (`hexu` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/hexu-ui.md#manager) for the shortcut and attachment review.
 
 ## Using Manager
 
@@ -9,7 +9,7 @@ List available targets first (e.g., terminals), preview, then execute after appr
 1. Match by `workspaceId`/`agentId` (exact) or `workspace`/`agent` (fuzzy); resolve ambiguity before acting.
 2. Preview consequential actions with `dryRun: true` (overrides `confirm`; live availability may change).
 3. Pass `confirm: true` only after explicit user approval of operation and targets (Sortie stop/release also requires session name or ID in `confirmation`).
-4. Check state before retrying failures/timeouts; accepted requests may still run or await a TPUI dialog.
+4. Check state before retrying failures/timeouts; accepted requests may still run or await a hexu-ui dialog.
 
 Manager cannot archive/cancel itself or archive its own workspace. Confirmation also covers detaching agents, launching agents with prompts, Inbox permission/question replies, Hive launch/stop/retry/approve/reject/delete, disabling plugins, and deleting memories.
 
@@ -27,14 +27,14 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.browser.action` / `manager_browser_action` | `list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close` (`browserId`; HTTP/HTTPS without embedded credentials). | `close` |
 | `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete` (`scheduleId` or unique `query`). | `create`, `update`, `run_once`, `delete` |
 | `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch` (`accountId` = family default, or add agent to route one chat; excludes creds/raw responses). | `switch` |
-| `manager.statistics.query` / `manager_statistics` | Read-only query of local `statistics.db` (respects `XDG_STATE_HOME`; works without a TPUI window). Group by `project`, `model`, `effort`, `agent`, `provider`, or `day` (UTC); filter by `range` (`24h`/`7d`/`30d`/`90d`/`all`), `since`/`until`, `project`, `model`, `provider`, `effort`, `agent`; page with `limit`/`offset`. Reads only `usage`, `contexts`, `agents`, and `projects`; returns `"unavailable"` when data or price tables are missing. | |
-| `manager_model_benchmarks` | Lists available models with benchmark scores, measured task cost, quota, harness, effort, source, and date. Reads TPUI’s benchmark cache and can fetch models.dev into memory without a TPUI window. Score and cost sorting require a benchmark and version. | |
+| `manager.statistics.query` / `manager_statistics` | Read-only query of local `statistics.db` (respects `XDG_STATE_HOME`; works without a hexu-ui window). Group by `project`, `model`, `effort`, `agent`, `provider`, or `day` (UTC); filter by `range` (`24h`/`7d`/`30d`/`90d`/`all`), `since`/`until`, `project`, `model`, `provider`, `effort`, `agent`; page with `limit`/`offset`. Reads only `usage`, `contexts`, `agents`, and `projects`; returns `"unavailable"` when data or price tables are missing. | |
+| `manager_model_benchmarks` | Lists available models with benchmark scores, measured task cost, quota, harness, effort, source, and date. Reads hexu-ui’s benchmark cache and can fetch models.dev into memory without a hexu-ui window. Score and cost sorting require a benchmark and version. | |
 | `manager.microvm.action` / `manager_microvm_action` | Setup, images, workspace machines, and guest tasks. See [MicroVMs](#microvms). | See [access and confirmations](#access-and-confirmations). |
-| `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `tp_*` diagnostics. | `switch_host` |
-| `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](../../docs/guides/tpui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
+| `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `hexu_*` diagnostics. | `switch_host` |
+| `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](../../docs/guides/hexu-ui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
 | (same) | `history` ([recent peaks and samples](#resource-history)). | |
 | (same) | `set_cpu_limit` (`percent` 1–100/`null`), `set_disk_limit` (`diskMode`: `off`/`auto`/`gentle`/`heavy`/`strict`); local Linux daemon group only. | Both |
-| (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in TPUI; Manager/TPUI/daemon protected. | All three |
+| (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in hexu-ui; Manager/hexu-ui/daemon protected. | All three |
 | `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive` (quiet workspaces; native archive confirm). | `archive` |
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
@@ -43,8 +43,8 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
-| `manager_set_setting` | Live TPUI settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
-| `manager.plugins.actions` / `manager_plugin_actions` | `list` (optional `pluginId`, `query`), `describe` (`pluginId`, `actionId`) and `run` (with `input`) for the actions that installed plugins offer in TPUI. The list comes from the plugins, so a new plugin needs no change here. Output is untrusted, without fields that can hold secrets, and at most 32 KB. See [plugin interface](../../docs/reference/plugin-interface.md#actions). | `run`, unless the action only reads |
+| `manager_set_setting` | Live hexu-ui settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
+| `manager.plugins.actions` / `manager_plugin_actions` | `list` (optional `pluginId`, `query`), `describe` (`pluginId`, `actionId`) and `run` (with `input`) for the actions that installed plugins offer in hexu-ui. The list comes from the plugins, so a new plugin needs no change here. Output is untrusted, without fields that can hold secrets, and at most 32 KB. See [plugin interface](../../docs/reference/plugin-interface.md#actions). | `run`, unless the action only reads |
 | `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
@@ -52,30 +52,30 @@ Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace 
 
 ### Resource history
 
-After a slowdown, use `manager_resource_action` with `{"action":"history","windowSec":300,"limit":20}`. TPUI samples its own host about every eight seconds in the background and about every two seconds while live Resources sampling runs. It keeps up to 450 samples in memory and exposes the last 15 minutes. A TPUI restart clears the history. When connected to a remote daemon, the history still describes the TPUI host.
+After a slowdown, use `manager_resource_action` with `{"action":"history","windowSec":300,"limit":20}`. hexu-ui samples its own host about every eight seconds in the background and about every two seconds while live Resources sampling runs. It keeps up to 450 samples in memory and exposes the last 15 minutes. A hexu-ui restart clears the history. When connected to a remote daemon, the history still describes the hexu-ui host.
 
 `windowSec` defaults to 900. Use `since` (inclusive Unix seconds) to narrow that window. The response reports the newest sample as `sampledAt` (Unix seconds) and `dataAt` (ISO 8601). `sampleCount` counts all samples in the requested interval. `series` includes up to `limit` evenly spaced samples (default 20, maximum 50). Peaks use every sample in the interval. Peak values use the same units as the series.
 
-CPU uses percent of one core. Memory uses resident bytes. Both cover Paseo-tracked processes, as does disk I/O in bytes per second (Windows also counts non-disk I/O). GPU reports peak device utilization and summed device VRAM when available, with tracked process readings as fallbacks. Frame timings use milliseconds of TPUI UI-thread time as reported by the frame monitor. Frame percentiles use 16 buckets per power of two. Maximum frame time is exact for the frames recorded in the interval.
+CPU uses percent of one core. Memory uses resident bytes. Both cover Paseo-tracked processes, as does disk I/O in bytes per second (Windows also counts non-disk I/O). GPU reports peak device utilization and summed device VRAM when available, with tracked process readings as fallbacks. Frame timings use milliseconds of hexu-ui UI-thread time as reported by the frame monitor. Frame percentiles use 16 buckets per power of two. Maximum frame time is exact for the frames recorded in the interval.
 
-Missing readings and peaks are `null`. Availability is reported per metric for the requested window. Each peak identifies the highest-usage tracked process in the same sample if one has a positive reading. Frame-time peaks identify TPUI. Process labels come from a fixed list, with `process` for unrecognized names. Owner IDs appear when available in the sampler.
+Missing readings and peaks are `null`. Availability is reported per metric for the requested window. Each peak identifies the highest-usage tracked process in the same sample if one has a positive reading. Frame-time peaks identify hexu-ui. Process labels come from a fixed list, with `process` for unrecognized names. Owner IDs appear when available in the sampler.
 
 ### MicroVMs
 
-Use `manager_microvm_action` to set up smolvm, manage machines, and run guest tasks. Every action needs one open TPUI window connected to the local daemon. Installing also needs a visible window with the integrated terminal and a selected local workspace.
+Use `manager_microvm_action` to set up smolvm, manage machines, and run guest tasks. Every action needs one open hexu-ui window connected to the local daemon. Installing also needs a visible window with the integrated terminal and a selected local workspace.
 
 | Action | Inputs and result |
 |---|---|
 | `inspect`, `recheck` | Run fresh host checks. `inspect` also returns settings and the machine for an optional workspace. Without a workspace selector, it uses the selected workspace. |
-| `install` | First use `dryRun: true` and read the exact OS-specific `data.plan.command` and `data.plan.shell`. After approval, send `confirm: true` within 10 minutes in the same window. TPUI opens the installer terminal. The user enters any sudo password there. Manager terminal tools reject capture, input, execution, and close requests for that terminal. Use `recheck` to verify setup. |
+| `install` | First use `dryRun: true` and read the exact OS-specific `data.plan.command` and `data.plan.shell`. After approval, send `confirm: true` within 10 minutes in the same window. hexu-ui opens the installer terminal. The user enters any sudo password there. Manager terminal tools reject capture, input, execution, and close requests for that terminal. Use `recheck` to verify setup. |
 | `configure` | Set any of `settings.enabled`, `persistent`, `image`, `guestCommand`, `mount`, `network`, `cpus`, `memoryMiB`, or `diskGiB`. `guestCommand` is a guest argv array such as `["opencode","run","--"]`. A task appends its prompt as a single argument. Inspect and preview report whether a command is configured. |
 | `image_pull`, `image_build`, `image_reset` | Pull the configured registry image or build the shipped optional Dockerfile. Pull and build need a working Docker CLI and engine. Each saves a private archive and selects it for future machines. Reset selects the pinned default and retains existing archives. |
-| `list` | List local smolvm machines, including leftover TPUI machines and machines created outside TPUI. Rows include the workspace folder and ID when known, state, limits, image, and allocated bytes for local storage and overlay files when available. A leftover TPUI machine is marked `orphaned` and may need manual cleanup in smolvm. |
+| `list` | List local smolvm machines, including leftover hexu-ui machines and machines created outside hexu-ui. Rows include the workspace folder and ID when known, state, limits, image, and allocated bytes for local storage and overlay files when available. A leftover hexu-ui machine is marked `orphaned` and may need manual cleanup in smolvm. |
 | `create`, `start`, `suspend`, `resume`, `destroy` | Select a workspace. Create provisions and starts a persistent machine. Start boots a stopped machine. Suspend and resume use saved RAM when supported. Destroy deletes the workspace machine and guest disks, including when MicroVMs are disabled. |
 | `run_task` | Select a workspace and supply `prompt`. Optional `persistent`, `mount`, and `network` override task defaults within the configured access. Persistent tasks need a running machine with matching image and access. One-shot tasks boot and remove a separate machine whose image needs `/bin/sleep infinity`. The reply returns `taskId`. |
 | `task_status`, `task_output`, `cancel_task` | Use `taskId`. Status includes the exit code when available. Output is an `untrusted: true` tail of up to 8 KiB, with terminal controls removed and recognized credentials and PEM data redacted. `truncated` indicates omitted output. Cancel requests termination and reports `cancelling` until it settles. Persistent task cancellation preserves the machine. |
 
-Use `workspaceId` or `workspace` for workspace-scoped actions. Enable MicroVMs to launch or resume a machine. TPUI runs one Manager MicroVM task at a time and retains the latest 32 task records in the originating window.
+Use `workspaceId` or `workspace` for workspace-scoped actions. Enable MicroVMs to launch or resume a machine. hexu-ui runs one Manager MicroVM task at a time and retains the latest 32 task records in the originating window.
 
 #### Access and confirmations
 
@@ -89,15 +89,15 @@ Use `order_pinned_workspaces` for the connected daemon's sidebar, `order_tabs` f
 
 - `order` gives an ordered list of IDs. Omitted entries follow in their existing relative order.
 - `moveBefore` or `moveAfter` gives the anchor ID. Set the source with `id` for pinned workspaces, `agentId` for tabs, or `groupId` for groups.
-- `sortBy` sorts once by `name`, `activity` (also `lastActivity`), or `status`. Names sort case-insensitively and status uses TPUI priority. Group sorts use the latest activity or most urgent status of members on the group chip. Activity defaults to newest first and other keys default to ascending. Override with `direction` (`asc` or `desc`).
+- `sortBy` sorts once by `name`, `activity` (also `lastActivity`), or `status`. Names sort case-insensitively and status uses hexu-ui priority. Group sorts use the latest activity or most urgent status of members on the group chip. Activity defaults to newest first and other keys default to ascending. Override with `direction` (`asc` or `desc`).
 
 Set `dryRun: true` to preview the result in `data.pinnedWorkspaces` (IDs and names), `data.tabs`, or `data.groupOrder`. Tabs stay pinned or unpinned and keep their group membership. Pins lead the strip and groups stay contiguous. An unpinned tab moved relative to a different group or free tab moves with its group if it has one. Group ordering rearranges group chips in their existing slots among free tabs.
 
-Use `set_group_color` with `groupId` and `color` (see the [schema](shared/surface.ts) for palette names). Use `set_group_collapsed` with `groupId` and `collapsed` set to `true` or `false`. Use `resize_split` with `ratio` to size the first side of the active layout's root split. Pass `paneId` to size that pane within its nearest split. TPUI clamps the ratio to 0.15 through 0.85.
+Use `set_group_color` with `groupId` and `color` (see the [schema](shared/surface.ts) for palette names). Use `set_group_collapsed` with `groupId` and `collapsed` set to `true` or `false`. Use `resize_split` with `ratio` to size the first side of the active layout's root split. Pass `paneId` to size that pane within its nearest split. hexu-ui clamps the ratio to 0.15 through 0.85.
 
-## Live TPUI requests
+## Live hexu-ui requests
 
-Window actions need exactly one connected TPUI window sending `replies: true` on `manager.ui.actions.watch`, replying via `manager.ui.reply` (timeout 10 s; MicroVM 3 min; never queued). Terminal create/input/capture/close and schedules talk to the daemon directly.
+Window actions need exactly one connected hexu-ui window sending `replies: true` on `manager.ui.actions.watch`, replying via `manager.ui.reply` (timeout 10 s; MicroVM 3 min; never queued). Terminal create/input/capture/close and schedules talk to the daemon directly.
 
 `manager.ui.action`: navigation, settings, sidebar, Computer Use, UI commands. `manager.ui.actions.poll` / `manager.ui_state.update`: UI bridge. `manager.settings.guide`: finds/scrolls to settings, CLI commands, shortcuts; action pings highlight without scrolling (static if **Motion** off).
 
@@ -105,7 +105,7 @@ Window actions need exactly one connected TPUI window sending `replies: true` on
 
 - Chat: `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name` / `manager_set_name` (updates title, pinned row, dictation prompt; also row menu / **Settings → Sidebar**; unpin in same places).
 - Memory (<=200 entries): `manager.memory.{remember,recall,list,forget}`; Memory tab supports editing, confirmed delete, **Compress**; atomic `0600` writes to `state.json` and `memory.json`.
-- Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Hive previews when requested.
+- Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and hexu-ui and includes short Hive previews when requested.
 - `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
 - `manager.inbox.{list,action}`, `manager.hive.{list,action}`.
 - `manager.plugins.{set_enabled,summaries}`, `manager.sortie.{sessions,profiles,action}`.

@@ -1,8 +1,8 @@
 /**
  * End-to-end compatibility check for standard Paseo clients connecting to a native
- * Porffor `paseo-tp` daemon in an isolated PASEO_HOME:
+ * Porffor `hexud` daemon in an isolated PASEO_HOME:
  *
- * 1. Stock `@getpaseo/client` direct JSON WebSocket (without the `turbopaseo` subprotocol)
+ * 1. Stock `@getpaseo/client` direct JSON WebSocket (without the `hexu` subprotocol)
  * 2. Stock Node `paseo` CLI (`packages/cli/bin/paseo`) against the running native daemon
  * 3. Paseo mobile client (`DaemonClient`, `clientType: "mobile"`, `supportsDrain: false`)
  *    over an in-process relay using Noise_NK protected E2EE and standard JSON protocol
@@ -379,7 +379,7 @@ async function checkDirectJsonNegotiation(deps: LoadedDeps, listen: string): Pro
     assert.equal(
       ws.protocol,
       "",
-      `Standard Paseo client should not negotiate turbopaseo subprotocol, got "${ws.protocol}"`,
+      `Standard Paseo client should not negotiate hexu subprotocol, got "${ws.protocol}"`,
     );
   } finally {
     ws.close(1000);
@@ -649,7 +649,7 @@ async function checkLegacyE2eeWhenAllowed(
 async function main(): Promise<void> {
   const binaryArg = process.argv[2];
   if (!binaryArg) {
-    throw new Error("Usage: porffor-standard-client-check.ts <path-to-paseo-tp>");
+    throw new Error("Usage: porffor-standard-client-check.ts <path-to-hexud>");
   }
   const candidate = path.resolve(binaryArg);
   const stockCliBin = path.resolve("packages/cli/bin/paseo");

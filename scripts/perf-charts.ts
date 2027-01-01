@@ -70,7 +70,7 @@ ${body}
 }
 
 // ---------------------------------------------------------------------------
-// 1. TPUI whole-frame latency & instructions (retained GPU panels, pane.rs)
+// 1. hexu-ui whole-frame latency & instructions (retained GPU panels, pane.rs)
 // ---------------------------------------------------------------------------
 function generateFrametimeChart(): void {
   const W = 1120;
@@ -127,7 +127,7 @@ function generateFrametimeChart(): void {
   const mid = (r: number[]) => (r[0] + r[1]) / 2;
 
   let out = "";
-  out += `  <text x="24" y="34" class="title">TPUI Whole-Frame Cost: Retained GPU Panels (pane.rs)</text>\n`;
+  out += `  <text x="24" y="34" class="title">hexu-ui Whole-Frame Cost: Retained GPU Panels (pane.rs)</text>\n`;
   out += `  <text x="24" y="54" class="subtitle">Layout + tessellation + upload + submit on UI thread · 320 agents, 300 rows, split diff · 2419×1623 @ 60 fps · Ryzen 9 9950X / RX 7900</text>\n`;
 
   // Legend
@@ -203,11 +203,11 @@ function generateFrametimeChart(): void {
   });
 
   out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance/performance.md (after 64fff24). Idle draw calls dropped from 313 to ~70; RSS +1.6 MB (198.6 → 200.2 MB), GPU reserved unchanged at 267.6 MB.</text>\n`;
-  fs.writeFileSync(path.join(IMAGES, "perf-tpui-frametime.svg"), svgWrap(W, H, "TPUI Whole-Frame Cost", out));
+  fs.writeFileSync(path.join(IMAGES, "perf-hexu-ui-frametime.svg"), svgWrap(W, H, "hexu-ui Whole-Frame Cost", out));
 }
 
 // ---------------------------------------------------------------------------
-// 2. TPUI 12-decade log-log scaling curves (from docs/performance/benchmarks/tpui-perf.json)
+// 2. hexu-ui 12-decade log-log scaling curves (from docs/performance/benchmarks/hexu-ui-perf.json)
 // ---------------------------------------------------------------------------
 interface PerfPoint {
   n: number;
@@ -221,7 +221,7 @@ interface PerfJson {
 }
 
 function generateScalingChart(): void {
-  const data: PerfJson = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, "tpui-perf.json"), "utf8"));
+  const data: PerfJson = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, "hexu-ui-perf.json"), "utf8"));
   const before = data.runs.find((r) => r.label === "Before")!.cases;
   const after = data.runs.find((r) => r.label === "After")!.cases;
 
@@ -237,7 +237,7 @@ function generateScalingChart(): void {
   const W = 1120;
   const H = 620;
   let out = "";
-  out += `  <text x="24" y="34" class="title">TPUI Algorithmic Scaling Across 5 Decades (N = 1 → 100,000)</text>\n`;
+  out += `  <text x="24" y="34" class="title">hexu-ui Algorithmic Scaling Across 5 Decades (N = 1 → 100,000)</text>\n`;
   out += `  <text x="24" y="54" class="subtitle">Log-log retired user-space instructions/op (perf_event instructions:u) · Before (8dd4e99) vs After (b4a6358) · Missing Before@100K points exceeded 8 s forecast</text>\n`;
 
   out += `  <circle cx="845" cy="27" r="4" fill="${PALETTE.before}"/>\n`;
@@ -308,14 +308,14 @@ function generateScalingChart(): void {
     }
   });
 
-  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance/benchmarks/tpui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/performance/benchmarks/tpui-perf.html.</text>\n`;
-  fs.writeFileSync(path.join(IMAGES, "perf-tpui-scaling.svg"), svgWrap(W, H, "TPUI Algorithmic Scaling", out));
+  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance/benchmarks/hexu-ui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/performance/benchmarks/hexu-ui-perf.html.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-hexu-ui-scaling.svg"), svgWrap(W, H, "hexu-ui Algorithmic Scaling", out));
 }
 
 // ---------------------------------------------------------------------------
-// 3. TPUI + Web + Skills Optimization Speedup Summary (log scale)
+// 3. hexu-ui + Web + Skills Optimization Speedup Summary (log scale)
 // ---------------------------------------------------------------------------
-function generateTpuiSpeedupsChart(): void {
+function generateHexuUiSpeedupsChart(): void {
   const W = 1120;
   const H = 500;
   const items = [
@@ -359,8 +359,8 @@ function generateTpuiSpeedupsChart(): void {
     out += `  <text x="${W - 38}" y="${y + 13}" text-anchor="end" class="tick mono">${esc(it.metric)}</text>\n`;
   });
 
-  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/tpui-perf.json, docs/performance/benchmarks/tpui-pickers.json, docs/performance/performance.md, and skills.rs warm-rescan verification (158 skills / 38 duplicates).</text>\n`;
-  fs.writeFileSync(path.join(IMAGES, "perf-tpui-speedups.svg"), svgWrap(W, H, "TPUI Measured Speedups", out));
+  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/hexu-ui-perf.json, docs/performance/benchmarks/hexu-ui-pickers.json, docs/performance/performance.md, and skills.rs warm-rescan verification (158 skills / 38 duplicates).</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-hexu-ui-speedups.svg"), svgWrap(W, H, "hexu-ui Measured Speedups", out));
 }
 
 // ---------------------------------------------------------------------------
@@ -539,7 +539,7 @@ function renderDiffFlamePanel(
 }
 
 function generateFlamegraphs(): void {
-  // 5. TPUI differential flamegraphs (3 key workloads stacked)
+  // 5. hexu-ui differential flamegraphs (3 key workloads stacked)
   const W = 1120;
   const rowH = 17;
   const depth = 5;
@@ -548,25 +548,25 @@ function generateFlamegraphs(): void {
 
   const specs = [
     {
-      file: "tpui-palette-flamegraph.json",
+      file: "hexu-ui-palette-flamegraph.json",
       title: "palette.idle @ 10,000 agents: Differential CPU Flamegraph",
       sub: "558 → 13 samples (-97.7% retired user instructions) · Width = Before share · Blue = eliminated, Red = hotter",
     },
     {
-      file: "tpui-frame-board-flamegraph.json",
+      file: "hexu-ui-frame-board-flamegraph.json",
       title: "frame.board (Kanban) @ 10,000 agents: Differential CPU Flamegraph",
       sub: "799 → 21 samples (-97.4% retired user instructions) · O(N) full-lane scan replaced by O(log N) binary-search culling",
     },
     {
-      file: "tpui-update-workspace-flamegraph.json",
+      file: "hexu-ui-update-workspace-flamegraph.json",
       title: "update.workspace @ 10,000 agents: Differential CPU Flamegraph",
       sub: "579 → 30 samples (-94.8% retired user instructions) · Incremental attention & sidebar indices replace full-list rebuild",
     },
   ];
 
   let out = "";
-  out += `  <text x="24" y="34" class="title">TPUI Differential CPU Flamegraphs (perf_event instructions:u)</text>\n`;
-  out += `  <text x="24" y="54" class="subtitle">Same input and operation count before vs after · Blue frames show eliminated instructions · Interactive HTML versions linked in docs/performance/performance-tpui.md</text>\n`;
+  out += `  <text x="24" y="34" class="title">hexu-ui Differential CPU Flamegraphs (perf_event instructions:u)</text>\n`;
+  out += `  <text x="24" y="54" class="subtitle">Same input and operation count before vs after · Blue frames show eliminated instructions · Interactive HTML versions linked in docs/performance/performance-hexu-ui.md</text>\n`;
   // Color scale legend
   out += `  <rect x="860" y="21" width="14" height="12" rx="2" fill="rgb(28,180,240)"/>\n`;
   out += `  <text x="879" y="31" class="muted">-100% (cut)</text>\n`;
@@ -580,8 +580,8 @@ function generateFlamegraphs(): void {
     const py = 72 + idx * (panelH + 14);
     out += renderDiffFlamePanel(raw.before, raw.after, 24, py, W - 48, depth, rowH, sp.title, sp.sub);
   });
-  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/tpui-palette-flamegraph.json, docs/performance/benchmarks/tpui-frame-board-flamegraph.json, docs/performance/benchmarks/tpui-update-workspace-flamegraph.json.</text>\n`;
-  fs.writeFileSync(path.join(IMAGES, "perf-flamegraph-tpui.svg"), svgWrap(W, H, "TPUI Differential CPU Flamegraphs", out));
+  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/hexu-ui-palette-flamegraph.json, docs/performance/benchmarks/hexu-ui-frame-board-flamegraph.json, docs/performance/benchmarks/hexu-ui-update-workspace-flamegraph.json.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-flamegraph-hexu-ui.svg"), svgWrap(W, H, "hexu-ui Differential CPU Flamegraphs", out));
 
   // 6. Porffor daemon worker differential flamegraph
   const pRaw = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, "porffor-flamegraph.json"), "utf8"));
@@ -706,8 +706,8 @@ const README_THEMES = {
 
 // The README chart: transparent, large type for phones, one file for each GitHub theme.
 function generateReadmeCharts() {
-  const names = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
-  // Medians of the full-stack comparison in docs/performance/performance-tpui.md.
+  const names = ["Node + Electron", "Node + hexu-ui", "Native + hexu-ui"];
+  // Medians of the full-stack comparison in docs/performance/performance-hexu-ui.md.
   const panels = [
     { title: "UI ready and connected", unit: "ms", vals: [1512.8, 137.9, 133.3] },
     { title: "Cold start including daemon", unit: "ms", vals: [3717.6, 2244.3, 765.1] },
@@ -816,7 +816,7 @@ function generateWireCharts(): void {
 
 generateFrametimeChart();
 generateScalingChart();
-generateTpuiSpeedupsChart();
+generateHexuUiSpeedupsChart();
 generateRuntimeComparisonChart();
 generateFlamegraphs();
 generateSpeechAndStorageChart();

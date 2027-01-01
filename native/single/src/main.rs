@@ -7,17 +7,17 @@ use std::{env, fs};
 
 const BUFFER_BYTES: usize = 1 << 20;
 const PROGRAM: &str = if cfg!(windows) {
-    "paseo-tp.exe"
+    "hexud.exe"
 } else {
-    "paseo-tp"
+    "hexud"
 };
 
 #[cfg(not(test))]
 fn main() {
-    let payload = include_bytes!(env!("PASEO_TP_PAYLOAD"));
-    let id = include_str!(env!("PASEO_TP_PAYLOAD_ID")).trim_end_matches(['\r', '\n']);
+    let payload = include_bytes!(env!("HEXUD_PAYLOAD"));
+    let id = include_str!(env!("HEXUD_PAYLOAD_ID")).trim_end_matches(['\r', '\n']);
     if let Err(error) = run(payload, id, env::args_os().skip(1).collect()) {
-        eprintln!("paseo-tp: {error}");
+        eprintln!("hexud: {error}");
         std::process::exit(1);
     }
 }
@@ -43,7 +43,7 @@ fn run(payload: &[u8], id: &str, args: Vec<OsString>) -> io::Result<()> {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "no home folder to unpack into: set PASEO_TP_DIR",
+                "no home folder to unpack into: set HEXUD_DIR",
             )
         })?
         .join(id);
@@ -85,7 +85,7 @@ fn data_dir() -> Option<PathBuf> {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     };
-    if let Some(dir) = value("PASEO_TP_DIR") {
+    if let Some(dir) = value("HEXUD_DIR") {
         return Some(dir);
     }
     let name = if cfg!(windows) {
@@ -94,7 +94,7 @@ fn data_dir() -> Option<PathBuf> {
         "XDG_DATA_HOME"
     };
     let base = value(name).or_else(|| value("HOME").map(|home| home.join(".local/share")))?;
-    Some(base.join("paseo-tp"))
+    Some(base.join("hexud"))
 }
 
 fn unpack(payload: &[u8], target: &Path) -> io::Result<()> {
@@ -105,7 +105,7 @@ fn unpack(payload: &[u8], target: &Path) -> io::Result<()> {
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".paseo-tp-");
+    builder.prefix(".hexud-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

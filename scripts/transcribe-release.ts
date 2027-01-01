@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Records the latest transcribe.cpp release for a platform: its header for the shim, and the
-// precompiled library's URL and SHA-256 for `tp` in transcribe.json.
+// precompiled library's URL and SHA-256 for `hexu` in transcribe.json.
 //   transcribe-release.ts <platform-arch> <out-dir>     TRANSCRIBE_TAG overrides "latest"
 import { mkdir, writeFile } from "node:fs/promises";
 
@@ -18,7 +18,7 @@ const build = BUILDS[platform];
 if (!build || !out) throw new Error(`usage: transcribe-release.ts <${Object.keys(BUILDS).join("|")}> <out-dir>`);
 
 async function get(url: string, accept: string): Promise<Response> {
-  const headers: Record<string, string> = { "user-agent": "turbopaseo-build", accept };
+  const headers: Record<string, string> = { "user-agent": "hexu-build", accept };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);

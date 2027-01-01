@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const home = mkdtempSync(join(tmpdir(), "tp-mcp-"));
+const home = mkdtempSync(join(tmpdir(), "hexu-mcp-"));
 const env = { HOME: home, PATH: process.env.PATH };
 const app = join(home, ".local/share/mcp-on-demand");
 const state = join(home, ".local/state/mcp-on-demand");

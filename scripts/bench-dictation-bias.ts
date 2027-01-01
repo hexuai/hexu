@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
 /**
  * Reproducible benchmark and Before/After SVG + PNG chart generator for
- * TPUI dictation context biasing (`native/tpui/src/dictation/context_bias.rs`).
+ * hexu-ui dictation context biasing (`native/hexu-ui/src/dictation/context_bias.rs`).
  *
  * Runs the compiled Rust release binary (`--features bench -- --bench-dictation-bias`)
- * on an 86-utterance corpus spanning core TurboPaseo terms, workspace filenames,
+ * on an 86-utterance corpus spanning core hexu terms, workspace filenames,
  * spelled acronyms, custom vocabulary, multi-term utterances, and 20 adversarial
  * ordinary-English negative control utterances.
  *
  * Usage:
- *   bun scripts/bench-dictation-bias.ts [--bin <path-to-tpui>] [--png <path>] [--svg <path>]
+ *   bun scripts/bench-dictation-bias.ts [--bin <path-to-hexu-ui>] [--png <path>] [--svg <path>]
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -61,167 +61,167 @@ const CORPUS_CONFIG = {
     "Prometheus",
   ],
   openFiles: [
-    "native/tpui/src/ui/sidebar.rs",
-    "native/tpui/src/ui/voice_settings.rs",
-    "native/tpui/src/dictation/context_bias.rs",
+    "native/hexu-ui/src/ui/sidebar.rs",
+    "native/hexu-ui/src/ui/voice_settings.rs",
+    "native/hexu-ui/src/dictation/context_bias.rs",
     "site/build.ts",
-    "native/tpui/src/client/commands.rs",
-    "native/tpui/src/protocol.rs",
-    "native/tpui/src/dictation.rs",
-    "native/tpui/src/ui/app_frame.rs",
-    "native/tpui/src/render_cache.rs",
-    "native/tpui/src/pane.rs",
-    "native/tpui/src/ui/widgets.rs",
-    "native/tpui/src/ui/settings/search.rs",
-    "native/tpui/src/state/voice.rs",
-    "native/tpui/src/config.rs",
-    "native/tpui/Cargo.toml",
+    "native/hexu-ui/src/client/commands.rs",
+    "native/hexu-ui/src/protocol.rs",
+    "native/hexu-ui/src/dictation.rs",
+    "native/hexu-ui/src/ui/app_frame.rs",
+    "native/hexu-ui/src/render_cache.rs",
+    "native/hexu-ui/src/pane.rs",
+    "native/hexu-ui/src/ui/widgets.rs",
+    "native/hexu-ui/src/ui/settings/search.rs",
+    "native/hexu-ui/src/state/voice.rs",
+    "native/hexu-ui/src/config.rs",
+    "native/hexu-ui/Cargo.toml",
     "package.json",
   ],
-  workspaceLabels: ["turbopaseo"],
+  workspaceLabels: ["hexu"],
   branchNames: ["feat/dictation-context-biasing", "feat/parakeet-hotwords"],
   agentLabels: ["antigravity", "claude-sonnet-4"],
   iterations: 200,
 };
 
 const CASES: BenchCase[] = [
-  // 1. Core TurboPaseo & Product Terms (18)
+  // 1. Core hexu & Product Terms (18)
   {
     id: "core-01",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "open turbo pass eo and check the daemon status",
-    reference: "open TurboPaseo and check the daemon status",
-    targetTerms: ["TurboPaseo"],
+    reference: "open hexu and check the daemon status",
+    targetTerms: ["hexu"],
   },
   {
     id: "core-02",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "rebuild tee pee you eye with locked dependencies",
-    reference: "rebuild TPUI with locked dependencies",
-    targetTerms: ["TPUI"],
+    reference: "rebuild hexu-ui with locked dependencies",
+    targetTerms: ["hexu-ui"],
   },
   {
     id: "core-03",
-    category: "Core TurboPaseo",
-    asrRaw: "check tp ui frame timing in the profiler",
-    reference: "check TPUI frame timing in the profiler",
-    targetTerms: ["TPUI"],
+    category: "Core hexu",
+    asrRaw: "check hexu ui frame timing in the profiler",
+    reference: "check hexu-ui frame timing in the profiler",
+    targetTerms: ["hexu-ui"],
   },
   {
     id: "core-04",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "run poor for smoke tests on linux",
     reference: "run Porffor smoke tests on linux",
     targetTerms: ["Porffor"],
   },
   {
     id: "core-05",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "benchmark por four startup latency against node",
     reference: "benchmark Porffor startup latency against node",
     targetTerms: ["Porffor"],
   },
   {
     id: "core-06",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "enable ghost tea terminal emulator support",
     reference: "enable Ghostty terminal emulator support",
     targetTerms: ["Ghostty"],
   },
   {
     id: "core-07",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "launch a micro vm sandbox for this agent",
     reference: "launch a MicroVM sandbox for this agent",
     targetTerms: ["MicroVM"],
   },
   {
     id: "core-08",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "run the release build on sort ee",
     reference: "run the release build on Sortie",
     targetTerms: ["Sortie"],
   },
   {
     id: "core-09",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "switch to vibemode and start hands free listening",
     reference: "switch to Vibe Mode and start hands free listening",
     targetTerms: ["Vibe Mode"],
   },
   {
     id: "core-10",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "create a new work tree off origin main",
     reference: "create a new Worktree off origin main",
     targetTerms: ["Worktree"],
   },
   {
     id: "core-11",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "spawn a sub agent to audit the protocol changes",
     reference: "spawn a Subagent to audit the protocol changes",
     targetTerms: ["Subagent"],
   },
   {
     id: "core-12",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "verify web gpu and web gl two rendering paths",
     reference: "verify WebGPU and WebGL2 rendering paths",
     targetTerms: ["WebGPU", "WebGL2"],
   },
   {
     id: "core-13",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "compare sherpa on x with transcribe dot cpp",
     reference: "compare sherpa-onnx with transcribe.cpp",
     targetTerms: ["sherpa-onnx", "transcribe.cpp"],
   },
   {
     id: "core-14",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "test sherpa onyx latency using para keet",
     reference: "test sherpa-onnx latency using Parakeet",
     targetTerms: ["sherpa-onnx", "Parakeet"],
   },
   {
     id: "core-15",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "check turbo pass eo's fast frame text layout",
-    reference: "check TurboPaseo's FastFrame text layout",
-    targetTerms: ["TurboPaseo", "FastFrame"],
+    reference: "check hexu's FastFrame text layout",
+    targetTerms: ["hexu", "FastFrame"],
   },
   {
     id: "core-16",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "open visualask and better paseo timeline cards",
     reference: "open Visual Ask and Better Paseo timeline cards",
     targetTerms: ["Visual Ask", "Better Paseo"],
   },
   {
     id: "core-17",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "run setupwizard after switching to pass eo",
     reference: "run Setup Wizard after switching to Paseo",
     targetTerms: ["Setup Wizard", "Paseo"],
   },
   {
     id: "core-18",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "check moon shine and nema tron streaming accuracy",
     reference: "check Moonshine and Nemotron streaming accuracy",
     targetTerms: ["Moonshine", "Nemotron"],
   },
   {
     id: "core-19",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "verify Vulkan rendering inside tee pee you eye",
-    reference: "verify Vulkan rendering inside TPUI",
-    targetTerms: ["Vulkan", "TPUI"],
+    reference: "verify Vulkan rendering inside hexu-ui",
+    targetTerms: ["Vulkan", "hexu-ui"],
   },
   {
     id: "core-20",
-    category: "Core TurboPaseo",
+    category: "Core hexu",
     asrRaw: "render Mermaid diagrams on Paseo without layout jitter",
     reference: "render Mermaid diagrams on Paseo without layout jitter",
     targetTerms: ["Mermaid", "Paseo"],
@@ -346,15 +346,15 @@ const CASES: BenchCase[] = [
     id: "acr-01",
     category: "Acronyms & Stack",
     asrRaw: "check t p u i memory usage under load",
-    reference: "check TPUI memory usage under load",
-    targetTerms: ["TPUI"],
+    reference: "check hexu-ui memory usage under load",
+    targetTerms: ["hexu-ui"],
   },
   {
     id: "acr-02",
     category: "Acronyms & Stack",
     asrRaw: "test tee pee ui with w g p u backend",
-    reference: "test TPUI with WGPU backend",
-    targetTerms: ["TPUI", "WGPU"],
+    reference: "test hexu-ui with WGPU backend",
+    targetTerms: ["hexu-ui", "WGPU"],
   },
   {
     id: "acr-03",
@@ -546,8 +546,8 @@ const CASES: BenchCase[] = [
     id: "mix-01",
     category: "Multi-Term Mixed",
     asrRaw: "in turbo pass eo open voice settings dot rs and test tee pee you eye with sherpa on x",
-    reference: "in TurboPaseo open voice_settings.rs and test TPUI with sherpa-onnx",
-    targetTerms: ["TurboPaseo", "voice_settings.rs", "TPUI", "sherpa-onnx"],
+    reference: "in hexu open voice_settings.rs and test hexu-ui with sherpa-onnx",
+    targetTerms: ["hexu", "voice_settings.rs", "hexu-ui", "sherpa-onnx"],
   },
   {
     id: "mix-02",
@@ -574,8 +574,8 @@ const CASES: BenchCase[] = [
     id: "mix-05",
     category: "Multi-Term Mixed",
     asrRaw: "check e gui frame time in tee pee ui while pipe wire records s t t audio",
-    reference: "check egui frame time in TPUI while PipeWire records STT audio",
-    targetTerms: ["egui", "TPUI", "PipeWire", "STT"],
+    reference: "check egui frame time in hexu-ui while PipeWire records STT audio",
+    targetTerms: ["egui", "hexu-ui", "PipeWire", "STT"],
   },
   {
     id: "mix-06",
@@ -666,7 +666,7 @@ interface CategoryStats {
 
 function computeStats(results: RustCaseResult[]) {
   const order = [
-    "Core TurboPaseo",
+    "Core hexu",
     "Workspace Files",
     "Acronyms & Stack",
     "Custom Vocab & Agents",
@@ -909,8 +909,8 @@ function renderSvg(rust: RustBenchOutput, stats: ReturnType<typeof computeStats>
 
   // Panel 4 (Bottom-Right): Real sample recoveries + control guard (full unclipped phrases)
   const sampleSpecs: { id: string; beforeDisp?: string; afterDisp?: string }[] = [
-    { id: "core-01", beforeDisp: "open turbo pass eo and check...", afterDisp: "open TurboPaseo and check..." },
-    { id: "core-02", beforeDisp: "rebuild tee pee you eye with...", afterDisp: "rebuild TPUI with locked..." },
+    { id: "core-01", beforeDisp: "open turbo pass eo and check...", afterDisp: "open hexu and check..." },
+    { id: "core-02", beforeDisp: "rebuild tee pee you eye with...", afterDisp: "rebuild hexu-ui with locked..." },
     { id: "core-04", beforeDisp: "run poor for smoke tests on linux", afterDisp: "run Porffor smoke tests on linux" },
     { id: "core-06", beforeDisp: "enable ghost tea terminal support", afterDisp: "enable Ghostty terminal support" },
     { id: "file-02", beforeDisp: "edit voice settings dot rs to...", afterDisp: "edit voice_settings.rs to..." },
@@ -1019,7 +1019,7 @@ function renderSvg(rust: RustBenchOutput, stats: ReturnType<typeof computeStats>
   ${sampleSvg}
 
   <!-- Footer -->
-  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/tpui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
+  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/hexu-ui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
 </svg>
 `;
 }
@@ -1047,13 +1047,13 @@ async function main() {
   );
 
   if (!binPath) {
-    console.log("Building release tpui with --features bench...");
+    console.log("Building release hexu-ui with --features bench...");
     const build = Bun.spawnSync(
       [
         "cargo",
         "build",
         "--manifest-path",
-        join(repoRoot, "native/tpui/Cargo.toml"),
+        join(repoRoot, "native/hexu-ui/Cargo.toml"),
         "--release",
         "--locked",
         "--features",
@@ -1066,7 +1066,7 @@ async function main() {
     if (build.exitCode !== 0) {
       throw new Error(`cargo build failed with exit code ${build.exitCode}`);
     }
-    binPath = join(repoRoot, "native/tpui/target/release/tpui");
+    binPath = join(repoRoot, "native/hexu-ui/target/release/hexu-ui");
   }
 
   console.log(`Running ${binPath} --bench-dictation-bias ${corpusPath}...`);
@@ -1076,7 +1076,7 @@ async function main() {
     stderr: "inherit",
   });
   if (run.exitCode !== 0) {
-    throw new Error(`tpui --bench-dictation-bias failed with exit code ${run.exitCode}`);
+    throw new Error(`hexu-ui --bench-dictation-bias failed with exit code ${run.exitCode}`);
   }
 
   const rustOutput: RustBenchOutput = JSON.parse(new TextDecoder().decode(run.stdout));

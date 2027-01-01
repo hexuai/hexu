@@ -1,0 +1,38 @@
+name: hexu-ui mobile
+
+# The mobile client compiles two files of the desktop client, which can break it unnoticed.
+on:
+  pull_request:
+    paths: &paths
+      - '.github/workflows/hexu-ui-mobile.yml'
+      - '.github/actions/cargo-cache/**'
+      - 'native/hexu-ui/mobile/**'
+      - 'native/hexu-ui/src/protocol.rs'
+      - 'native/hexu-ui/src/turbopaseo.rs'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexu-ui-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: mobile
+          lock-hash: ${{ hashFiles('native/hexu-ui/mobile/Cargo.lock') }}
+      - name: Test the mobile client
+        working-directory: native/hexu-ui/mobile
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          cargo test --locked

@@ -14,11 +14,11 @@ Keep stable IDs/relationships in [observation record](history.md#what-one-observ
 
 1 decision record/stage; task outcome independent of single-op outcome: provider safety block (explicit cyber category)→`provider.request_blocked` (category, vocab ver, scope); assistant declines security part, finishes rest→`assistant.response_classified` (partial refusal=interpretation unless provider-labeled; evidence ref+classifier ver); user clicks Deny on tool perm→`permission.decided` (user declined); rule denies tool pre-exec→`policy.action_denied` (enforcing component+rule ref when available); shell access denied→`tool.completed` (OS error+exit status; never infer provider block); user cancel/disconnect/token-limit stop→`turn.interrupted` (known cause, partial-output flag, later completion).
 
-TPUI exposes [protocol.rs](../../../native/tpui/src/protocol.rs) perm requests, rate-limit notices, error classification. Text match<explicit provider code. Separate direct facts, rule labels, model classifications, user corrections; record unknown when absent; never reconstruct hidden reasoning/collect confidential policy text. Count distinct requests; disclose unclassifiable responses.
+hexu-ui exposes [protocol.rs](../../../native/hexu-ui/src/protocol.rs) perm requests, rate-limit notices, error classification. Text match<explicit provider code. Separate direct facts, rule labels, model classifications, user corrections; record unknown when absent; never reconstruct hidden reasoning/collect confidential policy text. Count distinct requests; disclose unclassifiable responses.
 
 ## An extension point for any plugin
 
-`paseo/packages/server/src/server/plugins/runtime-subscription.ts` carries arbitrary events/closure without durable history; [protocol.rs](../../../native/tpui/src/protocol.rs) desktop notifications are presentation events (replaceable, single-window, opt.). Versioned envelope:
+`paseo/packages/server/src/server/plugins/runtime-subscription.ts` carries arbitrary events/closure without durable history; [protocol.rs](../../../native/hexu-ui/src/protocol.rs) desktop notifications are presentation events (replaceable, single-window, opt.). Versioned envelope:
 
 ```json
 {

@@ -47,12 +47,12 @@ export async function microvm(
   }
   const result = await bridge.request("microvm", payload);
   if (result.ok && dryRun && result.dryRun !== true)
-    return { ok: false, message: "Update TPUI for MicroVM previews." };
+    return { ok: false, message: "Update hexu for MicroVM previews." };
   if (result.ok && !dryRun && action === "task_output") {
     const output = result.data?.output;
     if (result.data?.untrusted !== true || typeof output !== "string"
         || new TextEncoder().encode(output).length > 8192 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/u.test(output)) {
-      return { ok: false, message: "TPUI did not return a bounded, untrusted MicroVM output tail." };
+      return { ok: false, message: "hexu did not return a bounded, untrusted MicroVM output tail." };
     }
   }
   return result;
@@ -64,10 +64,10 @@ export async function system(
   input: z.infer<typeof systemAction.input>,
 ): Promise<SurfaceResult> {
   switch (input.action) {
-    case "tp_status": return tpDiagnostic(["status"], input.dryRun);
-    case "tp_doctor": return tpDiagnostic(["doctor"], input.dryRun);
-    case "tp_update_check": return tpDiagnostic(["update", "--check"], input.dryRun);
-    case "tp_migrate_preview": return tpDiagnostic(["migrate", "--dry-run"], input.dryRun);
+    case "hexu_status": return hexuDiagnostic(["status"], input.dryRun);
+    case "hexu_doctor": return hexuDiagnostic(["doctor"], input.dryRun);
+    case "hexu_update_check": return hexuDiagnostic(["update", "--check"], input.dryRun);
+    case "hexu_migrate_preview": return hexuDiagnostic(["migrate", "--dry-run"], input.dryRun);
   }
   if (input.action === "hosts") return bridge.request("system", input);
   if (input.action === "reload_plugin") {
@@ -132,12 +132,12 @@ export async function system(
   };
 }
 
-async function tpDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceResult> {
-  const command = ["tp", ...args, "--json"].join(" ");
+async function hexuDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceResult> {
+  const command = ["hexu", ...args, "--json"].join(" ");
   const check = preview({ dryRun }, false, command);
   if (check) return check;
   try {
-    const { stdout } = await execCommand("tp", [...args, "--json"], {
+    const { stdout } = await execCommand("hexu", [...args, "--json"], {
       timeout: 20_000, maxBuffer: 1024 * 1024,
     });
     const value = JSON.parse(stdout);
@@ -145,9 +145,9 @@ async function tpDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceRe
     const data: Record<string, unknown> = {};
     switch (args[0]) {
       case "status":
-        data.tpVersion = brief(value.tp_version);
+        data.hexuVersion = brief(value.hexu_version);
         data.daemonVersion = brief(value.version);
-        data.desktopRelease = brief(value.tpui_tag);
+        data.desktopRelease = brief(value.hexu_ui_tag);
         data.daemon = value.daemon ? {
           pid: value.daemon.worker_pid ?? value.daemon.pid,
           status: brief(value.daemon.status),
@@ -157,9 +157,9 @@ async function tpDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceRe
         data.issues = Array.isArray(value.issues) ? value.issues.slice(0, 12).map(brief) : [];
         break;
       case "update":
-        data.tp = value.tp_update_available;
+        data.hexu = value.hexu_update_available;
         data.daemon = value.paseo_update_available;
-        data.desktop = value.tpui_update_available;
+        data.desktop = value.hexu_ui_update_available;
         break;
       case "migrate":
         data.counts = value.counts;
@@ -209,7 +209,7 @@ const summary = z.object({
 
 function subscriptionError(raw: string | undefined): string {
   const fallback = "Subscriptions unavailable or request refused.";
-  // Older clients can send unsanitized errors. Use the same public messages as TPUI.
+  // Older clients can send unsanitized errors. Use the same public messages as hexu-ui.
   const line = raw
     ?.split("\n")
     .map((line) => line.trim())

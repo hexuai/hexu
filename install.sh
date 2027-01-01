@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-REPO="${TURBOPASEO_REPO:-maci0/turbopaseo}"
-PREFIX="${TP_PREFIX:-$HOME/.local}"
+REPO="${HEXU_REPO:-maci0/hexu}"
+PREFIX="${HEXU_PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 
 os="$(uname -s)"
@@ -25,7 +25,7 @@ case "$os/$arch" in
 esac
 
 if ! command -v curl >/dev/null 2>&1; then
-  printf 'curl is required to install turbopaseo\n' >&2
+  printf 'curl is required to install hexu\n' >&2
   exit 1
 fi
 
@@ -38,7 +38,7 @@ else
   exit 1
 fi
 
-github_base="${TP_GITHUB:-https://github.com}"
+github_base="${HEXU_GITHUB:-https://github.com}"
 github_base="${github_base%/}"
 releases="$github_base/$REPO/releases"
 if [ "$github_base" = "https://github.com" ]; then
@@ -48,7 +48,7 @@ else
 fi
 
 tmp_dir="$(mktemp -d)"
-new_tp="$BIN_DIR/.tp.$$"
+new_hexu="$BIN_DIR/.hexu.$$"
 new_app=""
 old_app=""
 app_target=""
@@ -58,7 +58,7 @@ cleanup() {
   if [ -n "$old_app" ] && [ -n "$app_target" ] && [ -d "$old_app" ] && [ ! -e "$app_target" ]; then
     mv "$old_app" "$app_target" || true
   fi
-  rm -rf "$tmp_dir" "$new_tp"
+  rm -rf "$tmp_dir" "$new_hexu"
   if [ -n "$new_app" ]; then rm -rf "$new_app"; fi
 }
 trap cleanup EXIT
@@ -82,7 +82,7 @@ api_release_with() {
   if [ ! -f "$tmp_dir/releases.api.done" ]; then
     curl -fsSL \
       -H 'Accept: application/vnd.github+json' \
-      -H 'User-Agent: turbopaseo-install' \
+      -H 'User-Agent: hexu-install' \
       "$api_base/repos/$REPO/releases?per_page=100" \
       -o "$tmp_dir/releases.json" 2>/dev/null || rm -f "$tmp_dir/releases.json"
     : >"$tmp_dir/releases.api.done"
@@ -92,12 +92,12 @@ api_release_with() {
   fi
   awk -v target="$1" '
     function matches_track(tag) {
-      if (target ~ /^tp-/) return tag ~ /^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
-      return tag ~ /^(tpui-v|v)[0-9]/
+      if (target ~ /^hexu-/) return tag ~ /^hexu-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
+      return tag ~ /^(hexu-ui-v|v)[0-9]/
     }
     function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn) {
-      ta = (substr(a, 1, 6) == "tpui-v") ? 1 : 0
-      tb = (substr(b, 1, 6) == "tpui-v") ? 1 : 0
+      ta = (substr(a, 1, 6) == "hexu-ui-v") ? 1 : 0
+      tb = (substr(b, 1, 6) == "hexu-ui-v") ? 1 : 0
       if (ta != tb) return ta - tb
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
@@ -182,12 +182,12 @@ api_release_with() {
   ' "$tmp_dir/releases.json"
 }
 
-# Succeeds if release tag $1 is strictly newer than $2 (tpui-v* sorts ahead of v*-tp-*).
+# Succeeds if release tag $1 is strictly newer than $2 (hexu-ui-v* sorts ahead of v*-hexu-*).
 tag_is_newer() {
   awk -v a="$1" -v b="$2" '
     BEGIN {
-      ta = (substr(a, 1, 6) == "tpui-v") ? 1 : 0
-      tb = (substr(b, 1, 6) == "tpui-v") ? 1 : 0
+      ta = (substr(a, 1, 6) == "hexu-ui-v") ? 1 : 0
+      tb = (substr(b, 1, 6) == "hexu-ui-v") ? 1 : 0
       if (ta != tb) exit (ta > tb ? 0 : 1)
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
@@ -238,67 +238,67 @@ fetch() {
     (cd "$tmp_dir" && sha256_check "$2.sha256")
 }
 
-# Installs TurboPaseo.app into /Applications (or ~/Applications if not writable),
-# migrating any existing TPUI.app install.
+# Installs hexu.app into /Applications (or ~/Applications if not writable),
+# migrating any existing hexu-ui.app install.
 install_app() {
-  image=tpui-macos.dmg
+  image=hexu-ui-macos.dmg
   app_tag="$(component_release_with "$image")" || return 1
   if [ -z "$app_tag" ]; then
-    printf 'No release has TPUI for macOS yet. Run this script again later.\n' >&2
+    printf 'No release has hexu-ui for macOS yet. Run this script again later.\n' >&2
     return 1
   fi
   fetch "$app_tag" "$image" || return 1
 
-  system_apps="${TP_SYSTEM_APPLICATIONS:-/Applications}"
-  if [ -d "$HOME/Applications/TurboPaseo.app" ]; then
+  system_apps="${HEXU_SYSTEM_APPLICATIONS:-/Applications}"
+  if [ -d "$HOME/Applications/hexu.app" ]; then
     folder="$HOME/Applications"
-  elif [ -d "$system_apps/TurboPaseo.app" ]; then
+  elif [ -d "$system_apps/hexu.app" ]; then
     folder="$system_apps"
-  elif [ -d "$HOME/Applications/TPUI.app" ]; then
+  elif [ -d "$HOME/Applications/hexu-ui.app" ]; then
     folder="$HOME/Applications"
-  elif [ -d "$system_apps/TPUI.app" ]; then
+  elif [ -d "$system_apps/hexu-ui.app" ]; then
     folder="$system_apps"
   elif [ -d "$system_apps" ] && [ -w "$system_apps" ]; then
     folder="$system_apps"
   else
     folder="$HOME/Applications"
   fi
-  app="$folder/TurboPaseo.app"
+  app="$folder/hexu.app"
   app_target="$app"
-  legacy_app="$folder/TPUI.app"
+  legacy_app="$folder/hexu-ui.app"
   mkdir -p "$folder" "$tmp_dir/disk" || return 1
   if [ ! -e "$app" ]; then
-    for leftover in "$folder"/.TurboPaseo.app.old.*; do
+    for leftover in "$folder"/.hexu.app.old.*; do
       if [ -d "$leftover" ]; then
         mv "$leftover" "$app" || true
         break
       fi
     done
   fi
-  new_app="$folder/.TurboPaseo.app.$$"
+  new_app="$folder/.hexu.app.$$"
   disk="$tmp_dir/disk"
   if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$disk" "$tmp_dir/$image" </dev/null; then
     disk=""
     return 1
   fi
-  if [ -d "$disk/TurboPaseo.app" ]; then
-    src_app="$disk/TurboPaseo.app"
-  elif [ -d "$disk/TPUI.app" ]; then
-    src_app="$disk/TPUI.app"
+  if [ -d "$disk/hexu.app" ]; then
+    src_app="$disk/hexu.app"
+  elif [ -d "$disk/hexu-ui.app" ]; then
+    src_app="$disk/hexu-ui.app"
   else
-    printf 'Disk image %s does not contain TurboPaseo.app or TPUI.app\n' "$image" >&2
+    printf 'Disk image %s does not contain hexu.app or hexu-ui.app\n' "$image" >&2
     return 1
   fi
   ditto "$src_app" "$new_app" || return 1
   hdiutil detach -quiet -force "$disk" </dev/null || true
   disk=""
-  if ! "$new_app/Contents/MacOS/TPUI" --version </dev/null >/dev/null; then
-    printf 'TurboPaseo does not start on this Mac. It needs macOS 13 or newer.\n' >&2
+  if ! "$new_app/Contents/MacOS/hexu-ui" --version </dev/null >/dev/null; then
+    printf 'hexu does not start on this Mac. It needs macOS 13 or newer.\n' >&2
     return 1
   fi
   old_app=""
   if [ -d "$app" ]; then
-    old_app="$folder/.TurboPaseo.app.old.$$"
+    old_app="$folder/.hexu.app.old.$$"
     mv "$app" "$old_app" || return 1
   fi
   if ! mv "$new_app" "$app"; then
@@ -315,15 +315,15 @@ install_app() {
     rm -rf "$legacy_app" || true
   fi
 
-  # Tells tp which release the app is from.
-  record="$PREFIX/opt/turbopaseo/tpui-macos.json"
+  # Tells hexu which release the app is from.
+  record="$PREFIX/opt/hexu/hexu-ui-macos.json"
   record_tmp="$record.$$.tmp"
   path="$(printf '%s' "$app" | sed 's/[\\"]/\\&/g')"
   read -r sum _ <"$tmp_dir/$image.sha256"
   mkdir -p "${record%/*}" &&
     printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record_tmp" &&
     mv "$record_tmp" "$record" || { rm -f "$record_tmp"; return 1; }
-  printf 'Installed TurboPaseo %s in %s\n' "$app_tag" "$app"
+  printf 'Installed hexu %s in %s\n' "$app_tag" "$app"
 }
 
 latest="$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")"
@@ -335,36 +335,36 @@ case "$latest" in
     ;;
 esac
 
-asset="tp-$host"
-tp_tag="$(component_release_with "$asset")"
-if [ -z "$tp_tag" ]; then
+asset="hexu-$host"
+hexu_tag="$(component_release_with "$asset")"
+if [ -z "$hexu_tag" ]; then
   printf 'No release has %s yet\n' "$asset" >&2
   exit 1
 fi
-fetch "$tp_tag" "$asset"
+fetch "$hexu_tag" "$asset"
 
 mkdir -p "$BIN_DIR"
-install -m 755 "$tmp_dir/$asset" "$new_tp"
-mv -f "$new_tp" "$BIN_DIR/tp"
+install -m 755 "$tmp_dir/$asset" "$new_hexu"
+mv -f "$new_hexu" "$BIN_DIR/hexu"
 
 app_missing=""
 if [ "$os" = Darwin ] && ! install_app; then app_missing=1; fi
 
-# Ensures a fresh Linux x64 install gets the latest decoupled tpui-v* release even when the
-# installed `tp` in /releases/latest predates decoupled UI release discovery.
+# Ensures a fresh Linux x64 install gets the latest decoupled hexu-ui-v* release even when the
+# installed `hexu` in /releases/latest predates decoupled UI release discovery.
 install_newer_linux_ui() {
-  ui_asset="tpui-linux-x64"
+  ui_asset="hexu-ui-linux-x64"
   ui_tag="$(api_release_with "$ui_asset")"
   if [ -z "$ui_tag" ]; then
     return 0
   fi
-  current_dir="$PREFIX/opt/turbopaseo/current"
+  current_dir="$PREFIX/opt/hexu/current"
   if [ ! -d "$current_dir" ]; then
     return 0
   fi
   installed_ui_tag=""
-  if [ -f "$current_dir/.tp-tpui-tag" ]; then
-    installed_ui_tag="$(tr -d '\r\n' < "$current_dir/.tp-tpui-tag")"
+  if [ -f "$current_dir/.hexu-ui-tag" ]; then
+    installed_ui_tag="$(tr -d '\r\n' < "$current_dir/.hexu-ui-tag")"
   fi
   if [ "$installed_ui_tag" = "$ui_tag" ]; then
     return 0
@@ -380,17 +380,17 @@ install_newer_linux_ui() {
   if ! "$tmp_dir/$ui_asset" --version </dev/null >/dev/null 2>&1; then
     return 0
   fi
-  staged_ui="$current_dir/.tpui.$$.new"
-  cp "$tmp_dir/$ui_asset" "$staged_ui" && chmod 755 "$staged_ui" && mv -f "$staged_ui" "$current_dir/tpui" || {
+  staged_ui="$current_dir/.hexu-ui.$$.new"
+  cp "$tmp_dir/$ui_asset" "$staged_ui" && chmod 755 "$staged_ui" && mv -f "$staged_ui" "$current_dir/hexu-ui" || {
     rm -f "$staged_ui"
     return 0
   }
-  printf '%s\n' "$ui_tag" > "$current_dir/.tp-tpui-tag"
-  if [ ! -e "$BIN_DIR/tpui" ] || [ -L "$BIN_DIR/tpui" ]; then
-    ln -sf "$current_dir/tpui" "$BIN_DIR/tpui"
+  printf '%s\n' "$ui_tag" > "$current_dir/.hexu-ui-tag"
+  if [ ! -e "$BIN_DIR/hexu-ui" ] || [ -L "$BIN_DIR/hexu-ui" ]; then
+    ln -sf "$current_dir/hexu-ui" "$BIN_DIR/hexu-ui"
   fi
-  "$current_dir/tpui" desktop-files "$current_dir" "$current_dir/tpui" "$PREFIX/share" </dev/null >/dev/null 2>&1 || true
-  printf 'Installed TPUI %s\n' "$ui_tag"
+  "$current_dir/hexu-ui" desktop-files "$current_dir" "$current_dir/hexu-ui" "$PREFIX/share" </dev/null >/dev/null 2>&1 || true
+  printf 'Installed hexu-ui %s\n' "$ui_tag"
 }
 
 # On macOS a daemon build can arrive later than the CLI.
@@ -400,9 +400,9 @@ if [ "$os" = Darwin ]; then
 fi
 if [ -n "$daemon_tag" ] && [ "$daemon_tag" != "$latest" ]; then
   fetch "$daemon_tag" "paseo-$asset"
-  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install "$tmp_dir/paseo-$asset" </dev/null
+  HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install "$tmp_dir/paseo-$asset" </dev/null
 else
-  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install </dev/null
+  HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install </dev/null
 fi
 
 if [ "$host" = "linux-x64" ]; then
@@ -417,6 +417,6 @@ case ":${PATH:-}:" in
 esac
 
 if [ -n "$app_missing" ]; then
-  printf '\ntp and the daemon are installed, but TPUI is not\n' >&2
+  printf '\ntp and the daemon are installed, but hexu-ui is not\n' >&2
   exit 1
 fi

@@ -13,7 +13,7 @@ import {
 } from "../shared/contracts";
 import {
   controlHeight,
-  inTurboPaseo,
+  inHexu,
   type Theme,
   small,
   Button,
@@ -208,7 +208,7 @@ export function TerminalForm({
 
   const requiresName =
     action === "release" ||
-    (!inTurboPaseo && (action === "stop" || action === "sync"));
+    (!inHexu && (action === "stop" || action === "sync"));
   const enabled =
     !!workspace &&
     !starting &&

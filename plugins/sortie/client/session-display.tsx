@@ -12,7 +12,7 @@ import {
   type Session,
 } from "../shared/contracts";
 import {
-  inTurboPaseo,
+  inHexu,
   type Theme,
   useAnnouncement,
   small,
@@ -295,7 +295,7 @@ function SavedRunLog({ id, theme }: { id: string; theme: Theme }) {
           onPress={loadLog}
           disabled={loading}
         />
-        {log?.text && !inTurboPaseo ? (
+        {log?.text && !inHexu ? (
           <Button
             theme={theme}
             title={wrap ? "Do not wrap lines" : "Wrap lines"}

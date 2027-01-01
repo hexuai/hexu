@@ -231,7 +231,7 @@ export const systemAction = defineRpc({
   name: "manager.system.action",
   input: z.object({
     ...guardFields,
-    action: z.enum(["diagnostics", "plugins", "reload_plugin", "skills", "hosts", "switch_host", "tp_status", "tp_doctor", "tp_update_check", "tp_migrate_preview"]),
+    action: z.enum(["diagnostics", "plugins", "reload_plugin", "skills", "hosts", "switch_host", "hexu_status", "hexu_doctor", "hexu_update_check", "hexu_migrate_preview"]),
     query: id.optional(),
     hostId: id.optional(),
     pluginId: id.optional(),

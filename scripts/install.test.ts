@@ -1,5 +1,5 @@
 // Runs install.sh for macOS against a stand-in for GitHub. On a Mac it uses the real disk image
-// tools, elsewhere fakes of them. Run: make tp && node --test scripts/install.test.ts
+// tools, elsewhere fakes of them. Run: make hexu && node --test scripts/install.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,10 +13,10 @@ import { after, before, test } from "node:test";
 const SCRIPT = join(import.meta.dirname, "..", "install.sh");
 const IS_MAC = process.platform === "darwin";
 const HOST = IS_MAC && process.arch === "x64" ? "darwin-x64" : "darwin-arm64";
-const TP = `tp-${HOST}`;
-const PASEO = `paseo-tp-${HOST}`;
-const DMG = "tpui-macos.dmg";
-const REPO = "/maci0/turbopaseo";
+const HEXU = `hexu-${HOST}`;
+const PASEO = `hexud-${HOST}`;
+const DMG = "hexu-ui-macos.dmg";
+const REPO = "/maci0/hexu";
 
 const root = mkdtempSync(join(tmpdir(), "install-test-"));
 const files = new Map<string, Buffer>();
@@ -49,11 +49,11 @@ function program(path: string, text: string): void {
 }
 
 /** An image of an app that prints `version`. The fake tools take a tar file for one. */
-function image(version: string, status = 0, bundleName = "TurboPaseo.app"): Buffer {
+function image(version: string, status = 0, bundleName = "hexu.app"): Buffer {
   const folder = mkdtempSync(join(root, "image-"));
   const bin = join(folder, "disk", bundleName, "Contents", "MacOS");
   mkdirSync(bin, { recursive: true });
-  program(join(bin, "TPUI"), `echo ${version}; exit ${status}`);
+  program(join(bin, "hexu-ui"), `echo ${version}; exit ${status}`);
   const file = join(folder, DMG);
   if (IS_MAC) execFileSync("hdiutil", ["create", "-quiet", "-srcfolder", join(folder, "disk"), "-format", "ULFO", file]);
   else execFileSync("tar", ["-cf", file, "-C", join(folder, "disk"), "."]);
@@ -84,8 +84,8 @@ function release(
   }
 }
 
-/** A tp that writes down its arguments. */
-const tp = (tag: string) => `#!/bin/sh\necho "${tag} $1 \${2##*/}" >> "$TP_PREFIX/calls"\n`;
+/** A hexu that writes down its arguments. */
+const hexu = (tag: string) => `#!/bin/sh\necho "${tag} $1 \${2##*/}" >> "$HEXU_PREFIX/calls"\n`;
 
 function reset(enableApi = false): void {
   files.clear();
@@ -95,41 +95,41 @@ function reset(enableApi = false): void {
 }
 
 type InstallFixture = {
-  existing?: "home-turbopaseo" | "home-legacy" | "system-turbopaseo" | "system-legacy" | "none";
+  existing?: "home-hexu" | "home-legacy" | "system-hexu" | "system-legacy" | "none";
   writableSystemApps?: boolean;
 };
 
 /** Runs the script in a new isolated home and system Applications directory. */
 async function install(opts: InstallFixture = {}) {
-  const existing = opts.existing ?? "home-turbopaseo";
+  const existing = opts.existing ?? "home-hexu";
   const home = mkdtempSync(join(root, "home "));
   const systemApps = join(home, "system-apps");
-  if (opts.writableSystemApps || existing === "system-turbopaseo" || existing === "system-legacy") {
+  if (opts.writableSystemApps || existing === "system-hexu" || existing === "system-legacy") {
     mkdirSync(systemApps, { recursive: true });
   }
   const seed = (folder: string, bundleName: string) => {
     const bundle = join(folder, bundleName);
     mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
-    program(join(bundle, "Contents", "MacOS", "TPUI"), "echo old");
+    program(join(bundle, "Contents", "MacOS", "hexu-ui"), "echo old");
   };
-  if (existing === "home-turbopaseo") seed(join(home, "Applications"), "TurboPaseo.app");
-  if (existing === "home-legacy") seed(join(home, "Applications"), "TPUI.app");
-  if (existing === "system-turbopaseo") seed(systemApps, "TurboPaseo.app");
-  if (existing === "system-legacy") seed(systemApps, "TPUI.app");
+  if (existing === "home-hexu") seed(join(home, "Applications"), "hexu.app");
+  if (existing === "home-legacy") seed(join(home, "Applications"), "hexu-ui.app");
+  if (existing === "system-hexu") seed(systemApps, "hexu.app");
+  if (existing === "system-legacy") seed(systemApps, "hexu-ui.app");
 
   const targetFolder =
-    existing === "system-turbopaseo" || existing === "system-legacy" || (existing === "none" && opts.writableSystemApps)
+    existing === "system-hexu" || existing === "system-legacy" || (existing === "none" && opts.writableSystemApps)
       ? systemApps
       : join(home, "Applications");
-  const app = join(targetFolder, "TurboPaseo.app");
-  const legacyApp = join(targetFolder, "TPUI.app");
+  const app = join(targetFolder, "hexu.app");
+  const legacyApp = join(targetFolder, "hexu-ui.app");
 
   const env = {
     ...process.env,
     HOME: home,
-    TP_PREFIX: join(home, "prefix"),
-    TP_SYSTEM_APPLICATIONS: systemApps,
-    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    HEXU_PREFIX: join(home, "prefix"),
+    HEXU_SYSTEM_APPLICATIONS: systemApps,
+    HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     PATH: `${IS_MAC ? "" : `${join(root, "bin")}:`}${process.env.PATH}`,
   };
   // From standard input, as `curl | sh` does. A child that reads it would eat the script.
@@ -140,7 +140,7 @@ async function install(opts: InstallFixture = {}) {
   const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
   const text = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
   const runVersion = (bundle: string) => {
-    const exe = join(bundle, "Contents", "MacOS", "TPUI");
+    const exe = join(bundle, "Contents", "MacOS", "hexu-ui");
     return existsSync(exe) ? execFileSync(exe, { encoding: "utf8" }).trim() : undefined;
   };
   return {
@@ -151,7 +151,7 @@ async function install(opts: InstallFixture = {}) {
     version: runVersion(app),
     legacyVersion: runVersion(legacyApp),
     calls: text(join(home, "prefix", "calls")),
-    record: text(join(home, "prefix", "opt", "turbopaseo", "tpui-macos.json")),
+    record: text(join(home, "prefix", "opt", "hexu", "hexu-ui-macos.json")),
     applications: existsSync(targetFolder) ? readdirSync(targetFolder) : [],
     commands: existsSync(join(home, "prefix", "bin")) ? readdirSync(join(home, "prefix", "bin")) : [],
   };
@@ -172,63 +172,63 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("installs tp, the daemon and TurboPaseo.app of the latest release", async () => {
+test("installs hexu, the daemon and hexu.app of the latest release", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
   const done = await install();
   assert.equal(done.status, 0, done.output);
   assert.equal(done.calls, "v1-1 install \n");
   assert.equal(done.version, "one");
-  assert.deepEqual(done.applications, ["TurboPaseo.app"], "a draft stays");
-  assert.deepEqual(done.commands, ["tp"]);
+  assert.deepEqual(done.applications, ["hexu.app"], "a draft stays");
+  assert.deepEqual(done.commands, ["hexu"]);
   const sum = createHash("sha256").update(files.get(`${REPO}/releases/download/v1-1/${DMG}`)!).digest("hex");
   assert.deepEqual(JSON.parse(done.record!), { tag: "v1-1", sha256: sum, path: done.app });
 });
 
 test("installs into /Applications when writable and falls back to ~/Applications", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("one") });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("one") });
   const systemDone = await install({ existing: "none", writableSystemApps: true });
   assert.equal(systemDone.status, 0, systemDone.output);
   assert.equal(systemDone.version, "one");
-  assert.deepEqual(systemDone.applications, ["TurboPaseo.app"]);
+  assert.deepEqual(systemDone.applications, ["hexu.app"]);
   assert.equal(JSON.parse(systemDone.record!).path, systemDone.app);
 
   const userDone = await install({ existing: "none", writableSystemApps: false });
   assert.equal(userDone.status, 0, userDone.output);
   assert.equal(userDone.version, "one");
-  assert.deepEqual(userDone.applications, ["TurboPaseo.app"]);
+  assert.deepEqual(userDone.applications, ["hexu.app"]);
   assert.equal(JSON.parse(userDone.record!).path, userDone.app);
 });
 
-test("migrates existing /Applications/TPUI.app and ~/Applications/TPUI.app to TurboPaseo.app", async () => {
+test("migrates existing /Applications/hexu-ui.app and ~/Applications/hexu-ui.app to hexu.app", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("two") });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("two") });
   for (const existing of ["system-legacy", "home-legacy"] as const) {
     const done = await install({ existing });
     assert.equal(done.status, 0, done.output);
     assert.equal(done.version, "two");
-    assert.equal(done.legacyVersion, undefined, "legacy TPUI.app should be removed");
-    assert.deepEqual(done.applications, ["TurboPaseo.app"]);
+    assert.equal(done.legacyVersion, undefined, "legacy hexu-ui.app should be removed");
+    assert.deepEqual(done.applications, ["hexu.app"]);
     assert.equal(JSON.parse(done.record!).path, done.app);
   }
 });
 
-test("installs from a legacy DMG containing TPUI.app as TurboPaseo.app", async () => {
+test("installs from a legacy DMG containing hexu-ui.app as hexu.app", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("legacy-dmg", 0, "TPUI.app") });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("legacy-dmg", 0, "hexu-ui.app") });
   const done = await install({ existing: "system-legacy" });
   assert.equal(done.status, 0, done.output);
   assert.equal(done.version, "legacy-dmg");
-  assert.deepEqual(done.applications, ["TurboPaseo.app"]);
+  assert.deepEqual(done.applications, ["hexu.app"]);
   assert.equal(JSON.parse(done.record!).path, done.app);
 });
 
 test("takes the files of an older release while the latest has none for macOS", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
-  release("v1-2", { [TP]: tp("v1-2"), [PASEO]: "daemon" });
-  release("v1-3", { "tp-linux-x64": "" });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
+  release("v1-2", { [HEXU]: hexu("v1-2"), [PASEO]: "daemon" });
+  release("v1-3", { "hexu-linux-x64": "" });
   tags.unshift("v1-4"); // a tag newer than the latest release is not one to install
   const done = await install();
   assert.equal(done.status, 0, done.output);
@@ -237,30 +237,30 @@ test("takes the files of an older release while the latest has none for macOS", 
   assert.equal(JSON.parse(done.record!).tag, "v1-1");
 });
 
-test("installs the daemon and fails if no release has TPUI", async () => {
+test("installs the daemon and fails if no release has hexu-ui", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1") });
+  release("v1-1", { [HEXU]: hexu("v1-1") });
   const done = await install();
   assert.equal(done.status, 1);
-  assert.match(done.output, /TPUI is not\n$/);
+  assert.match(done.output, /hexu-ui is not\n$/);
   assert.equal(done.calls, "v1-1 install \n");
   assert.equal(done.version, "old");
 });
 
 test("keeps the old app if the new one is damaged or does not start", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("one", 1) });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("one", 1) });
   let done = await install();
   assert.equal(done.status, 1);
   assert.match(done.output, /does not start on this Mac/);
   assert.equal(done.version, "old");
-  assert.deepEqual(done.applications, ["TurboPaseo.app"], "a draft stays");
+  assert.deepEqual(done.applications, ["hexu.app"], "a draft stays");
 
-  // Legacy TPUI.app must also stay intact if migration fails before swap.
+  // Legacy hexu-ui.app must also stay intact if migration fails before swap.
   const legacyFailed = await install({ existing: "system-legacy" });
   assert.equal(legacyFailed.status, 1);
   assert.equal(legacyFailed.legacyVersion, "old");
-  assert.deepEqual(legacyFailed.applications, ["TPUI.app"], "legacy app stays intact on failure");
+  assert.deepEqual(legacyFailed.applications, ["hexu-ui.app"], "legacy app stays intact on failure");
 
   files.set(`${REPO}/releases/download/v1-1/${DMG}`, Buffer.from("damaged"));
   done = await install();
@@ -272,9 +272,9 @@ test("keeps the old app if the new one is damaged or does not start", async () =
 
 test("does not take a server error for a missing file", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1") });
-  release("v1-2", { [TP]: tp("v1-2") });
-  broken = `v1-2/${TP}.sha256`;
+  release("v1-1", { [HEXU]: hexu("v1-1") });
+  release("v1-2", { [HEXU]: hexu("v1-2") });
+  broken = `v1-2/${HEXU}.sha256`;
   const done = await install();
   assert.equal(done.status, 1);
   assert.match(done.output, /HTTP 500/);
@@ -283,41 +283,41 @@ test("does not take a server error for a missing file", async () => {
 
 test("says that nothing is there for macOS", async () => {
   reset();
-  release("v1-1", { "tp-linux-x64": "" });
+  release("v1-1", { "hexu-linux-x64": "" });
   const done = await install();
   assert.equal(done.status, 1);
-  assert.match(done.output, new RegExp(`No release has ${TP} yet`));
+  assert.match(done.output, new RegExp(`No release has ${HEXU} yet`));
 });
 
-test("resolves decoupled tpui-v* release alongside /releases/latest daemon release on macOS", async () => {
+test("resolves decoupled hexu-ui-v* release alongside /releases/latest daemon release on macOS", async () => {
   reset(true);
-  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
-  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
-  release("tpui-v1.0.1", { "tpui-linux-x64": "linux-only" }, { makeLatest: false });
-  release("tpui-v1.0.2", { [DMG]: image("draft-ui") }, { makeLatest: false, draft: true });
-  release("tpui-v1.0.2-rc1", { [DMG]: image("pre-ui") }, { makeLatest: false, prerelease: true });
+  release("v0.23.0-hexu-12", { [HEXU]: hexu("v0.23.0-hexu-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-hexu-12") });
+  release("hexu-ui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  release("hexu-ui-v1.0.1", { "hexu-ui-linux-x64": "linux-only" }, { makeLatest: false });
+  release("hexu-ui-v1.0.2", { [DMG]: image("draft-ui") }, { makeLatest: false, draft: true });
+  release("hexu-ui-v1.0.2-rc1", { [DMG]: image("pre-ui") }, { makeLatest: false, prerelease: true });
 
   const done = await install();
   assert.equal(done.status, 0, done.output);
-  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
+  assert.equal(done.calls, "v0.23.0-hexu-12 install \n");
   assert.equal(done.version, "1.0.0");
-  assert.equal(JSON.parse(done.record!).tag, "tpui-v1.0.0");
+  assert.equal(JSON.parse(done.record!).tag, "hexu-ui-v1.0.0");
 });
 
 test("falls back cleanly to /releases/latest when the releases API is unavailable", async () => {
   reset(true);
-  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
-  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  release("v0.23.0-hexu-12", { [HEXU]: hexu("v0.23.0-hexu-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-hexu-12") });
+  release("hexu-ui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
   apiReleases = null; // Simulate GitHub API 404/unavailable.
 
   const done = await install();
   assert.equal(done.status, 0, done.output);
-  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
-  assert.equal(done.version, "0.23.0-tp-12");
-  assert.equal(JSON.parse(done.record!).tag, "v0.23.0-tp-12");
+  assert.equal(done.calls, "v0.23.0-hexu-12 install \n");
+  assert.equal(done.version, "0.23.0-hexu-12");
+  assert.equal(JSON.parse(done.record!).tag, "v0.23.0-hexu-12");
 });
 
-test("installs newer decoupled tpui-v* binary on Linux x64 when /releases/latest is an older daemon tag", async () => {
+test("installs newer decoupled hexu-ui-v* binary on Linux x64 when /releases/latest is an older daemon tag", async () => {
   if (IS_MAC) return;
   reset(true);
   const home = mkdtempSync(join(root, "linux-home-"));
@@ -325,29 +325,29 @@ test("installs newer decoupled tpui-v* binary on Linux x64 when /releases/latest
   mkdirSync(linuxBin, { recursive: true });
   program(join(linuxBin, "uname"), 'case "$1" in -s) echo Linux ;; *) echo x86_64 ;; esac');
 
-  const linuxTp = `#!/bin/sh
-mkdir -p "$TP_PREFIX/opt/turbopaseo/paseo-0.23.0/bin" "$TP_PREFIX/bin"
-ln -sfn paseo-0.23.0 "$TP_PREFIX/opt/turbopaseo/current"
-printf '#!/bin/sh\\necho tpui-old\\n' > "$TP_PREFIX/opt/turbopaseo/current/tpui"
-chmod 755 "$TP_PREFIX/opt/turbopaseo/current/tpui"
-printf 'v0.23.0-tp-12\\n' > "$TP_PREFIX/opt/turbopaseo/current/.tp-tpui-tag"
-ln -sfn "$TP_PREFIX/opt/turbopaseo/current/tpui" "$TP_PREFIX/bin/tpui"
-echo "v0.23.0-tp-12 $1" >> "$TP_PREFIX/calls"
+  const linuxHexu = `#!/bin/sh
+mkdir -p "$HEXU_PREFIX/opt/hexu/paseo-0.23.0/bin" "$HEXU_PREFIX/bin"
+ln -sfn paseo-0.23.0 "$HEXU_PREFIX/opt/hexu/current"
+printf '#!/bin/sh\\necho hexu-ui-old\\n' > "$HEXU_PREFIX/opt/hexu/current/hexu-ui"
+chmod 755 "$HEXU_PREFIX/opt/hexu/current/hexu-ui"
+printf 'v0.23.0-hexu-12\\n' > "$HEXU_PREFIX/opt/hexu/current/.hexu-ui-tag"
+ln -sfn "$HEXU_PREFIX/opt/hexu/current/hexu-ui" "$HEXU_PREFIX/bin/hexu-ui"
+echo "v0.23.0-hexu-12 $1" >> "$HEXU_PREFIX/calls"
 `;
   const linuxUiNew = `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "tpui 1.0.1"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "hexu-ui 1.0.1"; exit 0; fi
 if [ "$1" = "desktop-files" ]; then exit 0; fi
-echo "tpui-1.0.1"
+echo "hexu-ui-1.0.1"
 `;
-  release("v0.23.0-tp-12", { "tp-linux-x64": linuxTp, "tpui-linux-x64": "#!/bin/sh\necho old\n" });
-  release("tpui-v1.0.0", { "tpui-linux-x64": "#!/bin/sh\necho 1.0.0\n" }, { makeLatest: false });
-  release("tpui-v1.0.1", { "tpui-linux-x64": linuxUiNew }, { makeLatest: false });
+  release("v0.23.0-hexu-12", { "hexu-linux-x64": linuxHexu, "hexu-ui-linux-x64": "#!/bin/sh\necho old\n" });
+  release("hexu-ui-v1.0.0", { "hexu-ui-linux-x64": "#!/bin/sh\necho 1.0.0\n" }, { makeLatest: false });
+  release("hexu-ui-v1.0.1", { "hexu-ui-linux-x64": linuxUiNew }, { makeLatest: false });
 
   const env = {
     ...process.env,
     HOME: home,
-    TP_PREFIX: join(home, "prefix"),
-    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    HEXU_PREFIX: join(home, "prefix"),
+    HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     PATH: `${linuxBin}:${process.env.PATH}`,
   };
   const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -356,20 +356,20 @@ echo "tpui-1.0.1"
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
   const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
   assert.equal(status, 0, output);
-  assert.equal(readFileSync(join(home, "prefix", "calls"), "utf8"), "v0.23.0-tp-12 install\n");
+  assert.equal(readFileSync(join(home, "prefix", "calls"), "utf8"), "v0.23.0-hexu-12 install\n");
   assert.equal(
-    readFileSync(join(home, "prefix", "opt", "turbopaseo", "current", ".tp-tpui-tag"), "utf8").trim(),
-    "tpui-v1.0.1",
+    readFileSync(join(home, "prefix", "opt", "hexu", "current", ".hexu-ui-tag"), "utf8").trim(),
+    "hexu-ui-v1.0.1",
   );
   assert.equal(
-    execFileSync(join(home, "prefix", "bin", "tpui"), ["--version"], { encoding: "utf8" }).trim(),
-    "tpui 1.0.1",
+    execFileSync(join(home, "prefix", "bin", "hexu-ui"), ["--version"], { encoding: "utf8" }).trim(),
+    "hexu-ui 1.0.1",
   );
 });
 
 test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", async () => {
   reset();
-  release("v1-1", { [TP]: tp("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
+  release("v1-1", { [HEXU]: hexu("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
   const home = mkdtempSync(join(root, "home-mac-existing-"));
   const appsDir = join(home, "Applications");
   const paseoAppExe = join(appsDir, "Paseo.app", "Contents", "MacOS", "Paseo");
@@ -386,9 +386,9 @@ test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", as
   const env = {
     ...process.env,
     HOME: home,
-    TP_PREFIX: join(home, ".local"),
-    TP_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
-    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    HEXU_PREFIX: join(home, ".local"),
+    HEXU_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
+    HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     PATH: `${IS_MAC ? "" : `${join(root, "bin")}:`}${process.env.PATH}`,
   };
   const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -399,10 +399,10 @@ test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", as
   assert.equal(status, 0, output);
   assert.equal(Buffer.compare(readFileSync(paseoAppExe), origPaseoApp), 0);
   assert.equal(Buffer.compare(readFileSync(launchAgentPlist), origPlist), 0);
-  assert.equal(existsSync(join(appsDir, "TurboPaseo.app", "Contents", "MacOS", "TPUI")), true);
+  assert.equal(existsSync(join(appsDir, "hexu.app", "Contents", "MacOS", "hexu-ui")), true);
 });
 
-test("install.sh + tp install preserves an existing regular Paseo install byte-for-byte while installing side-by-side", async () => {
+test("install.sh + hexu install preserves an existing regular Paseo install byte-for-byte while installing side-by-side", async () => {
   if (process.platform === "win32") return;
   const realHost =
     process.platform === "darwin"
@@ -414,14 +414,14 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
         : "";
   if (realHost === "") return;
 
-  const tpBinary = readFileSync(process.env.TP_BINARY ?? join(import.meta.dirname, "..", "builds", `tp-${realHost}`));
+  const hexuBinary = readFileSync(process.env.HEXU_BINARY ?? join(import.meta.dirname, "..", "builds", `hexu-${realHost}`));
   const makeMockPaseo = (ver: string) =>
     [
       "#!/bin/sh",
       'case "$1" in --unpack=*) ;; *) exit 1 ;; esac',
       'mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1',
-      `printf '#!/bin/sh\\necho paseo-tp-${ver}\\n' > paseo-tp`,
-      "chmod 755 paseo-tp",
+      `printf '#!/bin/sh\\necho hexud-${ver}\\n' > hexud`,
+      "chmod 755 hexud",
       'printf \'{"version":"0.23.0"}\' > package.json',
       "mkdir -p plugins/sortie plugins/paseo-alias",
       'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json',
@@ -433,10 +433,10 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   const mockLinuxUi = [
     "#!/bin/sh",
     'case "$1" in',
-    '  --version) echo "tpui 0.23.0"; exit 0 ;;',
+    '  --version) echo "hexu-ui 0.23.0"; exit 0 ;;',
     "  desktop-files)",
-    '    printf \'[Desktop Entry]\\nName=TurboPaseo\\nExec=tpui\\nIcon=tpui\\n\' > "$2/turbopaseo.desktop"',
-    '    : > "$2/tpui.png"',
+    '    printf \'[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu-ui\\n\' > "$2/hexu.desktop"',
+    '    : > "$2/hexu.png"',
     "    exit 0 ;;",
     "  *) exit 1 ;;",
     "esac",
@@ -449,10 +449,10 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
       ...process.env,
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
-      TP_PREFIX: prefix,
+      HEXU_PREFIX: prefix,
       PASEO_HOME: join(home, ".paseo"),
-      TP_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
-      TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      HEXU_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
+      HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     };
     const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end(readFileSync(SCRIPT));
@@ -464,12 +464,12 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
 
   reset();
   const assetsV1: Record<string, Buffer | string> = {
-    [`tp-${realHost}`]: tpBinary,
-    [`paseo-tp-${realHost}`]: makeMockPaseo("v1"),
+    [`hexu-${realHost}`]: hexuBinary,
+    [`hexud-${realHost}`]: makeMockPaseo("v1"),
   };
-  if (realHost === "linux-x64") assetsV1["tpui-linux-x64"] = mockLinuxUi;
+  if (realHost === "linux-x64") assetsV1["hexu-ui-linux-x64"] = mockLinuxUi;
   if (IS_MAC) assetsV1[DMG] = image("v1");
-  release("v0.23.0-tp-1", assetsV1);
+  release("v0.23.0-hexu-1", assetsV1);
 
   // 1. Existing regular Paseo installation: every existing file stays byte-for-byte untouched.
   const existingHome = mkdtempSync(join(root, "real-existing-"));
@@ -507,15 +507,15 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   assert.equal(Buffer.compare(readFileSync(existingDesktop), origDesktop), 0, "paseo.desktop must stay untouched");
   assert.equal(existsSync(join(existingHome, ".paseo", "plugins")), false, "~/.paseo/plugins must not be created");
   assert.match(existingDone.output, /existing Paseo installation detected/);
-  assert.match(existingDone.output, /tp migrate/);
-  assert.match(existingDone.output, /tp plugins sync/);
+  assert.match(existingDone.output, /hexu migrate/);
+  assert.match(existingDone.output, /hexu plugins sync/);
 
-  // Side-by-side TurboPaseo binaries installed cleanly.
-  assert.equal(existsSync(join(existingDone.prefix, "bin", "tp")), true);
-  assert.equal(existsSync(join(existingDone.prefix, "bin", "paseo-tp")), true);
+  // Side-by-side hexu binaries installed cleanly.
+  assert.equal(existsSync(join(existingDone.prefix, "bin", "hexu")), true);
+  assert.equal(existsSync(join(existingDone.prefix, "bin", "hexud")), true);
   if (realHost === "linux-x64") {
-    assert.equal(existsSync(join(existingDone.prefix, "bin", "tpui")), true);
-    assert.equal(existsSync(join(existingDone.prefix, "share", "applications", "turbopaseo.desktop")), true);
+    assert.equal(existsSync(join(existingDone.prefix, "bin", "hexu-ui")), true);
+    assert.equal(existsSync(join(existingDone.prefix, "share", "applications", "hexu.desktop")), true);
   }
 
   // 2. Fresh home: install.sh seeds bundled plugins normally.
@@ -523,17 +523,17 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   const freshDone = await runRealInstallSh(freshHome);
   assert.equal(freshDone.status, 0, freshDone.output);
   assert.equal(readFileSync(join(freshHome, ".paseo", "plugins", "sortie", "index.server.ts"), "utf8"), "sortie-v1\n");
-  assert.equal(existsSync(join(freshHome, ".paseo", "plugins", ".turbopaseo-seeded.json")), true);
+  assert.equal(existsSync(join(freshHome, ".paseo", "plugins", ".hexu-seeded.json")), true);
   assert.equal(existsSync(join(freshHome, ".paseo", "config.json")), true);
 
-  // 3. Already TurboPaseo-seeded home: subsequent release updates bundled plugins normally.
+  // 3. Already hexu-seeded home: subsequent release updates bundled plugins normally.
   const assetsV2: Record<string, Buffer | string> = {
-    [`tp-${realHost}`]: tpBinary,
-    [`paseo-tp-${realHost}`]: makeMockPaseo("v2"),
+    [`hexu-${realHost}`]: hexuBinary,
+    [`hexud-${realHost}`]: makeMockPaseo("v2"),
   };
-  if (realHost === "linux-x64") assetsV2["tpui-linux-x64"] = mockLinuxUi;
+  if (realHost === "linux-x64") assetsV2["hexu-ui-linux-x64"] = mockLinuxUi;
   if (IS_MAC) assetsV2[DMG] = image("v2");
-  release("v0.23.0-tp-2", assetsV2);
+  release("v0.23.0-hexu-2", assetsV2);
 
   const updateDone = await runRealInstallSh(freshHome);
   assert.equal(updateDone.status, 0, updateDone.output);
@@ -541,22 +541,22 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
 
   // Independent releases must also preserve an existing regular Paseo installation.
   reset(true);
-  release("v0.23.2-tp-1", {
-    [`paseo-tp-${realHost}`]: makeMockPaseo("v3"),
-    [`tp-${realHost}`]: "#!/bin/sh\nexit 1\n",
+  release("v0.23.2-hexu-1", {
+    [`hexud-${realHost}`]: makeMockPaseo("v3"),
+    [`hexu-${realHost}`]: "#!/bin/sh\nexit 1\n",
   });
-  release("tp-v1.0.0", { [`tp-${realHost}`]: tpBinary }, { makeLatest: false });
-  release("tp-v1.0.1", { "tp-windows-x64.exe": "other host" }, { makeLatest: false });
-  release("tp-v2.0.0", { [`tp-${realHost}`]: "draft" }, { makeLatest: false, draft: true });
-  release("tpui-v1.0.0", IS_MAC ? { [DMG]: image("1.0.0") } : { "tpui-linux-x64": mockLinuxUi }, { makeLatest: false });
+  release("hexu-v1.0.0", { [`hexu-${realHost}`]: hexuBinary }, { makeLatest: false });
+  release("hexu-v1.0.1", { "hexu-windows-x64.exe": "other host" }, { makeLatest: false });
+  release("hexu-v2.0.0", { [`hexu-${realHost}`]: "draft" }, { makeLatest: false, draft: true });
+  release("hexu-ui-v1.0.0", IS_MAC ? { [DMG]: image("1.0.0") } : { "hexu-ui-linux-x64": mockLinuxUi }, { makeLatest: false });
   const split = await runRealInstallSh(existingHome);
   assert.equal(split.status, 0, split.output);
-  assert.match(split.output, /Downloading tp-.* from tp-v1\.0\.0/);
-  const opt = join(split.prefix, "opt", "turbopaseo");
-  assert.equal(readFileSync(join(opt, "current", ".tp-tag"), "utf8").trim(), "v0.23.2-tp-1");
-  const uiTag = IS_MAC ? JSON.parse(readFileSync(join(opt, "tpui-macos.json"), "utf8")).tag
-    : readFileSync(join(opt, "current", ".tp-tpui-tag"), "utf8").trim();
-  assert.equal(uiTag, "tpui-v1.0.0");
+  assert.match(split.output, /Downloading hexu-.* from hexu-v1\.0\.0/);
+  const opt = join(split.prefix, "opt", "hexu");
+  assert.equal(readFileSync(join(opt, "current", ".hexu-tag"), "utf8").trim(), "v0.23.2-hexu-1");
+  const uiTag = IS_MAC ? JSON.parse(readFileSync(join(opt, "hexu-ui-macos.json"), "utf8")).tag
+    : readFileSync(join(opt, "current", ".hexu-ui-tag"), "utf8").trim();
+  assert.equal(uiTag, "hexu-ui-v1.0.0");
   assert.deepEqual(readFileSync(existingBin), origBin);
   assert.deepEqual(readFileSync(existingConfig), origConfig);
   assert.deepEqual(readFileSync(existingDb), origDb);

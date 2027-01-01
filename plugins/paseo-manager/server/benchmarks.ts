@@ -162,12 +162,12 @@ const IS_WIN = process.platform === "win32";
 
 export function defaultStateDir(): string | null {
   const xdg = process.env.XDG_STATE_HOME;
-  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, "tpui");
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, "hexu-ui");
   if (IS_WIN && process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA)) {
-    return path.join(process.env.LOCALAPPDATA, "tpui");
+    return path.join(process.env.LOCALAPPDATA, "hexu-ui");
   }
   const home = homedir();
-  if (home && path.isAbsolute(home)) return path.join(home, ".local", "state", "tpui");
+  if (home && path.isAbsolute(home)) return path.join(home, ".local", "state", "hexu-ui");
   return null;
 }
 

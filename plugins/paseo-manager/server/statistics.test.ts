@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { statisticsResult } from "../shared/surface";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools } from "./agent-tools";
-import { queryStatistics, resolveTpuiStateDir } from "./statistics";
+import { queryStatistics, resolveHexuUiStateDir } from "./statistics";
 import { ManagerStore } from "./store";
 
 const SLOT_SECS = 900;
@@ -140,7 +140,7 @@ function createFixtureDb(
 
   db.prepare("INSERT INTO agents (session, agent, title) VALUES (?, ?, ?)").run("sess-a", "agt-1", "Alpha Worker");
   db.prepare("INSERT INTO agents (session, agent, title) VALUES (?, ?, ?)").run("sess-b", "agt-2", "Beta Analyst");
-  db.prepare("INSERT INTO projects (folder, project) VALUES (?, ?)").run("/work/alpha", "turbopaseo");
+  db.prepare("INSERT INTO projects (folder, project) VALUES (?, ?)").run("/work/alpha", "hexu");
   db.prepare("INSERT INTO projects (folder, project) VALUES (?, ?)").run("/work/beta", "sortie");
 
   const insertUsage = db.prepare(
@@ -170,19 +170,19 @@ function createFixtureDb(
   return { dbPath, pricesPath };
 }
 
-describe("resolveTpuiStateDir", () => {
+describe("resolveHexuUiStateDir", () => {
   test("respects XDG_STATE_HOME, Windows LOCALAPPDATA, and default home", () => {
-    expect(resolveTpuiStateDir({ XDG_STATE_HOME: "/custom/state" }, "linux", "/home/u")).toBe(
-      "/custom/state/tpui",
+    expect(resolveHexuUiStateDir({ XDG_STATE_HOME: "/custom/state" }, "linux", "/home/u")).toBe(
+      "/custom/state/hexu-ui",
     );
-    expect(resolveTpuiStateDir({ XDG_STATE_HOME: "relative/state" }, "linux", "/home/u")).toBe(
-      "/home/u/.local/state/tpui",
+    expect(resolveHexuUiStateDir({ XDG_STATE_HOME: "relative/state" }, "linux", "/home/u")).toBe(
+      "/home/u/.local/state/hexu-ui",
     );
-    expect(resolveTpuiStateDir({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32", "C:\\Users\\u")).toBe(
-      join("C:\\Users\\u\\AppData\\Local", "tpui"),
+    expect(resolveHexuUiStateDir({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32", "C:\\Users\\u")).toBe(
+      join("C:\\Users\\u\\AppData\\Local", "hexu-ui"),
     );
-    expect(resolveTpuiStateDir({}, "linux", "/home/u")).toBe("/home/u/.local/state/tpui");
-    expect(resolveTpuiStateDir({}, "linux", "relative-home")).toBeNull();
+    expect(resolveHexuUiStateDir({}, "linux", "/home/u")).toBe("/home/u/.local/state/hexu-ui");
+    expect(resolveHexuUiStateDir({}, "linux", "relative-home")).toBeNull();
   });
 });
 
@@ -254,7 +254,7 @@ describe("queryStatistics", () => {
     expect(byModel.groups[0]!.key).toBe("claude-opus-4-5-20251101");
 
     const byProject = queryStatistics({ range: "all", groupBy: "project" }, { stateDir, now: NOW_MS });
-    expect(byProject.groups.map((g) => g.key)).toEqual(["turbopaseo", "sortie", "/work/gamma"]);
+    expect(byProject.groups.map((g) => g.key)).toEqual(["hexu", "sortie", "/work/gamma"]);
 
     const byEffort = queryStatistics({ range: "all", groupBy: "effort" }, { stateDir, now: NOW_MS });
     // low = haiku ($3.00) + codex-reported-only ($2.50) = $5.50 > medium ($3.00)
@@ -294,7 +294,7 @@ describe("queryStatistics", () => {
     expect(invalidWindow.status).toBe("unavailable");
     expect(invalidWindow.totals).toBe("unavailable");
 
-    const byProjectName = queryStatistics({ range: "all", project: "turbopaseo" }, { stateDir, now: NOW_MS });
+    const byProjectName = queryStatistics({ range: "all", project: "hexu" }, { stateDir, now: NOW_MS });
     const byProjectFolder = queryStatistics({ range: "all", project: "/work/alpha" }, { stateDir, now: NOW_MS });
     expect(byProjectName.totals).toEqual(byProjectFolder.totals);
     expect(byProjectName.total).toBe(3);
@@ -416,7 +416,7 @@ describe("queryStatistics", () => {
 
   test("reads WAL-mode database read-only and works via manager_statistics tool with XDG_STATE_HOME", async () => {
     const xdgHome = makeTempDir();
-    const stateDir = join(xdgHome, "tpui");
+    const stateDir = join(xdgHome, "hexu-ui");
     createFixtureDb(stateDir, { wal: true });
 
     const prevXdg = process.env.XDG_STATE_HOME;

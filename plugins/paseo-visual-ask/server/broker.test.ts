@@ -79,7 +79,7 @@ describe("VisualAskBroker", () => {
     expect(broker.listPending().length).toBe(0);
   });
 
-  test("returns unavailable when no TPUI window is subscribed", async () => {
+  test("returns unavailable when no hexu window is subscribed", async () => {
     const broker = new VisualAskBroker();
     const outcome = await broker.ask({ kind: "tradeoff", prompt: "Balance speed vs accuracy" });
     expect(outcome.ok).toBe(false);

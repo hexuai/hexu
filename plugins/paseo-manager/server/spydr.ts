@@ -479,12 +479,12 @@ export async function listSpydrAction(
   if (!section.uiConnected) {
     message =
       scopedFallback.length > 0
-        ? `No live TPUI Hive snapshot received yet, but found ${scopedFallback.length} live Hive agent${scopedFallback.length === 1 ? "" : "s"}${scope}.`
-        : "No live TPUI Hive snapshot received yet. Open TurboPaseo or call manager_hive_action({ action: 'open_hive' }).";
+        ? `No live hexu Hive snapshot received yet, but found ${scopedFallback.length} live Hive agent${scopedFallback.length === 1 ? "" : "s"}${scope}.`
+        : "No live hexu Hive snapshot received yet. Open hexu or call manager_hive_action({ action: 'open_hive' }).";
   } else if (!section.enabled) {
-    message = "Hive is currently disabled in TPUI Settings -> Plugins.";
+    message = "Hive is currently disabled in hexu Settings -> Plugins.";
   } else if (section.elsewhere) {
-    message = "Another TurboPaseo window currently runs Hive for this daemon.";
+    message = "Another hexu window currently runs Hive for this daemon.";
   } else if (filtered.length === 0) {
     message = `No Hive runs matched${scope} (${summary.totalRuns} total run${summary.totalRuns === 1 ? "" : "s"}).`;
   } else {
@@ -629,7 +629,7 @@ export async function spydrActionHandler(
       dryRun,
       workspace: resolvedWs,
       message:
-        "Hive is currently disabled in TPUI. Enable it in Settings -> Plugins (or via manager_ui_action) first.",
+        "Hive is currently disabled in hexu. Enable it in Settings -> Plugins (or via manager_ui_action) first.",
     });
   }
 
@@ -651,7 +651,7 @@ export async function spydrActionHandler(
       dryRun,
       workspace: resolvedWs,
       message:
-        "Another TurboPaseo window currently owns the Hive lock for this daemon. Close that window before modifying Hive runs.",
+        "Another hexu window currently owns the Hive lock for this daemon. Close that window before modifying Hive runs.",
     });
   }
 
@@ -957,7 +957,7 @@ export async function spydrActionHandler(
       return baseResult(action, {
         ok: false,
         workspace: resolvedWs,
-        message: "No live TPUI Hive snapshot available to search tasks by query. Pass an explicit taskId.",
+        message: "No live hexu Hive snapshot available to search tasks by query. Pass an explicit taskId.",
       });
     }
     const taskRes = resolveTaskQueryInRuns(scopedRuns, q, input.runId);
@@ -1156,7 +1156,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: "No live TPUI Hive snapshot available to resolve runs by query. Pass an explicit runId.",
+        message: "No live hexu Hive snapshot available to resolve runs by query. Pass an explicit runId.",
       });
     }
   } else {
