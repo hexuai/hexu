@@ -398,11 +398,25 @@ export class CuaDriverManager {
       }
 
       if (child && child.exitCode === null && child.signalCode === null) {
+        await waitForChildExit(child, 500);
+      }
+
+      if (child && child.exitCode === null && child.signalCode === null) {
         try {
           await this.terminate(child, "SIGTERM");
         } catch (err) {
           stopError = err instanceof Error ? err.message : String(err);
         }
+        await waitForChildExit(child, 2_000);
+      }
+
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try {
+          await this.terminate(child, "SIGKILL");
+        } catch (err) {
+          stopError = err instanceof Error ? err.message : String(err);
+        }
+        await waitForChildExit(child, 1_000);
       }
 
       const stillAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
@@ -586,11 +600,49 @@ export class CuaDriverManager {
 
   async dispose(): Promise<void> {
     return this.orderedLifecycle(async () => {
-      if (this.managedChild && this.managedChild.exitCode === null) {
-        await this.terminate(this.managedChild, "SIGTERM").catch(() => {});
+      const child = this.managedChild;
+      if (child && child.exitCode === null && child.signalCode === null) {
+        await this.terminate(child, "SIGTERM").catch(() => {});
+        await waitForChildExit(child, 1_000);
+        if (child.exitCode === null && child.signalCode === null) {
+          await this.terminate(child, "SIGKILL").catch(() => {});
+          await waitForChildExit(child, 500);
+        }
       }
       this.managedChild = null;
       this.managedSocket = null;
     });
   }
+}
+
+async function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  if (timeoutMs <= 0) return false;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (exited: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(poller);
+      if (typeof child.removeListener === "function") {
+        child.removeListener("exit", onExit);
+        child.removeListener("close", onExit);
+      }
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    if (typeof child.once === "function") {
+      child.once("exit", onExit);
+      child.once("close", onExit);
+    }
+    const poller = setInterval(() => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish(true);
+      }
+    }, 25);
+    const timer = setTimeout(() => {
+      finish(child.exitCode !== null || child.signalCode !== null);
+    }, timeoutMs);
+  });
 }
