@@ -173,6 +173,36 @@ fn select_daemon_from_list(list: &[Json], candidates: &[String]) -> Option<Relea
         .max_by(|a, b| tag_rank(&a.tag).cmp(&tag_rank(&b.tag)))
 }
 
+/// How often a request or download is tried when the connection fails.
+const ATTEMPTS: u32 = 3;
+
+/// The proxy of the environment for `url`. None for this computer, and for SOCKS, which this build
+/// cannot use.
+fn proxy(url: &str) -> Option<ureq::Proxy> {
+    let host = url.split("://").nth(1).unwrap_or(url);
+    if ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|local| host.starts_with(local))
+    {
+        return None;
+    }
+    ureq::Proxy::try_from_env().filter(|p| {
+        matches!(
+            p.protocol(),
+            ureq::ProxyProtocol::Http | ureq::ProxyProtocol::Https
+        )
+    })
+}
+
+/// Whether asking again can help. A refused or unknown address stays that way.
+fn transient(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::Timeout(_) => true,
+        ureq::Error::Io(err) => err.kind() != io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Net {
     pub timeout_secs: u64,
@@ -191,10 +221,29 @@ impl Net {
         redirect: bool,
         download: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
+        let mut attempt = 1;
+        loop {
+            match self.request(url, redirect, download) {
+                Err((_, true)) if attempt < ATTEMPTS => {
+                    thread::sleep(Duration::from_secs(attempt.into()));
+                    attempt += 1;
+                }
+                done => return done.map_err(|(err, _)| err),
+            }
+        }
+    }
+
+    /// One try, and whether another one can succeed.
+    fn request(
+        self,
+        url: &str,
+        redirect: bool,
+        download: bool,
+    ) -> std::result::Result<ureq::http::Response<ureq::Body>, (InstallerError, bool)> {
         let timeout = Duration::from_secs(self.timeout_secs);
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .user_agent("hexu-installer")
-            .proxy(None)
+            .proxy(proxy(url))
             .max_redirects(if redirect { 10 } else { 0 })
             .max_redirects_will_error(false)
             .http_status_as_error(false)
@@ -209,23 +258,37 @@ impl Net {
             .get(url)
             .header("Connection", "close")
             .call()
-            .map_err(|err| match err {
-                ureq::Error::Timeout(_) => {
-                    InstallerError::new("timeout", format!("{url}: request timed out"))
-                        .hint("check your network connection and retry")
-                }
-                _ => InstallerError::new(
-                    "unavailable",
-                    format!("cannot reach {}", url.split('/').nth(2).unwrap_or(url)),
-                )
-                .hint("check your network connection and retry"),
+            .map_err(|err| {
+                let again = transient(&err);
+                let err = match err {
+                    ureq::Error::Timeout(_) => {
+                        InstallerError::new("timeout", format!("{url}: request timed out"))
+                            .hint("check your network connection or proxy and retry")
+                    }
+                    _ => InstallerError::new(
+                        "unavailable",
+                        format!("cannot reach {}", url.split('/').nth(2).unwrap_or(url)),
+                    )
+                    .hint("check your network connection or proxy and retry"),
+                };
+                (err, again)
             })?;
         match response.status().as_u16() {
-            404 => Err(InstallerError::new("not_found", format!("{url} was not found"))),
-            code if code >= 400 => Err(
+            404 => Err((
+                InstallerError::new("not_found", format!("{url} was not found")),
+                false,
+            )),
+            code @ (403 | 429) => Err((
+                InstallerError::new("unavailable", format!("{url}: HTTP {code}")).hint(
+                    "GitHub may be limiting requests from this network; wait a few minutes and retry",
+                ),
+                false,
+            )),
+            code if code >= 400 => Err((
                 InstallerError::new("unavailable", format!("{url}: HTTP {code}"))
                     .hint("try again later"),
-            ),
+                code == 408 || code >= 500,
+            )),
             _ => Ok(response),
         }
     }
@@ -397,11 +460,60 @@ impl Net {
         cancelled: &AtomicBool,
         mut on_progress: impl FnMut(DownloadProgress),
     ) -> Result {
+        let addr = release_url(repo, tag, asset);
+        self.retry_download(&addr, asset, expected_sha256, dest, cancelled, &mut on_progress)
+    }
+
+    #[cfg(test)]
+    fn download_from(self, addr: &str, asset: &str, expected_sha256: &str, dest: &Path) -> Result {
+        let cancelled = AtomicBool::new(false);
+        self.retry_download(addr, asset, expected_sha256, dest, &cancelled, &mut |_| {})
+    }
+
+    fn retry_download(
+        self,
+        addr: &str,
+        asset: &str,
+        expected_sha256: &str,
+        dest: &Path,
+        cancelled: &AtomicBool,
+        on_progress: &mut impl FnMut(DownloadProgress),
+    ) -> Result {
+        let mut attempt = 1;
+        loop {
+            let done =
+                self.receive(addr, asset, expected_sha256, dest, cancelled, on_progress);
+            // Only a broken or damaged transfer is worth starting again.
+            match done {
+                Err(err)
+                    if attempt < ATTEMPTS
+                        && matches!(err.kind, "timeout" | "unavailable" | "checksum") =>
+                {
+                    match fs::remove_file(dest) {
+                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                        _ => {}
+                    }
+                    thread::sleep(Duration::from_secs(attempt.into()));
+                    attempt += 1;
+                }
+                done => return done,
+            }
+        }
+    }
+
+    fn receive(
+        self,
+        addr: &str,
+        asset: &str,
+        expected_sha256: &str,
+        dest: &Path,
+        cancelled: &AtomicBool,
+        on_progress: &mut impl FnMut(DownloadProgress),
+    ) -> Result {
         if cancelled.load(Ordering::Relaxed) {
             return Err(InstallerError::cancelled());
         }
-        let addr = release_url(repo, tag, asset);
-        let mut response = self.get(&addr, true, true)?;
+        let mut response = self.get(addr, true, true)?;
         let total = response
             .headers()
             .get("content-length")
@@ -538,6 +650,37 @@ mod tests {
                 asset: "hexud-windows-x64.exe".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn a_broken_or_damaged_download_is_tried_again() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            // A transfer that ends early, a damaged one, then the whole file.
+            for reply in [&b"pro"[..], b"progrXm", b"program"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                stream.write_all(reply).unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file");
+        let sum = format!("{:x}", Sha256::digest(b"program"));
+        let net = Net::default();
+        net.download_from(&addr, "file", &sum, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"program");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn downloads_from_this_computer_use_no_proxy() {
+        for url in ["http://127.0.0.1:9/a", "http://localhost/a", "http://[::1]:9/a"] {
+            assert!(proxy(url).is_none(), "{url}");
+        }
     }
 
     #[test]
