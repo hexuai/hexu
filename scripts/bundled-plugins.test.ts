@@ -3,8 +3,10 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
+
 const ROOT = resolve(import.meta.dir, "..");
-const BUNDLED_SERVER_PLUGINS = ["cua-driver", "paseo-manager", "paseo-visual-ask", "sortie"];
+const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "sortie", "visual-ask"];
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {
@@ -57,7 +59,7 @@ describe("bundled plugins standalone build and regressions", () => {
       .filter(Boolean);
     expect(files.length).toBeGreaterThan(0);
     for (const rel of files) {
-      const full = join(ROOT, "plugins", "paseo-manager", rel);
+      const full = join(ROOT, "plugins", "manager", rel);
       expect(existsSync(full), `missing ${rel}`).toBe(true);
       const text = readFileSync(full, "utf8");
       expect(text, `${rel} must not import @getpaseo/client`).not.toContain("@getpaseo/client");
@@ -75,12 +77,40 @@ describe("bundled plugins standalone build and regressions", () => {
     expect(text).toContain("command -v ffmpeg");
   });
 
-  test("paseo-manager resolves provider/model via listModels when model is omitted", () => {
+  test("manager resolves provider/model via listModels when model is omitted", () => {
     const text = readFileSync(
-      join(ROOT, "plugins", "paseo-manager", "server", "actions.ts"),
+      join(ROOT, "plugins", "manager", "server", "actions.ts"),
       "utf8",
     );
     expect(text).toContain("paseo.providers?.listModels");
     expect(text).toContain("${provider}/${model}");
+  });
+
+  test("stageBundledPlugins stages all plugins with unprefixed IDs including parquet", () => {
+    const dest = mkdtempSync(join(tmpdir(), "hexu-stage-all-"));
+    try {
+      const staged = stageBundledPlugins(join(ROOT, "plugins"), dest);
+      expect(staged).toEqual([
+        "alias",
+        "cleanup",
+        "cua-driver",
+        "daybreak",
+        "manager",
+        "parquet",
+        "sortie",
+        "subscriptions",
+        "visual-ask",
+        "yolo",
+      ]);
+      for (const id of staged) {
+        const manifest = JSON.parse(readFileSync(join(dest, id, "paseo-plugin.json"), "utf8"));
+        expect(manifest.id).toBe(id);
+        expect(id.startsWith("paseo-")).toBe(false);
+      }
+      const subsManifest = JSON.parse(readFileSync(join(dest, "subscriptions", "paseo-plugin.json"), "utf8"));
+      expect(subsManifest.name).toBe("Subscriptions");
+    } finally {
+      rmSync(dest, { recursive: true, force: true });
+    }
   });
 });

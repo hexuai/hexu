@@ -525,7 +525,7 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, output);
                     } else if self.manager_server_action(&plugin_id, call) {
                         self.answer_plugin_action(ctx, &plugin_id, call, output);
-                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.accounts.import" {
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::accounts::PLUGIN) && method == "subscriptions.accounts.import" {
                         let added = output.is_ok_and(|v| v["accountId"].as_str().is_some_and(|id| !id.is_empty()));
                         if let Some(wizard) = self.setup.as_mut() {
                             wizard.import_answered(call, added);
@@ -556,11 +556,11 @@ impl AppState {
                         if self.is_split_showing_cua() {
                             self.changes.pane(crate::pane::Pane::Conversation);
                         }
-                    } else if plugin_id == crate::manager::PLUGIN {
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN) {
                         self.handle_manager_call_answered(ctx, &method, call, output);
-                    } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID {
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::ui::visual_ask::model::PLUGIN_ID) {
                         crate::ui::visual_ask::handle_call_answered(self, &method, call, output);
-                    } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
+                    } else if crate::plugins::canonical_plugin_id(&plugin_id) == "cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
                                 Some(format!("The subagents ended, but their agent did not reload: {reason}"));
@@ -568,13 +568,13 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
-                    if plugin_id == crate::manager::PLUGIN && sub >= super::schedules::COMPRESSION_SUB_START {
+                    if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN) && sub >= super::schedules::COMPRESSION_SUB_START {
                         self.schedule_compression_news(sub, news);
-                    } else if plugin_id == crate::manager::PLUGIN
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN)
                         && sub >= super::plugins::ALIAS_COMPRESSION_SUB_START
                     {
                         self.alias_compression_news(sub, news);
-                    } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::ui::visual_ask::model::PLUGIN_ID)
                         && self.visual_ask.is_watch_sub(sub)
                     {
                         crate::ui::visual_ask::handle_subscription_news(self, sub, news);
@@ -1370,9 +1370,24 @@ impl AppState {
                 }
                 DaemonEvent::WorkspaceCreated { workspace, agent, error } => {
                     let ws_id = workspace.id.clone();
+                    let ws_label = workspace.display_name().to_owned();
                     self.workspaces.insert(ws_id.clone(), workspace);
                     self.rebuild_sorted_workspaces();
                     self.sidebar_tree.mark_dirty();
+                    if self.pending_drop_workspace_creates > 0 && agent.is_none() {
+                        self.pending_drop_workspace_creates -= 1;
+                        self.select_workspace(ws_id);
+                        if let Some(error) = error {
+                            self.show_toast(
+                                Toast::warning("Workspace created with a warning").detail(error),
+                            );
+                        } else if ws_label.is_empty() {
+                            self.show_toast(Toast::done("Created workspace"));
+                        } else {
+                            self.show_toast(Toast::done(format!("Created workspace {ws_label}")));
+                        }
+                        continue;
+                    }
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
                         // Keep message on page and target the created workspace even if the user
@@ -1401,6 +1416,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::CreateFailed(error) => {
+                    if self.pending_drop_workspace_creates > 0 && !self.creating {
+                        self.pending_drop_workspace_creates -= 1;
+                        self.show_toast(Toast::failed("Workspace not created").detail(error));
+                        continue;
+                    }
                     self.new_workspace_sent_prompt = None;
                     self.finish_creating();
                     self.show_toast(Toast::failed("No agent started").detail(error));
@@ -1508,7 +1528,7 @@ impl AppState {
                         let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
                         self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
                     }
-                    if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
+                    if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions")
                     {
                         self.refresh_subscriptions();
                     }
@@ -1934,6 +1954,17 @@ impl AppState {
                         }));
                     }
                 }
+                DaemonEvent::DroppedSidebarFoldersInspected { directories } => {
+                    if self.is_remote_host() {
+                        self.show_toast(Toast::warning(
+                            "Local folders can only create workspaces on the local host",
+                        ));
+                    } else if !matches!(self.connection, ConnectionState::Connected(_)) {
+                        self.show_toast(Toast::warning("Not connected to the daemon"));
+                    } else {
+                        self.handle_sidebar_dropped_directories(directories);
+                    }
+                }
                 DaemonEvent::ClipboardSyncReceived {
                     origin_id,
                     origin_label,
@@ -2289,7 +2320,7 @@ impl AppState {
                     self.changes.pane(crate::pane::Pane::Conversation);
                     plugins_dirty = true;
                     let had_accounts = self.has_plugin(crate::accounts::PLUGIN);
-                    let had_aliases = self.has_plugin("paseo-alias");
+                    let had_aliases = self.has_plugin("alias");
                     self.aot_plugins.invalidate_changed(&self.plugins, &list);
                     self.plugins = list;
                     self.plugins_revision = self.plugins_revision.wrapping_add(1);
@@ -2299,14 +2330,14 @@ impl AppState {
                         self.subscriptions_refreshing = false;
                         self.account_dialog = None;
                     }
-                    if had_aliases && !self.has_plugin("paseo-alias") {
+                    if had_aliases && !self.has_plugin("alias") {
                         self.aliases.aliases.clear();
                         self.aliases.revision.clear();
                     }
                     self.check_manager_bundle(ctx);
                     self.plugins_listed = true;
                     self.plugin_view_ready();
-                    if !self.has_plugin("paseo-cleanup") {
+                    if !self.has_plugin("cleanup") {
                         self.cleanup_initial_scanned = false;
                     }
                     // Standard Paseo lists the board as a plugin without a dedicated capability.
@@ -2449,7 +2480,7 @@ impl AppState {
                     reason,
                 } => {
                     let reads_accounts =
-                        plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
+                        crate::plugins::canonical_plugin_id(&plugin_id) == "subscriptions" && method == "subscriptions.state";
                     if plugin_id == "sortie" && method == "sessions.list"
                         && let Some(warm) = &mut self.sidebar_prefetch.sortie
                         && std::mem::take(&mut warm.awaiting)
@@ -2494,20 +2525,20 @@ impl AppState {
                             self.show_toast(Toast::failed("Aliases not saved").detail(reason));
                         }
                     } else if method == "yolo.status" {
-                        log::warn!("could not ask paseo-yolo for its state: {reason}");
+                        log::warn!("could not ask yolo plugin for its state: {reason}");
                     } else if method == "yolo.disable" {
-                        self.show_toast(Toast::failed("The plugin paseo-yolo is still on").detail(reason));
-                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
+                        self.show_toast(Toast::failed("The yolo plugin is still on").detail(reason));
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::accounts::PLUGIN) && method == "subscriptions.agents.account" {
                         self.finish_account_switch(true);
                         self.show_toast(Toast::failed("Account not switched").detail(reason));
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.send_cmd(UiCommand::PluginRpc {
-                                plugin_id: crate::accounts::PLUGIN.into(),
+                                plugin_id: self.resolve_plugin_id(crate::accounts::PLUGIN),
                                 method: "subscriptions.state".into(),
                                 input: json!({ "refreshUsage": false }),
                             });
                         }
-                    } else if plugin_id == crate::accounts::PLUGIN {
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::accounts::PLUGIN) {
                         self.account_answered(&method, Err(&reason));
                     } else if method == "settings.aliases.read" {
                         log::info!("could not read the aliases: {reason}");
@@ -2524,7 +2555,7 @@ impl AppState {
                     plugin_id,
                     settings_id,
                 } => {
-                    if plugin_id == "paseo-alias" && settings_id == "aliases" {
+                    if crate::plugins::canonical_plugin_id(&plugin_id) == "alias" && settings_id == "aliases" {
                         self.read_aliases();
                     }
                 }
@@ -2738,7 +2769,7 @@ impl AppState {
             && !self.cleanup_initial_scanned
             && !self.agents.is_empty()
             && self.plugins_listed
-            && self.has_plugin("paseo-cleanup")
+            && self.has_plugin("cleanup")
         {
             self.cleanup_initial_scanned = true;
             if self.active_view == ActiveView::Cleanup {

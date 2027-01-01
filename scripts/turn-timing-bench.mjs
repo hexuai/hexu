@@ -7,7 +7,7 @@ import { parseArgs, promisify } from "node:util";
 
 const revision = "ebde2382a3bd70f81f336611b6533b09443ac992";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const paseo = resolve(process.env.PASEO ?? join(scriptDir, "../paseo"));
+const paseo = resolve(process.env.HEXU_PASEO_DIR ?? process.env.PASEO ?? join(scriptDir, "../../hexu-paseo"));
 const source = "packages/app/src/timeline/turn-time.ts";
 const test = "packages/app/src/timeline/turn-time.test.ts";
 const files = [

@@ -48,10 +48,10 @@ Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [
 - [Write and ship a plugin](guides/writing-plugins.md): first install, adapter selection, Manager actions, and tests
 - [Install from a repository or folder](guides/external-plugins.md) with Settings, the CLI or Manager
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
+- [Manager](../plugins/manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
-- [Visual Ask](../plugins/paseo-visual-ask/README.md): interactive native visual widgets for coding agents
-- [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
+- [Visual Ask](../plugins/visual-ask/README.md): interactive native visual widgets for coding agents
+- [Parquet recorder](../plugins/parquet/README.md): agent and workspace events in local files (bundled, disabled by default)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/hexu-ui.md#skills) · [plugin UI guide](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
 - [Plugin interface](reference/plugin-interface.md): what hexu runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
@@ -88,6 +88,7 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
 - [Secrets Vault](research/secrets-vault.md): paused proposal for zero-exposure secret use and local proxy pickup scope
 - [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
+- [`hexu-ui` roadmap](research/hexu-ui-roadmap.md): planned desktop UI features, including text input spellcheck and autocorrect
 - [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md): GPU/CPU micro-probes, checkpoint results, continuation plan
 - [`hexu-ui` user interaction catalog](research/hexu-ui-interaction-catalog.md): exhaustive inventory of `hexu-ui` screens, shortcuts, overlays, and widgets
 - [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))

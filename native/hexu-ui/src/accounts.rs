@@ -1,4 +1,4 @@
-//! Changes of subscription accounts: what the page asks `paseo-subscriptions` for, and the dialog
+//! Changes of subscription accounts: what the page asks `subscriptions` for, and the dialog
 //! that is open for it.
 
 mod forms;
@@ -13,7 +13,7 @@ use crate::toast::Toast;
 use serde_json::{Value, json};
 use crate::time::{Duration, Instant};
 
-pub const PLUGIN: &str = "paseo-subscriptions";
+pub const PLUGIN: &str = "subscriptions";
 /// The families that `subscriptions.login.start` signs in. The others take an API key.
 pub const SIGN_IN_FAMILIES: [&str; 5] = ["claude", "codex", "grok", "antigravity", "muse"];
 /// The longest name of an account, in UTF-16 units.
@@ -98,7 +98,11 @@ pub(crate) fn login_sign_in_link(login: &LoginView) -> (Option<&str>, bool) {
 
 impl AppState {
     pub(crate) fn ask_accounts(&self, method: &str, input: Value) {
-        self.send_cmd(UiCommand::PluginRpc { plugin_id: PLUGIN.into(), method: method.into(), input });
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: self.resolve_plugin_id(PLUGIN),
+            method: method.into(),
+            input,
+        });
     }
 
     /// Asks `paseo-subscriptions` for an account's isolated browser profile metadata so hexu-ui can
@@ -277,7 +281,7 @@ impl AppState {
         static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
         let call = NEXT.fetch_add(1, Ordering::Relaxed);
         self.send_cmd(UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "subscriptions.accounts.import".into(),
             input: json!({ "path": ticket }),
             call,

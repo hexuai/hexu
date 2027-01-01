@@ -50,7 +50,6 @@ on:
       - 'scripts/zig-cc.sh'
       - 'hexu/VERSION'
       - 'src/hexu/**'
-      - 'paseo'
   # Runs on main fill the caches that pull requests and releases read.
   push:
     branches: [main]
@@ -75,6 +74,10 @@ on:
         description: Release tag to bake into HEXU_UI_RELEASE for tag-parity rehearsals
         type: string
         default: ''
+      hexu_paseo_ref:
+        description: Branch, tag, or commit of maci0/hexu-paseo to build against
+        type: string
+        default: '0.23.2-tp'
 
 permissions:
   contents: read
@@ -91,6 +94,7 @@ jobs:
       hexu_ui_only: ${{ inputs.hexu_ui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
       release_tag: ${{ inputs.release_tag || '' }}
+      hexu_paseo_ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
 
   # Optional, as GitHub often has no Mac for hours: a release does not wait for the macOS jobs.
   # native-build-macos.yml has those of pull requests.
@@ -102,6 +106,7 @@ jobs:
       hexu_ui_only: ${{ inputs.hexu_ui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
       release_tag: ${{ inputs.release_tag || '' }}
+      hexu_paseo_ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
 
   publish:
     name: Publish GitHub release

@@ -138,6 +138,7 @@ mod vulkan_drivers;
 #[cfg(test)]
 #[path = "../windows/resource.rs"]
 mod win_resource;
+mod desktop_dnd;
 mod wayland_dnd;
 pub mod web;
 mod gruvbox;
@@ -320,6 +321,8 @@ struct PaseoApp {
     updater_started: bool,
     /// To be checked once the window is shown.
     kept_fonts: Option<font_cache::Kept>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    desktop_drag: Option<desktop_dnd::DesktopDrag>,
     pending_wayland_ptrs: Option<wayland_dnd::WaylandPtrs>,
     wayland_dnd_guard: Option<wayland_dnd::WaylandDndGuard>,
     bench_startup: bool,
@@ -499,6 +502,8 @@ impl PaseoApp {
             updater: None,
             updater_started: false,
             kept_fonts,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            desktop_drag: desktop_dnd::DesktopDrag::new(cc),
             pending_wayland_ptrs,
             wayland_dnd_guard: None,
             bench_startup,
@@ -724,6 +729,10 @@ impl eframe::App for PaseoApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(drag) = &mut self.desktop_drag {
+            drag.sample(ctx, input, &mut self.state);
+        }
         ui::cua::forward_raw_input_early(ctx, &mut self.state, input);
         ui::titlebar::reconcile_os_drag_input(ctx, input);
         if self.state.palette.classic_controls() {
@@ -1095,20 +1104,20 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
                     output,
                     ..
                 } => {
-                    if plugin_id == "paseo-subscriptions" && method == "subscriptions.state" {
+                    if crate::plugins::canonical_plugin_id(&plugin_id) == "subscriptions" && method == "subscriptions.state" {
                         let n = output
                             .get("accounts")
                             .and_then(|a| a.as_array())
                             .map_or(0, Vec::len);
-                        println!("paseo-subscriptions accounts loaded: {n}");
+                        println!("subscriptions accounts loaded: {n}");
                         subs_count = Some(n);
-                    } else if plugin_id == "paseo-alias" && method == "settings.aliases.read" {
+                    } else if crate::plugins::canonical_plugin_id(&plugin_id) == "alias" && method == "settings.aliases.read" {
                         let n = output
                             .get("values")
                             .and_then(|v| v.get("aliases"))
                             .and_then(|a| a.as_object())
                             .map_or(0, serde_json::Map::len);
-                        println!("paseo-alias aliases loaded: {n}");
+                        println!("alias aliases loaded: {n}");
                         aliases_count = Some(n);
                     }
                 }

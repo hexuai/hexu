@@ -4,7 +4,7 @@
 mod agents;
 mod appearance;
 mod archive;
-mod attachments;
+pub(crate) mod attachments;
 mod browser;
 mod cleanup;
 mod composer;
@@ -552,6 +552,10 @@ pub struct AppState {
     pub toast_undo: Option<String>,
     pub detach_confirm_agent: Option<String>,
     pub goal_clear_confirm: Option<String>,
+    /// Folders dropped onto the workspaces sidebar waiting for creation confirmation.
+    pub drop_workspace_confirm: VecDeque<std::path::PathBuf>,
+    /// Number of sidebar-drop workspace creations currently in flight.
+    pub pending_drop_workspace_creates: usize,
     pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
     /// Last archived item, timestamp, and streak count.
@@ -566,7 +570,7 @@ pub struct AppState {
     /// Per-agent provider switches staged in the composer until the next send.
     pub staged_switches: HashMap<String, StagedProviderSwitch>,
 
-    // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
+    // Native plugin state (subscriptions, alias, cleanup)
     pub plugins: Vec<PluginListItem>,
     pub plugins_listed: bool,
     pub plugins_revision: u64,
@@ -643,7 +647,7 @@ pub struct AppState {
     pub yolo_until: Option<i64>,
     /// Shows the warning dialog before turning YOLO mode on.
     pub yolo_confirm_open: bool,
-    /// What the `paseo-yolo` plugin approves by itself on this daemon, once it answered.
+    /// What the `yolo` plugin approves by itself on this daemon, once it answered.
     pub yolo_plugin: Option<YoloPlugin>,
     /// An answer from the keyboard, until the card of the request takes it.
     pub approval_key: Option<ApprovalKey>,
@@ -686,9 +690,14 @@ pub struct AppState {
     /// When this build was made.
     pub build_time: Option<String>,
 
-    // Native Wayland drag-and-drop bridge
+    // Native Wayland drag-and-drop bridge and sidebar drop target state
     pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
     pub wayland_dnd_hovering: bool,
+    pub wayland_dnd_pos: Option<egui::Pos2>,
+    pub(crate) desktop_drag_pos: crate::desktop_dnd::DragPosition,
+    pub(crate) positioned_file_drops: Vec<crate::desktop_dnd::PositionedDrop>,
+    /// Visible screen rect of the workspaces left sidebar when shown, for folder drag-and-drop.
+    pub sidebar_drop_rect: Option<egui::Rect>,
     /// Embedded Paseo Browser pane + MCP browser host state.
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
@@ -933,6 +942,8 @@ impl AppState {
             toast_undo: None,
             detach_confirm_agent: None,
             goal_clear_confirm: None,
+            drop_workspace_confirm: VecDeque::new(),
+            pending_drop_workspace_creates: 0,
             loss_question: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
@@ -1028,6 +1039,10 @@ impl AppState {
             build_time: None,
             wayland_dnd_rx: None,
             wayland_dnd_hovering: false,
+            wayland_dnd_pos: None,
+            desktop_drag_pos: Default::default(),
+            positioned_file_drops: Vec::new(),
+            sidebar_drop_rect: None,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,
             last_window_title: crate::ui::APP_TITLE.to_owned(),
@@ -1415,12 +1430,12 @@ impl AppState {
             ActiveView::Schedules => return self.refresh_schedules_if_due(),
             ActiveView::ImportSessions => return self.session_import.refresh(),
             ActiveView::Subscriptions => (
-                "paseo-subscriptions",
+                self.resolve_plugin_id("subscriptions"),
                 "subscriptions.state",
                 serde_json::json!({ "refreshUsage": false }),
             ),
             ActiveView::Aliases => (
-                "paseo-alias",
+                self.resolve_plugin_id("alias"),
                 "settings.aliases.read",
                 serde_json::json!({}),
             ),
@@ -1571,6 +1586,8 @@ impl AppState {
         self.optimistic_goals.clear();
         self.pending_goal_requests.clear();
         self.goal_clear_confirm = None;
+        self.drop_workspace_confirm.clear();
+        self.pending_drop_workspace_creates = 0;
         self.pending_control_requests.clear();
         self.provider_controls_cache.clear();
         self.provider_controls_order.clear();

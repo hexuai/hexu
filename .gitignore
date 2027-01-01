@@ -16,6 +16,7 @@ __pycache__/
 *.pkg.tar*
 
 # Local work
+/.deps/
 /.scratch/
 /work/
 .env

@@ -1,6 +1,6 @@
 # Porffor patches reference
 
-Pins [porffor-revision](../../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../../patches/porffor) (20), [patches/porffor-node-modules](../../patches/porffor-node-modules) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `paseo/node_modules/`. Number gaps = dropped/folded patches.
+Pins [porffor-revision](../../porffor-revision) (`ec1cba0`, alpha 30). Sets: [patches/porffor](../../patches/porffor) (20), [patches/porffor-node-modules](../../patches/porffor-node-modules) (1). `make porffor-compiler` checks out `.scratch/porffor/<key>`, applies `patches/porffor/*.patch` lexically, runs `compiler/precompile.js`. `make patches` applies `patches/porffor-node-modules/*.patch` to `HEXU_PASEO_DIR` (default `../hexu-paseo`). Number gaps = dropped/folded patches.
 
 ## Upstream PR rules (`CanadaHonk/porffor`)
 
@@ -70,7 +70,7 @@ Upstream: Open issue (CI pins newer deps); split OpenSSL/libuv PRs.
 
 ### `10`: runtime/node/perf_hooks: add `monitorEventLoopDelay`
 
-[10](../../patches/porffor/10-runtime-node-perf_hooks-add-monitoreventloopdelay.patch) (`runtime/node/perf_hooks.js`): `monitorEventLoopDelay({ resolution = 10 })`: unreferenced `setInterval`, bounded log-bucket histogram (`enable()`, `disable()`, `reset()`, `min`, `max`, `count`, `percentile(p)`). Used by `paseo/packages/server/src/server/websocket/event-loop-delay.ts`.
+[10](../../patches/porffor/10-runtime-node-perf_hooks-add-monitoreventloopdelay.patch) (`runtime/node/perf_hooks.js`): `monitorEventLoopDelay({ resolution = 10 })`: unreferenced `setInterval`, bounded log-bucket histogram (`enable()`, `disable()`, `reset()`, `min`, `max`, `count`, `percentile(p)`). Used by `hexu-paseo` (`packages/server/src/server/websocket/event-loop-delay.ts`).
 Check: `make porffor-event-loop-delay-check` ([smoke](../../native/porffor/event-loop-delay-smoke.mjs)).
 Upstream: Open issue (`IntervalHistogram` subset; omits `mean`, `stddev`, `exceeds`, `percentiles`).
 
@@ -164,10 +164,10 @@ Upstream: Open issue; rebase past `1822edd` without `33`; audit C `porf_alloc` c
 
 ## Dependency patches (`patches/porffor-node-modules/`)
 
-Applied to `paseo/node_modules/` by `make patches` after `make porffor-deps`.
+Applied to `HEXU_PASEO_DIR` (default `../hexu-paseo`) `node_modules/` by `make patches` after `make porffor-deps`.
 
 ### `bcryptjs-cipher` (dependency patch)
 
-[bcryptjs-cipher.patch](../../patches/porffor-node-modules/bcryptjs-cipher.patch) (`paseo/node_modules/bcryptjs/index.js`): Blowfish `_encipher` Feistel rounds in inline u32 C (`Porffor.c`) under Porffor (`process.versions?.v8 === "0.0.0"`); salt/cost/password/verify stay JS (pure-JS cost-12 bcrypt took 8–35 s, missing CLI auth deadlines).
+[bcryptjs-cipher.patch](../../patches/porffor-node-modules/bcryptjs-cipher.patch) (`node_modules/bcryptjs/index.js` in `hexu-paseo`): Blowfish `_encipher` Feistel rounds in inline u32 C (`Porffor.c`) under Porffor (`process.versions?.v8 === "0.0.0"`); salt/cost/password/verify stay JS (pure-JS cost-12 bcrypt took 8–35 s, missing CLI auth deadlines).
 Check: `make porffor-bcrypt-check` ([smoke](../../native/porffor/bcrypt-smoke.mjs)).
 Upstream: Downstream only.

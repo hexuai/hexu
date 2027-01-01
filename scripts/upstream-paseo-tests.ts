@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const DEFAULT_PASEO_DIR = join(ROOT, "paseo");
+const DEFAULT_PASEO_DIR = resolve(ROOT, "../hexu-paseo");
 const DEFAULT_BADGE_OUT = join(ROOT, "docs/badges/upstream-paseo-tests.json");
 const BADGE_LABEL = "upstream Paseo tests";
 
@@ -195,7 +195,7 @@ export function parseRunAllLog(rawLog: string): SuiteResult {
 export function parseCliArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions {
   const options: CliOptions = {
     cli: env.PASEO_TEST_CLI ?? env.PORFFOR_TEST_CLI,
-    paseoDir: DEFAULT_PASEO_DIR,
+    paseoDir: env.HEXU_PASEO_DIR ? resolve(env.HEXU_PASEO_DIR) : DEFAULT_PASEO_DIR,
     badgeOut: DEFAULT_BADGE_OUT,
     allowFailures: false,
     help: false,
@@ -276,7 +276,7 @@ captured run) and writes a Shields.io endpoint badge JSON file.
 
 Options:
   --cli <path>          Path to native hexud binary (defaults to PASEO_TEST_CLI or PORFFOR_TEST_CLI)
-  --paseo-dir <path>    Path to the paseo submodule (default: paseo)
+  --paseo-dir <path>    Path to the hexu-paseo checkout (default: HEXU_PASEO_DIR or ../hexu-paseo)
   --badge-out <path>    Output path for Shields.io JSON (default: docs/badges/upstream-paseo-tests.json)
   --summary-out <path>  Optional output path for full test summary JSON
   --from-json <path>    Parse an existing run-all.ts --json-output file instead of running tests

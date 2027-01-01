@@ -21,6 +21,7 @@ if (!inputPath || !outputPath) {
 }
 
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(repoRoot, "..", "hexu-paseo"));
 
 function findPorfforEntry() {
   if (process.env.PORF_ENTRY && fs.existsSync(process.env.PORF_ENTRY)) {
@@ -43,7 +44,7 @@ function findPorfforEntry() {
 
 function findEsbuild() {
   const candidates = [
-    path.join(repoRoot, "paseo", "node_modules", ".bin", "esbuild"),
+    path.join(paseoDir, "node_modules", ".bin", "esbuild"),
     path.join(repoRoot, "work", "paseo", "node_modules", ".bin", "esbuild"),
     "esbuild",
   ];
@@ -53,7 +54,7 @@ function findEsbuild() {
       return bin;
     } catch {}
   }
-  throw new Error("esbuild not found in PATH or paseo/node_modules/.bin/esbuild");
+  throw new Error(`esbuild not found in PATH or ${path.join(paseoDir, "node_modules", ".bin", "esbuild")}`);
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-porf-so-"));

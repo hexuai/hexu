@@ -64,11 +64,11 @@ Install the subfolder by absolute path during development. For a managed Git ins
 
 ## Verify both halves
 
-From the hexu checkout root, prepare the compiler and installed Paseo dependencies. These commands assume a modern Node.js and a C compiler on PATH.
+From the hexu checkout root, prepare the compiler and installed dependencies in the sibling `hexu-paseo` checkout (default `../hexu-paseo`, override with `HEXU_PASEO_DIR`). These commands assume a modern Node.js and a C compiler on PATH.
 
 ```bash
-git submodule update --init paseo
-(cd paseo && npm ci)
+git clone -b 0.23.2-tp https://github.com/maci0/hexu-paseo.git ../hexu-paseo
+(cd "${HEXU_PASEO_DIR:-../hexu-paseo}" && npm ci)
 make porffor-compiler
 node scripts/build-porffor-plugin-so.mjs \
   examples/plugins/build-monitor/index.hexu.tsx /tmp/build-monitor.so
@@ -83,6 +83,6 @@ After editing server code, run `paseo plugin reload <id>` on the test daemon. Ru
 | --- | --- |
 | No Tools row | Confirm the plugin is running on the connected daemon, compiled plugins are on, and the entry registers a page. |
 | AOT reports a missing export | Check the adapter's supported imports and use a supported primitive. |
-| Compile cannot find Porffor or esbuild | Prepare the pinned compiler and install dependencies under `paseo/`. |
+| Compile cannot find Porffor or esbuild | Prepare the pinned compiler and install dependencies in `HEXU_PASEO_DIR` (default `../hexu-paseo`). |
 | RPC rejects or the form stops saving | Read plugin logs, compare input and output schemas, and reload stale settings before saving again. |
 | Manager cannot find the action | Check whether the loaded library advertises it, the manifest hides it, or a fresh compile is needed. |

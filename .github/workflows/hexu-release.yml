@@ -5,6 +5,11 @@ on:
     tags:
       - 'hexu-v*'
   workflow_dispatch:
+    inputs:
+      hexu_paseo_ref:
+        description: Branch, tag, or commit of maci0/hexu-paseo for bundled skills
+        type: string
+        default: '0.23.2-tp'
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ concurrency:
 jobs:
   hexu:
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.host == 'windows-x64' && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -24,7 +29,6 @@ jobs:
         include:
           - host: linux-x64
             label: Linux x64
-            runner: ubuntu-24.04
           - host: windows-x64
             label: Windows x64
     steps:
@@ -32,7 +36,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Check out bundled Paseo skills
-        run: git submodule update --init --depth 1 paseo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
@@ -55,17 +65,27 @@ jobs:
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update
-            sudo apt-get install -y musl-tools
+            if ! command -v musl-gcc >/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y musl-tools
+            fi
             rustup target add x86_64-unknown-linux-musl
             echo HEXU_RUST_TARGET=x86_64-unknown-linux-musl >> "$GITHUB_ENV"
           fi
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: src/hexu/target
           key: hexu-cargo-${{ matrix.host == 'windows-x64' && matrix.host || format('{0}-{1}', runner.os, runner.arch) }}-1.101.0-${{ hashFiles('src/hexu/Cargo.lock', 'native/single/Cargo.lock') }}
           restore-keys: |
             hexu-cargo-${{ matrix.host == 'windows-x64' && matrix.host || format('{0}-{1}', runner.os, runner.arch) }}-1.101.0-
+      - name: Use persistent Cargo target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-release-${{ matrix.host }}"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - uses: ./.github/actions/cargo-cache
         with:
           crate: hexu
@@ -74,15 +94,18 @@ jobs:
         shell: bash
         env:
           HOST_NAME: ${{ matrix.host }}
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
+          target_dir="${CARGO_TARGET_DIR:-src/hexu/target}"
+          installer_target_dir="${CARGO_TARGET_DIR:-src/installer/target}"
           if [[ "$HOST_NAME" == windows-x64 ]]; then
             target=x86_64-pc-windows-msvc
             (cd src/hexu && cargo xwin build --release --locked --target "$target")
             cargo xwin build --manifest-path src/installer/Cargo.toml --release --locked --target "$target"
             mkdir -p dist
-            cp "src/hexu/target/$target/release/hexu.exe" dist/hexu-windows-x64.exe
-            cp "src/installer/target/$target/release/hexu-installer.exe" dist/hexu-installer-windows-x64.exe
+            cp "$target_dir/$target/release/hexu.exe" dist/hexu-windows-x64.exe
+            cp "$installer_target_dir/$target/release/hexu-installer.exe" dist/hexu-installer-windows-x64.exe
             bash scripts/ci-verify-cross.sh "$target" dist/hexu-windows-x64.exe
             bash scripts/ci-verify-cross.sh "$target" dist/hexu-installer-windows-x64.exe gui
             (
@@ -98,7 +121,7 @@ jobs:
           (cd src/hexu && cargo test --locked && cargo build --release --locked "${target[@]}")
           file="hexu-$HOST_NAME"
           mkdir -p builds
-          cp "src/hexu/target/${HEXU_RUST_TARGET:+$HEXU_RUST_TARGET/}release/hexu" "builds/$file"
+          cp "$target_dir/${HEXU_RUST_TARGET:+$HEXU_RUST_TARGET/}release/hexu" "builds/$file"
           python3 scripts/hexu-check.py "builds/$file"
           node --test scripts/install.test.ts
           expected=$(tr -d '\r\n' < hexu/VERSION)
@@ -118,7 +141,7 @@ jobs:
 
   hexu-macos:
     name: Cross-build hexu for macOS (${{ matrix.label }})
-    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     continue-on-error: true
     strategy:
@@ -132,13 +155,20 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
       HEXU_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
       - name: Check out bundled Paseo skills
-        run: git submodule update --init --depth 1 paseo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
+          fetch-depth: 1
+          persist-credentials: false
       - *check_hexu_tag
       - uses: ./.github/actions/macos-cross
         with:
@@ -147,6 +177,13 @@ jobs:
         with:
           crate: hexu
           lock-hash: ${{ hashFiles('src/hexu/Cargo.lock') }}
+      - name: Use persistent Cargo target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-macos-${{ matrix.label }}"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Build the macOS release binary
         shell: bash
         env:

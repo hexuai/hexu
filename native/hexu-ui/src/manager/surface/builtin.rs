@@ -38,7 +38,7 @@ impl AppState {
                 return self.profile_control(action, p);
             }
             "aliases" | "create_alias" | "update_alias" | "delete_alias" | "compress_aliases" => {
-                if !self.has_plugin("paseo-alias") {
+                if !self.has_plugin("alias") {
                     return Err("Aliases unavailable.");
                 }
                 if action == "aliases" {
@@ -153,7 +153,7 @@ impl AppState {
                 }
             }
             "cleanup_scan" => {
-                if self.has_plugin("paseo-cleanup") {
+                if self.has_plugin("cleanup") {
                     self.trigger_cleanup_scan();
                 }
                 return self.manager_resources(ctx, "refresh", p);
@@ -203,6 +203,7 @@ impl AppState {
             "install_local_skills" => {
                 let tx = self.client.as_ref().ok_or("No client.")?.cmd_tx.clone();
                 let id = _request_id.to_owned();
+                let manager_plugin = self.resolve_plugin_id(PLUGIN);
                 std::thread::Builder::new()
                     .name("manager-skills".into())
                     .spawn(move || {
@@ -213,7 +214,7 @@ impl AppState {
                             "Installation failed. Check local skill directories."
                         };
                         let _ = tx.send(UiCommand::PluginRpc {
-                            plugin_id: PLUGIN.into(),
+                            plugin_id: manager_plugin,
                             method: "manager.ui.reply".into(),
                             input: json!({"id":id,"result":{"ok":ok,"message":message}}),
                         });

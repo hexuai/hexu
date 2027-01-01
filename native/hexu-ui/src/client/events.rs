@@ -344,6 +344,9 @@ pub enum DaemonEvent {
         in_new_workspace: bool,
         in_report: bool,
     },
+    DroppedSidebarFoldersInspected {
+        directories: Vec<std::path::PathBuf>,
+    },
     ClipboardSyncReceived {
         origin_id: String,
         origin_label: Option<String>,

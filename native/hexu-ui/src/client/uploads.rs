@@ -245,3 +245,18 @@ pub(super) fn spawn_read_dropped_local_images(
         );
     });
 }
+
+pub(super) fn spawn_inspect_dropped_sidebar_folders(
+    paths: Vec<std::path::PathBuf>,
+    event_tx: Sender<DaemonEvent>,
+    egui_ctx: egui::Context,
+) {
+    tokio::task::spawn_blocking(move || {
+        let directories = paths.into_iter().filter(|path| path.is_dir()).collect();
+        emit(
+            &event_tx,
+            &egui_ctx,
+            DaemonEvent::DroppedSidebarFoldersInspected { directories },
+        );
+    });
+}
