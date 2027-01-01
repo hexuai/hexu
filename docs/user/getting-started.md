@@ -9,7 +9,7 @@ Install hexu, start a local daemon or connect to an existing backend, and verify
 Run the verified shell installer to install `hexu`, `hexu-server`, and `hexu-ui`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maci0/hexu/main/install.sh | sh
+curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
 Start the local daemon and check its health:
@@ -23,8 +23,8 @@ Launch `hexu-ui` (`open -a hexu` on macOS). For desktop-only packages (AppImage,
 
 ### Windows x64
 
-1. Download `hexu-installer.exe` and its `.sha256` file from [Releases](https://github.com/maci0/hexu/releases) and run it for guided installation (verifies downloads, adds `hexu` to user `PATH`, registers Start Menu shortcuts and `hexu://` links, and launches `hexu-ui`).
-2. For scripted or headless installs, pass `hexu-installer.exe --yes --headless` (optional `--dir <path>` and `--no-launch`), or download `hexu-windows-x64.exe` directly and run `hexu install`.
+1. Download `hexu-installer-windows-x64.exe` and its `.sha256` file using the [Windows download link](../../README.md#windows-x64) and run it for guided installation (verifies downloads, adds `hexu` to user `PATH`, registers Start Menu shortcuts and `hexu://` links, and launches `hexu-ui`).
+2. For scripted or headless installs, pass `hexu-installer-windows-x64.exe --yes --headless` (optional `--dir <path>` and `--no-launch`), or download `hexu-windows-x64.exe` directly and run `hexu install`.
 
 ## First launch: setup wizard
 

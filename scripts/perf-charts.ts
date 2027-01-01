@@ -590,7 +590,7 @@ function generateFlamegraphs(): void {
   const pH = 96 + pPanelH + 24;
   let pOut = "";
   pOut += `  <text x="24" y="34" class="title">Porffor Native Daemon Worker: Differential CPU Flamegraph</text>\n`;
-  pOut += `  <text x="24" y="54" class="subtitle">scripts/porffor-load.mjs (2,000 agents, 40-file diff, 2,000 terminal lines, 10 s turn) · 1 sample per 1,000,003 user instructions</text>\n`;
+  pOut += `  <text x="24" y="54" class="subtitle">hexu-server/scripts/porffor-load.mjs (2,000 agents, 40-file diff, 2,000 terminal lines, 10 s turn) · 1 sample per 1,000,003 user instructions</text>\n`;
   pOut += `  <rect x="860" y="21" width="14" height="12" rx="2" fill="rgb(28,180,240)"/>\n`;
   pOut += `  <text x="879" y="31" class="muted">-100% (cut)</text>\n`;
   pOut += `  <rect x="960" y="21" width="14" height="12" rx="2" fill="rgb(58,115,160)"/>\n`;
@@ -822,4 +822,4 @@ generateFlamegraphs();
 generateSpeechAndStorageChart();
 generateReadmeCharts();
 generateWireCharts();
-console.log("Generated 10 SVG performance charts and flamegraphs in docs/images/charts/");
+console.log("Generated 11 SVG performance charts and flamegraphs in docs/images/charts/");

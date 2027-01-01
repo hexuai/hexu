@@ -6,10 +6,10 @@
     "target": "ES2022",
     "module": "NodeNext",
     "types": ["node"],
-    "typeRoots": ["../../paseo/node_modules/@types"],
+    "typeRoots": ["../../../hexu-paseo/node_modules/@types"],
     "paths": {
       "@getpaseo/plugin/server": [
-        "../../paseo/packages/plugin/src/server/index.ts"
+        "../../../hexu-paseo/packages/plugin/src/server/index.ts"
       ]
     }
   },

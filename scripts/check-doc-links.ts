@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -10,7 +11,10 @@ function headingId(heading: string) {
 }
 
 const files = process.argv.slice(2);
-if (!files.length) throw new Error("Usage: bun scripts/check-doc-links.ts <file.md> ...");
+if (!files.length) {
+  const tracked = execFileSync("git", ["ls-files", "-z", "*.md"], { encoding: "utf8" });
+  files.push(...tracked.split("\0").filter(Boolean));
+}
 
 let failures = 0;
 const headings = new Map<string, Set<string>>();

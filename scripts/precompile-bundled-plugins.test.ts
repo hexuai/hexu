@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { precompileBundledPlugins, sourceHash } from "./precompile-bundled-plugins.ts";
-import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
+import { precompileBundledPlugins, sourceHash, stageBundledPlugins } from "./plugin-staging";
 
 const roots: string[] = [];
 function fixture() {

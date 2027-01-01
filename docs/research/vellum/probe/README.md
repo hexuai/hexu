@@ -15,11 +15,11 @@ Loopback test: confirmed-write delivery→2nd SDK conn & fresh-viewer snapshot l
 
 Page 0 stayed 100 rows during bulk import; counts+text verified. Viewer subbed page 0 only (no 9,900 bulk updates delivered). Snapshot timings include warm-server connect, exclude assertions.
 
-**Keep input/render independent of acks.** Max of 90≈100 ms (nearest-rank p99=max). Fresh snapshots ran once each, smaller first—not stable tail, SQLite comparison, or frame time. [module.ts](module.ts)=public synthetic table; [check.ts](check.ts) omits provider parsing, private views, dedup, blobs, correlations, WAN, Rust UI—test before picking prod batch/page sizes.
+**Keep input/render independent of acks.** Max of 90≈100 ms (nearest-rank p99=max). Fresh snapshots ran once each, smaller first – not stable tail, SQLite comparison, or frame time. [module.ts](module.ts)=public synthetic table; [check.ts](check.ts) omits provider parsing, private views, dedup, blobs, correlations, WAN, Rust UI – test before picking prod batch/page sizes.
 
 ## Reproduce the probe
 
-In a fresh lab root containing [verified Linux binaries & installed pinned SDK](../README.md#reproduce-locally), create a fresh `probe` subdir with `module.ts`+`check.ts` and run there (synthetic only—public module):
+In a fresh lab root containing [verified Linux binaries & installed pinned SDK](../README.md#reproduce-locally), create a fresh `probe` subdir with `module.ts`+`check.ts` and run there (synthetic only – public module):
 
 ```sh
 export HOME="$PWD"

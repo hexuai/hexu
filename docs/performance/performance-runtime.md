@@ -12,7 +12,7 @@ Point-in-time comparisons of Node.js and the native `hexu-paseo` backend across 
 - HTTP (p50/100-req CPU): 5.7 KB HTML `0.56-0.78/170-320 → 0.16-0.17/30-40 ms`; 2.69 MB Brotli `5.10-6.84/2,390-2,400 → 0.78-1.23/60-90 ms`.
 - WS/Git: serial `readFile` `0.81-0.89 → 0.55-0.69`, `fetchAgents` `0.40-0.53 → 0.26-0.49 ms`; burst `fetchAgents c=16` `6,296-8,189 (4.29-4.54 p95) → 3,799-6,081 rps (7.54-9.14)` (Node JIT); `checkoutStatus` (500f/50m/10u) `11.11-11.58 → 13.62-14.67 ms` (libuv <1.53); warm `checkoutDiff` `436.7-438.8 (526-528 p95) → 43.25-43.31 (53.5-57.3) ms`.
 
-Subsystems (same VM, med 3 alt): **PTY (`make porffor-pty-bench`):** 1 MB `68.9 ms` (13.1 CPU, 26 evts, 12 MB RSS), 10 MB `541.7 ms` (110.4 CPU), echo `0.317/0.396 ms` p50/p95, idle `0.042 ms/s`; **`node:sqlite` (Node/Porffor):** 50K `.all()` `68.4/51.9`, 5K `.get()` `14.3/15.2`, 5K `.run()` `4.75/13.02 ms` (FFI single-row inserts); **JSON (135.8 KB 40f diff):** `stringify` `251/258 µs`, `parse` `192/620 µs` (V8 JIT).
+Subsystems (same VM, med 3 alt): **PTY (historical benchmark):** 1 MB `68.9 ms` (13.1 CPU, 26 evts, 12 MB RSS), 10 MB `541.7 ms` (110.4 CPU), echo `0.317/0.396 ms` p50/p95, idle `0.042 ms/s`; **`node:sqlite` (Node/Porffor):** 50K `.all()` `68.4/51.9`, 5K `.get()` `14.3/15.2`, 5K `.run()` `4.75/13.02 ms` (FFI single-row inserts); **JSON (135.8 KB 40f diff):** `stringify` `251/258 µs`, `parse` `192/620 µs` (V8 JIT).
 
 ## 1. Native Porffor vs Node.js (Quiet-Host 3-Way Study)
 
@@ -22,7 +22,7 @@ Subsystems (same VM, med 3 alt): **PTY (`make porffor-pty-bench`):** 1 MB `68.9 
 
 ## 2. Porffor Compiler Patches and Differential Daemon Flamegraph
 
-Patches 24-26 + zero-copy terminal codec: -24.4% worker ins (`scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-2426-and-the-terminal-codec)).
+Patches 24-26 + zero-copy terminal codec: -24.4% worker ins (`../hexu-server/scripts/porffor-load.mjs`, 2K agents, 40f diff, 2K term lines, 10 s turn; [details](performance.md#porffor-patches-2426-and-the-terminal-codec)).
 
 ![Porffor native daemon worker differential CPU flamegraph](../images/charts/perf-flamegraph-porffor.svg)
 
@@ -45,9 +45,9 @@ Repo root; save `--perf` outputs as `before.data`/`after.data`:
 
 ```sh
 bun scripts/perf-charts.ts
-node scripts/porffor-load.mjs <paseo> <web-ui-dir> --perf before.data
-node scripts/porffor-load.mjs <new-paseo> <web-ui-dir> --perf after.data
-python3 scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/performance/benchmarks/porffor-flamegraph.json --out-html docs/performance/benchmarks/porffor-flamegraph.html
-make -s porffor-pty-bench
-python3 scripts/porffor-bench.py <paseo> <web-ui-dir>
+node ../hexu-server/scripts/porffor-load.mjs <paseo> <web-ui-dir> --perf before.data
+node ../hexu-server/scripts/porffor-load.mjs <new-paseo> <web-ui-dir> --perf after.data
+python3 ../hexu-server/scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/performance/benchmarks/porffor-flamegraph.json --out-html docs/performance/benchmarks/porffor-flamegraph.html
+make -C ../hexu-server porffor-pty-check
+python3 ../hexu-server/scripts/porffor-bench.py <paseo> <web-ui-dir>
 ```

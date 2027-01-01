@@ -12,7 +12,7 @@
 
 ### Ordinary rows
 
-Unlike [single snapshot](README.md#single-subscription-measurements) (timed to apply on another VM), scan includes verify+release—compare peak RAM, not throughput. 20,000-row window verified 1,000,000 rows in 50 windows (1 conn): peak RSS 124,152 KiB (121.24 MiB, ~97.2%<4,417,928 KiB), 187.15 s incl. releases. Earlier fill timed out during server snapshot; partial scan caught missing rows, writer resumed at 519,900.
+Unlike [single snapshot](README.md#single-subscription-measurements) (timed to apply on another VM), scan includes verify+release – compare peak RAM, not throughput. 20,000-row window verified 1,000,000 rows in 50 windows (1 conn): peak RSS 124,152 KiB (121.24 MiB, ~97.2%<4,417,928 KiB), 187.15 s incl. releases. Earlier fill timed out during server snapshot; partial scan caught missing rows, writer resumed at 519,900.
 
 ### Packed archive
 

@@ -6,7 +6,7 @@ Context biasing reduces Word Error Rate on developer and hexu dictation from **4
 
 ## Architecture and pipeline
 
-Context biasing runs as a two-part, zero-I/O pipeline in `native/hexu-ui/src/dictation/context_bias.rs` wired into `AppState::apply_dictation_actions`.
+Context biasing runs as a two-part, zero-I/O pipeline in `hexu-ui/src/dictation/context_bias.rs` wired into `AppState::apply_dictation_actions`.
 
 1. **Zero-I/O context extraction (`extract_from_state`)**: At dictation stream start, hexu-ui extracts up to 128 deduplicated, priority-ranked terms strictly from already-in-memory `AppState` fields with no disk, git, process, or network I/O:
    - **User custom vocabulary** (highest priority, up to 64 saved entries from **Settings → Voice → Context biasing**).
@@ -24,7 +24,7 @@ Context biasing runs as a two-part, zero-I/O pipeline in `native/hexu-ui/src/dic
 
 ## Benchmark methodology and corpus
 
-The benchmark evaluates the compiled release Rust rescorer (`hexu-ui --bench-dictation-bias`) via `bun scripts/bench-dictation-bias.ts` against a reproducible 90-utterance corpus (639 reference words, 123 tagged domain/workspace terms, 90 active bias terms / 64 wire hints, 200 timed iterations per utterance on Linux x86_64):
+The benchmark evaluates the compiled release Rust rescorer (`hexu-ui --bench-dictation-bias`) via `bun ../hexu-ui/scripts/bench-dictation-bias.ts` against a reproducible 90-utterance corpus (639 reference words, 123 tagged domain/workspace terms, 90 active bias terms / 64 wire hints, 200 timed iterations per utterance on Linux x86_64):
 
 - **Core hexu (20 utterances, 29 terms)**: realistic ASR splits and phonetic confusions across product/subsystem names, plus already-correct baseline terms (`Vulkan`, `Mermaid`, `Paseo`).
 - **Workspace Files (16 utterances, 19 terms)**: spoken filenames with `"dot"` and bare extensions across active hexu-ui/site files (`sidebar.rs`, `voice_settings.rs`, `context_bias.rs`, `build.ts`, `Cargo.toml`, `package.json`, etc.).
@@ -48,7 +48,7 @@ Metrics are defined as:
 | Domain & workspace term accuracy (123 terms) | 5.69% (7/123) | **98.37% (121/123)** | **+92.7 pp** |
 | Control false-positive rate (20 utterances) | 0.00% (0/20) | **0.00% (0/20)** | **0.0 pp (0/188 words)** |
 | Per-utterance rescore latency (release Rust) | 0.0 µs | **18.8 µs p50 · 42.9 µs p95 · 54.5 µs p99** | **18× under 1 ms budget** |
-| Context index build latency (90 terms) | — | **58.9 µs median** | Runs once on finalization |
+| Context index build latency (90 terms) | n/a | **58.9 µs median** | Runs once on finalization |
 
 ### Breakdown by category
 
@@ -59,7 +59,7 @@ Metrics are defined as:
 | Acronyms & Stack | 16 | 75.0% | **4.0%** | 12.5% (4/32) | **93.8% (30/32)** | 2 conservative precision-guarded misses |
 | Custom Vocab & Agents | 12 | 66.2% | **0.0%** | 0.0% (0/19) | **100.0% (19/19)** | User custom terms prioritized first |
 | Multi-Term Mixed | 6 | 103.3% | **0.0%** | 0.0% (0/24) | **100.0% (24/24)** | 4 terms/utterance via DP span selection |
-| English Controls | 20 | 0.0% | **0.0%** | — | **0/20 FP** | Zero characters altered across 188 words |
+| English Controls | 20 | 0.0% | **0.0%** | n/a | **0/20 FP** | Zero characters altered across 188 words |
 
 ### Remaining conservative misses
 
@@ -82,7 +82,8 @@ Both settings are also exposed through the Manager settings tool under the `Voic
 Run the release benchmark and regenerate both the SVG chart and PNG preview:
 
 ```bash
-bun scripts/bench-dictation-bias.ts
+gust cargo build --manifest-path ../hexu-ui/Cargo.toml --locked --release --features bench
+bun ../hexu-ui/scripts/bench-dictation-bias.ts --bin ../hexu-ui/target/release/hexu-ui --svg docs/images/dictation-context-biasing.svg
 ```
 
 Optional flags: `--bin <path-to-hexu-ui>` (reuse an existing `--features bench` release binary), `--svg <path>`, `--png <path>`, and `--json <path>`.

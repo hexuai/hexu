@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
+import { stageBundledPlugins } from "./plugin-staging";
 
 const ROOT = resolve(import.meta.dir, "..");
 const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "sortie", "visual-ask"];
@@ -52,9 +52,8 @@ describe("bundled plugins standalone build and regressions", () => {
   }
 
   test("manager plugin directory has zero @getpaseo/client imports", () => {
-    const managerDir = join(ROOT, "plugins", "manager");
-    const listPath = join(ROOT, "..", "hexu-ui", "manager-files.txt");
-    if (!existsSync(listPath)) return;
+    const uiDir = process.env.HEXU_UI_DIR ?? join(ROOT, "..", "hexu-ui");
+    const listPath = join(uiDir, "manager-files.txt");
     const files = readFileSync(listPath, "utf8")
       .split(/\r?\n/)
       .map((l) => l.trim())

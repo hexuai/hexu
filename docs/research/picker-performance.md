@@ -38,15 +38,14 @@ Cleared ≥10% @ 100 agents (mentions) & 1K (empty split). Empty split: borrowed
 
 ## Reproduction
 
-Repo root w/ pinned `paseo`+npm deps (JSON redraw: Python only):
+The historical measurements use the original binary and script names. Run the following from a detached checkout of `58fedd2` with its pinned `paseo` checkout and npm dependencies. Continue in the same checkout for the verification commands below.
 
 ```sh
-python3 scripts/hexu-ui-scale-report.py --output-stem hexu-ui-pickers
 work=$(mktemp -d)
 for rev in 9570c4c 4e9458a 58fedd2; do
   git worktree add --detach "$work/$rev" "$rev"
-  (cd "$work/$rev/native/hexu-ui" && CARGO_TARGET_DIR="$work/target" cargo build --locked --profile bench-fast --features bench)
-  cp "$work/target/bench-fast/hexu-ui" "$work/$rev.bin" && mkdir "$work/$rev-home"
+  (cd "$work/$rev/native/tpui" && CARGO_TARGET_DIR="$work/target" cargo build --locked --profile bench-fast --features bench)
+  cp "$work/target/bench-fast/tpui" "$work/$rev.bin" && mkdir "$work/$rev-home"
   HOME="$work/$rev-home" "$work/$rev.bin" --bench-scale frame.mention,frame.partial,frame.split_empty > "$work/$rev.json"
 done
 node scripts/session-bench.mjs --candidate 4e9458a --samples 5 > "$work/sessions.json"
@@ -54,9 +53,9 @@ git show 58fedd2:patches/paseo/turn-timing.patch > "$work/turn-timing.patch"
 for m in unit verify; do node scripts/turn-timing-bench.mjs --mode $m --patch "$work/turn-timing.patch"; done
 node scripts/turn-timing-bench.mjs --mode both --patch "$work/turn-timing.patch" --sizes 0,1,10,100,1000,10000,100000 --heads 1,8 --runs 5 --iterations 3000 > "$work/web.jsonl"
 node scripts/turn-timing-bench.mjs --mode both --patch "$work/turn-timing.patch" --sizes 0,1,10,100,1000 --heads 1,8 --runs 5 --iterations 100000 > "$work/short.jsonl"
-scripts/hexu-ui-picker-report.py --before "$work/9570c4c.json" --intermediate "$work/4e9458a.json" --intermediate-revision 4e9458a --after "$work/58fedd2.json" --revision 58fedd2 --session "$work/sessions.json" --web "$work/web.jsonl" --web-short "$work/short.jsonl"
-HEXU_UI_PERF_PERIOD=1000003 scripts/hexu-ui-picker-profile.sh frame.split_empty=10000 "$work/9570c4c.bin" "$work/4e9458a.bin" "$work/split_empty"
-for name in mention partial; do HEXU_UI_PERF_PERIOD=50009 scripts/hexu-ui-picker-profile.sh "frame.$name=10000" "$work/9570c4c.bin" "$work/58fedd2.bin" "$work/$name"; done
+scripts/tpui-picker-report.py --before "$work/9570c4c.json" --intermediate "$work/4e9458a.json" --intermediate-revision 4e9458a --after "$work/58fedd2.json" --revision 58fedd2 --session "$work/sessions.json" --web "$work/web.jsonl" --web-short "$work/short.jsonl"
+TPUI_PERF_PERIOD=1000003 scripts/tpui-picker-profile.sh frame.split_empty=10000 "$work/9570c4c.bin" "$work/4e9458a.bin" "$work/split_empty"
+for name in mention partial; do TPUI_PERF_PERIOD=50009 scripts/tpui-picker-profile.sh "frame.$name=10000" "$work/9570c4c.bin" "$work/58fedd2.bin" "$work/$name"; done
 ```
 
 ## Verification and remaining costs
@@ -64,8 +63,7 @@ for name in mention partial; do HEXU_UI_PERF_PERIOD=50009 scripts/hexu-ui-picker
 [Desktop sweep](../performance/benchmarks/hexu-ui-desktop-check.html) ([JSON](../performance/benchmarks/hexu-ui-desktop-check.json)): 25 workloads, 130 base/98 final pts (forecast stopped some run-2 cases earlier), max +4.4% @ largest shared size (galley lookup `431→450` ins); `direct_10000` within 1%. Find: 716-722M ins/key @ 10K both builds (unmeasured row layout, unresolved stacks; untouched due to height estimates+concurrent edits).
 
 ```sh
-python3 scripts/hexu-ui-scale-report.py --output-stem hexu-ui-desktop-check
-python3 scripts/hexu-ui-scale-report.py --output-stem hexu-ui-desktop-check --cases sort,message,update,history,stream,ui,frame,compose,palette,find --run Baseline@9570c4c="$work/9570c4c.bin" Final@58fedd2="$work/58fedd2.bin"
+python3 scripts/tpui-scale-report.py --output-stem tpui-desktop-check --cases sort,message,update,history,stream,ui,frame,compose,palette,find --run Baseline@9570c4c="$work/9570c4c.bin" Final@58fedd2="$work/58fedd2.bin"
 for rev in 9570c4c 58fedd2; do
   HOME="$work/$rev-home" "$work/$rev.bin" --bench-scale find.type=10000,frame.hover=10000,frame.scroll=10000,frame.long_turn=10000,update.workspace=10000,palette.type=10000 > "$work/$rev-direct.json"
 done

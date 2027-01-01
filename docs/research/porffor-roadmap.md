@@ -2,7 +2,7 @@
 
 Written 2026-12-24 (Paseo v0.22.4). Porffor tracks latest (`make porffor-latest`); cannot pin older versions. [Docs](../README.md) · [Port guide](../guides/porffor-port.md) · [Research](porffor-research.md) · [Active experiments](#active-experiments-in-order)
 
-**Rules:** Vary 1 variable (same Paseo commit, compiler, host, web assets, `scripts/porffor-bench.py` args); compare median CPU (CI release on shared hosts); require `make porffor-parity-check`; log results/negatives in [performance](../performance/performance.md) or [port log](porffor-history.md); serialize builds or isolate `HOME` (cache collides).
+**Rules:** Vary 1 variable (same Paseo commit, compiler, host, web assets, `../hexu-server/scripts/porffor-bench.py` args); compare median CPU (CI release on shared hosts); require [native parity checks](../guides/porffor-port.md#verification-targets); log results/negatives in [performance](../performance/performance.md) or [port log](porffor-history.md); serialize builds or isolate `HOME` (cache collides).
 
 ## Done on 2026-12-24
 

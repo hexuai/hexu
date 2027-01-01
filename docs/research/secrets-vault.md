@@ -20,7 +20,7 @@ Longer term: dedicated native helper launched by hexu-ui over private IPC, no co
 - **`plugins/secrets/`:** `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility), `index.server.ts`, `shared/contracts.ts`, `server/`. Server-only (omit `index.client.tsx` so no compiled UI handles credentials; OS integration in Rust).
 - **Tools/UI:** Manager's `agent.open.before`+`defineAgentTool` (respects provider capabilities/disabled tools); Manager's live sub/reply w/ stronger session binding; Rust integration like Computer Use (Porffor-independent).
 - **Deps/packaging:** Node built-ins, local modules, `@getpaseo/plugin`, `@getpaseo/plugin/server`, `zod`; auto staging + `scripts/bundled-plugins.test.ts`.
-- **Installer finding:** `hexu/plugins.ts` & `src/hexu/src/plugins.rs` default most newly seeded plugins enabled; add explicit disabled defaults for `secrets` in both, preserving user choices.
+- **Installer finding:** `hexu/plugins.ts` & `hexu-cli/src/plugins.rs` default most newly seeded plugins enabled; add explicit disabled defaults for `secrets` in both, preserving user choices.
 
 ## 2. Zero-exposure workflows
 
@@ -61,16 +61,16 @@ Record timestamp, actor, workspace, opaque secret ID, op, destination, approval,
 
 ## 4. Experimental gating and native safety
 
-Add `experimental_secrets_vault: bool` (default `false`) to `AppConfig`; register in `EXPERIMENTAL_FEATURES` (`native/hexu-ui/src/ui/settings.rs`) for reset-all/count/invalidation; add search+Plugins detail view. `SettingsLevel::Experimental` gates discoverability; flag, daemon plugin enablement, trusted local connection, unlocked vault independently gate use. Use `state.features().plugin_subscriptions`+versioned contract (no TP wire changes expected).
+Add `experimental_secrets_vault: bool` (default `false`) to `AppConfig`; register in `EXPERIMENTAL_FEATURES` (`hexu-ui/src/ui/settings.rs`) for reset-all/count/invalidation; add search+Plugins detail view. `SettingsLevel::Experimental` gates discoverability; flag, daemon plugin enablement, trusted local connection, unlocked vault independently gate use. Use `state.features().plugin_subscriptions`+versioned contract (no TP wire changes expected).
 
 ### Approval protocol
 
-Extend `plugins/manager/server/ui-request.ts`: 1 authorized local hexu-ui subscriber bound to account/session (match local `server-id` per `native/hexu-ui/src/manager/bundle.rs`; loopback URL insufficient); fresh single-use request ID, op digest, policy revision, short deadline; native human approval only (Manager/YOLO/generic permission replies cannot approve); cancel on disconnect/timeout/unload/agent cancel; never replay.
+Extend `plugins/manager/server/ui-request.ts`: 1 authorized local hexu-ui subscriber bound to account/session (match local `server-id` per `hexu-ui/src/manager/bundle.rs`; loopback URL insufficient); fresh single-use request ID, op digest, policy revision, short deadline; native human approval only (Manager/YOLO/generic permission replies cannot approve); cancel on disconnect/timeout/unload/agent cancel; never replay.
 
 ### Preventing accidental disclosure
 
-- `native/hexu-ui/src/ui/widgets.rs` password-field behavior, `Palette`, accessible `widget_info`, focus/hover, `confirm_dialog` double-click protection.
-- Keep plaintext out of `AppState`, serialized settings, undo history, accessibility values, and plugin events; exclude secret-bearing values from panic payloads (`native/hexu-ui/src/crash.rs`), logs, telemetry, and bug-report attachments (`native/hexu-ui/src/redact.rs` heuristics insufficient; fixed diagnostic codes).
+- `hexu-ui/src/ui/widgets.rs` password-field behavior, `Palette`, accessible `widget_info`, focus/hover, `confirm_dialog` double-click protection.
+- Keep plaintext out of `AppState`, serialized settings, undo history, accessibility values, and plugin events; exclude secret-bearing values from panic payloads (`hexu-ui/src/crash.rs`), logs, telemetry, and bug-report attachments (`hexu-ui/src/redact.rs` heuristics insufficient; fixed diagnostic codes).
 - Suspend clipboard sync pre-entry through focus restore; block pending clipboard reads from publishing pasted secrets; block Computer Use, dictation, automated screenshots during sensitive dialogs.
 - **Manager snapshot boundary:** keep `buildContextSnapshot` strictly allowlisted and `build_ui_state_snapshot` free of vault data (at most enabled/locked).
 

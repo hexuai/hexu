@@ -1,6 +1,6 @@
 // Runs install.sh for macOS and Linux against a stand-in for GitHub's split repos.
 // On a Mac it uses the real disk image tools, elsewhere fakes of them.
-// Run: HEXU_BINARY=target/debug/hexu node --test scripts/install.test.ts
+// Run: HEXU_BINARY=../hexu-cli/target/debug/hexu node --test scripts/install.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -468,8 +468,8 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
         : "";
   if (realHost === "") return;
 
-  const binaryPath = process.env.HEXU_BINARY ?? join(import.meta.dirname, "..", "builds", `hexu-${realHost}`);
-  if (!existsSync(binaryPath)) return;
+  const binaryPath = process.env.HEXU_BINARY ?? join(import.meta.dirname, "../../hexu-cli/target/debug/hexu");
+  if (!existsSync(binaryPath)) throw new Error("Build hexu-cli or set HEXU_BINARY to the CLI executable");
   const hexuBinary = readFileSync(binaryPath);
   const makeMockServer = (ver: string, innerBin = "hexu-server") =>
     [

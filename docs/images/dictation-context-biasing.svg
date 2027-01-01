@@ -224,5 +224,5 @@
 
 
   <!-- Footer -->
-  <text x="24" y="734" class="foot">Reproduce: bun scripts/bench-dictation-bias.ts · Engine: native/hexu-ui/src/dictation/context_bias.rs · Report: docs/research/dictation-context-biasing.md</text>
+  <text x="24" y="734" class="foot">Engine: hexu-ui/src/dictation/context_bias.rs · Reproduction: docs/research/dictation-context-biasing.md</text>
 </svg>

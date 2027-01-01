@@ -14,7 +14,7 @@ Native Rust desktop app (fastframe, egui, wgpu) for coding agents across pluggab
 
 ## Install or build
 
-Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases](https://github.com/maci0/hexu/releases). [UI and daemon release separately](../releases/releases.md#release-tracks), so Latest may bundle an older desktop.
+Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases](https://github.com/maci0/hexu-ui/releases). [UI and daemon release separately](../releases/releases.md#release-tracks), so check each component in its own repository.
 
 | Platform | Steps and requirements |
 | --- | --- |
@@ -46,9 +46,9 @@ hexu keeps its current version and the 3 before it: in [`versions/hexu-ui`](daem
 A version that hangs without a window is not ended. End it and start hexu again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
 [Source build](https://github.com/maci0/hexu-ui) (Rust 1.98+, Zig 0.17+):
-1. `make hexu-ui` (or `make hexu-ui HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
+1. `make release` (or `make release HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
 2. Launch `./builds/hexu-ui/hexu-ui` (`hexu-ui.exe`); [connect](#connect-to-a-daemon).
-3. `make hexu-ui-check` tests desktop and mobile.
+3. `make check` tests desktop and mobile.
 
 Swift AppKit shell: [macOS builds](https://github.com/maci0/hexu-ui/tree/main/macos).
 

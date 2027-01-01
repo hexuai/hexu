@@ -36,11 +36,11 @@ porffor_checkout=/path/to/prepared/porffor
 
 # Compile one native client entry to a shared library
 export PORF_ENTRY="$porffor_checkout/runtime/index.js"
-node scripts/build-porffor-plugin-so.mjs \
+node ../hexu-server/scripts/build-porffor-plugin-so.mjs \
   examples/plugins/build-monitor/index.hexu.tsx /tmp/build-monitor.so
 
 # Check plugin error isolation and Manager RPCs
-node scripts/porffor-plugin-error-check.ts "$porffor_checkout"
+node ../hexu-server/scripts/porffor-plugin-error-check.ts "$porffor_checkout"
 ```
 
 See the [plugin examples gallery](../../examples/plugins/README.md) for runnable patterns across all adapters.

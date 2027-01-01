@@ -2,8 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stageSubscriptionImport } from "./stage-subscription-import";
-import { signInTicket } from "./subscription-handoff";
+import { signInTicket, stageSubscriptionImport } from "./plugin-staging";
 
 test("the staged service registers each isolated sign-in once", async () => {
   const root = mkdtempSync(join(tmpdir(), "hexu-ui-handoff-"));

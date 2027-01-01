@@ -1,22 +1,8 @@
-# Build output
-/builds/
-/dist/
-/hexu/version.ts
-target/
-/native/tp3-napi/*.node
+# Plugin dependencies and Parquet writer builds
 node_modules/
-__pycache__/
-*.py[cod]
-
-# makepkg
-/pkg/
-/src/*
-!/src/hexu/
-!/src/installer/
-*.pkg.tar*
+target/
 
 # Local work
-/.deps/
 /.scratch/
 /work/
 .env
@@ -33,6 +19,3 @@ CLAUDE.local.md
 *.sw[op]
 *~
 .DS_Store
-
-# Profiles
-perf.data*

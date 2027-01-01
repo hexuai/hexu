@@ -1,6 +1,6 @@
 # Exhaustive hexu-ui User Interaction Catalog
 
-Complete inventory of every user interaction across `native/hexu-ui` (23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `SettingsSection` tabs, 28 remappable `ShortcutAction` bindings, fixed shortcuts, window chrome, overlays, dialogs, ambient modes, media/markdown viewers, and shared widget primitives), mapped to source files and rendering panes.
+Complete inventory of every user interaction across `hexu-ui` (23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `SettingsSection` tabs, 28 remappable `ShortcutAction` bindings, fixed shortcuts, window chrome, overlays, dialogs, ambient modes, media/markdown viewers, and shared widget primitives), mapped to source files and rendering panes.
 
 ---
 
@@ -19,10 +19,10 @@ Complete inventory of every user interaction across `native/hexu-ui` (23 `Active
 | 9 | Conversation Timeline (Scroll, Messages, Tools, Work Cards, Permissions, Questions, Waterfall, Turn Rail, Find, Overview) | `Conversation`, `Overlay` | `ui/timeline/*`, `ui/question.rs`, `ui/execution_timeline.rs`, `ui/turn_rail.rs`, `ui/find.rs`, `ui/overview.rs` |
 | 10 | Right Explorer (10 Tabs: Files, Changes + Diff Popup, Tasks, Disk, Processes, Subagents, Board, Sortie, Memory, CUA) | `Explorer`, `Overlay` | `ui/explorer.rs`, `ui/explorer/*`, `ui/disk.rs`, `ui/cua.rs` |
 | 11 | Terminals & Embedded Browser | `Page` / Split Pane | `ui/terminal.rs`, `ui/browser.rs` |
-| 12 | Monitoring — Resources, Process Details, Filesystem, Storage, Cleanup/Scratch/Stale/Agent Data | `Page` | `ui/processes.rs`, `ui/processes/details.rs`, `ui/fs_stats.rs`, `ui/storage.rs`, `ui/suggestions.rs`, `ui/scratch.rs`, `ui/stale.rs`, `ui/agent_data.rs` |
+| 12 | Monitoring – Resources, Process Details, Filesystem, Storage, Cleanup/Scratch/Stale/Agent Data | `Page` | `ui/processes.rs`, `ui/processes/details.rs`, `ui/fs_stats.rs`, `ui/storage.rs`, `ui/suggestions.rs`, `ui/scratch.rs`, `ui/stale.rs`, `ui/agent_data.rs` |
 | 13 | Schedules, Better Paseo (Details Panel, Kanban Board, Sidebar Card), Hive, Arena, Agent Graph | `Page`, `Sidebar`, `Conversation` | `ui/schedules.rs`, `ui/better_paseo.rs`, `ui/hive/*`, `ui/arena/*`, `ui/agent_graph/*` |
 | 14 | Statistics, Workspace Map, Sweep, Session Import, Bug Reports, Visual Ask & MicroVM | `Page`, `Overlay` | `ui/statistics.rs`, `ui/workspace_map.rs`, `ui/sweep.rs`, `ui/session_import.rs`, `ui/bug_reports.rs`, `ui/visual_ask/*`, `ui/microvm.rs` |
-| 15 | Ambient Modes — Vibe Mode (Record/Stream/Potato/Dock Orb) & Stroll | Fullscreen / `Overlay` | `ui/vibe/*`, `ui/stroll.rs` |
+| 15 | Ambient Modes – Vibe Mode (Record/Stream/Potato/Dock Orb) & Stroll | Fullscreen / `Overlay` | `ui/vibe/*`, `ui/stroll.rs` |
 | 16 | Settings (20 Sections), Setup Wizard / Tour, Accounts & Subscriptions, Plugins, Skills, YOLO & Shared Widgets | `Page`, `Overlay` | `ui/settings/*`, `ui/daemon_settings/*`, `ui/voice_settings.rs`, `ui/setup/*`, `ui/accounts/*`, `ui/plugins/*`, `ui/plugin_settings/*`, `ui/skills/*`, `ui/yolo.rs`, `ui/widgets.rs` |
 
 ---
@@ -155,7 +155,7 @@ Complete inventory of every user interaction across `native/hexu-ui` (23 `Active
 
 ---
 
-## 12. Monitoring — Resources, Filesystem, Storage, Suggestions, Scratch, Stale & Agent Data
+## 12. Monitoring – Resources, Filesystem, Storage, Suggestions, Scratch, Stale & Agent Data
 
 | Surface | Interaction & Trigger | Exact Behavior & State / Pane Affected | Source |
 |---|---|---|---|
@@ -189,7 +189,7 @@ Complete inventory of every user interaction across `native/hexu-ui` (23 `Active
 
 ---
 
-## 15. Ambient Modes — Vibe Mode & Stroll
+## 15. Ambient Modes – Vibe Mode & Stroll
 
 | Surface | Interaction & Trigger | Exact Behavior & State / Pane Affected | Source |
 |---|---|---|---|

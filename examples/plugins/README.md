@@ -2,9 +2,9 @@
 
 Choose a pattern below, then follow the [authoring guide](../../docs/guides/writing-plugins.md) to install it on a test daemon or use it as a starting point.
 
-Run install commands from the checkout root. To install directly into a running test daemon on port 6778, use `hexud --host localhost:6778 plugin install <path>` (or `paseo --host localhost:6778 plugin install <path>` on upstream Paseo). The `make porffor-plugin-error-check` target runs every example in the table.
+Run install commands from the hexu checkout root. The installed Paseo backend uses the compatibility command `hexud`. To install directly into a running test daemon on port 6778, use `hexud --host localhost:6778 plugin install <path>` (or `paseo --host localhost:6778 plugin install <path>` on upstream Paseo).
 
-To test one pattern, use `make porffor-plugin-examples-check PLUGIN_EXAMPLE=focus-timer` with its directory name. Use `external-repo-starter` for the subfolder template.
+Follow [Verify both halves](../../docs/guides/writing-plugins.md#verify-both-halves) to run the full gallery. Append a directory name such as `focus-timer` to test one pattern. Use `external-repo-starter` for the subfolder template.
 
 | Pattern | Adapter | Slots | Manager actions | Install from checkout root |
 | --- | --- | --- | --- | --- |

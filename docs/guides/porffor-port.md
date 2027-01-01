@@ -35,8 +35,6 @@ Fails on any exit code, stdout/stderr, or `config.json` diff (only home path nor
 
 ## Upstream Paseo test suite
 
-[![hexu-paseo tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/maci0/hexu/main/docs/badges/upstream-paseo-tests.json)](../badges/upstream-paseo-tests.json)
-
 [upstream-paseo-tests.ts](https://github.com/maci0/hexu-server/blob/main/scripts/upstream-paseo-tests.ts) runs `packages/cli/tests/run-all.ts` from `HEXU_PASEO_DIR` (default `../hexu-paseo`) against the native server bundle. See [recorded failures](../research/porffor-history.md#paseo-v0230-upstream-tests) for historical results. The backend's CI and release workflows live in [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo).
 
 Linux x64 needs `clang`, libuv/OpenSSL/Brotli/zstd/zlib headers, and the test suite's coding tools on `PATH`. Use an isolated home and pass the bundle directly to the test runner. Write verification output into the temporary directory.
@@ -57,6 +55,8 @@ The summary lists failures and skipped cases.
 The [server Makefile](https://github.com/maci0/hexu-server/blob/main/Makefile) owns the native compiler and parity targets.
 
 - `make porffor-smoke` runs the native compatibility checks, including event loop, signals, and Node parity.
+- [Standard client check](https://github.com/maci0/hexu-server/blob/main/scripts/porffor-standard-client-check.ts) exercises the native daemon with stock clients. See the [switch scenario](../research/daemon-adapters.md).
+- `node scripts/porffor-speech-check.mjs builds/porffor/hexu-paseo-speech-worker` checks speech IPC. Pass a models directory as the second argument to include Piper and Whisper.
 - `make porffor-sqlite-check` verifies SQLite bindings, transactions, and reopen behavior.
 - `make porffor-web-ui` builds the backend's bundled web assets and verifies `index.html`.
 - `python3 scripts/porffor-daemon-check.py /path/to/hexu-server-linux-x64` exercises daemon lifecycle. Pass `--terminal-restart` to check terminal survival.

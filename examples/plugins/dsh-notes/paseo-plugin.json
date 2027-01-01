@@ -1,7 +1,7 @@
 {
   "id": "dsh-notes",
   "name": "DSH Notes",
-  "description": "Example plugin written for DeepSeek Harness.",
+  "description": "Example plugin written for the DSH browser adapter.",
   "managerActions": {
     "notes.list": { "title": "List notes", "effect": "read", "route": "GET /notes" },
     "notes.add": {

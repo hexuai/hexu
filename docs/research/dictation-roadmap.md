@@ -12,7 +12,7 @@ Primary metrics: (1) last-word-to-final latency, (2) word/number/name accuracy, 
 
 ## D1: recordings and timing
 
-Record coding prompts (paths, flags, branches, versions, numbers) EN/ZH/mixed, good/bad mics, mid-sentence pauses; hand-transcribe; exclude recordings from public repo. Extend `scripts/stt-benchmark-lab.ts`: real-time pacing, first text, first right word, last-word-to-final latency, number/name recall, streaming errors (currently ignored). Script overwrites `transcription-benchmark.md` incl. hand-written sections (summary, §8): write tables to separate file, raw JSON in `docs/` (not `/tmp`). **Done:** 2 runs match rankings without 11 s clip.
+Record coding prompts (paths, flags, branches, versions, numbers) EN/ZH/mixed, good/bad mics, mid-sentence pauses; hand-transcribe; exclude recordings from public repo. Extend `../hexu-server/scripts/stt-benchmark-lab.ts`: real-time pacing, first text, first right word, last-word-to-final latency, number/name recall, streaming errors (currently ignored). Script overwrites `transcription-benchmark.md` incl. hand-written sections (summary, §8): write tables to separate file, raw JSON in `docs/` (not `/tmp`). **Done:** 2 runs match rankings without 11 s clip.
 
 ## D2: end of speech
 
