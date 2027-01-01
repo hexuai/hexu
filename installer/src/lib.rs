@@ -1,5 +1,6 @@
 pub mod fs_ops;
 pub mod net;
+mod trust;
 pub mod win_system;
 
 #[cfg(windows)]
