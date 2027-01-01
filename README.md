@@ -46,7 +46,7 @@ Keep `hexu-server` running across reboots:
 
 | Component | Repository | Role |
 | --- | --- | --- |
-| **`hexu-ui`** | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
+| **`hexu-ui`** | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), with an experimental browser build and shared code for the [separate mobile apps](docs/user/mobile.md). |
 | **`hexu` CLI** | [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
 | **`hexu-installer`** | [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
 | **`hexu-server`** | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |

@@ -8,7 +8,8 @@
 
 - [Getting started](user/getting-started.md) · Install, set up, connect or try side by side
 - [Migration guide](migration.md) · Upgrade from Paseo or TurboPaseo to standalone Hexu on Linux, macOS or Windows, including backups, service cutover and rollback
-- [Desktop app (`hexu-ui`)](user/desktop-app.md) · Workspaces, splits, Computer Use, Manager, Hive, Arena, themes, mobile and web
+- [Desktop app (`hexu-ui`)](user/desktop-app.md) · Workspaces, splits, Computer Use, Manager, Hive, Arena, and themes
+- [Mobile apps](user/mobile.md) · Pair a phone or enter a direct WebSocket address
 - [CLI and remote hosts](user/cli-and-hosts.md) · Services, SSH, pairing, terminals, events, limits and mounts
 - [Plugins](user/plugins.md) · Install via Settings or CLI, check bundled defaults
 - [Skills](user/skills.md) · Manage local `SKILL.md` directories
@@ -19,7 +20,7 @@ Stable references for `hexu.ai`
 - [Daemon and CLI reference including migration, limits, XFS and scripting](guides/daemon.md)
 - [Repository plugin installation](guides/external-plugins.md)
 - [Model pricing, reasoning effort and rate updates](guides/model-usage.md)
-- [Mobile client](https://github.com/hexuai/hexu-ui/blob/main/mobile/README.md) · [Web client (experimental)](https://github.com/hexuai/hexu-ui/blob/main/web/README.md)
+- [Web client (experimental)](https://github.com/hexuai/hexu-ui/blob/main/web/README.md)
 
 ## Architecture and subsystems
 

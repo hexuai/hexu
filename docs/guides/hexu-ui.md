@@ -2,7 +2,7 @@
 
 Run coding agents across [backends](../reference/backends.md) and review work beside terminals or browsers. Native Rust (fastframe, egui, wgpu). Screenshots use demo data.
 
-[All docs](../README.md) · [Daemon](daemon.md) · [Mobile](https://github.com/hexuai/hexu-ui/tree/main/mobile)
+[All docs](../README.md) · [Daemon](daemon.md) · [Mobile apps](../user/mobile.md)
 
 - **Start:** [Install/build](#install-or-build) · [Wizard](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Compatibility](#daemon-compatibility) · [Runtimes](#local-daemon-control)
 - **Navigate:** [Workspaces](#workspaces-and-agents) · [Find](#finding-a-workspace) · [Sweep](#sweep) · [Import](#importing-sessions) · [Changes](#agents-and-changes)
@@ -46,7 +46,7 @@ hexu keeps the current and 3 previous versions in [`versions/hexu-ui`](daemon.md
 [Source build](https://github.com/hexuai/hexu-ui) (Rust 1.98+, Zig 0.17+):
 1. `make release` (or `make release HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
 2. Launch `./builds/hexu-ui/hexu-ui` (`hexu-ui.exe`); [connect](#connect-to-a-daemon).
-3. `make check` tests desktop and mobile.
+3. `make check` runs the desktop crate’s tests. The Android and iOS checkouts have their own test suites.
 
 Swift AppKit shell: [macOS builds](https://github.com/hexuai/hexu-ui/tree/main/macos).
 
