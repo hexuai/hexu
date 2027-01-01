@@ -62,7 +62,7 @@ Opens on first launch. Reopen via **Settings → Setup wizard** or Command Cente
 
 1. Choose a [settings level](#find-a-setting). Permissions stay unchanged.
 2. **How do you use AI?** sets initial sidebar tools, CPU activity and FPS HUD. **Just getting started**, **Daily builder**, **Orchestrating a fleet** and **Daredevil** are available. Daredevil also enables experiments without arming YOLO. Adjust **Settings → Plugins** later. Rerunning preserves manual edits unless you select a preset.
-3. Keep the connection, **Install and start** locally, connect remotely or **Skip for now** (offline).
+3. Keep the connection, choose **Install and start** locally, or choose **Connect to another computer**. For another computer, paste its complete pairing link or enter its WebSocket address. Use **Skip for now** to set up a connection later.
 4. Review detected tools, paths and logins (`PATH`, Homebrew, winget, MSYS2). If none, check Node.js/npm and choose **Install and set up**. hexu verifies downloads and rescans. **Installation details** gives the manual command.
 5. **Reuse** copies file logins into private local Subscriptions profiles, preserving originals. Sign in again on expiry. Alternatively **Sign in fresh** (Keychain or older Subscriptions plugin) or **Skip**. Manage remote accounts in host [Subscriptions](#subscriptions).
 6. Preview layout, [**Feel**](#playful-or-calm), send shortcut and alerts. **Enable dictation** downloads a language/hardware-matched model. **Show advanced settings** selects provider, model and device.
