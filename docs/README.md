@@ -1,6 +1,6 @@
 # hexu documentation
 
-[Interactive tour](https://hexu.ai/) · [Quickstart](../README.md#quickstart)
+[Interactive tour](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart)
 
 [Getting started](#getting-started) · [hexu-ui](#using-hexu-ui) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
 
@@ -65,6 +65,8 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 - [SQLite/libSQL/Turso](research/turso-vs-sqlite.md): queries, contention, scaling
 
 ## Architecture and research
+
+- [Daemon adapters and plugin boundaries](research/daemon-adapters.md)
 
 [hexu-ui backends](reference/backends.md) describes how hexu-ui connects to an agent server and how to add another kind.
 
