@@ -1,6 +1,6 @@
 # Getting started
 
-Install and verify hexu in under five minutes. Already running a daemon? [Connect directly](#connect-to-an-existing-backend) or [isolate a trial](../guides/daemon.md#side-by-side-trial) with separate `HEXU_PREFIX`, `PASEO_HOME` and `PASEO_LISTEN`.
+Install and verify hexu. If you already run a daemon, [connect directly](#connect-to-an-existing-backend) or [start a trial in a separate home](../guides/daemon.md#side-by-side-trial).
 
 ## Install hexu
 

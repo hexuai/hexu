@@ -120,7 +120,7 @@ hexu --version
 hexu-ui --version
 ```
 
-The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/server/paseo` to an existing `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and universal macOS DMG) are consolidated in [hexuai/hexu Releases](https://github.com/hexuai/hexu/releases) and linked directly from [hexu.ai](https://hexu.ai), while raw component binaries live in `hexuai/hexu-cli`, `hexuai/hexu-ui`, and `hexuai/hexu-server`.
+The installer installs `hexu`, `hexu-ui`, and `hexu-server` with precompiled built-in plugins. It links `~/.hexu/server/paseo` to an existing `~/.paseo`. For standalone downloads, see [release tracks](releases/releases.md#release-tracks).
 
 ### Windows
 
@@ -273,7 +273,7 @@ Confirm:
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
 3. Bundled plugins start cleanly with zero runtime native compilation (`~/.hexu/server/paseo/native-plugins` stays empty).
 4. Open Manager chat and confirm your saved memories from `~/.hexu/server/paseo/plugin-data/manager/memory.json` are present.
-5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
+5. Check the [installed gateway release](releases/releases.md#release-tracks) in `hexu status`. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
 
 ---
 
