@@ -171,17 +171,12 @@ function createFixtureDb(
 }
 
 describe("resolveHexuUiStateDir", () => {
-  test("respects XDG_STATE_HOME, Windows LOCALAPPDATA, and default home", () => {
-    expect(resolveHexuUiStateDir({ XDG_STATE_HOME: "/custom/state" }, "linux", "/home/u")).toBe(
-      "/custom/state/hexu-ui",
-    );
-    expect(resolveHexuUiStateDir({ XDG_STATE_HOME: "relative/state" }, "linux", "/home/u")).toBe(
-      "/home/u/.local/state/hexu-ui",
-    );
-    expect(resolveHexuUiStateDir({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32", "C:\\Users\\u")).toBe(
-      join("C:\\Users\\u\\AppData\\Local", "hexu-ui"),
-    );
-    expect(resolveHexuUiStateDir({}, "linux", "/home/u")).toBe("/home/u/.local/state/hexu-ui");
+  test("respects HEXU_HOME and the default home", () => {
+    expect(resolveHexuUiStateDir({ HEXU_HOME: "/custom/hexu" }, "linux", "/home/u")).toBe("/custom/hexu/ui");
+    expect(resolveHexuUiStateDir({ HEXU_HOME: "~/trial" }, "linux", "/home/u")).toBe("/home/u/trial/ui");
+    expect(resolveHexuUiStateDir({ HEXU_HOME: "relative" }, "linux", "/home/u")).toBeNull();
+    expect(resolveHexuUiStateDir({}, "win32", "C:\\Users\\u")).toBe(join("C:\\Users\\u", ".hexu", "ui"));
+    expect(resolveHexuUiStateDir({}, "linux", "/home/u")).toBe("/home/u/.hexu/ui");
     expect(resolveHexuUiStateDir({}, "linux", "relative-home")).toBeNull();
   });
 });
@@ -414,13 +409,13 @@ describe("queryStatistics", () => {
     expect(existsSync(`${dbPath}-shm`)).toBe(false);
   });
 
-  test("reads WAL-mode database read-only and works via manager_statistics tool with XDG_STATE_HOME", async () => {
-    const xdgHome = makeTempDir();
-    const stateDir = join(xdgHome, "hexu-ui");
+  test("reads WAL-mode database read-only and works via manager_statistics tool with HEXU_HOME", async () => {
+    const hexuHome = makeTempDir();
+    const stateDir = join(hexuHome, "ui");
     createFixtureDb(stateDir, { wal: true });
 
-    const prevXdg = process.env.XDG_STATE_HOME;
-    process.env.XDG_STATE_HOME = xdgHome;
+    const previous = process.env.HEXU_HOME;
+    process.env.HEXU_HOME = hexuHome;
     try {
       const storeDir = makeTempDir("manager-store-");
       const tools = buildManagerAgentTools({
@@ -443,7 +438,7 @@ describe("queryStatistics", () => {
       expect(JSON.stringify(parsed)).not.toContain(TOKEN_SENTINEL);
 
       // Missing DB returns explicit unavailable with isError: true
-      process.env.XDG_STATE_HOME = makeTempDir("manager-stats-missing-");
+      process.env.HEXU_HOME = makeTempDir("manager-stats-missing-");
       const missingOut = await statsTool!.execute(
         { range: "7d" },
         { paseo: {} as never, signal: new AbortController().signal },
@@ -453,8 +448,8 @@ describe("queryStatistics", () => {
       expect(missingParsed.status).toBe("unavailable");
       expect(missingParsed.totals).toBe("unavailable");
     } finally {
-      if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = prevXdg;
+      if (previous === undefined) delete process.env.HEXU_HOME;
+      else process.env.HEXU_HOME = previous;
     }
   });
 });

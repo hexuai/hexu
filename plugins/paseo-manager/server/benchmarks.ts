@@ -1,10 +1,10 @@
 import { open } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { UiBridge } from "./actions";
+import { resolveHexuUiStateDir } from "./statistics";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -157,19 +157,6 @@ const subscriptionSummarySchema = z.object({
     }),
   ),
 });
-
-const IS_WIN = process.platform === "win32";
-
-export function defaultStateDir(): string | null {
-  const xdg = process.env.XDG_STATE_HOME;
-  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, "hexu-ui");
-  if (IS_WIN && process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA)) {
-    return path.join(process.env.LOCALAPPDATA, "hexu-ui");
-  }
-  const home = homedir();
-  if (home && path.isAbsolute(home)) return path.join(home, ".local", "state", "hexu-ui");
-  return null;
-}
 
 export function withoutModelSuffix(model: string): string {
   const bracketIdx = model.indexOf("[");
@@ -500,7 +487,7 @@ export async function loadOrRefreshBenchmarks(
   options: BenchmarkLoadOptions = {},
 ): Promise<LoadedBenchmarks> {
   const nowMs = options.nowMs ?? Date.now();
-  const cacheDir = options.cacheDir === undefined ? defaultStateDir() : options.cacheDir;
+  const cacheDir = options.cacheDir === undefined ? resolveHexuUiStateDir() : options.cacheDir;
   const maxBytes = options.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const disableNetwork = options.disableNetwork === true || process.env.NODE_ENV === "test";
 

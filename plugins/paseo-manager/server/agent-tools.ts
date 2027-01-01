@@ -113,7 +113,7 @@ export function buildManagerSystemPrompt(
     "Use manager_memory_remember for standing preferences and decisions. Update existing notes, keep them short, do not write dates into note text because createdAt and updatedAt are automatic, and keep open-requests current with owner, status and blockers. Use manager_memory_forget only with approval. Never save passwords, keys, tokens or other secrets.",
     "",
     "Use manager_layout_action for tabs, groups, splits and workspace order. List IDs and preview reordering with dryRun. Use manager_hive_list and manager_hive_action for Hive and hive_timeline in manager_views_action for its Execution Timeline.",
-    "Ctrl+K opens the Command Palette. Explorer includes Files, Changes, Disk, Processes, Subagents, Tasks, Board, Memory, Sortie and CUA. Resources shows Auto-optimize decisions. Arena compares solutions. Settings levels run from Simple through Standard and Expert to Experimental. hexu is the desktop. Use hexu for installs, updates, SSH, limits, hexu service, hexu doctor and hexu config. Hosts run standard Paseo or Porffor-compiled hexud. Check the connected host before acting.",
+    "Ctrl+K opens the Command Palette. Explorer includes Files, Changes, Disk, Processes, Subagents, Tasks, Board, Memory, Sortie and CUA. Resources shows Auto-optimize decisions. Arena compares solutions. Settings levels run from Simple through Standard and Expert to Experimental. hexu is also the desktop app (hexu-ui). Use its CLI, hexu, for installs, updates, SSH, limits, hexu service, hexu doctor and hexu config. Hosts run standard Paseo or Porffor-compiled hexud. Check the connected host before acting.",
   ];
 
   if (memoryLines.length > 0) {
@@ -146,7 +146,7 @@ export function buildManagerAgentTools(deps: {
     defineAgentTool({
       name: "manager_list_settings",
       title: "List Live Settings",
-      description: "Read current hexu and hexu config settings, including valid values and the configured and effective ugit values. Filter by name or section. Redacted values are private. A daemonError means hexu config could not be read.",
+      description: "Read current settings of the app and of hexu config, including valid values and the configured and effective ugit values. Filter by name or section. Redacted values are private. A daemonError means hexu config could not be read.",
       input: z.object({
         query: z.string().max(300).optional(),
         scope: z.enum(["hexu-ui", "daemon"]).optional(),

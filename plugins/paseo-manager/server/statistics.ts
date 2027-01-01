@@ -136,22 +136,17 @@ function isAbsoluteForPlatform(p: string, isWindows: boolean): boolean {
 }
 
 /**
- * Mirrors native/hexu-ui/src/session.rs resolve_state_dir:
- * $XDG_STATE_HOME/hexu-ui, %LOCALAPPDATA%\hexu-ui on Windows, or ~/.local/state/hexu-ui.
+ * Mirrors native/hexu-ui/src/session.rs state_dir: $HEXU_HOME/ui, or ~/.hexu/ui.
  */
 export function resolveHexuUiStateDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string | null {
-  const isWindows = platform === "win32";
-  const absolute = (raw: string | undefined) =>
-    raw && isAbsoluteForPlatform(raw, isWindows) ? raw : null;
-  const base =
-    absolute(env.XDG_STATE_HOME) ??
-    (isWindows ? absolute(env.LOCALAPPDATA) : null) ??
-    (absolute(home) ? join(home, ".local", "state") : null);
-  return base ? join(base, "hexu-ui") : null;
+  const isAbsolute = (path: string) => isAbsoluteForPlatform(path, platform === "win32");
+  const set = env.HEXU_HOME?.replace(/^~(?=$|[\\/])/, home);
+  if (set) return isAbsolute(set) ? join(set, "ui") : null;
+  return isAbsolute(home) ? join(home, ".hexu", "ui") : null;
 }
 
 function roundUsd(value: number): number {
