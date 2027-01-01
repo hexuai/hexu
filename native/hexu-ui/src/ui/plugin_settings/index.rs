@@ -433,7 +433,7 @@ mod tests {
         let logs = HashMap::new();
         let view = PluginsView {
             connected: true,
-            manager_install: None,
+            manager_install: None, repo_host: None, workspace_folder: None,
             gallery: &gallery,
             features: Default::default(),
             plugins: &plugins,

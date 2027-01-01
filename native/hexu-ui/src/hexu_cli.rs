@@ -157,7 +157,7 @@ pub struct UpdateOutcome {
 }
 
 /// Where `hexu` is, or its name if it can only be on the PATH.
-fn program() -> PathBuf {
+pub(crate) fn program() -> PathBuf {
     let name = if cfg!(windows) { "hexu.exe" } else { "hexu" };
     let in_folder = |folder: &Path| Some(folder.join("bin").join(name)).filter(|path| path.is_file());
     if let Some(folder) = std::env::var_os("HEXU_PREFIX").filter(|value| !value.is_empty()).map(PathBuf::from) {
@@ -1432,7 +1432,7 @@ fn parse_json<T: DeserializeOwned>(text: &str, label: &str) -> Result<T, Trouble
 }
 
 /// Extracts `error.message` and optional `error.hint` from `hexu`'s JSON error output.
-fn error_detail(text: &str) -> String {
+pub(crate) fn error_detail(text: &str) -> String {
     let text = text.rsplit_once(STARTED).map_or(text, |(_, text)| text.trim());
     if text.is_empty() {
         return "hexu ended without a message".to_owned();
