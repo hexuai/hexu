@@ -21,14 +21,13 @@
 
 ```sh
 curl -fsSL https://hexu.ai/install.sh | sh
-hexu start && hexu status
 ```
 
-Then open `hexu-ui` (`open -a hexu` on macOS). The setup wizard detects installed coding tools or imports existing sign-ins.
+Follow the shell setup instructions the installer prints. Open Hexu to connect to a daemon or set one up. For headless setup or a delayed download, see [Getting started](docs/user/getting-started.md#linux-x64-and-macos-13).
 
 ### Windows x64
 
-Download `hexu-installer-windows-x64.exe` from [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` from [`hexuai/hexu-cli` Releases](https://github.com/hexuai/hexu-cli/releases) and run `hexu install`.
+Download `hexu-installer-windows-x64.exe` and its `.sha256` file from [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases). Follow [Windows setup](docs/user/getting-started.md#windows-x64) to verify and run the installer.
 
 ### Service management
 

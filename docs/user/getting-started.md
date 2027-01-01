@@ -14,28 +14,33 @@ Install `hexu`, `hexu-server` and `hexu-ui`.
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
-Follow the printed shell setup commands before running `hexu`. For a custom install, keep the same `HEXU_PREFIX` in shells where you use it. If the installer reports that a server build is unavailable, save the printed retry command and run it once a build ships.
+Follow the printed shell setup commands before running `hexu`. For a custom install, keep the same `HEXU_PREFIX` in shells where you use it.
 
-Start and check the local daemon.
+If the installer reports that a server build is unavailable, use the desktop app to [connect to an existing backend](#connect-to-an-existing-backend), or run the printed retry command once a build ships.
+
+If you installed a local server, open Hexu and follow the setup wizard. For terminal-only setup, start the daemon and check its status.
 
 ```sh
 hexu start
 hexu status
 ```
 
-Launch `hexu-ui` (`open -a hexu` on macOS). [Desktop-only packages](../guides/hexu-ui.md#install-or-build) include AppImage, Flatpak and universal macOS DMG.
+Launch `hexu-ui` on Linux, or open Hexu from Applications on macOS. [Desktop-only packages](../guides/hexu-ui.md#install-or-build) include AppImage, Flatpak and universal macOS DMG.
 
 ### Windows x64
 
-[Download](../../README.md#windows-x64) `hexu-installer-windows-x64.exe` and its `.sha256` file from the same release. In PowerShell, open the download folder and compare the hashes before running the installer.
+Download `hexu-installer-windows-x64.exe` and its `.sha256` file from the same [installer release](https://github.com/hexuai/hexu/releases). In PowerShell, open the download folder and compare the hashes before running the installer.
 
 ```powershell
-$expected = (Get-Content .\hexu-installer-windows-x64.exe.sha256 -Raw).Trim().Split(' ')[0]
-$actual = (Get-FileHash .\hexu-installer-windows-x64.exe -Algorithm SHA256).Hash
+$file = '.\hexu-installer-windows-x64.exe'
+$expected = ((Get-Content -LiteralPath "${file}.sha256" -Raw -ErrorAction Stop).Trim() -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
 $actual -eq $expected
 ```
 
-If the comparison returns `True`, run the installer. It updates your `PATH`, registers the Start Menu shortcut and `hexu://` links, and opens Hexu.
+If the comparison returns `True`, run the installer. Setup adds Hexu to your user `PATH` and Start menu and registers `hexu://` links. Use **Launch hexu** when setup finishes. If the hashes differ, download both files again from the same release.
+
+For the standalone desktop app, use `hexu-ui-windows-x64.exe` and its `.sha256` file in the same check. If the hashes match, open the app directly.
 
 To install from PowerShell without opening Hexu afterward, run this from the
 folder containing the installer.
