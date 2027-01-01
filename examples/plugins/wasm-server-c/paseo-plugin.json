@@ -1,0 +1,7 @@
+{
+  "id": "wasm-server-c",
+  "name": "Tally (C)",
+  "description": "Keep a shared tally across server restarts.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "wasm": { "abi": 1, "server": "server.wasm" }
+}
