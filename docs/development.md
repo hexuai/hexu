@@ -21,16 +21,16 @@ Wrap Cargo and Zig invocations with `gust` to saturate remote Sortie workers and
 gust workers list
 
 # Run hexu CLI tests (maci0/hexu-cli)
-cd ../hexu-cli && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-cli && gust cargo test --locked -j 64
 
 # Run Windows installer crate tests (maci0/hexu-cli/installer)
-cd ../hexu-cli/installer && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-cli/installer && gust cargo test --locked -j 64
 
 # Run desktop UI tests (maci0/hexu-ui)
-cd ../hexu-ui && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-ui && gust cargo test --locked -j 64
 
 # Run native server launcher tests (maci0/hexu-server)
-cd ../hexu-server && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-server && gust cargo test --locked -j 64
 ```
 
 Pass `gust --local` when keeping source strictly local. For multi-run benchmarks or full Porffor daemon builds, offload to a disposable Sortie VM (`sortie run -d --keep --no-hold shell`, `sortie sync`, `sortie exec`, `sortie rm`). Note that `sortie sync` preserves old mtimes and does not delete removed files; sync into a fresh directory or `touch` edited files and verify Cargo logs `Compiling`.

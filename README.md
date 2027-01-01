@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.png" alt="" width="36" height="36"></p>
 <h1 align="center">hexu</h1>
 
-<p align="center"><strong>A blazingly fast home for all your coding agents</strong><br>Multi-host agent control plane and native Rust desktop UI (<code>hexu-ui</code>) for Linux, macOS, and Windows. <code>hexu-paseo</code> is the first supported backend.<br>UI ready in 137.9 ms against 1,512.8 ms for the Electron baseline on <a href="#performance">the same Linux VM</a>.</p>
+<p align="center"><strong>A blazingly fast home for all your coding agents</strong><br>Multi-host agent control plane and native Rust desktop UI (<code>hexu-ui</code>) for Linux, macOS, and Windows.<br>UI ready in 137.9 ms against 1,512.8 ms for the Electron baseline on <a href="#performance">the same Linux VM</a>.</p>
 
 <div align="center">
 
@@ -35,9 +35,9 @@ Download `hexu-installer-windows-x64.exe` from [`maci0/hexu-cli` Releases](https
 Each component lives in its own standalone repository:
 
 ```sh
-cd ../hexu-cli && HOME=/home/maci gust cargo test --locked -j 64
-cd ../hexu-ui  && HOME=/home/maci gust cargo test --locked -j 64
-cd ../hexu-server && HOME=/home/maci gust cargo test --locked -j 64
+cd ../hexu-cli && gust cargo test --locked -j 64
+cd ../hexu-ui  && gust cargo test --locked -j 64
+cd ../hexu-server && gust cargo test --locked -j 64
 ```
 
 See [Development](docs/development.md) for prerequisites, `gust` + `sortie` workflows, and building `hexu-server` with `hexu-paseo`.
