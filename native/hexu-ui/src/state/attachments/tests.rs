@@ -588,3 +588,60 @@ fn wayland_dnd_tracks_pointer_position_and_routes_drops_by_sidebar_rect() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dropped_directory_normalization_preserves_roots_and_bundle_names() {
+    for (input, expected) in [
+        (r"C:\", r"C:\"),
+        ("C:/", "C:/"),
+        (r"C:\repo\", r"C:\repo"),
+        (r"\\server\share\", r"\\server\share"),
+        (r"\\server\share\dir\", r"\\server\share\dir"),
+        ("/", "/"),
+        ("/Applications/Example.app/", "/Applications/Example.app"),
+    ] {
+        assert_eq!(super::normalize_dir_str(input), expected);
+    }
+    assert!(!super::same_directory("C:", r"C:\"));
+    assert!(super::same_directory(r"C:\repo\", "C:/repo"));
+    assert!(super::same_directory(r"\\server\share\dir\", "//server/share/dir"));
+    #[cfg(not(windows))]
+    assert_eq!(super::normalize_dir_str(r"/unix/a\b\"), r"/unix/a\b\");
+}
+
+#[test]
+fn dropped_windows_directory_matches_project_roots_with_either_separator() {
+    use crate::protocol::{ProjectDescriptor, WorkspaceSource};
+
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+    state.connection = crate::state::ConnectionState::Connected(crate::protocol::ServerInfo::default());
+
+    let projects = [
+        ("drive", "C:/", r"C:\", r"C:\"),
+        ("repo", "C:/repo/", r"C:\repo\", r"C:\repo"),
+        ("share", r"\\server\share\dir\", "//server/share/dir/", "//server/share/dir"),
+    ];
+    event_tx.send(DaemonEvent::ProjectsListed(projects.iter().map(|(id, root, _, _)| {
+        ProjectDescriptor {
+            project_id: (*id).into(),
+            project_root_path: (*root).into(),
+            ..Default::default()
+        }
+    }).collect())).unwrap();
+    state.drain_daemon_events(&ctx);
+
+    for (id, _, dropped, expected) in projects {
+        state.create_workspace_from_dropped_folder(dropped.into());
+        let UiCommand::CreateWorkspace(params) = cmd_rx.try_recv().unwrap() else {
+            panic!("expected CreateWorkspace for {dropped}");
+        };
+        let WorkspaceSource::Directory { path, project_id } = params.source else {
+            panic!("expected a directory source for {dropped}");
+        };
+        assert_eq!(path, expected);
+        assert_eq!(project_id.as_deref(), Some(id));
+    }
+}

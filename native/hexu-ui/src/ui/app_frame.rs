@@ -149,7 +149,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
-    if std::mem::take(&mut state.changed_while_hidden) {
+    if std::mem::take(&mut state.changed_while_hidden) || !state.positioned_file_drops.is_empty() {
         had_events = true;
         state.changes.everything();
     }

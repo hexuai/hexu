@@ -447,3 +447,64 @@ fn wayland_dnd_hover_over_sidebar_paints_sidebar_drop_card() {
     out.textures_delta.clear();
     assert!(state.sidebar_drop_rect.is_some());
 }
+
+#[test]
+fn desktop_drag_uses_native_position_over_stale_egui_position() {
+    use crate::desktop_dnd::DragPosition;
+
+    let (ctx, mut state) = test_ctx_and_state();
+    let (mut commands, _) = attach_mock_client(&mut state);
+    state.config.animate_interface = false;
+    state.show_left_sidebar = true;
+    run_pass(&ctx, &mut state, Vec::new());
+    let sidebar = state.sidebar_drop_rect.expect("sidebar rect");
+    let inside = sidebar.center();
+    let outside = Pos2::new(sidebar.right() + 200.0, inside.y);
+
+    run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(outside)]);
+    state.desktop_drag_pos = DragPosition::Platform(Some(inside));
+    let titles = render_texts_settled(&ctx, &mut state, |_| {
+        let mut input = raw_input(Vec::new());
+        input.hovered_files.push(egui::HoveredFile::default());
+        input
+    });
+    assert_eq!(ctx.input(|i| i.pointer.latest_pos()), Some(outside));
+    assert!(titles.iter().any(|text| text == "Drop folder to create workspace"));
+
+    let paths = [PathBuf::from("/example/one"), PathBuf::from("/example/two")];
+    let mut input = raw_input(Vec::new());
+    for path in &paths {
+        input.dropped_files.push(Arc::new(TestDroppedFile(path.clone())));
+    }
+    let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+    out.textures_delta.clear();
+    let inspections: Vec<_> = drain_cmds(&mut commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            UiCommand::InspectDroppedSidebarFolders { paths } => Some(paths),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inspections, [paths.to_vec()]);
+    assert!(state.composer_text.is_empty());
+
+    run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(inside)]);
+    state.desktop_drag_pos = DragPosition::Platform(Some(outside));
+    let titles = render_texts_settled(&ctx, &mut state, |_| {
+        let mut input = raw_input(Vec::new());
+        input.hovered_files.push(egui::HoveredFile::default());
+        input
+    });
+    assert_eq!(ctx.input(|i| i.pointer.latest_pos()), Some(inside));
+    assert!(titles.iter().any(|text| text == "Drop to attach"));
+    assert!(titles.iter().all(|text| text != "Drop folder to create workspace"));
+
+    let mut input = raw_input(Vec::new());
+    input.dropped_files.push(Arc::new(TestDroppedFile("/example/readme.md".into())));
+    let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+    out.textures_delta.clear();
+    assert!(drain_cmds(&mut commands).into_iter().all(|command| {
+        !matches!(command, UiCommand::InspectDroppedSidebarFolders { .. })
+    }));
+    assert!(state.composer_text.contains("/example/readme.md"));
+}

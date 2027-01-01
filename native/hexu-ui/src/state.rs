@@ -694,6 +694,8 @@ pub struct AppState {
     pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
     pub wayland_dnd_hovering: bool,
     pub wayland_dnd_pos: Option<egui::Pos2>,
+    pub(crate) desktop_drag_pos: crate::desktop_dnd::DragPosition,
+    pub(crate) positioned_file_drops: Vec<crate::desktop_dnd::PositionedDrop>,
     /// Visible screen rect of the workspaces left sidebar when shown, for folder drag-and-drop.
     pub sidebar_drop_rect: Option<egui::Rect>,
     /// Embedded Paseo Browser pane + MCP browser host state.
@@ -1038,6 +1040,8 @@ impl AppState {
             wayland_dnd_rx: None,
             wayland_dnd_hovering: false,
             wayland_dnd_pos: None,
+            desktop_drag_pos: Default::default(),
+            positioned_file_drops: Vec::new(),
             sidebar_drop_rect: None,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,

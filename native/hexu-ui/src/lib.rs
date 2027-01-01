@@ -138,6 +138,7 @@ mod vulkan_drivers;
 #[cfg(test)]
 #[path = "../windows/resource.rs"]
 mod win_resource;
+mod desktop_dnd;
 mod wayland_dnd;
 pub mod web;
 mod gruvbox;
@@ -320,6 +321,8 @@ struct PaseoApp {
     updater_started: bool,
     /// To be checked once the window is shown.
     kept_fonts: Option<font_cache::Kept>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    desktop_drag: Option<desktop_dnd::DesktopDrag>,
     pending_wayland_ptrs: Option<wayland_dnd::WaylandPtrs>,
     wayland_dnd_guard: Option<wayland_dnd::WaylandDndGuard>,
     bench_startup: bool,
@@ -499,6 +502,8 @@ impl PaseoApp {
             updater: None,
             updater_started: false,
             kept_fonts,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            desktop_drag: desktop_dnd::DesktopDrag::new(cc),
             pending_wayland_ptrs,
             wayland_dnd_guard: None,
             bench_startup,
@@ -724,6 +729,10 @@ impl eframe::App for PaseoApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(drag) = &mut self.desktop_drag {
+            drag.sample(ctx, input, &mut self.state);
+        }
         ui::cua::forward_raw_input_early(ctx, &mut self.state, input);
         ui::titlebar::reconcile_os_drag_input(ctx, input);
         if self.state.palette.classic_controls() {

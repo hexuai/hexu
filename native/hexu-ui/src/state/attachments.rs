@@ -15,16 +15,35 @@ const REMOTE_SIDEBAR_DROP_WARNING: &str =
     "Local folders can only create workspaces on the local host";
 const NOT_CONNECTED_SIDEBAR_DROP: &str = "Not connected to the daemon";
 
-/// Trims trailing path separators while preserving root paths like `"/"` or `"C:\\"`.
+/// Trim trailing separators while keeping absolute drive roots and the POSIX root.
 pub(crate) fn normalize_dir_str(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        if path.is_empty() { "" } else { &path[..1] }
-    } else if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
-        if path.len() > 2 { &path[..3] } else { trimmed }
+    let windows = cfg!(windows) || has_windows_root(path);
+    let trimmed = path.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
+    if trimmed.is_empty() && !path.is_empty() {
+        &path[..1]
+    } else if is_drive_prefix(trimmed) && path.len() > trimmed.len() {
+        &path[..3]
     } else {
         trimmed
     }
+}
+
+fn is_drive_prefix(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':'] if drive.is_ascii_alphabetic())
+}
+
+fn has_windows_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        || path.starts_with(r"\\")
+}
+
+pub(crate) fn same_directory(a: &str, b: &str) -> bool {
+    let a = normalize_dir_str(a);
+    let b = normalize_dir_str(b);
+    let slash = |byte| if byte == b'\\' { b'/' } else { byte };
+    a == b
+        || ((has_windows_root(a) || has_windows_root(b))
+            && a.bytes().map(slash).eq(b.bytes().map(slash)))
 }
 
 pub(crate) fn normalize_dropped_dir_path(path: &std::path::Path) -> String {
@@ -605,8 +624,7 @@ impl AppState {
 
     /// Current pointer position during an OS drag-and-drop operation.
     pub(crate) fn dnd_pointer_pos(&self, ctx: &egui::Context) -> Option<egui::Pos2> {
-        self.wayland_dnd_pos
-            .or_else(|| ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())))
+        self.wayland_dnd_pos.or_else(|| self.desktop_drag_pos.get(ctx))
     }
 
     /// Whether `pos` falls inside the visible workspaces sidebar drop zone.
@@ -636,8 +654,12 @@ impl AppState {
                 paths: paths.to_vec(),
             });
         } else {
-            let directories = paths.iter().filter(|path| path.is_dir()).cloned().collect();
-            self.handle_sidebar_dropped_directories(directories);
+            #[cfg(test)]
+            self.handle_sidebar_dropped_directories(
+                paths.iter().filter(|path| path.is_dir()).cloned().collect(),
+            );
+            #[cfg(not(test))]
+            self.show_toast(Toast::warning(NOT_CONNECTED_SIDEBAR_DROP));
         }
     }
 
@@ -681,8 +703,16 @@ impl AppState {
         let dir = normalize_dropped_dir_path(&path);
         let project_id = self
             .project_by_root
-            .get(dir.trim_end_matches('/'))
-            .or_else(|| self.project_by_root.get(dir.as_str()))
+            .get(dir.as_str())
+            .or_else(|| {
+                self.project_by_root.iter().filter_map(|(root, id)| {
+                    // The index trims forward slashes, including from a drive root.
+                    let root = self.projects.get(id).map_or(root.as_str(), |project| {
+                        project.project_root_path.as_str()
+                    });
+                    same_directory(root, &dir).then_some(id)
+                }).min()
+            })
             .cloned();
         let command = UiCommand::CreateWorkspace(crate::protocol::CreateWorkspaceParams {
             source: crate::protocol::WorkspaceSource::Directory {

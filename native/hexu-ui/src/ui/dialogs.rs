@@ -120,7 +120,7 @@ pub(super) fn show_drop_workspace_confirm_modal(ctx: &egui::Context, state: &mut
         .values()
         .filter(|ws| {
             ws.archiving_at.is_none()
-                && crate::state::attachments::normalize_dir_str(ws.directory()) == dir
+                && crate::state::attachments::same_directory(ws.directory(), &dir)
         })
         .count();
     let remaining = state.drop_workspace_confirm.len().saturating_sub(1);

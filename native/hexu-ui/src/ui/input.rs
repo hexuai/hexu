@@ -666,21 +666,35 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
             });
     }
 
+    for drop in std::mem::take(&mut state.positioned_file_drops) {
+        route_file_drop(ctx, state, drop.paths, drop.pos, &board_target, &terminal_target);
+    }
     let dropped: Vec<_> = ctx.input(|i| {
-        let files = i.raw.dropped_files.iter();
-        files.map(|f| f.path().to_owned()).collect()
+        i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect()
     });
     if !dropped.is_empty() {
-        if state.is_pos_in_sidebar_drop(dnd_pos) {
-            state.handle_sidebar_dropped_paths(&dropped);
-        } else if let Some(target) = board_target {
-            state.stage_board_attachments(ctx, target, move || dropped.into_iter()
-                .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
-        } else {
-            state.handle_dropped_paths_for_target(&dropped, terminal_target);
-        }
+        route_file_drop(ctx, state, dropped, dnd_pos, &board_target, &terminal_target);
     }
     if state.drop_workspace_confirm.len() != queued_before {
         ctx.request_repaint();
+    }
+}
+
+fn route_file_drop(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    paths: Vec<std::path::PathBuf>,
+    pos: Option<Pos2>,
+    board_target: &Option<crate::board::ComposerTarget>,
+    terminal_target: &Option<String>,
+) {
+    if state.is_pos_in_sidebar_drop(pos) {
+        state.handle_sidebar_dropped_paths(&paths);
+    } else if let Some(target) = board_target.clone() {
+        state.stage_board_attachments(ctx, target, move || {
+            paths.into_iter().map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect()
+        });
+    } else {
+        state.handle_dropped_paths_for_target(&paths, terminal_target.clone());
     }
 }
