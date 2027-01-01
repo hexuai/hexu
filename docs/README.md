@@ -11,6 +11,7 @@ Task-oriented guides for installing, running, and customizing hexu.
 | Guide | What it covers |
 | --- | --- |
 | [Getting started](user/getting-started.md) | Linux/macOS `install.sh`, Windows `hexu-installer-windows-x64.exe`, setup wizard, connecting existing backends, and side-by-side trials. |
+| [Migration guide](migration.md) | Step-by-step upgrade from Paseo or TurboPaseo to standalone Hexu on Linux, macOS, and Windows with backups, service cutover, and rollback. |
 | [Desktop app (`hexu-ui`)](user/desktop-app.md) | Workspaces, split panes, Desktop/CUA tab (local SHM/DMA-BUF, remote TailRemote, binary VNC), Manager, Hive, Arena, themes, mobile and web clients. |
 | [CLI and remote hosts](user/cli-and-hosts.md) | `hexu` lifecycle, `hexu service`, `hexu ssh`, `hexu pair`, `hexu term` / `hexu events`, resource limits, and Linux mount containment. |
 | [Plugins](user/plugins.md) | Discovering and installing repository plugins in Settings or CLI, plus the bundled plugins table. |

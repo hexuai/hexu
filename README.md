@@ -73,6 +73,7 @@ TP3 binary wire framing reduces full-session payload by 97.9% (377,452 B JSON to
 | --- | --- |
 | [Documentation index](docs/README.md) | Complete guide, architecture, cookbook, and reference map. |
 | [Getting started](docs/user/getting-started.md) | Install, setup wizard, connecting hosts, and side-by-side trials. |
+| [Migration guide](docs/migration.md) | Upgrade from Paseo or TurboPaseo to standalone Hexu with zero data loss and rollback safety. |
 | [Architecture](docs/architecture.md) | Gateway and backend process model, transports, and repository ownership. |
 | [Development](docs/development.md) | Building from source with `gust` + `sortie`, test commands, and CI/releases. |
 | [Glossary](docs/glossary.md) | Authoritative naming across `hexu`, `hexu-ui`, `hexu-server`, `hexu-installer`, and `hexu-paseo`. |
