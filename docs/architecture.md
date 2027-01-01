@@ -60,8 +60,8 @@ The bundled [Parquet recorder](../plugins/parquet/README.md) is off by default. 
 
 | Boundary | Owner | Contract |
 | --- | --- | --- |
-| Process backend | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Its Rust `Backend` trait encapsulates child lifecycle and the private endpoint. `PaseoBackend` is the 1.0 implementation. Additional implementations can keep the same client-facing protocol and launcher entry points, leaving the CLI, UI, and installer unchanged. |
-| Client adapter | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Its separate `Backend` trait in [`src/client/backend.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs) selects a client adapter by address. The UI sends `UiCommand` and receives `DaemonEvent`. The adapter negotiates transport and `ServerFeatures`. |
+| Process backend | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Its Rust `Backend` trait encapsulates child lifecycle and the private endpoint. `PaseoBackend` is the 1.0 implementation. Additional implementations can keep the same client-facing protocol and launcher entry points, leaving the CLI, UI, and installer unchanged. |
+| Client adapter | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Its separate `Backend` trait in [`src/client/backend.rs`](https://github.com/hexuai/hexu-ui/blob/main/src/client/backend.rs) selects a client adapter by address. The UI sends `UiCommand` and receives `DaemonEvent`. The adapter negotiates transport and `ServerFeatures`. |
 
 Upstream Paseo and external adapters can connect independently of the managed gateway. See the [client backend contract](reference/backends.md), [Paseo compatibility](reference/paseo-compatibility.md), and [backend recipe](cookbook/adding-a-backend.md).
 
@@ -79,12 +79,12 @@ Upstream Paseo and external adapters can connect independently of the managed ga
 
 | Repository | Ownership | Releases |
 | --- | --- | --- |
-| [`maci0/hexu`](https://github.com/maci0/hexu) | Umbrella documentation, [first-party plugins](../plugins/) including `manager`, `cua-driver`, `visual-ask`, and `parquet`, plus [skills](../skills/) and [examples](../examples/plugins/). | Each executable repository owns its release. |
-| [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Rust `hexu` CLI and standalone Windows `installer/` crate (`hexu-installer.exe`). Installs and updates components, manages services and limits, connects hosts, and exposes automation commands. | `hexu-v*` |
-| [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust desktop app, iOS and Android clients, experimental web client, pinned `deps/ghostty/`, and self-contained `skills/`. | `hexu-ui-v*` |
-| [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Standalone Tokio forwarding gateway, process `Backend` trait, self-extracting launcher, native build inputs, and release packaging. | `hexu-server-v*`, starting with the 1.0 gateway in `hexu-server-v1.0.0` |
-| [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp) | Paseo backend fork, its protocol and server packages. The server release bundles the sibling build and its [helpers](glossary.md#backends-and-helpers). | Backend revision `0.23.2-tp`, independent of the gateway version |
-| [`maci0/hexu.ai`](https://github.com/maci0/hexu.ai) | Product website and published copy of the architecture atlas. | Website deploys separately. |
+| [`hexuai/hexu`](https://github.com/hexuai/hexu) | Umbrella documentation, [first-party plugins](../plugins/) including `manager`, `cua-driver`, `visual-ask`, and `parquet`, plus [skills](../skills/) and [examples](../examples/plugins/). | Each executable repository owns its release. |
+| [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Rust `hexu` CLI and standalone Windows `installer/` crate (`hexu-installer.exe`). Installs and updates components, manages services and limits, connects hosts, and exposes automation commands. | `hexu-v*` |
+| [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app, iOS and Android clients, experimental web client, pinned `deps/ghostty/`, and self-contained `skills/`. | `hexu-ui-v*` |
+| [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio forwarding gateway, process `Backend` trait, self-extracting launcher, native build inputs, and release packaging. | `hexu-server-v*`, starting with the 1.0 gateway in `hexu-server-v1.0.0` |
+| [`hexuai/hexu-paseo`](https://github.com/hexuai/hexu-paseo/tree/0.23.2-tp) | Paseo backend fork, its protocol and server packages. The server release bundles the sibling build and its [helpers](glossary.md#backends-and-helpers). | Backend revision `0.23.2-tp`, independent of the gateway version |
+| [`hexuai/hexu.ai`](https://github.com/hexuai/hexu.ai) | Product website and published copy of the architecture atlas. | Website deploys separately. |
 
 The gateway tag identifies the release bundle. The bundled backend version comes from its own build. See [release tracks](releases/releases.md) and [development](development.md) for the build and publishing entry points.
 

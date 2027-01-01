@@ -1,6 +1,6 @@
 # Portable plugin screens in Hexu
 
-Use **opt-in Wasmi** for small event-driven screens. Keep the native TypeScript adapter. The [preview host](https://github.com/maci0/hexu-ui/pull/46) renders guest trees using Hexu controls and retains them between events. Node runs a tool from the same bytes. Neither requires a daemon.
+Use **opt-in Wasmi** for small event-driven screens. Keep the native TypeScript adapter. The [preview host](https://github.com/hexuai/hexu-ui/pull/46) renders guest trees using Hexu controls and retains them between events. Node runs a tool from the same bytes. Neither requires a daemon.
 
 ## Try it
 
@@ -64,7 +64,7 @@ Input and evaluation exports share 200,000 fuel per evaluation. This excludes va
 
 ## Linux measurements
 
-[Guests](https://github.com/maci0/hexu/tree/abe49153e1a70d09504178221c1f19cb7944e7ac/examples/plugins) and [UI tests](https://github.com/maci0/hexu-ui/tree/c1aae24c09e5a19f39165741ea99ef11e19661bd/src) ran on one disposable Sortie VM (Ubuntu 24.04.5 x86-64, four vCPUs, 15 GiB RAM). A real preview window on virtual X showed 1 after one C click and 3 after three Rust clicks.
+[Guests](https://github.com/hexuai/hexu/tree/abe49153e1a70d09504178221c1f19cb7944e7ac/examples/plugins) and [UI tests](https://github.com/hexuai/hexu-ui/tree/c1aae24c09e5a19f39165741ea99ef11e19661bd/src) ran on one disposable Sortie VM (Ubuntu 24.04.5 x86-64, four vCPUs, 15 GiB RAM). A real preview window on virtual X showed 1 after one C click and 3 after three Rust clicks.
 
 ### Build and distribution
 
@@ -81,7 +81,7 @@ Median wall time of three serial builds each, excluding downloads and compiler p
 | Rust UI + tool | 3.19, 3.06, 3.15 | 3.15 s | 82,645 | 64,371 | 32,136 | 28,035 |
 | Native Linux UI | 15.27, 15.23, 16.26 | 15.27 s | 1,041,200 | 1,041,200 | 528,681 | 528,681 |
 
-Tables predate tool discovery. With discovery the shared guest measured 87,445 bytes raw, 68,207 stripped, 33,486 compressed raw and 29,248 compressed stripped. In a separate VM the [server](https://github.com/maci0/hexu-paseo/blob/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins/wasm-server-host.ts) discovered both tool and RPC without fallback. Both returned 42 for 39 + 3. Earlier guests still used `managerActions`.
+Tables predate tool discovery. With discovery the shared guest measured 87,445 bytes raw, 68,207 stripped, 33,486 compressed raw and 29,248 compressed stripped. In a separate VM the [server](https://github.com/hexuai/hexu-paseo/blob/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins/wasm-server-host.ts) discovered both tool and RPC without fallback. Both returned 42 for 39 + 3. Earlier guests still used `managerActions`.
 
 Use `wasm-strip` 1.0.34 and `gzip -9nc`. Tagged native builder produces stripped Linux ELF libraries, with no equivalent plugin executable. Windows DLLs and macOS dylibs need separate targets. Neither was timed. Avoid extrapolating Linux costs. All three Node jobs share one Linux-built file per Wasm guest.
 
@@ -125,7 +125,7 @@ Preview added 3,309,192 bytes raw and 1,556,992 (+1.48%) stripped. One warm pair
 
 ### Reproduce the measurements
 
-From the umbrella root, put `esbuild` on PATH. Set `BUILDER` to the [tagged builder](https://github.com/maci0/hexu-server/blob/ce516effaf58c3d181243cb6ced83cba8fcb4d16/scripts/build-porffor-plugin-so.mjs) and `PORF_ENTRY` to its prepared patched Porffor `runtime/index.js`. **Load only trusted native libraries. They execute in the timing test process.**
+From the umbrella root, put `esbuild` on PATH. Set `BUILDER` to the [tagged builder](https://github.com/hexuai/hexu-server/blob/ce516effaf58c3d181243cb6ced83cba8fcb4d16/scripts/build-porffor-plugin-so.mjs) and `PORF_ENTRY` to its prepared patched Porffor `runtime/index.js`. **Load only trusted native libraries. They execute in the timing test process.**
 
 ```sh
 export PORF_ENTRY

@@ -1,4 +1,4 @@
-module github.com/maci0/hexu/plugins/shared-board/transport
+module github.com/hexuai/hexu/plugins/shared-board/transport
 
 go 1.27.4
 

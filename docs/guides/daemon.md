@@ -8,7 +8,7 @@ On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gate
 
 Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
 - **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
-- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
+- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
@@ -313,4 +313,4 @@ Keep mounted while active; Git reflinks require same XFS mount (benchmark stock 
 
 Output defaults text in TTY, JSON elsewhere; flags `--output`/`-o auto|text|json`, `--json`, `--quiet`/`-q` (suppress progress). Results → stdout; progress/recovery hints/errors → stderr. `hexu --help` (`-h`) and `hexu --version` return plain text; `hexu schema` gives machine-readable info ([clispec](https://clispec.dev) 0.2; text errors follow 0.3 draft). Non-interactive/JSON skip [migration prompts](#migration-options). Distinct exit codes.
 
-Build and test the [Rust CLI](https://github.com/maci0/hexu-cli) from its checkout with `gust cargo build --locked --bin hexu` and `gust cargo test --locked`. See [development](../development.md) for installer tests against a mock release server. Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).
+Build and test the [Rust CLI](https://github.com/hexuai/hexu-cli) from its checkout with `gust cargo build --locked --bin hexu` and `gust cargo test --locked`. See [development](../development.md) for installer tests against a mock release server. Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).

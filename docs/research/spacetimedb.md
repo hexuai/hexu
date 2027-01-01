@@ -7,10 +7,10 @@ Why: 1 tx could accept a turn, update activity, attribute tokens to a model, lin
 ## What survives today
 
 If a provider dir vanishes 6 mo after last turn:
-- **[Statistics store](https://github.com/maci0/hexu-ui/blob/main/src/statistics/store.rs):** Usage by slot/context (model, session, effort, cache tokens, edits). *Limit:* aggregates cannot reconstruct turns; prompts stored separately (own retention decision).
-- **[Agent graph](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph/store.rs):** Keyed by `(server, agent)` + observed history (newer snapshot without history keeps prior). *Limit:* observed graph only.
+- **[Statistics store](https://github.com/hexuai/hexu-ui/blob/main/src/statistics/store.rs):** Usage by slot/context (model, session, effort, cache tokens, edits). *Limit:* aggregates cannot reconstruct turns; prompts stored separately (own retention decision).
+- **[Agent graph](https://github.com/hexuai/hexu-ui/blob/main/src/agent_graph/store.rs):** Keyed by `(server, agent)` + observed history (newer snapshot without history keeps prior). *Limit:* observed graph only.
 - **Paseo catalog (`hexu-paseo/packages/server/src/server/agent/agent-catalog-storage.ts`) & timeline (`hexu-paseo/packages/server/src/server/agent/timeline/internal/sqlite-backend.ts`):** Persist while daemon retains them. *Limit:* provider sessions may never enter Paseo; stored conversation != resumable.
-- **[Session import](https://github.com/maci0/hexu-ui/blob/main/src/session_import.rs) & [timeline cache](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs):** Recently viewed content. *Limit:* evicts; cannot import vanished sources.
+- **[Session import](https://github.com/hexuai/hexu-ui/blob/main/src/session_import.rs) & [timeline cache](https://github.com/hexuai/hexu-ui/blob/main/src/timeline_cache.rs):** Recently viewed content. *Limit:* evicts; cannot import vanished sources.
 
 **Gap:** creation-to-capture window. CLI-only session created+deleted while all collectors offline may leave no evidence (no DB fixes this). Track per-source last successful scan, gaps, original availability.
 
@@ -18,7 +18,7 @@ If a provider dir vanishes 6 mo after last turn:
 
 One [module](https://spacetimedb.com/docs/databases) holds tables + server functions for atomic writes (by priority; last 2 fork-only):
 - **Session catalog:** *In:* provider aliases, newer field revisions, title/workspace history, recent/archived lists (replace archive filter/merge first). *Out:* `hexu-paseo/packages/server/src/server/agent/agent-manager.ts` (live processes, provider switch, resume checks; operational catalog stays authoritative during pilot).
-- **Usage & graph:** *In:* event dedup, usage buckets, parent/child links, late edges, last activity (replaces per-client accumulation for covered hosts). *Out:* [provider readers](https://github.com/maci0/hexu-ui/blob/main/src/statistics/readers.rs) decode files; hexu-ui formats costs/lays out graph; keep raw counts for price changes.
+- **Usage & graph:** *In:* event dedup, usage buckets, parent/child links, late edges, last activity (replaces per-client accumulation for covered hosts). *Out:* [provider readers](https://github.com/hexuai/hexu-ui/blob/main/src/statistics/readers.rs) decode files; hexu-ui formats costs/lays out graph; keep raw counts for price changes.
 - **Live lists:** *In:* authorized workspace summaries, per-viewer unread, recent activity; subscriptions replace initial fetch + custom delta delivery. *Out:* socket ownership (`hexu-paseo/packages/server/src/server/session/owned-subscriptions/index.ts`) for legacy clients, terminals, streaming, cancellation.
 - **Schedules (fork-only):** *In:* cadence, single-claim due slots, leases, completion, next wake (`claimDueRun`/`finishRun`, `hexu-paseo/packages/server/src/server/schedule/service.ts`). *Out:* workers (worktrees, launch, surviving-run checks, cleanup; keep missed-run/restart semantics first).
 - **Command receipts (fork-only):** *In:* atomically validate fingerprint, reserve ID, enqueue; expose completion by ID (`hexu-paseo/packages/server/src/server/message-receipts/receipts-table.ts`). *Out:* daemon provider delivery (receipt cannot prove external exactly-once; defer until recovery tested).
@@ -52,12 +52,12 @@ Optional companion w/ own connection; hexu-ui speaks Paseo directly; stock clien
 Collector stays outside Paseo checkout: no triggers, `paseo.db` writes, server internals, or private SQLite schemas. One collector/source or cross-client dedup. Bind connections to verified `(host, user)` before joining; sidecar login never grants Paseo access.
 
 - **Paseo owns live state:** messages, renames, workspace archive, permissions via Paseo only. Update projection from confirmed observations; stale projection never overrides live responses or enables commands; archive-only is read-only.
-- **Independent negotiation:** [wire negotiation](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs) & [state.features()](https://github.com/maci0/hexu-ui/blob/main/src/state.rs) for daemon; version companion schema separately; missing config/mismatch/login failure leaves Paseo usable.
+- **Independent negotiation:** [wire negotiation](https://github.com/hexuai/hexu-ui/blob/main/src/protocol.rs) & [state.features()](https://github.com/hexuai/hexu-ui/blob/main/src/state.rs) for daemon; version companion schema separately; missing config/mismatch/login failure leaves Paseo usable.
 - **Single writer/rule:** w/ stock compatibility, keep schedules, receipts, operational subscriptions in Paseo (moving requires every writer to participate; else stock clients could bypass or double-execute).
 
 ## Which UI logic could move?
 
-See [desktop inventory & migration designs](vellum/ui.md) (views, Explorer tabs, shared rules). Move multi-device shared-fact decisions; keep frame building/immediate interaction in hexu-ui. Much state lives in [session.json](https://github.com/maci0/hexu-ui/blob/main/src/session.rs), untouched by SQLite swap alone.
+See [desktop inventory & migration designs](vellum/ui.md) (views, Explorer tabs, shared rules). Move multi-device shared-fact decisions; keep frame building/immediate interaction in hexu-ui. Much state lives in [session.json](https://github.com/hexuai/hexu-ui/blob/main/src/session.rs), untouched by SQLite swap alone.
 
 - **Sidebar/history:** *Module:* per-workspace activity, model/usage summaries, archive filters, saved searches. *hexu-ui:* merge live rows by `(host, agent ID)`, freshness, selection/scroll, virtualization.
 - **Workspace cleanup:** *Module:* per-user deferrals, candidates from activity/pins/deadlines. *hexu-ui:* recheck live eligibility, confirm before archiving.
@@ -67,10 +67,10 @@ See [desktop inventory & migration designs](vellum/ui.md) (views, Explorer tabs,
 
 ### A first UI experiment
 
-Test via [workspace cleanup](https://github.com/maci0/hexu-ui/blob/main/src/navigate.rs) (excludes pinned/deferred from 1-week-idle list): deferring on laptop A removes it on desktop B without changing active tabs.
+Test via [workspace cleanup](https://github.com/hexuai/hexu-ui/blob/main/src/navigate.rs) (excludes pinned/deferred from 1-week-idle list): deferring on laptop A removes it on desktop B without changing active tabs.
 1. A updates locally immediately, submits user-scoped deferral `(request ID, expected revision)`; on reject, restore confirmed value + show error; drop superseded replies.
 2. Module checks ownership+revision, stores deadline, publishes; scheduled call reconsiders at expiry (checks revision before applying old timer); time passing alone needs no update.
-3. B receives on worker, applies via normal state path, dirties [retained panes](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs), requests repaint; keep network/queries/full scans off input-to-frame path.
+3. B receives on worker, applies via normal state path, dirties [retained panes](https://github.com/hexuai/hexu-ui/blob/main/src/pane.rs), requests repaint; keep network/queries/full scans off input-to-frame path.
 4. Sync deferrals first; keep eligibility local until companion has full activity/pin data; disabled = local behavior; outages = mark unsynced, reconcile by revision on reconnect.
 
 Payoff: shared cross-device decisions; per-changed-row render cost unchanged unless measured; cuts duplicate derivation only for module-owned/reliably-observed inputs.

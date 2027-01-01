@@ -2,7 +2,7 @@
 
 A single failure can affect every workspace when daemon ownership, configuration or recovery metadata is ambiguous. Start with the PID lease, the shared config writer and the handover cursor. Then address the smaller failure domains where a single interrupted operation can lose user data or a checkpoint.
 
-[Docs](../README.md) · [Dashboard](#summary-dashboard) · [Ranked risks](#ranked-risks) · [Shared primitives](#shared-primitives) · [Inventory](#audit-tables) · [Historical pre-split audit](https://github.com/maci0/hexu/blob/a5fd03b95e149b3367ee7ee6cab775c9d4600e44/docs/research/atomicity-audit.md)
+[Docs](../README.md) · [Dashboard](#summary-dashboard) · [Ranked risks](#ranked-risks) · [Shared primitives](#shared-primitives) · [Inventory](#audit-tables) · [Historical pre-split audit](https://github.com/hexuai/hexu/blob/a5fd03b95e149b3367ee7ee6cab775c9d4600e44/docs/research/atomicity-audit.md)
 
 ## Summary dashboard
 

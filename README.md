@@ -7,7 +7,7 @@
 
 **[Website](https://hexu.ai/)** · **[Docs](docs/README.md)** · **[Quickstart](#quickstart)** · **[Architecture](docs/architecture.md)** · **[Development](docs/development.md)**
 
-[![hexu-ui](https://img.shields.io/github/v/release/maci0/hexu-ui?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/maci0/hexu-ui/releases) [![hexu CLI](https://img.shields.io/github/v/release/maci0/hexu-cli?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/maci0/hexu-cli/releases) [![hexu-server](https://img.shields.io/github/v/release/maci0/hexu-server?label=hexu-server&filter=hexu-server-v*&sort=date&color=bd5200)](https://github.com/maci0/hexu-server/releases) [![hexu-ui CI](https://img.shields.io/github/actions/workflow/status/maci0/hexu-ui/ci.yml?branch=main&label=hexu-ui%20CI)](https://github.com/maci0/hexu-ui/actions/workflows/ci.yml?query=branch%3Amain)
+[![hexu-ui](https://img.shields.io/github/v/release/hexuai/hexu-ui?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/hexuai/hexu-ui/releases) [![hexu CLI](https://img.shields.io/github/v/release/hexuai/hexu-cli?label=hexu%20CLI&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/hexuai/hexu-cli/releases) [![hexu-server](https://img.shields.io/github/v/release/hexuai/hexu-server?label=hexu-server&filter=hexu-server-v*&sort=date&color=bd5200)](https://github.com/hexuai/hexu-server/releases) [![hexu-ui CI](https://img.shields.io/github/actions/workflow/status/hexuai/hexu-ui/ci.yml?branch=main&label=hexu-ui%20CI)](https://github.com/hexuai/hexu-ui/actions/workflows/ci.yml?query=branch%3Amain)
 
 </div>
 
@@ -28,7 +28,7 @@ Then open `hexu-ui` (`open -a hexu` on macOS). The setup wizard detects installe
 
 ### Windows x64
 
-Download `hexu-installer-windows-x64.exe` from [`maci0/hexu` Releases](https://github.com/maci0/hexu/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` from [`maci0/hexu-cli` Releases](https://github.com/maci0/hexu-cli/releases) and run `hexu install`.
+Download `hexu-installer-windows-x64.exe` from [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` from [`hexuai/hexu-cli` Releases](https://github.com/hexuai/hexu-cli/releases) and run `hexu install`.
 
 ### Service management
 
@@ -46,12 +46,12 @@ Keep `hexu-server` running across reboots:
 
 | Component | Repository | Role |
 | --- | --- | --- |
-| **`hexu-ui`** | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
-| **`hexu` CLI** | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
-| **`hexu-installer`** | [`maci0/hexu` Releases](https://github.com/maci0/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
-| **`hexu-server`** | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |
-| **Plugins & skills** | [`maci0/hexu`](https://github.com/maci0/hexu) | Bundled extensions (Manager, Computer Use, Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
-| **`hexu-paseo` backend** | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | First supported backend, bundled and supervised as a sibling process by `hexu-server`. |
+| **`hexu-ui`** | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
+| **`hexu` CLI** | [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
+| **`hexu-installer`** | [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
+| **`hexu-server`** | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |
+| **Plugins & skills** | [`hexuai/hexu`](https://github.com/hexuai/hexu) | Bundled extensions (Manager, Computer Use, Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
+| **`hexu-paseo` backend** | [`hexuai/hexu-paseo`](https://github.com/hexuai/hexu-paseo) | First supported backend, bundled and supervised as a sibling process by `hexu-server`. |
 
 See [Architecture](docs/architecture.md) for the process model, backend boundary, and wire transport.
 

@@ -44,7 +44,7 @@ smolvm uses explicit cmd for one-shot + persistent exec; hexu-ui passes `opencod
 
 ### Build an image with tools
 
-[Optional Dockerfile](https://github.com/maci0/hexu-ui/blob/main/microvm/Dockerfile) adds Git, curl, ripgrep, CA certs, Bash to pinned image. Build where GHCR+Alpine reachable; transfer archive if smolvm can't pull. From repo root:
+[Optional Dockerfile](https://github.com/hexuai/hexu-ui/blob/main/microvm/Dockerfile) adds Git, curl, ripgrep, CA certs, Bash to pinned image. Build where GHCR+Alpine reachable; transfer archive if smolvm can't pull. From repo root:
 
 ```sh
 docker build -t hexu-ui-opencode:2.7.0-tools - < ../hexu-ui/microvm/Dockerfile
@@ -163,7 +163,7 @@ Execution-host supervisor should own session; client displays runtime, workspace
 
 ### Contract
 
-Execution host is capability authority (remote daemons can't trust desktop checks). Current [create-agent path](https://github.com/maci0/hexu-ui/blob/main/src/state/composer.rs) passes [provider config/env](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs) (can't require VMs). Negotiate daemon feature pre-VM requests; refuse unsupported ones incl. on reconnect.
+Execution host is capability authority (remote daemons can't trust desktop checks). Current [create-agent path](https://github.com/hexuai/hexu-ui/blob/main/src/state/composer.rs) passes [provider config/env](https://github.com/hexuai/hexu-ui/blob/main/src/protocol.rs) (can't require VMs). Negotiate daemon feature pre-VM requests; refuse unsupported ones incl. on reconnect.
 
 |Operation|Required result|Firecracker (Linux/WSL2)|Tart (Apple silicon)|
 |---|---|---|---|

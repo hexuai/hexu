@@ -26,7 +26,7 @@ Tiny programs only: 12.9 KB hello world in 0.63 ms ([Lambda, 2025-08-14](https:/
 
 ### Paseo v0.20.1 in CI
 
-[Run 47966734234](https://github.com/maci0/hexu/actions/runs/47966734234) (2026-12-08, Linux x64, `-O0` vs npm, `Node→Porffor`, CPU unless noted): `--version` `52→32`, `ls` `114→42`, `status` stop/run `901→3,505`/`916→3,524 ms`; start `5.72→9.54 s`, stop(wall) `0.68→3.60 s`, 10 s idle `40→70 ms`, RSS `758→506 MB`; 100 HTML `40→350`, 100 Brotli `2,410→1,460 ms`. `-O0` units/time/size: CLI `756/2m52s/121.6 MB`, Supervisor `185/25s/14.3`, Terminal `234/1m1s/17.3`, Speech `226/1m2s/16.1`, Daemon `2,229/15m15s/313.6 MB`. Wins low-JS/RAM/C Brotli; loses heavy JS.
+[Run 47966734234](https://github.com/hexuai/hexu/actions/runs/47966734234) (2026-12-08, Linux x64, `-O0` vs npm, `Node→Porffor`, CPU unless noted): `--version` `52→32`, `ls` `114→42`, `status` stop/run `901→3,505`/`916→3,524 ms`; start `5.72→9.54 s`, stop(wall) `0.68→3.60 s`, 10 s idle `40→70 ms`, RSS `758→506 MB`; 100 HTML `40→350`, 100 Brotli `2,410→1,460 ms`. `-O0` units/time/size: CLI `756/2m52s/121.6 MB`, Supervisor `185/25s/14.3`, Terminal `234/1m1s/17.3`, Speech `226/1m2s/16.1`, Daemon `2,229/15m15s/313.6 MB`. Wins low-JS/RAM/C Brotli; loses heavy JS.
 
 ### Optimisation level
 

@@ -37,7 +37,7 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 - Wrap local and agent Cargo/Zig builds with `gust` (`gust cargo test --locked -j 64`, `gust cargo build --locked -j 64`, or `CARGO_BUILD_JOBS=64`; `gust zig build`) to saturate enrolled `sortie` workers (`gust workers list`, `gust workers set gust-1 ...`) with concurrent `rustc` and verified caching; pass `gust --local` when keeping source local.
 - `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling hexu-ui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
-- Keep `maci0/hexu-paseo` as a separate sibling checkout at `../hexu-paseo` (override with `HEXU_PASEO_DIR`); it has its own CI and release workflows.
+- Keep `hexuai/hexu-paseo` as a separate sibling checkout at `../hexu-paseo` (override with `HEXU_PASEO_DIR`); it has its own CI and release workflows.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
 - Pin workflow actions by commit; downloads by version + SHA-256.
 - CI macOS jobs are optional (runners can stall hours): merge/release once Linux/Windows pass. New macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT need them. Report macOS unchecked until passed.

@@ -13,7 +13,7 @@ function invite(id: string) {
     '{"op":"hello","version":1,"name":"guest"}',
     '{"op":"subscribe","after":0}',
     'Post: {"op":"post","text":"Hello"}',
-    "https://github.com/maci0/hexu/blob/main/plugins/shared-board/EXTERNAL.md",
+    "https://github.com/hexuai/hexu/blob/main/plugins/shared-board/EXTERNAL.md",
   ].join("\n");
 }
 

@@ -75,9 +75,9 @@ const maps = [
 ["Handle protocol and backend operations",["hexu-paseo","Paseo backend fork","Paseo handles pairing, admission, end-to-end encryption and relay. External TCP, Unix socket and named-pipe listeners stay with the backend for compatibility.","hexu-paseo:docs/hexu/architecture.md"],["Future backend","Extension point","A native Rust backend or an alternative harness can implement Backend. The release can keep the same CLI, UI and installer integration.","hexu:docs/cookbook/adding-a-backend.md"]]
 ],"The self-extracting release stages the gateway, sibling backend and helpers, and bundled plugins. See Parquet for the existing event path and 1.1+ plan for the planned change."],
 ["repos","Repositories","Independent releases","Where each component lives","The umbrella repository holds shared documentation and first-party plugins. The CLI, UI and server each release from their own repositories.",[
-["",["maci0/hexu","Umbrella repository","Shared documentation, first-party plugins such as Manager, CUA Driver, Visual Ask and Parquet, shared skills and examples.","hexu:"]],
-["Clients and installer",["maci0/hexu-cli","hexu-v*","The hexu CLI and standalone installer/ crate, which produces hexu-installer.exe.","hexu-cli:"],["maci0/hexu-ui","hexu-ui-v*","The native Rust desktop, web and mobile UI, deps/ghostty and UI-specific skills.","hexu-ui:"]],
-["Service and its first backend",["maci0/hexu-server","hexu-server-v1.0.0","The self-extracting launcher, Tokio forwarding gateway and Backend trait.","hexu-server:"],["maci0/hexu-paseo","0.23.2\u002dtp","The Paseo fork and its runtime helpers. The server bundle pins a compatible backend build.","hexu-paseo:"]]
+["",["hexuai/hexu","Umbrella repository","Shared documentation, first-party plugins such as Manager, CUA Driver, Visual Ask and Parquet, shared skills and examples.","hexu:"]],
+["Clients and installer",["hexuai/hexu-cli","hexu-v*","The hexu CLI and standalone installer/ crate, which produces hexu-installer.exe.","hexu-cli:"],["hexuai/hexu-ui","hexu-ui-v*","The native Rust desktop, web and mobile UI, deps/ghostty and UI-specific skills.","hexu-ui:"]],
+["Service and its first backend",["hexuai/hexu-server","hexu-server-v1.0.0","The self-extracting launcher, Tokio forwarding gateway and Backend trait.","hexu-server:"],["hexuai/hexu-paseo","0.23.2\u002dtp","The Paseo fork and its runtime helpers. The server bundle pins a compatible backend build.","hexu-paseo:"]]
 ],"The server release tag and backend version advance independently. The CLI and installer select the server release as a separate component."],
 ["current","Desktop routes","Managed and direct","Connect to a selected host","The desktop connects to the selected host. The managed loopback route goes through the Hexu 1.0 gateway. Other listener types keep their backend path.",[
 ["",["Window","Commands and events","State sends UiCommand and receives DaemonEvent. Local dialogs stay in the client.","hexu-ui:src/client.rs"]],
@@ -177,7 +177,7 @@ function reference(path){
   const split=path.indexOf(':');
   if(split<0) return '<code>'+path+'</code>';
   const repo=path.slice(0,split), file=path.slice(split+1);
-  const base='https://github.com/maci0/'+repo;
+  const base='https://github.com/hexuai/'+repo;
   const branch=repo==='hexu-paseo'?'0.23.2\u002dtp':'main';
   const type=/\.[a-z0-9]+$/i.test(file.split('#')[0])?'blob':'tree';
   const url=file?base+'/'+type+'/'+branch+'/'+file:base;

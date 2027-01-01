@@ -1,17 +1,17 @@
 # Glossary
 
-Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `maci0/hexu-brand`.
+Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexuai/hexu-brand`.
 
 ## Product and binaries
 
 | Term | Writing style | Meaning |
 | --- | --- | --- |
 | hexu | Lowercase plain text everywhere (including sentence start; rephrase if awkward) | The product as a whole and the user-facing app. Never write Hexu, HEXU, HexU, Hexu AI, or hexu.ai for the product. |
-| `hexu` | Code | Standalone Rust CLI (`maci0/hexu-cli`) used across all backends for installs, daemon lifecycle, SSH, terminals, skills, plugins, and diagnostics. Never introduce `hexuctl` or per-backend CLI names. |
-| `hexu-ui` | Code | Native Rust app in `maci0/hexu-ui` with desktop, mobile (`mobile/`), and experimental web (`web/`) targets. |
+| `hexu` | Code | Standalone Rust CLI (`hexuai/hexu-cli`) used across all backends for installs, daemon lifecycle, SSH, terminals, skills, plugins, and diagnostics. Never introduce `hexuctl` or per-backend CLI names. |
+| `hexu-ui` | Code | Native Rust app in `hexuai/hexu-ui` with desktop, mobile (`mobile/`), and experimental web (`web/`) targets. |
 | `hexu-server` | Code | Standalone Tokio gateway and backend supervisor. The self-extracting asset is `hexu-server-<os>-<arch>` (with `.exe` on Windows). `hexu-server-v1.0.0` versions the gateway bundle independently of its backend. |
 | `hexud` | Code | Legacy binary and asset name (`hexud-<os>-<arch>`) retained for compatibility with older installs. |
-| `hexu-installer` | Code | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`, `installer/` in `maci0/hexu-cli`). |
+| `hexu-installer` | Code | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`, `installer/` in `hexuai/hexu-cli`). |
 | `hexu-cloud` | Code | Planned hosted service for accounts, billing, and provisioning; each hosted machine runs `hexu-server`. |
 | hexu.ai | Lowercase, no `www` | Official website (`https://hexu.ai`). |
 

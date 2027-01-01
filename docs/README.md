@@ -19,7 +19,7 @@ Stable references for `hexu.ai`
 - [Daemon and CLI reference including migration, limits, XFS and scripting](guides/daemon.md)
 - [Repository plugin installation](guides/external-plugins.md)
 - [Model pricing, reasoning effort and rate updates](guides/model-usage.md)
-- [Mobile client](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) · [Web client (experimental)](https://github.com/maci0/hexu-ui/blob/main/web/README.md)
+- [Mobile client](https://github.com/hexuai/hexu-ui/blob/main/mobile/README.md) · [Web client (experimental)](https://github.com/hexuai/hexu-ui/blob/main/web/README.md)
 
 ## Architecture and subsystems
 
@@ -50,10 +50,10 @@ Stable references for `hexu.ai`
 
 Maintainer references
 
-- [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md)
+- [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](https://github.com/hexuai/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md)
 - [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source)
 - [Porffor patches](guides/porffor-patches.md)
-- [Release tracks and checklist](releases/releases.md) · [Linux packaging](https://github.com/maci0/hexu-ui/blob/main/linux/README.md) · [macOS builds](https://github.com/maci0/hexu-ui/blob/main/macos/README.md)
+- [Release tracks and checklist](releases/releases.md) · [Linux packaging](https://github.com/hexuai/hexu-ui/blob/main/linux/README.md) · [macOS builds](https://github.com/hexuai/hexu-ui/blob/main/macos/README.md)
 
 ## Roadmap and reference
 

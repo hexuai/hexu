@@ -1,6 +1,6 @@
 # Manager website coverage
 
-Manager controls for [hexu.ai](https://hexu.ai/) ([source](https://github.com/maci0/hexu.ai)). Replace example IDs with list or inspect results. Preview sensitive actions with `dryRun: true`. **Only after user authorization**, omit dryRun and set `confirm: true`.
+Manager controls for [hexu.ai](https://hexu.ai/) ([source](https://github.com/hexuai/hexu.ai)). Replace example IDs with list or inspect results. Preview sensitive actions with `dryRun: true`. **Only after user authorization**, omit dryRun and set `confirm: true`.
 
 Recheck affected rows after copy or scene changes. Document a tested call or explicit UI/operator exclusion. The coverage test validates tool names and arguments.
 

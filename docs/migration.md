@@ -20,7 +20,7 @@ Because `daemon-keypair.json`, `server-id`, and `device-key.json` stay intact, y
 
 ## Pre-flight check
 
-1. Confirm all standalone Hexu release tracks are available on [hexu.ai](https://hexu.ai) or GitHub Releases (`maci0/hexu-cli`, `maci0/hexu-ui`, `maci0/hexu-server`, and `maci0/hexu` for the Windows installer).
+1. Confirm all standalone Hexu release tracks are available on [hexu.ai](https://hexu.ai) or GitHub Releases (`hexuai/hexu-cli`, `hexuai/hexu-ui`, `hexuai/hexu-server`, and `hexuai/hexu` for the Windows installer).
 2. Wait until no long-running agents are mid-turn, because switching the daemon service restarts port `6767` once (typically under 5 seconds):
    ```sh
    paseo agent list --status running
@@ -103,7 +103,7 @@ The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled bu
 
 ### Windows
 
-Download and run `hexu-installer-windows-x64.exe` from [hexu.ai](https://hexu.ai) or [`maci0/hexu` Releases](https://github.com/maci0/hexu/releases).
+Download and run `hexu-installer-windows-x64.exe` from [hexu.ai](https://hexu.ai) or [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases).
 
 The native Windows installer:
 - Verifies SHA-256 checksums for every downloaded release asset.
@@ -135,9 +135,9 @@ p = pathlib.Path(sys.argv[1])
 cfg = json.loads(p.read_text())
 br = cfg.get("bugReports")
 if isinstance(br, dict) and br.get("repository") in ("maci0/turbopaseo", "maci0/paseo"):
-    br["repository"] = "maci0/hexu-ui"
+    br["repository"] = "hexuai/hexu-ui"
     p.write_text(json.dumps(cfg, indent=2) + "\n")
-    print("Updated bugReports.repository -> maci0/hexu-ui")
+    print("Updated bugReports.repository -> hexuai/hexu-ui")
 PY
 fi
 

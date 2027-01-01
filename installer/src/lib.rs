@@ -773,7 +773,7 @@ pub fn run_install(
             "not_found",
             format!("no release found for {}", net::hexu_asset()),
         )
-        .hint("check https://github.com/maci0/hexu-cli/releases and retry later")
+        .hint("check https://github.com/hexuai/hexu-cli/releases and retry later")
     })?;
 
     let hexu_exe = install_cli(net, &cli_target, &bin_dir, cancelled, &mut on_event)?;

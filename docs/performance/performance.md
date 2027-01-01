@@ -15,13 +15,13 @@ Open HTML reports locally for interaction or JSON for raw data.
 - [Native Porffor runtime & subsystems](performance-runtime.md): vs Node, patches 24-26, PTY, `node:sqlite`, `deps/xterm` ([flamegraph](benchmarks/porffor-flamegraph.html), [primitive sweep](benchmarks/porffor-primitive-sweep.html), [PTY JSON](benchmarks/porffor-pty-bench.json))
 - [Desktop pickers & web turn timing](../research/picker-performance.md) ([report](benchmarks/hexu-ui-pickers.html), [desktop check](benchmarks/hexu-ui-desktop-check.html), [profiles](benchmarks/picker-profiles/))
 - [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](../research/turso-vs-sqlite.md) ([report](benchmarks/turso-vs-sqlite.html), [JSON](benchmarks/turso-vs-sqlite.json))
-- [Transcription benchmark](../research/transcription-benchmark.md) ([script](https://github.com/maci0/hexu-server/blob/main/scripts/stt-benchmark-lab.ts))
+- [Transcription benchmark](../research/transcription-benchmark.md) ([script](https://github.com/hexuai/hexu-server/blob/main/scripts/stt-benchmark-lab.ts))
 
 `bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-hexu-ui-frametime.svg), [scaling](../images/charts/perf-hexu-ui-scaling.svg), [speedups](../images/charts/perf-hexu-ui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [hexu-ui flamegraphs](../images/charts/perf-flamegraph-hexu-ui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-hexu-ui.md](performance-hexu-ui.md) medians.
 
 ## UI interaction benchmark
 
-The [interaction suite](https://github.com/maci0/hexu-ui/blob/main/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820, checking sidebar, Explorer, lightbox, palette and tour destinations. A synthetic daemon supplies multiple workspaces and tabs, history with two PNG previews, files, diffs, Board posts, schedules, Spydr runs, processes and agent relationships.
+The [interaction suite](https://github.com/hexuai/hexu-ui/blob/main/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820, checking sidebar, Explorer, lightbox, palette and tour destinations. A synthetic daemon supplies multiple workspaces and tabs, history with two PNG previews, files, diffs, Board posts, schedules, Spydr runs, processes and agent relationships.
 
 Compare release builds in ABABAB order with fresh state per run. Fix adapter, CPU affinity and rounds. Save each JSON file to compare distributions and within-build variation before inferring effects.
 
@@ -414,12 +414,12 @@ A persistent Rust decoder coalesces dirty rectangles in a mailbox for `TextureHa
 
 Seven changes brought Zen transitions, Find, Settings, Mac OS 9 Platinum, Agent Graph and Glass/Aero Explorer below 1 ms UI-thread p95 with identical pixels. Paths below are relative to `hexu-ui/src/`.
 
-- [GPU batches](https://github.com/maci0/hexu-ui/blob/main/src/pane/gpu.rs) pair `Batch::areas` entries with triangle index ranges. Bounding-box rejection before triangle tests avoids quadratic `tris_overlap_areas` scans in dense views like `PlatinumSettings`.
-- [Zen](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs) tracks `Kept`’s `drawn_x`. `show_sliding` narrows horizontal clips only when `clip.width() < place.width()`, retaining sliding docks and chat rows without `paint_direct` (`ui/app_frame.rs`, `ui/sidebar.rs`, `ui/explorer.rs`).
+- [GPU batches](https://github.com/hexuai/hexu-ui/blob/main/src/pane/gpu.rs) pair `Batch::areas` entries with triangle index ranges. Bounding-box rejection before triangle tests avoids quadratic `tris_overlap_areas` scans in dense views like `PlatinumSettings`.
+- [Zen](https://github.com/hexuai/hexu-ui/blob/main/src/pane.rs) tracks `Kept`’s `drawn_x`. `show_sliding` narrows horizontal clips only when `clip.width() < place.width()`, retaining sliding docks and chat rows without `paint_direct` (`ui/app_frame.rs`, `ui/sidebar.rs`, `ui/explorer.rs`).
 - Non-split Find draws its bar outside `Pane::Conversation`, keys that pane on `Find::render_key()` and tracks queued scroll frames with `Find::scrolled`. Six other panels stay retained at steady state. `flow::is_drawer_moving` keeps fading `overview_drawer` direct (`ui/find.rs`, `ui/page.rs`, `ui/timeline/view.rs`, `ui/timeline/rows.rs`, `flow.rs`).
-- [Settings](https://github.com/maci0/hexu-ui/blob/main/src/ui/settings.rs) retains header, left navigation, Appearance grid and cards below via `Part::exact_clip`. Offscreen previews stay culled and navigation hover skips body repaints. [Platinum](https://github.com/maci0/hexu-ui/blob/main/src/ui/page.rs) retains its tab rail in `Pane::Chrome` and [batches](https://github.com/maci0/hexu-ui/blob/main/src/macos9.rs) both `caption` bevels into one `Mesh`.
+- [Settings](https://github.com/hexuai/hexu-ui/blob/main/src/ui/settings.rs) retains header, left navigation, Appearance grid and cards below via `Part::exact_clip`. Offscreen previews stay culled and navigation hover skips body repaints. [Platinum](https://github.com/hexuai/hexu-ui/blob/main/src/ui/page.rs) retains its tab rail in `Pane::Chrome` and [batches](https://github.com/hexuai/hexu-ui/blob/main/src/macos9.rs) both `caption` bevels into one `Mesh`.
 - Agent Graph caches pre-tessellated `Arc<Mesh>` backdrops (`valley`, `finder`, `rack`, `silk`, `vents`, `meter`) by rect, tessellation options and theme colors. `pane::area` retains ambient tiles. `View` reuses frame scratch buffers, caches row height and axis labels, stores `(radius, radius_sq)` in `NameDiscs` and pre-reserves `Canvas::planet` geometry (`ui/agent_graph.rs`, `ui/agent_graph/atlas.rs`, `ui/agent_graph/views.rs`, `ui/agent_graph/views/art.rs`).
-- [Board](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/board.rs) borrows posts and member slices, avoiding per-visible-post clones. [Spydr](https://github.com/maci0/hexu-ui/blob/main/src/ui/spydr/timeline.rs) uses `paint_cached_text` for ruler ticks and rows.
+- [Board](https://github.com/hexuai/hexu-ui/blob/main/src/ui/explorer/board.rs) borrows posts and member slices, avoiding per-visible-post clones. [Spydr](https://github.com/hexuai/hexu-ui/blob/main/src/ui/spydr/timeline.rs) uses `paint_cached_text` for ruler ticks and rows.
 
 ### Whole-frame measurements
 
@@ -491,15 +491,15 @@ Rejected variants
 
 ## Tab groups, agent trees and Find
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows IDs and unfiltered group slices, preserving pinned and filtered order. Header actions and drag reordering snapshot membership because it can change mid-frame.
+The [tab strip](https://github.com/hexuai/hexu-ui/blob/main/src/ui/tabs.rs) borrows IDs and unfiltered group slices, preserving pinned and filtered order. Header actions and drag reordering snapshot membership because it can change mid-frame.
 
-The [subagent index](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) stores contiguous sibling IDs and shares root names with descendants. [Find](https://github.com/maci0/hexu-ui/blob/main/src/ui/find.rs) streams character/byte offsets and compacts rows as queries grow. Sparse ASCII scans use `memchr2` (x86-64 includes SSE2 and AVX2). For queries over 32 characters in non-ASCII text, Knuth–Morris–Pratt bounds repeated-prefix work.
+The [subagent index](https://github.com/hexuai/hexu-ui/blob/main/src/subagents.rs) stores contiguous sibling IDs and shares root names with descendants. [Find](https://github.com/hexuai/hexu-ui/blob/main/src/ui/find.rs) streams character/byte offsets and compacts rows as queries grow. Sparse ASCII scans use `memchr2` (x86-64 includes SSE2 and AVX2). For queries over 32 characters in non-ASCII text, Knuth–Morris–Pratt bounds repeated-prefix work.
 
 ### Whole frames and memory
 
-[#254](https://github.com/maci0/hexu/pull/254) (`d000bdce`) → optimized, median runs of locked `bench` release builds. Shared Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Linux 7.3.10. Each process capped at 3 GiB without swap.
+[#254](https://github.com/hexuai/hexu/pull/254) (`d000bdce`) → optimized, median runs of locked `bench` release builds. Shared Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Linux 7.3.10. Each process capped at 3 GiB without swap.
 
-[Rendering](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) used four logical CPUs selected by prior idle sampling, 1280×820, 40 warmup and 360 measured frames, four pairs (each build first twice). Triples show p50/p95/p99 for CPU layout through submission and GPU render pass.
+[Rendering](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) used four logical CPUs selected by prior idle sampling, 1280×820, 40 warmup and 360 measured frames, four pairs (each build first twice). Triples show p50/p95/p99 for CPU layout through submission and GPU render pass.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -517,7 +517,7 @@ All 1,363 frame digests matched #254. Xvfb/glow board and palette screenshots ma
 
 ### Calling-thread measurements
 
-[Scale tests](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) used one logical CPU. The 10K sweep shared rendering’s four pairs. Three additional 100K pairs alternated, #254 first.
+[Scale tests](https://github.com/hexuai/hexu-ui/blob/main/src/bench.rs) used one logical CPU. The 10K sweep shared rendering’s four pairs. Three additional 100K pairs alternated, #254 first.
 
 Synthetic tabs, agents, workspaces and history rows. Allocation bytes include process-wide reallocations. Typing costs are per key, hover per frame.
 
@@ -536,7 +536,7 @@ Synthetic tabs, agents, workspaces and history rows. Allocation bytes include pr
 | `sort.one_workspace` | 100K | 92,643.61 → 84,308.22 | 346.53 → 278.32 | 477.11 → 430.92 | 4,663,057 → 1,771,184 | 2,720,000 → 2,720,000 |
 
 - 100K subagent chain · 600,058 → 200,023 allocations, 30,233,086 → 20,119,840 peak extra heap bytes. Median 100K sweep peak RSS was 352,528 → 434,728 KiB.
-- [Single-workspace sorting](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) compares packed timestamps through seconds, breaking ties with full strings. Any irregular prefix forces full comparisons throughout. Six bytes fit existing 24-byte record padding on 64-bit targets. [Sidebar grouping](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs) passes workspace references through bundling and row construction (10K peak extra heap 60,661 → 191,733 bytes).
+- [Single-workspace sorting](https://github.com/hexuai/hexu-ui/blob/main/src/state/index.rs) compares packed timestamps through seconds, breaking ties with full strings. Any irregular prefix forces full comparisons throughout. Six bytes fit existing 24-byte record padding on 64-bit targets. [Sidebar grouping](https://github.com/hexuai/hexu-ui/blob/main/src/sidebar_tree.rs) passes workspace references through bundling and row construction (10K peak extra heap 60,661 → 191,733 bytes).
 - At 100K agents, single-workspace sorting cut cache misses 62% at unchanged 2.72 MB requested. Multi-send setup used 0.7% more CPU time. Find typing varied across sweeps despite similar instruction counts.
 
 Mixed 100K median peak RSS rose 23% (KiB per run, 351,904/360,040/352,528 → 352,936/435,224/434,728). Three more alternating pairs per case in fresh processes (optimized first) lowered every isolated median. The mixed increase remains unexplained.
@@ -641,10 +641,10 @@ Linux `rustc -O` probes isolate routines or simplified models on one logical CPU
 
 | Operation | Synthetic input | #254 → optimized |
 | --- | --- | ---: |
-| [Build strip entries](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs) from existing tab IDs | 100K tabs, 99,999 in one group | 11.76 → 5.03 ms |
-| [Set up multi-send](https://github.com/maci0/hexu-ui/blob/main/src/state/tabs.rs), including target count and subscription IDs | 100K targets in reverse order | 66.98 → 27.74 ms |
+| [Build strip entries](https://github.com/hexuai/hexu-ui/blob/main/src/tabs_layout.rs) from existing tab IDs | 100K tabs, 99,999 in one group | 11.76 → 5.03 ms |
+| [Set up multi-send](https://github.com/hexuai/hexu-ui/blob/main/src/state/tabs.rs), including target count and subscription IDs | 100K targets in reverse order | 66.98 → 27.74 ms |
 | Reopen active tabs, two pairs | 10K open and 10K closed | 120–139 → 2.55–2.96 ms |
-| [Prepare work card and select edits](https://github.com/maci0/hexu-ui/blob/main/src/ui/timeline/work_card.rs) | 10K rows, one expanded file | 9,289 → 41 µs |
+| [Prepare work card and select edits](https://github.com/hexuai/hexu-ui/blob/main/src/ui/timeline/work_card.rs) | 10K rows, one expanded file | 9,289 → 41 µs |
 | Same, three expanded files | 10K rows | 14,287 → 178 µs |
 | Same, three collapsed files | 10K rows | 149 → 68 µs |
 | Find sparse matches in ASCII | 1 MB with 1,000 matches | 727 → 32 µs |
@@ -665,15 +665,15 @@ Linux `rustc -O` probes isolate routines or simplified models on one logical CPU
 
 ## Tab drawing and agent lists
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows layout IDs, indexes groups once per pass and rebuilds drag order only on tab/group moves. Settled tabs >48 pixels outside the clip skip title/icon painting unless active, focused, hovered or showing a menu. Keyboard actions, drag geometry, accessibility and selection still run.
+The [tab strip](https://github.com/hexuai/hexu-ui/blob/main/src/ui/tabs.rs) borrows layout IDs, indexes groups once per pass and rebuilds drag order only on tab/group moves. Settled tabs >48 pixels outside the clip skip title/icon painting unless active, focused, hovered or showing a menu. Keyboard actions, drag geometry, accessibility and selection still run.
 
 Fitting skips sorting if every width exceeds the first share and minimum width meets or exceeds it. Linux x86-64 release builds vectorize clamping (`minps`).
 
 ### Release frame measurements
 
-Baseline [#249](https://github.com/maci0/hexu/pull/249) (`fc5f9cde`) → optimized. Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Locked `bench` releases, 3 GiB process limit, no swap, 40 warmup frames per run. Frame results use medians of three alternating pairs (optimized first at 960 frames). LongChat at 1,920 frames uses four pairs, two per order.
+Baseline [#249](https://github.com/hexuai/hexu/pull/249) (`fc5f9cde`) → optimized. Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Locked `bench` releases, 3 GiB process limit, no swap, 40 warmup frames per run. Frame results use medians of three alternating pairs (optimized first at 960 frames). LongChat at 1,920 frames uses four pairs, two per order.
 
-[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) · four logical CPUs, 1280×820 pixels, p50/p95/p99. CPU spans layout through submission, GPU only the render pass.
+[Render cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) · four logical CPUs, 1280×820 pixels, p50/p95/p99. CPU spans layout through submission, GPU only the render pass.
 
 | Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -698,7 +698,7 @@ Baseline [#249](https://github.com/maci0/hexu/pull/249) (`fc5f9cde`) → optimiz
 
 ### Tab operations at scale
 
-[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) · synthetic data, no live sessions, one logical CPU. Measurements cover the calling thread except allocation bytes (process-wide, including reallocations). Size counts tabs for tab operations, agents for sorting/chains, workspaces and files for palette, rows for chat hover. First two sizes use three alternating pairs interleaved with rendering. The 100K repeat uses five pairs alternating from optimized, without rendering.
+[Scale cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench.rs) · synthetic data, no live sessions, one logical CPU. Measurements cover the calling thread except allocation bytes (process-wide, including reallocations). Size counts tabs for tab operations, agents for sorting/chains, workspaces and files for palette, rows for chat hover. First two sizes use three alternating pairs interleaved with rendering. The 100K repeat uses five pairs alternating from optimized, without rendering.
 
 | Operation | Size | CPU ms | Instructions (M) | Cycles (M) | Cache misses | Allocated bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -740,31 +740,31 @@ Synthetic Linux `rustc -O` models exclude GPU, network and disk I/O. Default tim
 | Operation | Size | Before → after |
 | --- | --- | ---: |
 | Resolve each tab group ID once, including index construction | 10K groups | 113,115 → 624 µs |
-| [List tabs](https://github.com/maci0/hexu-ui/blob/main/src/tabbar.rs), including JSON construction, five pairs | 10K tabs, one per group | 222,287 → 11,969 µs |
+| [List tabs](https://github.com/hexuai/hexu-ui/blob/main/src/tabbar.rs), including JSON construction, five pairs | 10K tabs, one per group | 222,287 → 11,969 µs |
 | Split-pane picker membership checks, all agents already open | 10K tabs | 95,946 → 261 µs |
-| [Drain prefetch queue](https://github.com/maci0/hexu-ui/blob/main/src/state/history.rs), already current | 10K tabs | 97,940 → 375 µs |
+| [Drain prefetch queue](https://github.com/hexuai/hexu-ui/blob/main/src/state/history.rs), already current | 10K tabs | 97,940 → 375 µs |
 | Drain prefetch queue, stale and closed | 10K tabs | 210,950 → 1,022 µs |
-| [Check pending archives](https://github.com/maci0/hexu-ui/blob/main/src/state/archive.rs), all direct children pending | 10K requests | 120,478 → 296 µs |
+| [Check pending archives](https://github.com/hexuai/hexu-ui/blob/main/src/state/archive.rs), all direct children pending | 10K requests | 120,478 → 296 µs |
 | Check pending provider archives | 10K requests | 198,373 → 348 µs |
-| [Check requested cleanup IDs](https://github.com/maci0/hexu-ui/blob/main/src/state/cleanup.rs) against fresh results | 10K requested, 10K candidates | 96,569 → 315 µs |
-| [Select four recent agents](https://github.com/maci0/hexu-ui/blob/main/src/ui/timeline/empty.rs) | 10K agents | 3,674 → 165 µs |
-| [Refresh workspace totals](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) on agent update, five pairs | 10K agents | 440 → 176 µs |
+| [Check requested cleanup IDs](https://github.com/hexuai/hexu-ui/blob/main/src/state/cleanup.rs) against fresh results | 10K requested, 10K candidates | 96,569 → 315 µs |
+| [Select four recent agents](https://github.com/hexuai/hexu-ui/blob/main/src/ui/timeline/empty.rs) | 10K agents | 3,674 → 165 µs |
+| [Refresh workspace totals](https://github.com/hexuai/hexu-ui/blob/main/src/state/index.rs) on agent update, five pairs | 10K agents | 440 → 176 µs |
 | Find the latest open agent, five pairs | 10K agents | 496 → 183 µs |
 | Move one changed creation time from the middle to the end, five pairs | 10K agents | 511 → 11.8 µs |
 
 - Tab lists matched original JSON or errors and resulting groups across 8,192 generated requests. Split picker scans up to 16 tabs (eight tabs took 72 ns scanning vs 205 ns indexing). Deferring order until drag commit saves a 208 µs copy of 10,000 IDs per intermediate frame.
 - History prefetch indexes membership only after eight stale rows per drain. Warming 10,000 loaded conversations took 561 → 230 µs, saving 10,000 ID copies. Unconditional filtering slowed empty-cache runs (178 → 243 µs). Final cold time was 178 µs vs 184 µs initially.
-- [Multi-send](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer/broadcast.rs) counts statuses and borrows up to six chips. Two 10,000-target pairs saved 20,000 ID copies (1,331–1,372 → 230–239 µs). Picker membership at 1,024 targets took 3,513–3,635 → 95–148 µs. Clipped rows retain keyboard and accessibility interactions.
-- [Agent trees](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) traverse iteratively. Counting 100,000 nodes (eight children per full branch, every fourth agent running) took 25.64 → 15.56 ms. Warm best-case checks found work immediately (99,999 → one descendant, 23.52 ms → 61 ns, four old vs 100,000 new checks/run). Confirmation counts every unfinished descendant. Cancellation remains depth-first. Provider ordering took 42.33 → 27.19 ms and matched 10,000 generated trees including cycles and duplicate IDs.
-- [Disconnect snapshots](https://github.com/maci0/hexu-ui/blob/main/src/client/snapshot.rs) share immutable directories with the writer. Five pairs (10,000 agents, 10,000 workspaces, excluding SQLite and scheduling) measured handoff alone at 7.59 ms → 110 ns (near timer floor), writer encoding/compression at 15.09 → 12.48 ms and save peak RSS at 36,604 → 16,900 KiB. Loads reuse one JSON buffer (18.68 → 17.66 ms with overlapping times, peak RSS 23,576 → 20,732 KiB). Freeing buffers separately raised peak RSS (23,564 → 25,684 KiB), so we rejected it.
+- [Multi-send](https://github.com/hexuai/hexu-ui/blob/main/src/ui/composer/broadcast.rs) counts statuses and borrows up to six chips. Two 10,000-target pairs saved 20,000 ID copies (1,331–1,372 → 230–239 µs). Picker membership at 1,024 targets took 3,513–3,635 → 95–148 µs. Clipped rows retain keyboard and accessibility interactions.
+- [Agent trees](https://github.com/hexuai/hexu-ui/blob/main/src/subagents.rs) traverse iteratively. Counting 100,000 nodes (eight children per full branch, every fourth agent running) took 25.64 → 15.56 ms. Warm best-case checks found work immediately (99,999 → one descendant, 23.52 ms → 61 ns, four old vs 100,000 new checks/run). Confirmation counts every unfinished descendant. Cancellation remains depth-first. Provider ordering took 42.33 → 27.19 ms and matched 10,000 generated trees including cycles and duplicate IDs.
+- [Disconnect snapshots](https://github.com/hexuai/hexu-ui/blob/main/src/client/snapshot.rs) share immutable directories with the writer. Five pairs (10,000 agents, 10,000 workspaces, excluding SQLite and scheduling) measured handoff alone at 7.59 ms → 110 ns (near timer floor), writer encoding/compression at 15.09 → 12.48 ms and save peak RSS at 36,604 → 16,900 KiB. Loads reuse one JSON buffer (18.68 → 17.66 ms with overlapping times, peak RSS 23,576 → 20,732 KiB). Freeing buffers separately raised peak RSS (23,564 → 25,684 KiB), so we rejected it.
 
 ## Large tab sets and agent indexes
 
-`fc880e4c` ([#241](https://github.com/maci0/hexu/pull/241)) → `c6b70d6e`-based follow-up. Identical fixtures, medians of three alternating pairs, locked `bench` releases (3 GiB, no swap). Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX. Logical CPUs · one for scale, four for rendering.
+`fc880e4c` ([#241](https://github.com/hexuai/hexu/pull/241)) → `c6b70d6e`-based follow-up. Identical fixtures, medians of three alternating pairs, locked `bench` releases (3 GiB, no swap). Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX. Logical CPUs · one for scale, four for rendering.
 
 ### Tab and agent operations
 
-[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) · 10,000 items or bytes (`first.graph` uses 750 agents). CPU time and hardware counters cover the calling thread, allocations the process. Tabs share one workspace, first selected, rest grouped in reverse. Multi-send selects all open tabs. Closing others preserves running agents. Only the separate bulk close measurement follows the final ID ownership change. Other cases and the mixed sweep precede it.
+[Scale cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench.rs) · 10,000 items or bytes (`first.graph` uses 750 agents). CPU time and hardware counters cover the calling thread, allocations the process. Tabs share one workspace, first selected, rest grouped in reverse. Multi-send selects all open tabs. Closing others preserves running agents. Only the separate bulk close measurement follows the final ID ownership change. Other cases and the mixed sweep precede it.
 
 | Case | CPU µs | Instructions (M) | Cycles (M) | Cache misses |
 | --- | ---: | ---: | ---: | ---: |
@@ -792,16 +792,16 @@ Allocated bytes include reallocations. Peak extra bytes track maximum live heap 
 | `frame.hover` | 1,222 → 1,222 | 1,136,883 → 1,136,856 | 1,125,078 → 1,125,078 |
 | `first.graph` | 10,471 → 10,468 | 29,819,999 → 29,823,723 | 27,735,189 → 27,738,933 |
 
-- The [agent index](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) reuses ID buffers and shares workspace/global status results. For one large workspace, both sort orders share a buffer. A second raised peak extra heap to 565,333 bytes.
-- The [command palette](https://github.com/maci0/hexu-ui/blob/main/src/ui/command_center.rs) checks ASCII prefixes first, then other positions. It bins large, tightly clustered score sets in source order (64 bins) and comparison-sorts other ranges.
-- [History loading](https://github.com/maci0/hexu-ui/blob/main/src/state/timeline.rs) reuses parsed timestamps for activity, row clocks and millisecond tool timing. Per row (10,000 rows sharing one timestamp) · 0.820 → 0.762 µs CPU, 9,092 → 8,668 instructions, 4,362 → 4,024 cycles, 8.2 → 7.2 allocations.
-- Early [multi-send and bulk close](https://github.com/maci0/hexu-ui/blob/main/src/state/tabs.rs) allocated 1,184,868 and 2,657,558 bytes respectively. Skipping identical subscriptions saves a second multi-send index. In-place tab filtering cut bulk close to 1,871,222 bytes but raised peak to 1,120,335. Final code frees the temporary index before moving IDs into the closed set. Mixed sweep peak RSS was 534,248 → 538,520 KiB.
+- The [agent index](https://github.com/hexuai/hexu-ui/blob/main/src/state/index.rs) reuses ID buffers and shares workspace/global status results. For one large workspace, both sort orders share a buffer. A second raised peak extra heap to 565,333 bytes.
+- The [command palette](https://github.com/hexuai/hexu-ui/blob/main/src/ui/command_center.rs) checks ASCII prefixes first, then other positions. It bins large, tightly clustered score sets in source order (64 bins) and comparison-sorts other ranges.
+- [History loading](https://github.com/hexuai/hexu-ui/blob/main/src/state/timeline.rs) reuses parsed timestamps for activity, row clocks and millisecond tool timing. Per row (10,000 rows sharing one timestamp) · 0.820 → 0.762 µs CPU, 9,092 → 8,668 instructions, 4,362 → 4,024 cycles, 8.2 → 7.2 allocations.
+- Early [multi-send and bulk close](https://github.com/hexuai/hexu-ui/blob/main/src/state/tabs.rs) allocated 1,184,868 and 2,657,558 bytes respectively. Skipping identical subscriptions saves a second multi-send index. In-place tab filtering cut bulk close to 1,871,222 bytes but raised peak to 1,120,335. Final code frees the temporary index before moving IDs into the closed set. Mixed sweep peak RSS was 534,248 → 538,520 KiB.
 
 Separate 100,000-tab run (synthetic state and command construction only, no live sessions) · 358,888 KiB peak RSS. Thread CPU (ms) · `tabs.grouped` 68.8, `tabs.broadcast` 25.9, `tabs.close_others` 96.0, `sort.one_workspace` 76.6.
 
 ### Whole frames with tabs
 
-[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) · 150 frames at 1280×820 after 40 warmups, p50/p95/p99. Both redraw the tab pane every frame. GroupedTabs collapses all but the first of 2,000 tabs into one chip. OpenTabs shows 500 ungrouped tabs. CPU covers layout, tessellation, upload and submission. GPU covers the render pass.
+[Render cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) · 150 frames at 1280×820 after 40 warmups, p50/p95/p99. Both redraw the tab pane every frame. GroupedTabs collapses all but the first of 2,000 tabs into one chip. OpenTabs shows 500 ungrouped tabs. CPU covers layout, tessellation, upload and submission. GPU covers the render pass.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -812,9 +812,9 @@ Separate 100,000-tab run (synthetic state and command construction only, no live
 | Conversation | 173/231/299 → 181/258/354 | 41/42/44 → 41/42/44 | 0.94/1.17/1.26 → 0.94/1.17/1.26 | 0.82/1.07/1.23 → 0.85/1.20/1.52 |
 | LongChat | 617/979/1,299 → 591/737/913 | 41/42/43 → 41/42/43 | 6.00/6.27/6.39 → 6.03/6.30/6.42 | 3.06/4.63/5.49 → 2.98/3.80/4.59 |
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) orders once per draw, pins first. Collapsed groups borrow member IDs. A fixed array holds the four most urgent status dots. GroupedTabs allocations/frame · 8,431/8,547/8,711 → 4,400/4,516/4,680. Six-scene peak RSS · 228,268 → 227,080 KiB.
+The [tab strip](https://github.com/hexuai/hexu-ui/blob/main/src/ui/tabs.rs) orders once per draw, pins first. Collapsed groups borrow member IDs. A fixed array holds the four most urgent status dots. GroupedTabs allocations/frame · 8,431/8,547/8,711 → 4,400/4,516/4,680. Six-scene peak RSS · 228,268 → 227,080 KiB.
 
-[Streamed tables](https://github.com/maci0/hexu-ui/blob/main/src/markdown.rs) retain width maxima only for completed rows because unfinished links can shrink the last cell. A lone pipe remains a paragraph until another cell arrives. Appending to 128 rows tests that at most two require remeasurement.
+[Streamed tables](https://github.com/hexuai/hexu-ui/blob/main/src/markdown.rs) retain width maxima only for completed rows because unfinished links can shrink the last cell. A lone pipe remains a paragraph until another cell arrives. Appending to 128 rows tests that at most two require remeasurement.
 
 Ordinary conversation and settled graph frames saw no speedup. One optimized run slowed across scenes (GroupedTabs p50 2,285 vs 630 and 612 µs). Some runs miss the 1 ms p95 target.
 
@@ -833,15 +833,15 @@ HEXU_UI_FRAMES=150 HEXU_UI_SCENES=GroupedTabs,OpenTabs ../hexu-ui/target/release
 
 Linux `rustc -O` operation medians across alternating pairs exclude rendering and GPU work.
 
-- [Sidebar search](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs) · five pairs, simplified names, 10,000 agents in one workspace. First-title hit 728 → 0.193 µs, miss 673 → 367 µs. Both cut allocations from 10,008 to 5 (359,006 → 191 bytes). Three words across 10,000 single-agent workspaces took 14.30 → 7.46 ms. Matching workspace names first skips ID fetches. Eager lookup slowed all-name hits (0.80 → 2.88 ms) and was rejected.
-- [Timeline cache](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs) · three pairs, in-memory SQLite, minimal row decoder. Two active messages separated by 100,000 retired text chunks took 7,010 → 13.84 µs. The reader groups sequence starts up to 64 apart and reuses the prepared statement. Reading 100 messages spaced two apart took 56.88 → 56.10 µs. A separate pilot found seeking every gap slower (156–173 vs 95–103 µs). After large-row reads the worker retains 262,144 scratch bytes, previously 16,777,480 until the next request.
-- [Line diff](https://github.com/maci0/hexu-ui/blob/main/src/line_diff.rs) matches shared lines directly when sequences agree (including duplicates), otherwise retaining original alignment search. Five pairs of 20 calls (1,000 lines, every twentieth unchanged) · pre-split operations 8,907 → 55.3 µs, string counts 4,183 → 91.8 µs. Reorders still cost 42.89M instructions. Above cutoff (1,200 lines) · 56 → 61 µs. Operations and counts matched across 580,168 pairs. Rejected unconditional presence-vector allocation for reorders (+1,000 bytes, 2,319 → 2,383 µs at 1,000 lines).
-- [Tab ordering](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs) · three pairs, 10,000 equal-length IDs. Reversed collapsed group 117.6 → 1.01 ms, reversed pins 113.9 → 1.26 ms, group with every third tab pinned 205.2 → 0.94 ms. Reusing strip order for count and last tab cut collapsed-group allocations (3.51 → 0.74 MB). Eight tabs per call (previously two calls) · plain 235 → 95 ns, grouped 457 → 634 ns. Rejected Fx hashing (two pairs, 100,000 sequential IDs, 214–280 ms vs Rust default 31–40 ms).
-- [Workspace placement](https://github.com/maci0/hexu-ui/blob/main/src/state/workspaces.rs) · three pairs, 10,000 IDs in reverse custom order, 101.9 → 1.30 ms. Restoring 10,000 tabs (5,000 open) took 99.6 → 0.95 ms. Ordinary ten-tab timings overlapped (174 → 144 ns). Both operations matched across 10,000 randomized states.
+- [Sidebar search](https://github.com/hexuai/hexu-ui/blob/main/src/sidebar_tree.rs) · five pairs, simplified names, 10,000 agents in one workspace. First-title hit 728 → 0.193 µs, miss 673 → 367 µs. Both cut allocations from 10,008 to 5 (359,006 → 191 bytes). Three words across 10,000 single-agent workspaces took 14.30 → 7.46 ms. Matching workspace names first skips ID fetches. Eager lookup slowed all-name hits (0.80 → 2.88 ms) and was rejected.
+- [Timeline cache](https://github.com/hexuai/hexu-ui/blob/main/src/timeline_cache.rs) · three pairs, in-memory SQLite, minimal row decoder. Two active messages separated by 100,000 retired text chunks took 7,010 → 13.84 µs. The reader groups sequence starts up to 64 apart and reuses the prepared statement. Reading 100 messages spaced two apart took 56.88 → 56.10 µs. A separate pilot found seeking every gap slower (156–173 vs 95–103 µs). After large-row reads the worker retains 262,144 scratch bytes, previously 16,777,480 until the next request.
+- [Line diff](https://github.com/hexuai/hexu-ui/blob/main/src/line_diff.rs) matches shared lines directly when sequences agree (including duplicates), otherwise retaining original alignment search. Five pairs of 20 calls (1,000 lines, every twentieth unchanged) · pre-split operations 8,907 → 55.3 µs, string counts 4,183 → 91.8 µs. Reorders still cost 42.89M instructions. Above cutoff (1,200 lines) · 56 → 61 µs. Operations and counts matched across 580,168 pairs. Rejected unconditional presence-vector allocation for reorders (+1,000 bytes, 2,319 → 2,383 µs at 1,000 lines).
+- [Tab ordering](https://github.com/hexuai/hexu-ui/blob/main/src/tabs_layout.rs) · three pairs, 10,000 equal-length IDs. Reversed collapsed group 117.6 → 1.01 ms, reversed pins 113.9 → 1.26 ms, group with every third tab pinned 205.2 → 0.94 ms. Reusing strip order for count and last tab cut collapsed-group allocations (3.51 → 0.74 MB). Eight tabs per call (previously two calls) · plain 235 → 95 ns, grouped 457 → 634 ns. Rejected Fx hashing (two pairs, 100,000 sequential IDs, 214–280 ms vs Rust default 31–40 ms).
+- [Workspace placement](https://github.com/hexuai/hexu-ui/blob/main/src/state/workspaces.rs) · three pairs, 10,000 IDs in reverse custom order, 101.9 → 1.30 ms. Restoring 10,000 tabs (5,000 open) took 99.6 → 0.95 ms. Ordinary ten-tab timings overlapped (174 → 144 ns). Both operations matched across 10,000 randomized states.
 
 ### Graph collision checks
 
-The [agent graph](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph.rs) vectorizes distance tests over eight positions and radii per project batch. Any potential collision triggers original-order checks throughout that batch because collisions can create new neighbors. Three seeded, springless pairs matched tick counts and position checksums. Scratch for the largest project costs 96 bytes per eight agents, rounded to vector capacity.
+The [agent graph](https://github.com/hexuai/hexu-ui/blob/main/src/agent_graph.rs) vectorizes distance tests over eight positions and radii per project batch. Any potential collision triggers original-order checks throughout that batch because collisions can create new neighbors. Three seeded, springless pairs matched tick counts and position checksums. Scratch for the largest project costs 96 bytes per eight agents, rounded to vector capacity.
 
 | Graph tick | Elapsed p50/p95/p99 µs | Instructions (M) | Cycles (M) | Peak RSS (KiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -1031,7 +1031,7 @@ The baseline here includes the [first desktop scaling pass](#desktop-scaling-on-
 
 On Linux x86-64 a timeline row occupies 312 bytes, down from 864. Only calls with details allocate a separate 568-byte payload. Updates reuse that allocation. At exact capacity a history made entirely of detailed calls needs 880 bytes per row plus allocator overhead. Reloads index the previous rows by position and reuse Markdown and timing data.
 
-The [turn rail](https://github.com/maci0/hexu-ui/blob/main/src/ui/turn_rail.rs) stores the prompt index, fractional position and status in 16 bytes per turn instead of 72. It reads preview metadata only for the hovered turn. The timeline still visits offscreen rows to preserve scroll offsets. At 100,000 rows the original hover profile spent 64% of sampled instructions in the layout loop and 16% in grouping.
+The [turn rail](https://github.com/hexuai/hexu-ui/blob/main/src/ui/turn_rail.rs) stores the prompt index, fractional position and status in 16 bytes per turn instead of 72. It reads preview metadata only for the hovered turn. The timeline still visits offscreen rows to preserve scroll offsets. At 100,000 rows the original hover profile spent 64% of sampled instructions in the layout loop and 16% in grouping.
 
 | 100,000-row scale case | Thread CPU µs | Instructions (M) | Cycles (M) | Allocated bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -1044,7 +1044,7 @@ At 10,000 rows, `find.type` took 17.95 → 16.73 ms per frame in the scale sweep
 
 ### Rendering and search
 
-[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) use 150 frames after 40 warmups. `LongChat` and `LongFind` use 10,000 rows. `LongFind` keeps the query `turn` open. `StreamTable` starts with 200 body rows and appends one per frame. CPU time includes submission. GPU time covers the render pass. Triples give p50/p95/p99.
+[Render cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) use 150 frames after 40 warmups. `LongChat` and `LongFind` use 10,000 rows. `LongFind` keeps the query `turn` open. `StreamTable` starts with 200 body rows and appends one per frame. CPU time includes submission. GPU time covers the render pass. Triples give p50/p95/p99.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -1056,7 +1056,7 @@ At 10,000 rows, `find.type` took 17.95 → 16.73 ms per frame in the scale sweep
 
 Peak RSS for these five scenes was 193,688 → 184,108 KiB. LongFind slowed in the short runs. Three more alternating pairs at 480 frames gave CPU 554/654/708 → 532/587/743 µs with cycles 2.86/3.34/3.60M → 2.76/2.99/3.62M. Its p99 remained higher. StreamTable at 480 frames took 1,460/2,059/2,472 → 376/400/467 µs, with 6,979 → 1,276 allocations per median frame.
 
-[Markdown](https://github.com/maci0/hexu-ui/blob/main/src/markdown.rs) shares layout jobs with their shaped text. For simple top-level pipe tables, appends parse the header, separator, unfinished line and new rows. A line-count check still scans the prefix. Interruptions, ambiguous input and carriage returns take the normal parser. Changed widths invalidate old heights. Selection, Find, accessibility and Win2k keep full layout on append.
+[Markdown](https://github.com/hexuai/hexu-ui/blob/main/src/markdown.rs) shares layout jobs with their shaped text. For simple top-level pipe tables, appends parse the header, separator, unfinished line and new rows. A line-count check still scans the prefix. Interruptions, ambiguous input and carriage returns take the normal parser. Changed widths invalidate old heights. Selection, Find, accessibility and Win2k keep full layout on append.
 
 The parser test counted 61 bytes instead of 5,181 for one append. Disabling height reuse laid out all 130 rows instead of fewer than 20. Appends matched fresh layouts after text, column width, window width, font size and theme changes. Incremental parsing also matched full parsing on 20,000 generated documents.
 
@@ -1073,19 +1073,19 @@ These Linux `rustc -O` models measure individual operations outside the frame lo
 | Plan history loads, 10,000 agents in one workspace and 48 tabs | 1,791 → 344 | 1,777,644 → 21,334 |
 | Same agent count, 5,000 in the workspace and 500 tabs | 10,616 → 442 | 1,682,660 → 79,614 |
 
-- [Explorer](https://github.com/maci0/hexu-ui/blob/main/src/state/explorer.rs) moves discarded trees and diffs into the LRU. Switching scopes still copies a snapshot because two scopes can resolve to the same live comparison. Five alternating pairs of 21 fixtures used the extracted save methods. Large-case instructions dropped from 53.78M to 1,605 and cycles from 18.32M to 1,868.
-- [History planning](https://github.com/maci0/hexu-ui/blob/main/src/state/history.rs) keeps the best 128 ranked candidates and all open tabs. The daemon takes up to 48 additional agents. The local cache prefers the active workspace. Five alternating pairs used precomputed status, constant fetch limits and no I/O. The 48-tab case used 25 calls per run and the 500-tab case used two.
-- [Socket buffering](https://github.com/maci0/hexu-ui/blob/main/src/daemon_socket.rs) advances a cursor and compacts partial frames on refill. A burst of 128 × 64-byte frames moves zero unread bytes, down from 520,192. In three alternating pairs of 1,000 groups of 20 ready 8 KiB reads, p50/p95/p99 µs fell from 4.05/4.21/4.35 to 0.50/0.54/0.70. One 8 KiB frame was flat at 0.224 → 0.223 µs p50. Delaying the buffer reset until refill was rejected after a 359 → 381 ns single-frame pilot.
+- [Explorer](https://github.com/hexuai/hexu-ui/blob/main/src/state/explorer.rs) moves discarded trees and diffs into the LRU. Switching scopes still copies a snapshot because two scopes can resolve to the same live comparison. Five alternating pairs of 21 fixtures used the extracted save methods. Large-case instructions dropped from 53.78M to 1,605 and cycles from 18.32M to 1,868.
+- [History planning](https://github.com/hexuai/hexu-ui/blob/main/src/state/history.rs) keeps the best 128 ranked candidates and all open tabs. The daemon takes up to 48 additional agents. The local cache prefers the active workspace. Five alternating pairs used precomputed status, constant fetch limits and no I/O. The 48-tab case used 25 calls per run and the 500-tab case used two.
+- [Socket buffering](https://github.com/hexuai/hexu-ui/blob/main/src/daemon_socket.rs) advances a cursor and compacts partial frames on refill. A burst of 128 × 64-byte frames moves zero unread bytes, down from 520,192. In three alternating pairs of 1,000 groups of 20 ready 8 KiB reads, p50/p95/p99 µs fell from 4.05/4.21/4.35 to 0.50/0.54/0.70. One 8 KiB frame was flat at 0.224 → 0.223 µs p50. Delaying the buffer reset until refill was rejected after a 359 → 381 ns single-frame pilot.
 
 ## Desktop scaling on large inputs
 
-The largest change is in a stress case. Rebuilding a chain of 3,500 running agents takes 1.38 ms instead of 17.41 s. [Subagents](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) assigns owners from the roots and propagates activity back once per edge. Walking every ancestor chain with a linear cycle check took cubic time. Child sorting is unchanged.
+The largest change is in a stress case. Rebuilding a chain of 3,500 running agents takes 1.38 ms instead of 17.41 s. [Subagents](https://github.com/hexuai/hexu-ui/blob/main/src/subagents.rs) assigns owners from the roots and propagates activity back once per edge. Walking every ancestor chain with a linear cycle check took cubic time. Child sorting is unchanged.
 
 Linux 7.3.10, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Tables show medians of three alternating pairs of locked release builds with the `bench` feature, starting from `163db30f` with the same benchmark cases. The first two rows precede the final multi-character Find change. A repeat on the final build took 1,380 and 2,889 µs respectively.
 
 ### Work per operation
 
-[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) measure the calling thread before GPU submission. Allocated bytes include reallocations across the process during the operation. Peak heap and resident memory are separate measurements. Use the case and size in the first column with `--bench-scale`.
+[Scale cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench.rs) measure the calling thread before GPU submission. Allocated bytes include reallocations across the process during the operation. Peak heap and resident memory are separate measurements. Use the case and size in the first column with `--bench-scale`.
 
 | Case | Thread CPU µs | Instructions | Cycles | Allocated bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -1109,7 +1109,7 @@ Peak RSS rose from 178,940 to 187,152 KiB across the combined scale sweep (last 
 
 ### Whole frames
 
-[Offscreen render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) use 1,280×820 pixels and 40 warmup frames. CPU time includes layout, tessellation, upload and submit. GPU timestamps cover only the render pass. Each triple gives p50/p95/p99.
+[Offscreen render cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) use 1,280×820 pixels and 40 warmup frames. CPU time includes layout, tessellation, upload and submit. GPU timestamps cover only the render pass. Each triple gives p50/p95/p99.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -1136,8 +1136,8 @@ HEXU_UI_SCENES=Conversation,ToolOutput,DenseFind,LargeBoard HEXU_UI_FRAMES=150 .
 
 These isolated Linux measurements use `rustc -O` and exclude UI painting and GPU work.
 
-- [Ghostty grid read and drop](https://github.com/maci0/hexu-ui/blob/main/src/terminal.rs), 200×50 cells, 100 warmups and 1,000 reads per run, three alternating pairs. Sharing ASCII text and reserving the grid cut Rust allocations from 10,013 to 1 on a full ASCII screen (1,320,560 → 400,000 bytes). Median p50/p95/p99 µs went from 331/356/454 to 149/155/199. Mixed Unicode went from 324/396/531 to 241/321/484 and 8,013 → 4,001 allocations. Blank went from 171/238/313 to 144/190/250. Cell text, positions, colors and flags matched.
-- [Line diff](https://github.com/maci0/hexu-ui/blob/main/src/line_diff.rs), five alternating pairs of 20 calls each. Skipping unreachable Myers overlaps cut a 10 → 10,000 line replacement with one shared line from 1,921 to 2.41 µs (54.04M → 40.6K instructions, 9.13M → 10.9K cycles). Replacing 1,000 lines with disjoint text went from 2,679 to 28.2 µs. Both take pre-split lines.
+- [Ghostty grid read and drop](https://github.com/hexuai/hexu-ui/blob/main/src/terminal.rs), 200×50 cells, 100 warmups and 1,000 reads per run, three alternating pairs. Sharing ASCII text and reserving the grid cut Rust allocations from 10,013 to 1 on a full ASCII screen (1,320,560 → 400,000 bytes). Median p50/p95/p99 µs went from 331/356/454 to 149/155/199. Mixed Unicode went from 324/396/531 to 241/321/484 and 8,013 → 4,001 allocations. Blank went from 171/238/313 to 144/190/250. Cell text, positions, colors and flags matched.
+- [Line diff](https://github.com/hexuai/hexu-ui/blob/main/src/line_diff.rs), five alternating pairs of 20 calls each. Skipping unreachable Myers overlaps cut a 10 → 10,000 line replacement with one shared line from 1,921 to 2.41 µs (54.04M → 40.6K instructions, 9.13M → 10.9K cycles). Replacing 1,000 lines with disjoint text went from 2,679 to 28.2 µs. Both take pre-split lines.
 - Counting a single middle edit in 10,000 lines took 182 → 6.92 µs and allocated 1,048,652 → 208 bytes (100 calls per run). Counts use matching byte blocks up to line boundaries and the edit distance without reconstructing the edit script. Rejected double-ended line iteration at 197 µs. Omitting the short direct search took 577 µs for first and last edits, versus 519 µs originally and 299 µs with it. Operations, indices and counts matched on 580,072 input pairs including Unicode, mixed line endings and the 2,048-edit boundary.
 
 ## Spydr run counts and activity
@@ -1199,7 +1199,7 @@ Packed CPU p95 ranged from 503 to 534 µs. Median allocations fell from 4,295 to
 
 ## Full frames by screen
 
-[Render benchmark](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) runs one offscreen redraw through queue submit (bypasses window damage tracking/VSync). CPU = layout, tessellation, texture/buffer updates, encoding, submit; separate Vulkan timestamps bracket the render pass only (exclude transfers, readback, polling, present; do not sum). All 10 tables / 244 rows (1,625 cells): [hexu-ui-render-frames.json](benchmarks/hexu-ui-render-frames.json).
+[Render benchmark](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) runs one offscreen redraw through queue submit (bypasses window damage tracking/VSync). CPU = layout, tessellation, texture/buffer updates, encoding, submit; separate Vulkan timestamps bracket the render pass only (exclude transfers, readback, polling, present; do not sum). All 10 tables / 244 rows (1,625 cells): [hexu-ui-render-frames.json](benchmarks/hexu-ui-render-frames.json).
 
 ### Inputs and counting
 
@@ -1353,11 +1353,11 @@ A standalone Radeon timing probe submitted 1,280 empty passes after 41 warmup pa
 
 ## Workspace picker
 
-[Picker](https://github.com/maci0/hexu-ui/blob/main/src/ui/workspace_picker.rs) groups on open or query/project/workspace/nesting change; scroll visits visible + 1 row. Schedule trigger caches workspace until folder/rev changes. 4-core Sortie VM warm debug: old Spydr menu laid out 128 choices in `~1.05 ms/pass`; work-count test bounds 154 workspaces in 640×520 to 11 rows. Icon lookup (128 roots, 63 icons, 10 misses, `-O` Rust 1.101.0, 3×10,000 batches): `43–48 µs` scanning roots vs `1.79–1.86 µs` closest-ancestor-first. Neither measures release frame time.
+[Picker](https://github.com/hexuai/hexu-ui/blob/main/src/ui/workspace_picker.rs) groups on open or query/project/workspace/nesting change; scroll visits visible + 1 row. Schedule trigger caches workspace until folder/rev changes. 4-core Sortie VM warm debug: old Spydr menu laid out 128 choices in `~1.05 ms/pass`; work-count test bounds 154 workspaces in 640×520 to 11 rows. Icon lookup (128 roots, 63 icons, 10 misses, `-O` Rust 1.101.0, 3×10,000 batches): `43–48 µs` scanning roots vs `1.79–1.86 µs` closest-ancestor-first. Neither measures release frame time.
 
 ## Settings plugin list
 
-Expanded card splits 2 fixed-height runs; only viewport-intersecting + expanded cards register controls; index rebuilds on query/filter/plugin change. 4-core Sortie VM debug AccessKit (700×1,600, 10 passes): old list built 63 controls/16 plugins (`2.52 ms` avg) and 1,055/512 (`32.97 ms`). [Test](https://github.com/maci0/hexu-ui/blob/main/src/ui/plugin_settings.rs) bounds 512 plugins. Screenshot cache: 6 textures, <=1,600×1,000, <=2 decodes in flight.
+Expanded card splits 2 fixed-height runs; only viewport-intersecting + expanded cards register controls; index rebuilds on query/filter/plugin change. 4-core Sortie VM debug AccessKit (700×1,600, 10 passes): old list built 63 controls/16 plugins (`2.52 ms` avg) and 1,055/512 (`32.97 ms`). [Test](https://github.com/hexuai/hexu-ui/blob/main/src/ui/plugin_settings.rs) bounds 512 plugins. Screenshot cache: 6 textures, <=1,600×1,000, <=2 decodes in flight.
 
 ## Daemon latency with a large heap
 
@@ -1369,11 +1369,11 @@ Client-loop pings include harness delay; dedicated probe thread on a VM losing 1
 
 ### Database syncs
 
-[sqlite-checkpoint.c](https://github.com/maci0/hexu-server/blob/main/deps/static/sqlite-checkpoint.c) checkpoints+syncs WAL on a native Linux thread >64 MB (main thread >256 MB). 9 paired 10-12 s runs (40 KB/2 ms, busy btrfs): max commit median `256 (23-3,244) → 65 (31-657) ms`; >2 ms commit sum `19.8 → 8.3 s` (3/9 pairs higher threaded). Under daemon load above (4 runs): max ping `92, 174, 231, 1,067 ms` (main thread still writes contended WAL pages and syncs on wrap).
+[sqlite-checkpoint.c](https://github.com/hexuai/hexu-server/blob/main/deps/static/sqlite-checkpoint.c) checkpoints+syncs WAL on a native Linux thread >64 MB (main thread >256 MB). 9 paired 10-12 s runs (40 KB/2 ms, busy btrfs): max commit median `256 (23-3,244) → 65 (31-657) ms`; >2 ms commit sum `19.8 → 8.3 s` (3/9 pairs higher threaded). Under daemon load above (4 runs): max ping `92, 174, 231, 1,067 ms` (main thread still writes contended WAL pages and syncs on wrap).
 
 ### Child processes
 
-[libuv-spawn-chdir.patch](https://github.com/maci0/hexu-server/blob/main/deps/static/libuv-spawn-chdir.patch) links libuv's chdir-spawn helper statically (avoids `dlsym` failure → `fork`): `sh` spawn in another dir from 1,000 MB process dropped `38.4→1.5 ms` avg (50 runs); libuv process/signal/pipe tests unchanged.
+[libuv-spawn-chdir.patch](https://github.com/hexuai/hexu-server/blob/main/deps/static/libuv-spawn-chdir.patch) links libuv's chdir-spawn helper statically (avoids `dlsym` failure → `fork`): `sh` spawn in another dir from 1,000 MB process dropped `38.4→1.5 ms` avg (50 runs); libuv process/signal/pipe tests unchanged.
 
 ### Rejected
 
@@ -1421,7 +1421,7 @@ An Explorer cache hit opens the directory listing or text preview with zero furt
 
 ## Drawing only what changed
 
-2026-12-30, RX 7900 XTX (Mesa 26.3.3), `release`, 2419×1623 @ 60 fps headless KWin, `0bc0550` vs [`damage.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/damage.rs): swapchain images retain prior pixels and redraw changed rects only (>30% full redraw; Linux Mesa Vulkan only, tested Radeon only; `HEXU_UI_DAMAGE=0` disables).
+2026-12-30, RX 7900 XTX (Mesa 26.3.3), `release`, 2419×1623 @ 60 fps headless KWin, `0bc0550` vs [`damage.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/damage.rs): swapchain images retain prior pixels and redraw changed rects only (>30% full redraw; Linux Mesa Vulkan only, tested Radeon only; `HEXU_UI_DAMAGE=0` disables).
 
 2 RGP traces/build (spinner+text frame, incl. compositor): L0 reqs `2.72M, 2.72M → 0.14M, 0.14M` (19× fewer), L1 misses `392k, 393k → 31k, 30k` (13× fewer), L2 misses `313k, 314k → 18.6k, 18.1k` (17× fewer), shader reads `5.5, 5.6 → 0.75, 0.72 MB` (7× less), writes `6.6, 6.6 → 0.30, 0.30 MB` (22× less).
 
@@ -1450,7 +1450,7 @@ Changes: refresh-synced motion (30 Hz unfocused); background highlight (200 pre-
 - **Repeated (4×4-8 reps; ins, med/max ms):** graph `32.9→14.1M` (`4.8→2.5`/`9.6→10.4`), close tab `30.8→19.2M` (`3.7→2.7`/`6.7→4.7`), theme `24.1→13.9M` (`3.4→2.6`/`4.6→3.9`), next tab `23.1→16.1M` (`4.0→3.0`/`5.6→5.5`), board `20.7→14.2M` (`2.7→2.9`/`5.8→6.9`), palette char `18.5→16.4M` (`4.2→3.8`/`8.5→7.1`), Vibe `14.5→13.9M` (`2.2→1.9`/`5.6→5.7`), workspace `13.6→10.0M` (`2.1→2.1`/`5.9→5.0`), palette open `11.7→7.5M` (`2.5→2.4`/`3.5→7.4`), Settings `10.5→6.2M` (`2.1→1.5`/`8.3→2.9`). Post-12 s missed refreshes: `0/24,313 → 1/24,319` (graph); first 12 s: 1-2/run.
 - **Continuous (8 pairs, load 3-9; UI p50/p95/p99 ms, p50 ins; typing unfocused, see [third pass](#third-pass-9f5876d)):** hover `0.19/0.60/0.84 (0.6M) → 0.13/0.27/0.44 (0.6M)`, sidebar scroll `0.26/0.55/0.73 (1.4M) → 0.21/0.37/0.45 (1.4M)`, chat scroll `0.30/1.00/1.21 (1.4M) → 0.29/0.69/1.01 (1.4M)`, board+spinners `0.51/1.46/1.95 (4.2M) → 0.44/0.84/1.25 (4.1M)`, rotating graph `2.15/3.56/5.10 (18.4M) → 0.68/1.56/2.15 (4.9M)` (p95 >1 ms). Post-warm missed `9/11,368 → 0/11,377`; run CPU `3.5→2.4 s`; peak RAM `274-282 → 260-273 MiB`.
 
-Changes: [GPU graph shader](#on-the-gpu); GPU triangle reuse on unchanged panels after click/key; panel-scoped 2nd pass & invalidation (history/compact/terminal/graph); color-independent text layout; [`epaint`](https://github.com/maci0/hexu-ui/blob/main/vendor/README.md) `harfrust` shaping cache + 4× taller initial atlas; glibc vectorized `memcpy`/`roundf` (-1-2% ins). Rejected: glibc `sin`/`cos` (ULP diff, 4 digest frames); keeping sibling rows on 2nd pass (70 digest frames). Checks: 1,643 hexu-ui + 104 `epaint` tests, 14 planted faults; 0/1,345 `--bench-digest` diffs (old atlas; 4 clock sidebar frames vary hours apart on `main` too); GPU <=241/2.25M pixels >2% on moving parts.
+Changes: [GPU graph shader](#on-the-gpu); GPU triangle reuse on unchanged panels after click/key; panel-scoped 2nd pass & invalidation (history/compact/terminal/graph); color-independent text layout; [`epaint`](https://github.com/hexuai/hexu-ui/blob/main/vendor/README.md) `harfrust` shaping cache + 4× taller initial atlas; glibc vectorized `memcpy`/`roundf` (-1-2% ins). Rejected: glibc `sin`/`cos` (ULP diff, 4 digest frames); keeping sibling rows on 2nd pass (70 digest frames). Checks: 1,643 hexu-ui + 104 `epaint` tests, 14 planted faults; 0/1,345 `--bench-digest` diffs (old atlas; 4 clock sidebar frames vary hours apart on `main` too); GPU <=241/2.25M pixels >2% on moving parts.
 
 ### Third pass (`9f5876d`)
 
@@ -1459,7 +1459,7 @@ Changes: [GPU graph shader](#on-the-gpu); GPU triangle reuse on unchanged panels
 - **Palette typing (4×2; theme preview still 17M @ 140 ms):** 1st `17.2→7.7M` (`2.6→1.3`, max `3.7→1.8 ms`), 2nd `14.1→6.2M` (`2.6→1.3`/`3.9→2.0`), 3rd `12.1→4.1M` (`2.3→1.0`/`4.1→1.4`).
 - **Continuous (12 pairs; UI p50/p95/p99 ms, p50 ins; p50 varies <=5× within 1 build):** hover `0.13/0.44/0.61 (0.8M) → 0.15/0.48/0.62 (0.5M)`, sidebar scroll `0.28/0.77/1.01 (0.9M) → 0.14/0.60/0.74 (0.6M)`, chat scroll `0.37/0.95/1.10 (1.5M) → 0.27/0.63/0.83 (1.2M)`, typing `0.31/0.73/1.31 (1.4M) → 0.23/0.65/1.17 (1.1M)`, board 1st 2 s `0.74/1.25/1.73 (4.3M) → 0.60/1.13/1.45 (4.1M)`, graph 1st 2 s `1.25/2.99/3.79 (12.7M) → 1.26/2.89/3.59 (9.2M)`. Typing/scroll meet 1 ms p95; board/graph 1st 2 s do not; RAM `262-282 → 261-283 MiB`.
 
-Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty counters gate graph rescans; graph skips cramped labels (<100/400) + spatial disc grid; [`epaint`](https://github.com/maci0/hexu-ui/blob/main/vendor/README.md) shares auto-hinter font metrics across sizes and glyph hints across subpixels. Remaining 25% of 1st graph frame = 100 ms initial catch-up layout. Rejected: 8-neighbor layout scan (`1.8→1.2M`/step @ 320, <=0.1 ms, slower @ 20); multi-frame names (delayed); palette-only theme arrows (1-refresh preview delay). Checks: 1,811 hexu-ui + `epaint` font tests, planted faults caught; 0/1,345 `--bench-digest` diffs; hinted outlines exact on every 7th glyph across all fonts × 7 size/weight pairs.
+Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty counters gate graph rescans; graph skips cramped labels (<100/400) + spatial disc grid; [`epaint`](https://github.com/hexuai/hexu-ui/blob/main/vendor/README.md) shares auto-hinter font metrics across sizes and glyph hints across subpixels. Remaining 25% of 1st graph frame = 100 ms initial catch-up layout. Rejected: 8-neighbor layout scan (`1.8→1.2M`/step @ 320, <=0.1 ms, slower @ 20); multi-frame names (delayed); palette-only theme arrows (1-refresh preview delay). Checks: 1,811 hexu-ui + `epaint` font tests, planted faults caught; 0/1,345 `--bench-digest` diffs; hinted outlines exact on every 7th glyph across all fonts × 7 size/weight pairs.
 
 ### Zen mode transition
 
@@ -1525,9 +1525,9 @@ Scroll frame p95 fell in all three pairs. Hover frame p95 changed by +137, +597,
 
 ### Hover prefetch work counts
 
-In the Linux [hover tests](https://github.com/maci0/hexu-ui/blob/main/src/state/tab_prefetch/tests.rs), 40 pointer targets at 10 ms intervals send zero history and image requests. A 50 ms stay on an unloaded tab sends one request for up to 100 history entries. The image pass examines at most 24 recent rows and selects at most eight images per batch. The 82-row fixture requests three recent images and skips the old image. The 100-attachment fixture requests eight images, then makes zero duplicate requests after the pointer leaves and returns. A fixture with one inline raster and one attachment measures the same row heights on the first and subsequent frames after a completed prefetch.
+In the Linux [hover tests](https://github.com/hexuai/hexu-ui/blob/main/src/state/tab_prefetch/tests.rs), 40 pointer targets at 10 ms intervals send zero history and image requests. A 50 ms stay on an unloaded tab sends one request for up to 100 history entries. The image pass examines at most 24 recent rows and selects at most eight images per batch. The 82-row fixture requests three recent images and skips the old image. The 100-attachment fixture requests eight images, then makes zero duplicate requests after the pointer leaves and returns. A fixture with one inline raster and one attachment measures the same row heights on the first and subsequent frames after a completed prefetch.
 
-In the Linux [sidebar hover tests](https://github.com/maci0/hexu-ui/blob/main/src/state/sidebar_prefetch/tests.rs), 50 rows crossed at 10 ms intervals send zero requests. A settled agent, workspace, Inbox, or Working row asks for one page of up to 100 entries and warms the image dimensions through the tab preview cache. Re-hovering the same revision sends zero duplicate history or image requests. Fifty settled rows leave 32 history entries in the sidebar prefetch cache. The tests also check that a warm Files root and Schedules list avoid a second request on click and that a late prefetched root cannot replace a manual refresh.
+In the Linux [sidebar hover tests](https://github.com/hexuai/hexu-ui/blob/main/src/state/sidebar_prefetch/tests.rs), 50 rows crossed at 10 ms intervals send zero requests. A settled agent, workspace, Inbox, or Working row asks for one page of up to 100 entries and warms the image dimensions through the tab preview cache. Re-hovering the same revision sends zero duplicate history or image requests. Fifty settled rows leave 32 history entries in the sidebar prefetch cache. The tests also check that a warm Files root and Schedules list avoid a second request on click and that a late prefetched root cannot replace a manual refresh.
 
 ## Spoken words in Vibe Mode
 
@@ -1612,7 +1612,7 @@ Ins +1-2%, frame >1 ms & noisy. Rotation test: immediate hide 40 blinks → last
 
 ### On the GPU
 
-2026-12-29 (`b3b9a09`): UI writes 64 B/primitive; [`graph.wgsl`](https://github.com/maci0/hexu-ui/blob/main/src/ui/agent_graph/graph.wgsl) emits triangles. Times in [second pass](#second-pass-b3b9a09) (320 agents, 3840×2160); draw thread p50 `0.74→0.30 ms` (GPU unmeasured); OpenGL/fading stay CPU. Software 6-view test: mean diff `0.0003-0.0012`/255, <=93/4.2M >3; fails on +7% link width or ±4% glow; notes missing Vulkan.
+2026-12-29 (`b3b9a09`): UI writes 64 B/primitive; [`graph.wgsl`](https://github.com/hexuai/hexu-ui/blob/main/src/ui/agent_graph/graph.wgsl) emits triangles. Times in [second pass](#second-pass-b3b9a09) (320 agents, 3840×2160); draw thread p50 `0.74→0.30 ms` (GPU unmeasured); OpenGL/fading stay CPU. Software 6-view test: mean diff `0.0003-0.0012`/255, <=93/4.2M >3; fails on +7% link width or ±4% glow; notes missing Vulkan.
 
 ### Classic graph surfaces and rings
 
@@ -1675,7 +1675,7 @@ The release run allows 12 s for histories, then measures 4 s idle and 4 s hover.
 
 2026-12-29 (`c03a6e3`), load 7-14, `release --features bench`, 3840×2160 @ 120 Hz headless KWin, 320 agents, 2×ABBA (4×9 s min-max, before → after): UI `0.35-0.42→0.11-0.16` p50, `0.45-0.70→0.16-0.42` p95, `0.59-1.13→0.18-0.53 ms` p99, ins `3.85/4.36/4.38 → 0.95/1.13/1.13M`, cyc p50 `1.65-2.29→0.49-0.83M`, p95 `2.46-3.85→0.76-2.28M`, allocs `394→404`; draw thread `0.15-0.31/0.22-0.48/0.46-0.82 → 0.09-0.15/0.13-0.33/0.16-0.45 ms`; process GPU `fdinfo` `0.70-0.76 → 0.62-0.65 ms`/refresh.
 
-[`sky.wgsl`](https://github.com/maci0/hexu-ui/blob/main/src/ui/vibe/sky/sky.wgsl) replaces 22-31K CPU vertices with GPU lists, 816 B/f uniforms, and 5 instanced draws in 1 pipeline (flares/needle/lens <1K vertices); [`corona.wgsl`](https://github.com/maci0/hexu-ui/blob/main/src/ui/vibe/sky/corona.wgsl) skips zero-power waves & clamps at zero-light edge; OpenGL & pre-compile wgpu stay CPU. 4 runs across other views stayed <=1% p50 ins (scroll 1.37-1.42M both).
+[`sky.wgsl`](https://github.com/hexuai/hexu-ui/blob/main/src/ui/vibe/sky/sky.wgsl) replaces 22-31K CPU vertices with GPU lists, 816 B/f uniforms, and 5 instanced draws in 1 pipeline (flares/needle/lens <1K vertices); [`corona.wgsl`](https://github.com/hexuai/hexu-ui/blob/main/src/ui/vibe/sky/corona.wgsl) skips zero-power waves & clamps at zero-light edge; OpenGL & pre-compile wgpu stay CPU. 4 runs across other views stayed <=1% p50 ins (scroll 1.37-1.42M both).
 
 - **Left out:** SDF rect shader (max ~340k cyc / 0.06 ms Settings, 195k / 0.04 ms board; pipeline switches with text or altered rounded corners; tessellation ~12% UI); Arena/Spydr <=150 items (idle only).
 - **Checks:** 0/1,345 `--bench-digest`; Mesa software 6-sky test max 1-2/255 on 5 views, @ 4,000 s mean 0.0075 & 370/4.1M >3 (catches star phase, lens, sheen, light ink, rocks, >=1K CPU verts); wgpu+OpenGL dark/light screenshots match (corona wgpu-only).
@@ -1706,9 +1706,9 @@ Both scenes exceed the 1 ms UI budget on this VM while open. The scene draws not
 
 Evicted means `posix_fadvise(POSIX_FADV_DONTNEED)`, which leaves pages that another process maps. Shared libraries, the GPU driver and its shader cache stay in memory, so a start after a reboot takes longer. The host of the VM may keep the disk of the VM in memory.
 
-- **Fonts:** a start read the headers of all installed fonts (279 of 373 ms with cold files). [`font_cache.rs`](https://github.com/maci0/hexu-ui/blob/main/src/font_cache.rs) keeps the chosen files, their sizes and times, and how the desktop draws text in `~/.cache/hexu-ui/fonts.json`. 5 s after the start a thread looks again and applies what is new. The first start, one after a change of version, language or a chosen font file, and classic themes search as before. A chosen installed monospaced font also searches all fonts.
-- **Order of work:** the Vulkan instance, device and pipelines start before the window ([`early.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/early.rs)), and the letters of the first frame are drawn on the font thread. With a graphics card, the loader skips the software driver of Mesa and its LLVM. Title bar settings and the clipboard no longer hold up the window.
-- **File layout:** [`hexu-ui-link.ts`](https://github.com/maci0/hexu-ui/blob/main/scripts/hexu-ui-link.ts) puts the 12.0 MB of functions that recorded starts run next to each other, and embedded files of 32 KB or more apart from small constants. Without it these functions lie all over 80 MB of code, and btrfs reads up to 4 MB around each page fault. Unprofiled builds, only the binary evicted: first draw `73.7 → 54.7 ms`.
+- **Fonts:** a start read the headers of all installed fonts (279 of 373 ms with cold files). [`font_cache.rs`](https://github.com/hexuai/hexu-ui/blob/main/src/font_cache.rs) keeps the chosen files, their sizes and times, and how the desktop draws text in `~/.cache/hexu-ui/fonts.json`. 5 s after the start a thread looks again and applies what is new. The first start, one after a change of version, language or a chosen font file, and classic themes search as before. A chosen installed monospaced font also searches all fonts.
+- **Order of work:** the Vulkan instance, device and pipelines start before the window ([`early.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/early.rs)), and the letters of the first frame are drawn on the font thread. With a graphics card, the loader skips the software driver of Mesa and its LLVM. Title bar settings and the clipboard no longer hold up the window.
+- **File layout:** [`hexu-ui-link.ts`](https://github.com/hexuai/hexu-ui/blob/main/scripts/hexu-ui-link.ts) puts the 12.0 MB of functions that recorded starts run next to each other, and embedded files of 32 KB or more apart from small constants. Without it these functions lie all over 80 MB of code, and btrfs reads up to 4 MB around each page fault. Unprofiled builds, only the binary evicted: first draw `73.7 → 54.7 ms`.
 - **Floor:** the Vulkan loader and driver alone take 11-15 ms in a C program, so a new process with a GPU window cannot start in 1% of the time before.
 - **Rejected:** reading the start functions ahead with `posix_fadvise` (`47.4 → 47.3-48.1 ms`; the request itself costs 1-3 ms); starting `hexu`, `git` and `bwrap` later (`98 → 99 ms`); packed relocations (need glibc 2.36; relocating takes 0.6-1.5 ms); a fixed load address (gives up address randomization).
 - **Checks:** 2,842 desktop and 50 mobile tests passed on Linux; six planted faults in the font cache and driver choice each failed a test. Screenshots of a first and a second start match pixel for pixel with Vulkan, OpenGL, `WGPU_BACKEND=gl` and no Vulkan driver. All 1,363 `--bench-digest` frames match when both builds run in the same folder (5 of 5 repeats each). An earlier run of the new build on a busy VM had 1 different frame (`chat.CollapseTurns.Detailed 3`), which did not come back; its cause is unknown.
@@ -1720,7 +1720,7 @@ Run: `HEXU_UI_LAUNCH_NS=<monotonic ns> hexu-ui --bench-startup-json --url ws://1
 
 Non-PGO `release` builds on Linux (Ryzen 9 9950X, Radeon RX 7900 XTX, Wayland, Rust 1.101.0, `HEXU_UI_NO_BUILTIN_PLUGINS=1`, cached `fonts.json`, `setupPending: false`).
 
-- **Shipped changes:** skip decoding `eframe`'s default PNG icon on Linux ([`epi_integration.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/eframe/src/native/epi_integration.rs)); hand `wgpu::Instance` out of [`early.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/early.rs) before adapter/device/renderer creation so surface creation overlaps (always calling `done()` via a drop guard, and retrying with a fresh unfiltered instance in [`winit.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/winit.rs) when the first `create_normal_surface`, `take_gpu()`, or `render_state_of` fails); create `egui-wgpu`'s general, software, and clear pipelines lazily ([`renderer.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/renderer.rs), `Renderer::new_with_software`); preload the expected `pixels_per_point` first in [`icon_atlas.rs`](https://github.com/maci0/hexu-ui/blob/main/src/icon_atlas.rs), then flush remaining distinct common desktop scales (`1.0`, `2.0`, `1.25`, `1.5`) incrementally so stale saved scales still hit; pre-warm ASCII glyphs only for the three shell UI weights (`Regular`, `Medium`, `SemiBold`). OS system font fallback (`system_font_fallback: true`) and Vulkan layer selection (`vulkan_drivers.rs` only sets `VK_LOADER_DRIVERS_DISABLE=*lvp*`) stay at their defaults.
+- **Shipped changes:** skip decoding `eframe`'s default PNG icon on Linux ([`epi_integration.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/eframe/src/native/epi_integration.rs)); hand `wgpu::Instance` out of [`early.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/early.rs) before adapter/device/renderer creation so surface creation overlaps (always calling `done()` via a drop guard, and retrying with a fresh unfiltered instance in [`winit.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/winit.rs) when the first `create_normal_surface`, `take_gpu()`, or `render_state_of` fails); create `egui-wgpu`'s general, software, and clear pipelines lazily ([`renderer.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/renderer.rs), `Renderer::new_with_software`); preload the expected `pixels_per_point` first in [`icon_atlas.rs`](https://github.com/hexuai/hexu-ui/blob/main/src/icon_atlas.rs), then flush remaining distinct common desktop scales (`1.0`, `2.0`, `1.25`, `1.5`) incrementally so stale saved scales still hit; pre-warm ASCII glyphs only for the three shell UI weights (`Regular`, `Medium`, `SemiBold`). OS system font fallback (`system_font_fallback: true`) and Vulkan layer selection (`vulkan_drivers.rs` only sets `VK_LOADER_DRIVERS_DISABLE=*lvp*`) stay at their defaults.
 - **Pre-revert alternating review benchmark** (`556e2dfb` vs `a4c338fe`, before restoring `system_font_fallback: true`, loader-managed Vulkan layers, the `take_gpu() == None` instance retry, and fallback icon scales):
   - **Normal Vulkan layers on** (21 warm pairs): `first_gpu_draw_end` p50 `33.97 → 30.85 ms` (`-9.2%`, 21/21 pairs faster; p95 `36.92 → 32.97`, p99 `37.67 → 33.26`).
   - **Other modes** (p50 `first_gpu_draw_end`, pairs won): warm (31) `32.85 → 28.93 ms` (`-11.9%`, 30/31); binary evicted (17) `61.70 → 58.49 ms` (`-5.2%`, 16/17); binary + fonts evicted (17) `62.65 → 57.49 ms` (`-8.2%`, 16/17); fresh (13) `48.86 → 39.02 ms` (`-20.1%`, 13/13); matched 1.5x scale (21) `54.04 → 50.36 ms` (`-6.8%`, 18/21); stale saved scale (21) `54.44 → 49.32 ms` (`-9.4%`, 20/21).
@@ -1747,14 +1747,14 @@ Wall popup <=0.55/0.93/1.46 ms. Single runs @ load 9-13 hit 1.02-1.14 ms p95; @ 
 
 Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 allocs): spinners `1.25→0.44M (1.59→0.49M)`, `36→22k`, `587→428`; chat hover `1.60→0.46M (2.16→0.93M)`, `44→24k`, `670→444`; scroll `2.43→1.03M (2.85→1.43M)`, `58→41k`, `1,233→806`; sidebar `2.23→0.51M (2.59→1.29M)`, `53→24k`, `1,263→481`; typing `1.63→0.83M (2.00→1.19M)`, `47→36k`, `780→620`. Kernel adds 0.06M UI ins (0.22M before); draw thread adds 0.51-0.53M user + 0.17M kernel; combined ins fell (chat hover `1.9→1.3M`, typing `1.9→1.4M`).
 
-- **Changes:** Linux render thread ([`threaded.rs`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui-wgpu/src/threaded.rs)) offloads ~40 driver calls/f; shared panel spinner draw; batched `Ui::interact_many` (was 1/3 idle frame); retained overview card + turn rail on scroll; fade hover fills without repaint; [`PointerReads`](https://github.com/maci0/hexu-ui/blob/main/vendor/egui/src/pointer_reads.rs) repaints only when queried widget/area/cursor changes (8 s scroll `1,018→747` rows); waiting tooltips & hovered scrollbars stop repainting; `client::deliver` coalesces daemon batches to affected panels.
+- **Changes:** Linux render thread ([`threaded.rs`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui-wgpu/src/threaded.rs)) offloads ~40 driver calls/f; shared panel spinner draw; batched `Ui::interact_many` (was 1/3 idle frame); retained overview card + turn rail on scroll; fade hover fills without repaint; [`PointerReads`](https://github.com/hexuai/hexu-ui/blob/main/vendor/egui/src/pointer_reads.rs) repaints only when queried widget/area/cursor changes (8 s scroll `1,018→747` rows); waiting tooltips & hovered scrollbars stop repainting; `client::deliver` coalesces daemon batches to affected panels.
 - **Older figures:** pre-render-thread wall excluded acquire/submit/present (*Before* 0.41-0.77 wall vs 0.55-0.97 ms CPU); vendoring `egui-wgpu` invalidated old PGO (+0.26-0.34M ins/f until re-recorded).
 - **Rejected:** per-spinner GPU draw (-0.12-0.15M UI, +0.7M draw); idle-SMT pinning (p50 equal, p95 noise @ load 50-76: scroll `1.88, 2.05` vs `1.83, 2.26 ms`); L3 affinity, prefetch (p50 rose), `-z keep-text-section-prefix` (no diff), `-enable-split-machine-functions` (equal/worse); BOLT 20 post-PGO (-48% branches, p95 cyc -12-32% sidebar / -9-27% typing, scroll `2.34, 4.02, 7.28M → 3.48, 3.65, 6.70M`; skipped: needs relocations + CI tool).
 - **Checks:** all tests passed (4 runs, planted faults caught); `HEXU_UI_PANES=0` `--bench-digest` 1/1,345 diff vs `31c1a82` (edge rim); retained 86 diffs because kept-vs-fresh mismatches dropped `112→33` (76 fixed 1 px turn-bar; remaining 33 on `31c1a82` too: half-px sidebar line, thin streamed-code fill, hover fill, async highlight); pixels 0 diffs across 7 static pointer spots, post-scroll 35/48 <=7 px by 1 step, 13 have 1 px row shift (`31c1a82`: 11 + 13 bar). Unmeasured: other GPUs/compositors, 120 Hz, power, and Windows and macOS (which draw on the UI thread). Cmd: `HEXU_UI_SCRIPT="idle=6,idle=8,hover=8,scroll=8,sidebar=8,click_composer=1,type=8"`.
 
 ## hexu-ui frame time (after `64fff24`)
 
-2026-12-29. [`pane.rs`](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs) retains the 5 primary panels (sidebar, tabs, chat, composer, explorer) and rows in GPU buffers (row updates repaint that row and shift others). Paired runs (320 agents, 24 working, 300-row chat, split diff, 2419×1623 @ 60 fps, 2×10 s/part, load 11-20; 1 build pre-atlas-growth tweak; p50, p95 ms, p50 ins): spinners `1.72-1.90→0.71-0.73`, `2.53-2.56→1.12-1.16`, `6.15→1.50M` (4.1×); chat hover `1.66-1.68→0.56-0.76`, `1.98-2.49→1.11-1.31`, `6.24→2.25M` (2.8×); scroll `1.15-2.06→0.62-1.44`, `1.93-2.93→1.11-2.23`, `6.50→2.89M` (2.2×); sidebar `1.47-1.51→0.55-0.87`, `1.91-2.42→1.07-1.41`, `6.48→2.67M` (2.4×); typing `1.66-1.67→0.47-0.80`, `2.04-2.68→0.72-1.58`, `6.45→1.96M` (3.3×).
+2026-12-29. [`pane.rs`](https://github.com/hexuai/hexu-ui/blob/main/src/pane.rs) retains the 5 primary panels (sidebar, tabs, chat, composer, explorer) and rows in GPU buffers (row updates repaint that row and shift others). Paired runs (320 agents, 24 working, 300-row chat, split diff, 2419×1623 @ 60 fps, 2×10 s/part, load 11-20; 1 build pre-atlas-growth tweak; p50, p95 ms, p50 ins): spinners `1.72-1.90→0.71-0.73`, `2.53-2.56→1.12-1.16`, `6.15→1.50M` (4.1×); chat hover `1.66-1.68→0.56-0.76`, `1.98-2.49→1.11-1.31`, `6.24→2.25M` (2.8×); scroll `1.15-2.06→0.62-1.44`, `1.93-2.93→1.11-2.23`, `6.50→2.89M` (2.2×); sidebar `1.47-1.51→0.55-0.87`, `1.91-2.42→1.07-1.41`, `6.48→2.67M` (2.4×); typing `1.66-1.67→0.47-0.80`, `2.04-2.68→0.72-1.58`, `6.45→1.96M` (3.3×).
 
 10 daemon events/s: p50 `0.99-1.97→0.58-1.14`, p95 `1.96-2.66→1.16-1.82 ms`; load 25-40 doubles wall (same ins); first 16 s p95 `2.31-2.85→2.49-2.89`, p99 `4.09-5.22→4.51-5.46 ms`. Clicks, non-composer keys, menus/dialogs, Find, and split resize repaint fully. RSS `198.6→200.2 MB`; reserved GPU 267.6 MB.
 
@@ -1765,7 +1765,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 
 ### Profile-guided build
 
-`make -C ../hexu-ui release HEXU_UI_PGO=1` trains on `../hexu-ui/scripts/hexu-ui-session.ts` (Xvfb + stand-in daemon) & `--bench-digest` (needs Bun, Xvfb, Weston, Vulkan/Mesa, `llvm-profdata` via `rustup component add llvm-tools`; 23 vs 14 min on 4-core VM; portable x86-64, unlike host-CPU `../hexu-ui/scripts/build-hexu-ui-pgo.ts`). On Linux it also records starts under X11 and Wayland, and [`hexu-ui-link.ts`](https://github.com/maci0/hexu-ui/blob/main/scripts/hexu-ui-link.ts) puts what they run [together in the file](#hexu-ui-cold-start).
+`make -C ../hexu-ui release HEXU_UI_PGO=1` trains on `../hexu-ui/scripts/hexu-ui-session.ts` (Xvfb + stand-in daemon) & `--bench-digest` (needs Bun, Xvfb, Weston, Vulkan/Mesa, `llvm-profdata` via `rustup component add llvm-tools`; 23 vs 14 min on 4-core VM; portable x86-64, unlike host-CPU `../hexu-ui/scripts/build-hexu-ui-pgo.ts`). On Linux it also records starts under X11 and Wayland, and [`hexu-ui-link.ts`](https://github.com/hexuai/hexu-ui/blob/main/scripts/hexu-ui-link.ts) puts what they run [together in the file](#hexu-ui-cold-start).
 - `4576ccc` no-PGO → PGO (2 pairs, load 18-37; p50, p95 ms, ins): spinners `0.65-1.05→0.51-0.88`, `1.16-1.66→0.89-1.47`, `1.46→1.33M`; chat hover `0.93-1.02→0.79-0.84`, `1.41-1.59→1.17-1.35`, `2.17→1.97M`; scroll `0.93-1.39→0.80-1.23`, `1.44-2.39→1.23-2.10`, `2.78→2.53M`; sidebar `1.27-1.43→1.12-1.25`, `1.98-2.50→1.78-2.14`, `2.56→2.34M`; typing `0.84-1.19→0.69-0.94`, `1.46-2.01→1.18-1.59`, `1.91→1.69M`.
 - Calmest 2 runs (load 11-16, `4576ccc` vs `dd98f21` + VM profile; p50, p95): spinners `0.53-0.59→0.32-0.54`, `0.75-1.38→0.54-1.02`; chat hover `0.57-1.26→0.45-1.09`, `0.90-2.25→0.80-1.77`; scroll `0.94-1.18→0.80-1.08`, `1.66-2.10→1.53-1.93`; sidebar `0.64-0.88→0.65-0.85`, `0.93-1.51→0.97-1.62`; typing `0.60-0.62→0.51-0.61`, `0.95-0.98→0.83-0.98`.
 - `0b30706` + PGO (1 run, load 12-14): p50 `0.50-0.79`, p95 `0.74` (typing) to `1.32 ms` (chat hover); 1st-16 s p99 `4.36-4.44→3.69-3.79 ms` (load 18-37). VM Mesa profiles match GPU ins savings; binary `107→92 MB`; Linux CI uses PGO.
@@ -1797,7 +1797,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 
 ## Composer Markdown delimiter scan
 
-On Linux (Ryzen 9 9950X, Rust 1.101.0, `rustc -O`), three alternating pairs measured the [delimiter scan](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer/markdown.rs) with 100 warmups and 1,000 samples per input. Median p50/p95/p99 across runs was 67/85/111 µs for 65,520 bytes of prose and 172/208/257 µs for 65,518 bytes containing 12,784 matched delimiters. The per-line allocation variant measured 60/73/140 µs and 183/241/469 µs, respectively. The composer reuses one emphasis stack per scan to avoid allocating it on each line. The probe covers delimiter scanning only. Frame preparation and GPU time remain unmeasured.
+On Linux (Ryzen 9 9950X, Rust 1.101.0, `rustc -O`), three alternating pairs measured the [delimiter scan](https://github.com/hexuai/hexu-ui/blob/main/src/ui/composer/markdown.rs) with 100 warmups and 1,000 samples per input. Median p50/p95/p99 across runs was 67/85/111 µs for 65,520 bytes of prose and 172/208/257 µs for 65,518 bytes containing 12,784 matched delimiters. The per-line allocation variant measured 60/73/140 µs and 183/241/469 µs, respectively. The composer reuses one emphasis stack per scan to avoid allocating it on each line. The probe covers delimiter scanning only. Frame preparation and GPU time remain unmeasured.
 
 ## Native terminal readiness
 
@@ -1841,7 +1841,7 @@ Paseo repo open (2026-12-25, 1 run each, 20 s settle; `packages/app` removed for
 
 2026-12-25, `../hexu-server/scripts/porffor-soak.mjs` (1 run each, 10K agents, reqs / 2 s, 90 mock turns; `Node / v0.22.4 / Patch 13`): 0 fails; 5-min idle CPU `1.00/0.65` / `7.28/7.11` / `0.99/0.35 s`; total CPU `619 / 1,189 / 977 s` (native higher under steady load); last-hour list p50 `52 / 101 / 74 ms`; last-20-min RSS `399 / 266 / 313 MB`. Patch 13 live heap `65→87 MB` (mock provider retains events); 1 h `--no-turns` `63.6→63.7 MB` (RSS excludes swap).
 
-CI [run 51597967634](https://github.com/maci0/hexu/actions/runs/51597967634) vs npm v0.22.4 (1 round each, `Node → Porffor`, CPU unless marked wall): `--version` `41→21`, `ls` `84→26`, `status` stop/run `172→36`/`199→38`, start `3,120→580`, start wall `2,282→746`, stop wall `222→134 ms`, RSS `499→243 MB`, idle `50→40`, 100 HTML `40→60`, 100 Brotli `1,080→340 ms`. `-O3` rejected (<=1% CLI ins, 1-5% on 5 benches, slightly larger). Sizes (`v0.20.1 -O0 → v0.22.4 -O2 -s`): CLI `121.6→34.9`, supervisor `14.3→7.0`, terminal `17.3→7.7`, speech `16.1→7.3`, worker `313.6→87.4 MB`.
+CI [run 51597967634](https://github.com/hexuai/hexu/actions/runs/51597967634) vs npm v0.22.4 (1 round each, `Node → Porffor`, CPU unless marked wall): `--version` `41→21`, `ls` `84→26`, `status` stop/run `172→36`/`199→38`, start `3,120→580`, start wall `2,282→746`, stop wall `222→134 ms`, RSS `499→243 MB`, idle `50→40`, 100 HTML `40→60`, 100 Brotli `1,080→340 ms`. `-O3` rejected (<=1% CLI ins, 1-5% on 5 benches, slightly larger). Sizes (`v0.20.1 -O0 → v0.22.4 -O2 -s`): CLI `121.6→34.9`, supervisor `14.3→7.0`, terminal `17.3→7.7`, speech `16.1→7.3`, worker `313.6→87.4 MB`.
 
 **Build time:** Patch 12 replaced `porf_main.c`'s 56K-case switch (>11 CPU min regalloc) with a fn table (<2 min, <=1.6 GB/proc). First `-O2` worker 32 min (6 jobs); 1,387/2,176 unit rebuild 11 min; 1-unit terminal/speech ~20 s; JS builds protocol/relay once & 3 pkgs in parallel. v0.20.1 `-O0` CI: [porffor-research.md](../research/porffor-research.md#paseo-v0201-in-ci).
 
@@ -1857,7 +1857,7 @@ E2E Node (med 3, 2,860,112 B Brotli; `Stock → Merged`, CPU): start `14.78→13
 
 ### Installed Porffor archive versus stock Node
 
-GitHub Linux x64 (`-O0` build), med 5 ([artifacts](https://github.com/maci0/hexu/actions/runs/47859872088); `Stock Node → Merged Porffor`, CPU unless marked wall): `--version` `36→19`, `--help` `37→19`, `ls` `83→27`, `workspace ls` `83→26`, `terminal ls` `82→27 ms`; `status` stop/run `0.66→1.83`/`0.69→1.83 s`, start `4.07→5.16 s`, 10 s idle `40→80 ms`, RSS `745→432 MB`, 100 HTML `30→200`, 100 Brotli `2,880→640 ms` (wall `3.83→5.41 ms`/req).
+GitHub Linux x64 (`-O0` build), med 5 ([artifacts](https://github.com/hexuai/hexu/actions/runs/47859872088); `Stock Node → Merged Porffor`, CPU unless marked wall): `--version` `36→19`, `--help` `37→19`, `ls` `83→27`, `workspace ls` `83→26`, `terminal ls` `82→27 ms`; `status` stop/run `0.66→1.83`/`0.69→1.83 s`, start `4.07→5.16 s`, 10 s idle `40→80 ms`, RSS `745→432 MB`, 100 HTML `30→200`, 100 Brotli `2,880→640 ms` (wall `3.83→5.41 ms`/req).
 
 ## hexu Binary Wire v3 (TP3) & 2-stage PGO (`hexu-ui` + `tp3_native.node`)
 

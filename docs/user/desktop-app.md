@@ -32,5 +32,5 @@ Open **Desktop** (remote **Desktop · `<remote-host>`**) via `+`, tab rail, Comm
 
 ## Mobile and web clients
 
-- [Native iOS and Android](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) share `protocol.rs`. Connect directly (`wss://`) or pair (`hexu pair --relay`).
-- [Experimental web client](https://github.com/maci0/hexu-ui/blob/main/web/README.md) runs full `hexu-ui` in WebAssembly (`wasm32-unknown-unknown`, WebGL2/WebGPU). Try `?demo` in-page.
+- [Native iOS and Android](https://github.com/hexuai/hexu-ui/blob/main/mobile/README.md) share `protocol.rs`. Connect directly (`wss://`) or pair (`hexu pair --relay`).
+- [Experimental web client](https://github.com/hexuai/hexu-ui/blob/main/web/README.md) runs full `hexu-ui` in WebAssembly (`wasm32-unknown-unknown`, WebGL2/WebGPU). Try `?demo` in-page.

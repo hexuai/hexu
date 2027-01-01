@@ -41,7 +41,7 @@ Browser suite (8 shards, 0 crashes): 70/~1,480 failed initially; rerun w/ OpenCo
 
 ## Single-submodule unification
 
-2026-12-25. At the time, a single `paseo` submodule tracked `maci0/paseo` (`0.22.4-bun`, pinned `c0eccaaa281b7118cf1e9e1b74e6c5603a8a390c`, from `maci0/paseo-bun`). Porffor edits moved there behind `process.versions.v8 === "0.0.0"`, replacing `work/paseo` and the separate Paseo patch set. The compiler and dependency patches now live in [hexu-server](https://github.com/maci0/hexu-server/tree/main/porffor).
+2026-12-25. At the time, a single `paseo` submodule tracked `maci0/paseo` (`0.22.4-bun`, pinned `c0eccaaa281b7118cf1e9e1b74e6c5603a8a390c`, from `maci0/paseo-bun`). Porffor edits moved there behind `process.versions.v8 === "0.0.0"`, replacing `work/paseo` and the separate Paseo patch set. The compiler and dependency patches now live in [hexu-server](https://github.com/hexuai/hexu-server/tree/main/porffor).
 
 ## Paseo v0.22.4 rebase
 
@@ -49,7 +49,7 @@ Browser suite (8 shards, 0 crashes): 70/~1,480 failed initially; rerun w/ OpenCo
 
 ### Native verification
 
-Alpha 28 (`728a70c`), Linux x64 `-O2` w/o Node on `PATH`: passed 8 CLI replays, `porffor-daemon-check.py --builtins --terminal-restart` (×2), PTY/bcrypt/terminal-wire/SQLite/signal/stream/regex/Silero-VAD, stale-lock/ephemeral-port/Cursor CLI tests, Ubuntu 24.04 OpenSSL 3.0.13/libuv 1.48 via `08` ([run](https://github.com/maci0/hexu/actions/runs/51597967634)). Local Unix socket uses own HTTP server forwarding reqs/upgrades (uWebSockets ignores `emit("connection")`). SQLite checkpoints on daemon thread (warned until `v0.22.4-8`).
+Alpha 28 (`728a70c`), Linux x64 `-O2` w/o Node on `PATH`: passed 8 CLI replays, `porffor-daemon-check.py --builtins --terminal-restart` (×2), PTY/bcrypt/terminal-wire/SQLite/signal/stream/regex/Silero-VAD, stale-lock/ephemeral-port/Cursor CLI tests, Ubuntu 24.04 OpenSSL 3.0.13/libuv 1.48 via `08` ([run](https://github.com/hexuai/hexu/actions/runs/51597967634)). Local Unix socket uses own HTTP server forwarding reqs/upgrades (uWebSockets ignores `emit("connection")`). SQLite checkpoints on daemon thread (warned until `v0.22.4-8`).
 
 Installed v0.22.4 dev-host checks: CLI 50/52 (`44-usage`, `46-daemon-terminal-worker-upgrade` missing `node-pty`, both failed on Node); 37 Playwright specs: 352 pass (most predating last 2 fixes; 5 files rerun after), 4 fail (external plugin), 1 redraw flaky ~1/3 on Node too, 2 skip, 3 unrun; Claude Haiku (run/follow-up/tools/allow-deny/stop/resume/`--output-schema`/`["node", "cli.js"]`), OpenCode (run/follow-up), Relay e2e 2/2, Piper→Whisper pass; Codex starts/reports quota err (no completed turn).
 
