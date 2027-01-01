@@ -555,7 +555,7 @@ impl Command {
             Self::Open(Page::Tasks) => "Tasks",
             Self::Open(Page::Schedules) => "Schedules",
             Self::Open(Page::AgentGraph) => "Agent graph",
-            Self::Open(Page::Arena) => "Agent arena",
+            Self::Open(Page::Arena) => "Agent Arena",
             Self::Open(Page::Spydr) => "Hive",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Skills) => "Skills",

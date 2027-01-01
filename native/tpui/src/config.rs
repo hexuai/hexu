@@ -1184,8 +1184,8 @@ impl OnboardingPreset {
     /// Short human-readable summary chips for tucked-away tools.
     pub const fn hidden_labels(self) -> &'static [&'static str] {
         match self {
-            Self::Focused => &["Hive", "Agent arena", "Agent graph", "Resources", "Statistics", "YOLO mode"],
-            Self::Standard => &["Hive", "Agent arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
+            Self::Focused => &["Hive", "Agent Arena", "Agent graph", "Resources", "Statistics", "YOLO mode"],
+            Self::Standard => &["Hive", "Agent Arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
             Self::Everything | Self::Daredevil => &[],
         }
     }
@@ -1461,7 +1461,7 @@ pub struct AppConfig {
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
-    /// Shows the duel stage in Agent arena. See [`AppConfig::show_arena_visualizations`].
+    /// Shows the duel stage in Agent Arena. See [`AppConfig::show_arena_visualizations`].
     #[serde(default = "default_true")]
     pub arena_visualizations: bool,
     /// Draws no more frames than the display shows. Off, motion is drawn as fast as it can be.
@@ -1747,7 +1747,7 @@ impl AppConfig {
         self.animate_interface && !self.zen_mode
     }
 
-    /// Whether Agent arena shows its duel stage: Zen mode overrides the setting without changing it.
+    /// Whether Agent Arena shows its duel stage: Zen mode overrides the setting without changing it.
     pub const fn show_arena_visualizations(&self) -> bool {
         self.arena_visualizations && !self.zen_mode
     }

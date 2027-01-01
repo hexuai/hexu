@@ -5955,7 +5955,7 @@ mod tests {
             ("Tasks", "View the task board", &["Open Tasks", "Hide Tasks card", "Customize tools…", "Hide from sidebar"]),
             ("Schedules", "Schedule agent runs", &["Open Schedules", "New schedule", "Refresh", "Hide from sidebar"]),
             ("Hive", "Split work across agents", &["Open Hive", "New run", "Hive settings", "Hide from sidebar"]),
-            ("Agent arena", "Compare two agents", &["Open Agent arena", "New round", "Hide from sidebar"]),
+            ("Agent Arena", "Compare two agents", &["Open Agent Arena", "New round", "Hide from sidebar"]),
             ("Skills", "Manage installed skills", &["Open Skills", "Check for updates", "Rescan skill folders", "Hide from sidebar"]),
             ("Aliases", "Manage slash commands", &["Open Aliases", "Refresh", "Hide from sidebar"]),
             ("Agent graph", "Explore agents, projects and messages", &["Open Agent graph", "Reset view", "Switch to 2D", "Hide from sidebar"]),

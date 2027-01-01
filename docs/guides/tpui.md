@@ -83,7 +83,7 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 | Setting | Turn it on again |
 | --- | --- |
-| Agent arena duel and its sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on the Agent arena page |
+| Agent Arena duel and its sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on the Agent Arena page |
 | Home animation | **Settings → Appearance → Home animation** |
 
 **Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.
@@ -293,7 +293,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Choosing a workspace
 
-Hive and new schedules list pinned workspaces first, then project groups in sidebar order (Agent arena uses same outside a workspace; schedules also include project folders without workspaces). Filter by name, project, branch, or path; `Up`/`Down`, `Enter` selects, `Esc` keeps current.
+Hive and new schedules list pinned workspaces first, then project groups in sidebar order (Agent Arena uses same outside a workspace; schedules also include project folders without workspaces). Filter by name, project, branch, or path; `Up`/`Down`, `Enter` selects, `Esc` keeps current.
 
 ### Schedules
 
@@ -335,9 +335,9 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 | --- | --- |
 | ![Agents in columns by what they need](../images/screenshots/tpui-tasks.png) | ![Agents that run on a timer](../images/screenshots/tpui-schedules.png) |
 
-## Agent arena
+## Agent Arena
 
-**Tools → Agent arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
+**Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
 
 Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 

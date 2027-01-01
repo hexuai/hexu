@@ -204,7 +204,7 @@ fn tool_groups_keep_one_gap_when_the_middle_group_is_hidden() {
     let positions = |state: &mut AppState| {
         run_pass(&ctx, state, Vec::new());
         let (shapes, _) = shapes_and_page(state, &ctx);
-        ["Tasks", "Schedules", "Agent arena", "Skills", "Agent graph"].map(|label| {
+        ["Tasks", "Schedules", "Agent Arena", "Skills", "Agent graph"].map(|label| {
             shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y.round()),
                 _ => None,
@@ -270,7 +270,7 @@ fn a_built_in_page_has_a_sidebar_row_until_it_is_turned_off() {
         ("tpui-skills", "Skills", ActiveView::Skills),
         ("tpui-schedules", "Schedules", ActiveView::Schedules),
         ("tpui-agent-graph", "Agent graph", ActiveView::AgentGraph),
-        ("tpui-agent-arena", "Agent arena", ActiveView::Arena),
+        ("tpui-agent-arena", "Agent Arena", ActiveView::Arena),
         ("tpui-resources", "Resources", ActiveView::Processes),
         ("tpui-map", "Map", ActiveView::Map),
         ("tpui-sweep", "Sweep", ActiveView::Sweep),

@@ -16,7 +16,7 @@ fn pages_start_at_the_same_left_edge() {
         ("Aliases", plugins::show_aliases_screen),
         ("Schedules", schedules::show_schedules_screen),
         ("YOLO mode", plugins::show_yolo_screen),
-        ("Agent arena", arena::show),
+        ("Agent Arena", arena::show),
     ];
     let (ctx, mut state) = test_ctx_and_state();
     let lefts = pages.map(|(title, show)| {

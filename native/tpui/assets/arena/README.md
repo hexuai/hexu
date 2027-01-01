@@ -2,7 +2,7 @@
 
 ## Artwork
 
-Pixel-grid **Agent arena** sheets: lossless WebP, 1-bit alpha (integer scaling only; never resample). `fx.webp`: slash/spark/lightning/fire/dust (6 frames each). Per theme:
+Pixel-grid **Agent Arena** sheets: lossless WebP, 1-bit alpha (integer scaling only; never resample). `fx.webp`: slash/spark/lightning/fire/dust (6 frames each). Per theme:
 - `stage`: 640×224 scene
 - `fighter-a`/`fighter-b`: 20 poses (5 cols), right-facing, shared anchor
 - `beasts`: 12 poses (4 cols), right-facing (liquid beasts end with splash)
