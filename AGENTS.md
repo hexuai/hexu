@@ -7,6 +7,10 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 - Accuracy, completeness, and clarity outrank brevity; keep text when equivalence is uncertain or gain is negligible.
 - Check the diff once for omissions, new assumptions, weakened requirements, and behavior changes (repeat only for fixes).
 
+## Shipped LLM Prompts
+
+Every prompt, skill, system instruction, and tool/schema description shipped to an LLM MUST use the absolute fewest words possible without degrading meaning, accuracy, constraints, or edge-case safety.
+
 ## Documentation rules
 
 - **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1-3 lines; link deeper guides.
