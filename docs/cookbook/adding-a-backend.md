@@ -28,7 +28,7 @@ Connect `hexu-ui` to a new agent server by implementing the Rust `Backend` trait
 
 ```sh
 cd native/hexu-ui
-HOME=/home/maci gust cargo test --locked -j 64 client::backend
+gust cargo test --locked -j 64 client::backend
 ```
 
 A guard test in `client/backend/tests.rs` fails if UI code outside `client/` builds a wire message directly.
