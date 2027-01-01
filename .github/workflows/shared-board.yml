@@ -38,13 +38,13 @@ jobs:
           submodules: ${{ runner.os == 'Linux' }}
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: maci0/hexu-server
+          repository: hexuai/hexu-server
           ref: 9c6923ced4a77676a4dccb1356085903f13a4b20
           path: .deps/hexu-server
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
           path: .deps/hexu-paseo
           persist-credentials: false

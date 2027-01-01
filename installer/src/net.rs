@@ -11,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const CLI_REPO: &str = "maci0/hexu-cli";
-pub const UI_REPO: &str = "maci0/hexu-ui";
-pub const SERVER_REPO: &str = "maci0/hexu-server";
+pub const CLI_REPO: &str = "hexuai/hexu-cli";
+pub const UI_REPO: &str = "hexuai/hexu-ui";
+pub const SERVER_REPO: &str = "hexuai/hexu-server";
 
 pub fn host() -> String {
     format!(

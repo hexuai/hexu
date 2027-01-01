@@ -37,7 +37,7 @@ Cold timeline: 180 uncached entries. WAN frame: single 3,638 B update. Blank cel
 
 ## Local transport
 
-Same-host TP3 uses shared memory; [cross-process test](https://github.com/maci0/hexu-ui/blob/main/src/daemon_socket.rs) (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s) verifies:
+Same-host TP3 uses shared memory; [cross-process test](https://github.com/hexuai/hexu-ui/blob/main/src/daemon_socket.rs) (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s) verifies:
 
 - **Connect:** `tp3.sock` → `server_info`.
 - **Share memory:** daemon sends `memfd` FD via `flushThenSendFds` + `SCM_RIGHTS`.

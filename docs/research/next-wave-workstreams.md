@@ -1,23 +1,23 @@
 # Next-Wave Feature Roadmap and Parallel Workstream Design
 
-Canonical ownership, seam placement, dependencies, acceptance criteria, and explicit skips for the 20 post-1.0 implementation workstreams across `maci0/hexu`, `maci0/hexu-ui`, `maci0/hexu-cli`, `maci0/hexu-server`, and `maci0/hexu-paseo`.
+Canonical ownership, seam placement, dependencies, acceptance criteria, and explicit skips for the 20 post-1.0 implementation workstreams across `hexuai/hexu`, `hexuai/hexu-ui`, `hexuai/hexu-cli`, `hexuai/hexu-server`, and `hexuai/hexu-paseo`.
 
 ## Architectural Placement Rules
 
-- **Core UI (`maci0/hexu-ui`):** Direct user interaction, search pickers, conversation navigation, inspector panels, secret masking, and versioned plugin UI slots. Zero UI-thread file/socket/process I/O, `Palette` colors only, `widget_info` on custom controls.
-- **Core CLI (`maci0/hexu-cli`):** Headless NDJSON streaming/resume and release-channel selection.
-- **Core Gateway (`maci0/hexu-server`):** v1.1+ capability scoping, listener/reverse-proxy config, and session snapshot + live event projection seam.
-- **Backend #1 (`maci0/hexu-paseo`, base `0.23.2-tp`):** Indexed transcript search, ack-safe steer queue, async questions, PTY takeover/hand-back, MCP discovery/lazy tool hydration, plugin repair, and chunked binary file RPCs. Keep additions cleanly isolated so daily upstream syncs stay conflict-free.
-- **Plugins (`maci0/hexu/plugins/`):** Optional workflow extensions (`forge`, `approval-advisor`, `cua-driver`, `daybreak`).
+- **Core UI (`hexuai/hexu-ui`):** Direct user interaction, search pickers, conversation navigation, inspector panels, secret masking, and versioned plugin UI slots. Zero UI-thread file/socket/process I/O, `Palette` colors only, `widget_info` on custom controls.
+- **Core CLI (`hexuai/hexu-cli`):** Headless NDJSON streaming/resume and release-channel selection.
+- **Core Gateway (`hexuai/hexu-server`):** v1.1+ capability scoping, listener/reverse-proxy config, and session snapshot + live event projection seam.
+- **Backend #1 (`hexuai/hexu-paseo`, base `0.23.2-tp`):** Indexed transcript search, ack-safe steer queue, async questions, PTY takeover/hand-back, MCP discovery/lazy tool hydration, plugin repair, and chunked binary file RPCs. Keep additions cleanly isolated so daily upstream syncs stay conflict-free.
+- **Plugins (`hexuai/hexu/plugins/`):** Optional workflow extensions (`forge`, `approval-advisor`, `cua-driver`, `daybreak`).
 
 ## Concurrent Active Work (Do Not Collide)
 
 The following files and features are owned by active concurrent branches and MUST NOT be edited by W01 through W20:
 
-- `maci0/hexu-ui`: `src/spydr*`, `src/ui/spydr*` (Hive overhaul), `src/ui/agent_graph/*` (living worlds), `src/plugin_aot.rs`, `src/releases.rs`, `file://` click handler, Mac OS 9 theme font cache, composer spellcheck, Session Import (`src/session_import*`), directory shadowing settings UI, `skills/*/SKILL.md`, `AGENTS.md`.
-- `maci0/hexu-cli`: `src/daemon/linux.rs`, `src/settings.json`, `installer/`.
-- `maci0/hexu-server`: `.github/workflows/release.yml`, `src/gateway.rs`, `src/backend/*`.
-- `maci0/hexu`: `installer/`, `skills/`, `AGENTS.md`, `docs/architecture.md`, `plugins/manager/server/statistics.ts`.
+- `hexuai/hexu-ui`: `src/spydr*`, `src/ui/spydr*` (Hive overhaul), `src/ui/agent_graph/*` (living worlds), `src/plugin_aot.rs`, `src/releases.rs`, `file://` click handler, Mac OS 9 theme font cache, composer spellcheck, Session Import (`src/session_import*`), directory shadowing settings UI, `skills/*/SKILL.md`, `AGENTS.md`.
+- `hexuai/hexu-cli`: `src/daemon/linux.rs`, `src/settings.json`, `installer/`.
+- `hexuai/hexu-server`: `.github/workflows/release.yml`, `src/gateway.rs`, `src/backend/*`.
+- `hexuai/hexu`: `installer/`, `skills/`, `AGENTS.md`, `docs/architecture.md`, `plugins/manager/server/statistics.ts`.
 
 ## 20 Non-Overlapping Implementation Workstreams
 

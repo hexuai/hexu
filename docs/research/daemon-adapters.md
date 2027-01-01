@@ -6,9 +6,9 @@ Proposal beyond the [1.0 gateway](../architecture.md) and [planned 1.1+ changes]
 
 ## Where to put the boundary
 
-Today the [desktop contract](../reference/backends.md) routes addresses and switches connections. The [registry](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs) selects one backend per link. Paseo supports full connections. Prototype Ghostex and OpenMausBot readers only inspect existing sessions. Mobile connects separately.
+Today the [desktop contract](../reference/backends.md) routes addresses and switches connections. The [registry](https://github.com/hexuai/hexu-ui/blob/main/src/client/backend.rs) selects one backend per link. Paseo supports full connections. Prototype Ghostex and OpenMausBot readers only inspect existing sessions. Mobile connects separately.
 
-Adding a transport leaves Paseo assumptions in replies, storage, lifecycle, tunnels and plugins. Instead, put a shared model between asynchronous window command/event channels and adapters. Confine Paseo wire types and codecs to its adapter. Type each [JSON reply](https://github.com/maci0/hexu-ui/blob/main/src/answers.rs) before sharing it.
+Adding a transport leaves Paseo assumptions in replies, storage, lifecycle, tunnels and plugins. Instead, put a shared model between asynchronous window command/event channels and adapters. Confine Paseo wire types and codecs to its adapter. Type each [JSON reply](https://github.com/hexuai/hexu-ui/blob/main/src/answers.rs) before sharing it.
 
 - Each host owns its connection, negotiated capabilities, credentials, requests and subscriptions.
 - Key resources by backend, stable host ID and native ID. Tag pending work by connection generation. Discard superseded replies.
@@ -165,7 +165,7 @@ Record effective policy per session. Reject launches lacking required enforcemen
 
 ### Migrating the Manager plugin
 
-Today the [server](../../plugins/manager/index.server.ts) binds Paseo hooks, builds tools, opens storage and handles window requests. The [client](../../plugins/manager/index.client.tsx) registers no UI. `hexu-ui` renders pinned chat and [dispatches actions](https://github.com/maci0/hexu-ui/blob/main/src/manager/plugin_actions.rs).
+Today the [server](../../plugins/manager/index.server.ts) binds Paseo hooks, builds tools, opens storage and handles window requests. The [client](../../plugins/manager/index.client.tsx) registers no UI. `hexu-ui` renders pinned chat and [dispatches actions](https://github.com/hexuai/hexu-ui/blob/main/src/manager/plugin_actions.rs).
 
 Preserve existing chat and memory throughout migration.
 
@@ -272,7 +272,7 @@ Keep Paseo working at every step. Isolate live test homes and ports.
 
 ### Check a Paseo round trip
 
-Run the [switch check](https://github.com/maci0/hexu-server/blob/main/scripts/porffor-standard-client-check.ts) from a built, unmodified upstream Linux Paseo checkout with dependencies including `tsx` installed. Use absolute script and installed managed launcher paths.
+Run the [switch check](https://github.com/hexuai/hexu-server/blob/main/scripts/porffor-standard-client-check.ts) from a built, unmodified upstream Linux Paseo checkout with dependencies including `tsx` installed. Use absolute script and installed managed launcher paths.
 
 ```sh
 node --import tsx /path/to/hexu-server/scripts/porffor-standard-client-check.ts --switch /path/to/hexu-server
@@ -285,7 +285,7 @@ Each order runs three sequential daemons sharing one disposable home and loopbac
 Test two windows and CLI starting simultaneously, mid-turn core failure, grants expiring mid-stream and independent updates with live terminals. Exercise both switch orders with paired phone, incompatible database, failed health check and reboot. Verify original pairing, one active service, unchanged user plugins and both builds’ workspaces.
 
 1. Extract domain types and operation descriptors. Compare Paseo snapshots, histories and errors with existing fixtures.
-2. Share unsupported responses and handover. [Script](https://github.com/maci0/hexu-ui/blob/main/src/client/backend/tests.rs) disconnects, stale replies, empty pages, duplicate IDs and draft recovery.
+2. Share unsupported responses and handover. [Script](https://github.com/hexuai/hexu-ui/blob/main/src/client/backend/tests.rs) disconnects, stale replies, empty pages, duplicate IDs and draft recovery.
 3. Scope credentials, storage, discovery and lifecycle by host. Verify external hosts cannot invoke local Paseo controls.
 4. Add Ghostex discovery and history. Test messaging in disposable sessions before enabling. Verify return to Paseo.
 5. Implement verified OpenMausBot interface. Test unsupported actions and distinguish text, activity and interactive records.

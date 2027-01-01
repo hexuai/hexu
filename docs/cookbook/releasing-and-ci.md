@@ -6,9 +6,9 @@ Use each component's own repository and release workflow. See [release tracks](.
 
 | Track | Preparation | Workflow |
 | --- | --- | --- |
-| CLI and Windows installer | Set the three-part version in [`VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION). Verify the CLI and standalone `installer/` crate. | [`hexu-cli` release](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) |
-| Desktop app | Bump `hexu-ui` in the root [`Cargo.toml`](https://github.com/maci0/hexu-ui/blob/main/Cargo.toml) and `Cargo.lock`. Keep other locked dependencies unchanged. | [`hexu-ui` release](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) |
-| Gateway bundle | Select the server release version and verify the independent backend and plugin revisions. For the 1.0 gateway use `hexu-server-v1.0.0` with the `0.23.2-tp` backend line. | [`hexu-server` release](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) |
+| CLI and Windows installer | Set the three-part version in [`VERSION`](https://github.com/hexuai/hexu-cli/blob/main/VERSION). Verify the CLI and standalone `installer/` crate. | [`hexu-cli` release](https://github.com/hexuai/hexu-cli/blob/main/.github/workflows/release.yml) |
+| Desktop app | Bump `hexu-ui` in the root [`Cargo.toml`](https://github.com/hexuai/hexu-ui/blob/main/Cargo.toml) and `Cargo.lock`. Keep other locked dependencies unchanged. | [`hexu-ui` release](https://github.com/hexuai/hexu-ui/blob/main/.github/workflows/release.yml) |
+| Gateway bundle | Select the server release version and verify the independent backend and plugin revisions. For the 1.0 gateway use `hexu-server-v1.0.0` with the `0.23.2-tp` backend line. | [`hexu-server` release](https://github.com/hexuai/hexu-server/blob/main/.github/workflows/release.yml) |
 
 ## 2. Verify and publish
 

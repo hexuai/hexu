@@ -1,6 +1,6 @@
 # CLI and remote hosts
 
-[Install](../guides/daemon.md#installation) the standalone [CLI](https://github.com/maci0/hexu-cli). Inspect flags and output fields with `hexu help <command>` or `hexu schema <command>`.
+[Install](../guides/daemon.md#installation) the standalone [CLI](https://github.com/hexuai/hexu-cli). Inspect flags and output fields with `hexu help <command>` or `hexu schema <command>`.
 
 ## Daily lifecycle commands
 

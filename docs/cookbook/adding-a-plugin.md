@@ -30,7 +30,7 @@ Start the test daemon with the new configuration. [Compile and verify](../guides
 
 ## 3. Validate compilation and contracts
 
-In [hexu-server](https://github.com/maci0/hexu-server), run `make porffor-deps` then `make porffor-compiler`. From the umbrella checkout, use the prepared compiler source directory.
+In [hexu-server](https://github.com/hexuai/hexu-server), run `make porffor-deps` then `make porffor-compiler`. From the umbrella checkout, use the prepared compiler source directory.
 
 ```sh
 porffor_checkout=/path/to/prepared/porffor

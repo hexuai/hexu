@@ -42,7 +42,7 @@ jobs:
           test -s plugins/alias/alias.wasm
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu-paseo
+          repository: hexuai/hexu-paseo
           ref: 56fbd14b0911a70f887bb772ec6223ac1fda4228
           path: host
           persist-credentials: false

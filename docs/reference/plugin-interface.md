@@ -1,6 +1,6 @@
 # `hexu-ui` plugin interface
 
-Adapters translate plugin SDKs into a common interface for UI and Manager. To build a plugin, see [Write and ship a plugin](../guides/writing-plugins.md). For UI porting details, see the [plugin UI guide](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md).
+Adapters translate plugin SDKs into a common interface for UI and Manager. To build a plugin, see [Write and ship a plugin](../guides/writing-plugins.md). For UI porting details, see the [plugin UI guide](https://github.com/hexuai/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md).
 
 ## Parts
 
@@ -14,18 +14,18 @@ flowchart LR
 ```
 
 Files in `hexu-server/scripts/plugin-host`:
-- [runtime.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/runtime.js): run state, hooks, places, requests, actions
-- [elements.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/elements.js): elements, styles, React Native names
-- [query.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/query.js), [zod.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/zod.js): TanStack Query and zod shims
-- [hexu.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/hexu.js), [paseo.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/paseo.js), [dsh.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/dsh.js): adapters
-- [main.js](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/main.js): `hexu-ui` entrypoints
+- [runtime.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/runtime.js): run state, hooks, places, requests, actions
+- [elements.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/elements.js): elements, styles, React Native names
+- [query.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/query.js), [zod.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/zod.js): TanStack Query and zod shims
+- [hexu.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/hexu.js), [paseo.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/paseo.js), [dsh.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/dsh.js): adapters
+- [main.js](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/main.js): `hexu-ui` entrypoints
 
-[build-porffor-plugin-so.mjs](https://github.com/maci0/hexu-server/blob/main/scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](https://github.com/maci0/hexu-ui/blob/main/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
+[build-porffor-plugin-so.mjs](https://github.com/hexuai/hexu-server/blob/main/scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](https://github.com/hexuai/hexu-ui/blob/main/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
 
 ## Adapters
 
 `hexu-ui` compiles the first matching entry in a plugin folder:
-- `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/hexu.d.ts))
+- `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](https://github.com/hexuai/hexu-server/blob/main/scripts/plugin-host/hexu.d.ts))
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
 - `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (React + HTML)
 

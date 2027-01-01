@@ -1,6 +1,6 @@
 # WASM server plugins
 
-[Rust](../../examples/plugins/wasm-server-rust/) and [C11](../../examples/plugins/wasm-server-c/) each expose two tools and two RPCs over a persistent tally. One wasm32 build per guest spans supported OSes on the [pinned hexu-paseo Node/Bun host](https://github.com/maci0/hexu-paseo/tree/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins). **Manifest version alone cannot establish support. The native-only daemon lacks this engine.**
+[Rust](../../examples/plugins/wasm-server-rust/) and [C11](../../examples/plugins/wasm-server-c/) each expose two tools and two RPCs over a persistent tally. One wasm32 build per guest spans supported OSes on the [pinned hexu-paseo Node/Bun host](https://github.com/hexuai/hexu-paseo/tree/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins). **Manifest version alone cannot establish support. The native-only daemon lacks this engine.**
 
 ## Run an example
 
@@ -48,7 +48,7 @@ Share package ID and ABI. Use root-relative paths with forward slashes. Omit abs
 
 Either role accepts Rust or C. Local UI and server hosts instantiate their respective roles separately, without shared memory. Buttons need explicit supported client actions for daemon RPCs.
 
-Both paths may name one import-free module distinguishing UI requests from those with `method`. If discovery returns an error, the server registers `managerActions` with `rpc: true` and an `input` schema. Via this fallback, [shared counter](https://github.com/maci0/hexu/pull/440) `counter.add` returned `{"count":42}` for `{"count":39,"by":3}`. Server imports require separate files.
+Both paths may name one import-free module distinguishing UI requests from those with `method`. If discovery returns an error, the server registers `managerActions` with `rpc: true` and an `input` schema. Via this fallback, [shared counter](https://github.com/hexuai/hexu/pull/440) `counter.add` returned `{"count":42}` for `{"count":39,"by":3}`. Server imports require separate files.
 
 ## Server ABI v1
 

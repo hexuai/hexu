@@ -40,10 +40,10 @@ Open each checkout beside this repository. Run `gust cargo test --locked -j 64` 
 
 | Component | Build and test entry point |
 | --- | --- |
-| CLI and installer | [`maci0/hexu-cli` development](https://github.com/maci0/hexu-cli/blob/main/docs/development.md). The `installer/` crate has a separate lockfile and test run. |
-| Desktop, mobile, and web | [`maci0/hexu-ui` development](https://github.com/maci0/hexu-ui/blob/main/docs/development.md). The UI checkout owns Ghostty, platform packaging, and the TP wire fixtures. |
-| Gateway and native backend bundle | [`maci0/hexu-server` development](https://github.com/maci0/hexu-server/blob/main/docs/development.md). Use a sibling `hexu-paseo` checkout at the pinned backend revision or set `HEXU_PASEO_DIR`. |
-| Paseo backend | [`maci0/hexu-paseo` branch `0.23.2-tp`](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp). Run its Node.js tests from that checkout. See [Porffor port](guides/porffor-port.md) for the native build and parity loop. |
+| CLI and installer | [`hexuai/hexu-cli` development](https://github.com/hexuai/hexu-cli/blob/main/docs/development.md). The `installer/` crate has a separate lockfile and test run. |
+| Desktop, mobile, and web | [`hexuai/hexu-ui` development](https://github.com/hexuai/hexu-ui/blob/main/docs/development.md). The UI checkout owns Ghostty, platform packaging, and the TP wire fixtures. |
+| Gateway and native backend bundle | [`hexuai/hexu-server` development](https://github.com/hexuai/hexu-server/blob/main/docs/development.md). Use a sibling `hexu-paseo` checkout at the pinned backend revision or set `HEXU_PASEO_DIR`. |
+| Paseo backend | [`hexuai/hexu-paseo` branch `0.23.2-tp`](https://github.com/hexuai/hexu-paseo/tree/0.23.2-tp). Run its Node.js tests from that checkout. See [Porffor port](guides/porffor-port.md) for the native build and parity loop. |
 
 Use a disposable Sortie VM for expensive benchmarks or Porffor builds. Sync into a fresh directory or touch changed sources before building because `sortie sync` preserves existing mtimes and leaves removed files on the destination.
 
