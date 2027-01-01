@@ -14,7 +14,7 @@ The CLI, desktop app, and gateway publish from separate repositories. The main H
 
 For a manual download, choose the newest release that contains the file for your platform. The [download page](https://hexu.ai/#install) shows the source version when it uses an earlier release for a specific file. Verify the download with the checksum from that file's release. If a release has a checksum and the package is still pending, use the previous downloadable package.
 
-The bundle's `package.json` records the embedded Paseo backend version. Run `hexu status` to see the installed gateway release. See [architecture](../architecture.md#repositories-and-release-ownership) for repository ownership.
+Run `hexu status` to see the installed gateway release tag. Gateway releases through `hexu-server-v1.0.5` print the bundled Paseo version in `hexu-server --version`. The bundle's `package.json` also records that backend version. See [architecture](../architecture.md#repositories-and-release-ownership) for repository ownership.
 
 ## How clients resolve updates
 
