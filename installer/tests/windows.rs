@@ -61,7 +61,11 @@ fn github(program: &[u8]) -> MockGitHub {
     for (repo, tag, asset) in [
         (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe"),
         (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe"),
-        (SERVER_REPO, "hexu-server-v0.24.0-1", "hexu-server-windows-x64.exe"),
+        (
+            SERVER_REPO,
+            "hexu-server-v0.24.0-1",
+            "hexu-server-windows-x64.exe",
+        ),
     ] {
         add_asset(&mut files, repo, tag, asset, program.to_vec());
         releases.insert(
@@ -115,7 +119,12 @@ fn installs_and_reinstalls_on_windows() {
             .env("HEXU_FAKE_LOG", &log)
             .env("USERPROFILE", &home)
             .env("APPDATA", &appdata);
-        for name in ["HEXU_HOME", "PASEO_HOME", "HEXU_PREFIX", "HEXU_INSTALLER_API_BASE"] {
+        for name in [
+            "HEXU_HOME",
+            "PASEO_HOME",
+            "HEXU_PREFIX",
+            "HEXU_INSTALLER_API_BASE",
+        ] {
             command.env_remove(name);
         }
         if system {
@@ -135,7 +144,12 @@ fn installs_and_reinstalls_on_windows() {
             assert!(line.contains("paseo.cmd"), "{stderr}");
         }
     };
-    let release = || fs::read_to_string(opt.join("current")).unwrap().trim().to_owned();
+    let release = || {
+        fs::read_to_string(opt.join("current"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
 
     install();
     let first = release();
@@ -147,7 +161,10 @@ fn installs_and_reinstalls_on_windows() {
             "{launcher}"
         );
     }
-    assert_eq!(fs::read_to_string(bin.join("paseo.cmd")).unwrap(), "@echo upstream\r\n");
+    assert_eq!(
+        fs::read_to_string(bin.join("paseo.cmd")).unwrap(),
+        "@echo upstream\r\n"
+    );
 
     // Windows does not allow writing over a running program, so the installer has to move it aside.
     let mut running = Command::new(bin.join("hexu.exe"))
@@ -156,14 +173,23 @@ fn installs_and_reinstalls_on_windows() {
         .spawn()
         .unwrap();
     install();
-    assert!(running.try_wait().unwrap().is_none(), "the old hexu stopped early");
+    assert!(
+        running.try_wait().unwrap().is_none(),
+        "the old hexu stopped early"
+    );
     drop(running.stdin.take());
     assert!(running.wait().unwrap().success());
-    assert_eq!(output(Command::new(bin.join("hexu.exe")).arg("--version")).trim(), "fake 0.24.0");
+    assert_eq!(
+        output(Command::new(bin.join("hexu.exe")).arg("--version")).trim(),
+        "fake 0.24.0"
+    );
 
     let second = release();
     assert_ne!(first, second);
-    assert_eq!(fs::read_to_string(opt.join("previous")).unwrap().trim(), first);
+    assert_eq!(
+        fs::read_to_string(opt.join("previous")).unwrap().trim(),
+        first
+    );
     let calls = fs::read_to_string(&log).unwrap();
     assert!(calls.contains("plugins sync --home"), "{calls}");
     assert!(calls.contains("skills install --all"), "{calls}");
@@ -172,12 +198,20 @@ fn installs_and_reinstalls_on_windows() {
         return;
     }
     let bridge = home.join(".hexu").join("paseo");
-    assert!(fs::read_link(&bridge).is_ok(), "no junction at {}", bridge.display());
+    assert!(
+        fs::read_link(&bridge).is_ok(),
+        "no junction at {}",
+        bridge.display()
+    );
     fs::write(home.join(".paseo").join("marker"), "shared").unwrap();
     assert_eq!(fs::read_to_string(bridge.join("marker")).unwrap(), "shared");
 
     let path = registry(r"HKCU\Environment", &["/v", "Path"]);
-    assert_eq!(path.matches(&bin.display().to_string()).count(), 1, "{path}");
+    assert_eq!(
+        path.matches(&bin.display().to_string()).count(),
+        1,
+        "{path}"
+    );
 
     let ui = opt.join(&second).join("hexu-ui.exe").display().to_string();
     for scheme in ["hexu", "paseo"] {
@@ -185,7 +219,10 @@ fn installs_and_reinstalls_on_windows() {
             &format!(r"HKCU\Software\Classes\{scheme}\shell\open\command"),
             &["/ve"],
         );
-        assert!(command.contains(&format!("\"{ui}\" \"%1\"")), "{scheme}: {command}");
+        assert!(
+            command.contains(&format!("\"{ui}\" \"%1\"")),
+            "{scheme}: {command}"
+        );
     }
 
     let shortcut = appdata.join(r"Microsoft\Windows\Start Menu\Programs\hexu.lnk");
