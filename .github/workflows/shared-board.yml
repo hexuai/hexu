@@ -61,9 +61,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libuv1-dev libssl-dev libbrotli-dev libzstd-dev libsqlite3-dev
-          curl -fsSL --retry 3 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o zig.tar.xz
-          echo '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.tar.xz' | sha256sum -c -
-          tar xf zig.tar.xz
+          archive="$RUNNER_TEMP/zig-0.17.1.tar.xz"
+          (
+            tmp=$(mktemp "$archive.XXXXXX")
+            trap 'rm -f -- "$tmp"' EXIT
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+              https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$tmp"
+            printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$tmp" | sha256sum -c -
+            mv -f "$tmp" "$archive"
+          )
+          tar xf "$archive"
           echo "$PWD/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
       - if: runner.os == 'macOS'
         run: |
