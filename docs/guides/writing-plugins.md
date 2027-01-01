@@ -76,7 +76,7 @@ The [gallery check](../../scripts/porffor-plugin-examples-check.ts) compiles eve
 
 Test valid and invalid daemon requests, Manager `describe` schemas, reads, confirmed changes, empty data, failures and recovery as in the build dashboard scenario.
 
-- Server edits · `hexu-server plugin reload <id>` on the test daemon. For startup or RPC failures, run `hexu-server plugin logs <id>`.
+- Server edits · `hexu plugin reload <id>` on the test daemon. On older CLIs, use `hexu-server plugin reload <id>`. For startup or RPC failures, run `hexu-server plugin logs <id>`.
 - Native edits · Recompile in hexu.
 - React Native (`index.client.tsx`) · Reload and test narrow windows and dark themes.
 
