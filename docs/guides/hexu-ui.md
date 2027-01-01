@@ -145,7 +145,7 @@ Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-If `hexu` is missing, choose **Install hexu**. hexu-ui verifies the download with SHA-256 and refreshes the daemon status after installation. **Install hexu and hexud** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
+If `hexu` is missing, choose **Install hexu CLI**. hexu-ui verifies the download with SHA-256 and refreshes the daemon status after installation. **Install hexu CLI and daemon** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
 
 1. Compare **hexu (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
@@ -194,7 +194,7 @@ Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` 
 
 ## Skills
 
-**Settings → Skills**: **Install hexu-ui skills** (local Linux/macOS) and **Install built-in skills** (daemon).
+**Settings → Skills**: **Install hexu skills** (local Linux/macOS) and **Install built-in skills** (daemon).
 
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
 - [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt Paseo plugin UIs (Bun, Node.js, repo checkout).
