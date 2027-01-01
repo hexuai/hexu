@@ -61,7 +61,7 @@ On a fresh home, run `hexu start`, then `hexu status`, and open `hexu-ui` (`open
 
 ## Native daemon and CLI
 
-Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/maci0/paseo/tree/0.23.2-tp) without Node.js (check `hexu --version`; releases can lag).
+Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp) without Node.js (check `hexu --version`; releases can lag).
 
 - [`hexu status` / `hexu doctor`](docs/guides/daemon.md#diagnostics); review Standard Paseo warning before [switching local daemons](docs/guides/hexu-ui.md#local-daemon-control) or setting [resource limits](docs/guides/daemon.md#memory-and-cpu-limits)
 - [`hexu ssh`](docs/guides/daemon.md#connect-over-ssh-hexu-ssh), [`hexu term` / `hexu events`](docs/guides/daemon.md#scriptable-terminals-and-events), [`hexu update --only ui|daemon`](docs/guides/daemon.md#updates-and-rollback)
