@@ -14,7 +14,7 @@ Install `hexu`, `hexu-server` and `hexu-ui`.
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
-If the installer reports no server release for your system, it installs the rest. Run `hexu install` when one ships.
+Follow the printed shell setup commands before running `hexu`. For a custom install, keep the same `HEXU_PREFIX` in shells where you use it. If the installer reports that a server build is unavailable, save the printed retry command and run it once a build ships.
 
 Start and check the local daemon.
 
