@@ -552,6 +552,20 @@ daemon_failed() {
   exit "$1"
 }
 
+daemon_unpublished() {
+  case "$(tail -n 1 "$tmp_dir/daemon-install.err")" in
+    "hexu: no release found for $host" | \
+    "hexu: $github_base/$SERVER_REPO/releases/latest does not exist" | \
+    "see: $github_base/$SERVER_REPO/releases" | \
+    "hexu: $github_base/$SERVER_REPO/releases/download/"*"/$legacy_server_asset.sha256 does not exist") return 0 ;;
+  esac
+  # Newer CLI versions put the platform error before a retry hint.
+  case "$(sed -n '/^hexu: /p' "$tmp_dir/daemon-install.err" | tail -n 1)" in
+    "hexu: "*" has no gateway build for $host") return 0 ;;
+  esac
+  return 1
+}
+
 # An explicit file install bypasses the CLI's published release selection.
 installed_gateway_at_least() {
   gateway_dir="$PREFIX/opt/hexu/current"
@@ -603,19 +617,13 @@ if [ -z "$daemon_tag" ]; then
   else
     status=$?
     # Match only missing-release errors. Preserve other install failures.
-    case "$(tail -n 1 "$tmp_dir/daemon-install.err")" in
-      "hexu: no release found for $host" | \
-      "hexu: $github_base/$SERVER_REPO/releases/latest does not exist" | \
-      "see: $github_base/$SERVER_REPO/releases" | \
-      "hexu: $github_base/$SERVER_REPO/releases/download/"*"/$legacy_server_asset.sha256 does not exist")
-        daemon_missing=1
-        printf 'Warning: hexu-server is not published for %s yet.\n' "$host" >&2
-        ;;
-      *)
-        cat "$tmp_dir/daemon-install.err" >&2
-        daemon_failed "$status"
-        ;;
-    esac
+    if daemon_unpublished; then
+      daemon_missing=1
+      printf 'Warning: hexu-server is not published for %s yet.\n' "$host" >&2
+    else
+      cat "$tmp_dir/daemon-install.err" >&2
+      daemon_failed "$status"
+    fi
   fi
 elif [ "$daemon_tag" != "$server_latest" ]; then
   if installed_gateway_at_least "$daemon_tag"; then
