@@ -320,25 +320,122 @@ fn detail(j: &Json, version: Option<&str>) -> Json {
         "relay_state": null,
         "providers_available": null,
         "providers_total": null,
+        "supervisor": null,
+        "worker": null,
+        "owner_endpoint": null,
+        "extra_listeners": [],
+        "log_path": null,
+        "log_bytes": null,
+        "relay": null,
+        "tailscale": null,
+        "providers": null,
     });
     if let Some(id) = pid(j) {
         let worker = j["workerPid"].as_u64().filter(|n| *n > 0).map(|n| n as u32);
         let m = metrics(id);
-        let w = worker.filter(|v| *v != id).map(metrics).unwrap_or_default();
+        let has_worker = worker.is_some_and(|v| v != id);
+        let w = if has_worker {
+            worker.map(metrics).unwrap_or_default()
+        } else {
+            Metrics::default()
+        };
         let start = m.start.or_else(|| timestamp(j.s("startedAt")));
-        let uptime = m
+        let up = m
             .uptime
             .or_else(|| start.map(|s| ((Utc::now().timestamp_millis() - s) / 1000).max(0)));
         let sum = |a: Option<u64>, b: Option<u64>| a.or(b).map(|_| a.unwrap_or(0) + b.unwrap_or(0));
+        let round_cpu = |v: Option<f64>| v.map(|c| (c * 100.).round() / 100.);
+        let iso = |ms: Option<i64>| {
+            ms.and_then(DateTime::from_timestamp_millis)
+                .map(|s| s.to_rfc3339_opts(SecondsFormat::Millis, true))
+        };
         let (state, latency, err) = health(j, Duration::from_millis(250));
         let providers = j["providers"].as_array();
+        let sup_exe = executable(id);
+        let worker_exe = worker
+            .filter(|v| *v != id)
+            .and_then(executable)
+            .or_else(|| {
+                let n = j.s("daemonNode");
+                (!n.is_empty()).then(|| PathBuf::from(n))
+            });
+        let log_path = (!j.s("logPath").is_empty()).then(|| j.s("logPath").to_owned());
+        let log_bytes = log_path
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len());
+        let relay = j["relay"].is_object().then(|| {
+            json!({
+                "enabled": j["relay"].yes("enabled"),
+                "state": j["relay"]["state"].as_str(),
+                "endpoint": j["relay"]["publicEndpoint"].as_str().or(j["relay"]["endpoint"].as_str()),
+                "use_tls": j["relay"]["publicUseTls"].as_bool().or(j["relay"]["useTls"].as_bool()),
+                "connected_clients": j["relay"]["connectedClientCount"].as_u64(),
+                "last_error": j["relay"]["lastError"].as_str(),
+            })
+        });
+        let tailscale = j["tailscale"].is_object().then(|| {
+            json!({
+                "state": j["tailscale"]["state"].as_str(),
+                "ip": j["tailscale"]["ip"].as_str(),
+                "address": j["tailscale"]["address"].as_str(),
+            })
+        });
+        let provider_list = providers.map(|v| {
+            v.iter()
+                .map(|p| {
+                    json!({
+                        "name": p.s("provider"),
+                        "available": p.yes("available"),
+                        "error": p["error"].as_str(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let extra_listeners = j["extraListeners"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let supervisor_obj = json!({
+            "pid": id,
+            "uptime_seconds": up,
+            "started_at": iso(start),
+            "rss_bytes": m.rss,
+            "swap_bytes": m.swap,
+            "cpu_seconds": round_cpu(m.cpu),
+            "threads": m.threads,
+            "open_fds": m.fds,
+            "executable": sup_exe,
+        });
+        let worker_obj = if has_worker {
+            let w_up = w
+                .uptime
+                .or_else(|| w.start.map(|s| ((Utc::now().timestamp_millis() - s) / 1000).max(0)));
+            Some(json!({
+                "pid": worker,
+                "uptime_seconds": w_up,
+                "started_at": iso(w.start),
+                "rss_bytes": w.rss,
+                "swap_bytes": w.swap,
+                "cpu_seconds": round_cpu(w.cpu),
+                "threads": w.threads,
+                "open_fds": w.fds,
+                "executable": worker_exe,
+            }))
+        } else {
+            None
+        };
         extra = json!({
             "status": state,
             "version": j["daemonVersion"].as_str().map(str::trim).filter(|s|!s.is_empty()).or(version),
-            "executable": executable(id).or_else(||worker.and_then(executable)),
+            "executable": sup_exe.or(worker_exe),
             "worker_pid": worker,
-            "uptime_seconds": uptime,
-            "started_at": start.and_then(DateTime::from_timestamp_millis).map(|s|s.to_rfc3339_opts(SecondsFormat::Millis,true)),
+            "uptime_seconds": up,
+            "started_at": iso(start),
             "rss_bytes": sum(m.rss,w.rss),
             "swap_bytes": sum(m.swap,w.swap),
             "cpu_seconds": m.cpu.or(w.cpu).map(|_|((m.cpu.unwrap_or(0.)+w.cpu.unwrap_or(0.))*100.).round()/100.),
@@ -352,6 +449,15 @@ fn detail(j: &Json, version: Option<&str>) -> Json {
             "relay_state": j["relay"]["state"].as_str().filter(|_|j["relay"].yes("enabled")),
             "providers_available": providers.map(|v|v.iter().filter(|p|p.yes("available")).count()),
             "providers_total": providers.map(Vec::len),
+            "supervisor": supervisor_obj,
+            "worker": worker_obj,
+            "owner_endpoint": (!j.s("ownerEndpoint").is_empty()).then(|| j.s("ownerEndpoint")),
+            "extra_listeners": extra_listeners,
+            "log_path": log_path,
+            "log_bytes": log_bytes,
+            "relay": relay,
+            "tailscale": tailscale,
+            "providers": provider_list,
         });
     }
     d.as_object_mut()
@@ -400,101 +506,523 @@ fn bytes(n: u64) -> String {
         format!("{n} B")
     }
 }
-fn runtime(d: &Json) -> Vec<String> {
-    let state = match d.s("status") {
-        "healthy" => d["health_latency_ms"]
-            .as_u64()
-            .map_or("running (healthy)".into(), |v| {
-                format!("running (healthy, {v}ms)")
-            }),
-        "unresponsive" => format!("running (unresponsive: {})", d.s("health_error")),
-        _ => "running (not ready)".into(),
-    };
-    let worker = d["worker_pid"]
-        .as_u64()
-        .filter(|n| d["pid"] != *n)
-        .map_or(String::new(), |n| format!(" (worker {n})"));
-    let listen = d["listen"]
-        .as_str()
-        .map_or("not ready".into(), |s| format!("listening on {s}"));
-    let mut lines = vec![format!(
-        "daemon: {state}, PID {}{worker}, {listen}",
-        d["pid"]
-    )];
-    let meta = [d.s("server_id"), d.s("hostname")]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if !meta.is_empty() || d["version"].is_string() {
-        lines.push(format!(
-            "version: {}{}",
-            d["version"].as_str().unwrap_or("unknown"),
-            if meta.is_empty() {
-                String::new()
-            } else {
-                format!(" ({meta})")
-            }
-        ))
+#[derive(Clone, Copy)]
+struct Style {
+    color: bool,
+}
+
+impl Style {
+    fn detect() -> Self {
+        Self::from_env(
+            io::stdout().is_terminal(),
+            env::var("NO_COLOR").ok().as_deref(),
+            env::var("CLICOLOR").ok().as_deref(),
+            env::var("CLICOLOR_FORCE").ok().as_deref(),
+            env::var("TERM").ok().as_deref(),
+        )
     }
-    if let Some(n) = d["uptime_seconds"].as_u64() {
-        let since =
-            DateTime::parse_from_rfc3339(d.s("started_at"))
-                .ok()
-                .map_or(String::new(), |t| {
-                    format!(
-                        " (since {})",
-                        t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
-                    )
-                });
-        lines.push(format!("uptime: {}{since}", uptime(n)))
+    fn from_env(
+        is_tty: bool,
+        no_color: Option<&str>,
+        clicolor: Option<&str>,
+        clicolor_force: Option<&str>,
+        term: Option<&str>,
+    ) -> Self {
+        let color = if no_color.is_some_and(|v| !v.is_empty())
+            || clicolor == Some("0")
+            || term == Some("dumb")
+        {
+            false
+        } else if clicolor_force.is_some_and(|v| !v.is_empty() && v != "0") {
+            true
+        } else {
+            is_tty
+        };
+        Self { color }
     }
-    let mut part = vec![];
-    if let Some(n) = d["rss_bytes"].as_u64() {
-        part.push(format!("RSS {}", bytes(n)))
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
     }
-    if let Some(n) = d["swap_bytes"].as_u64().filter(|n| *n > 0) {
-        part.push(format!("swap {}", bytes(n)))
+    fn bold(&self, text: &str) -> String {
+        self.paint("1", text)
     }
-    if let Some(n) = d["cpu_seconds"].as_f64() {
-        part.push(format!(
-            "CPU {}",
-            if n < 60. {
-                format!("{n:.1}s")
-            } else {
-                uptime(n as u64)
-            }
-        ))
+    fn dim(&self, text: &str) -> String {
+        self.paint("2", text)
     }
-    if let Some(n) = d["threads"].as_u64() {
-        part.push(format!("{n} thread{}", if n == 1 { "" } else { "s" }))
+    fn green(&self, text: &str) -> String {
+        self.paint("32", text)
     }
-    if let Some(n) = d["open_fds"].as_u64() {
-        part.push(format!("{n} FDs"))
+    fn yellow(&self, text: &str) -> String {
+        self.paint("33", text)
     }
-    if !part.is_empty() {
-        lines.push(format!("resources: {}", part.join(", ")))
+    fn red(&self, text: &str) -> String {
+        self.paint("31", text)
     }
-    if let Some(exe) = d["executable"].as_str() {
-        lines.push(format!("executable: {exe}"))
+}
+
+const RULE_WIDTH: usize = 74;
+const KEY_WIDTH: usize = 10;
+
+fn short_path(path: &Path) -> String {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        if rest.as_os_str().is_empty() {
+            return "~".into();
+        }
+        return format!("~/{}", rest.display());
     }
-    part.clear();
-    if let Some(n) = d["providers_total"].as_u64() {
-        part.push(format!(
-            "{}/{n} providers available",
-            d["providers_available"]
-        ))
+    path.display().to_string()
+}
+
+fn section(s: Style, title: &str) -> String {
+    let used = title.chars().count() + 1;
+    let fill = RULE_WIDTH.saturating_sub(used);
+    if fill >= 3 {
+        format!("{} {}", s.bold(title), s.dim(&"─".repeat(fill)))
+    } else {
+        s.bold(title)
     }
-    if let Some(state) = d["relay_state"].as_str() {
-        part.push(format!("relay {state}"))
+}
+
+fn kv(s: Style, key: &str, val: &str) -> String {
+    let padded = format!("{key:<KEY_WIDTH$}");
+    format!("  {}  {val}", s.dim(&padded))
+}
+
+fn cont(val: &str) -> String {
+    format!("{}{val}", " ".repeat(KEY_WIDTH + 4))
+}
+
+fn fmt_since(s: Style, iso: &str) -> String {
+    DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map_or(String::new(), |t| {
+            format!(
+                " {}",
+                s.dim(&format!(
+                    "(since {})",
+                    t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
+                ))
+            )
+        })
+}
+
+fn fmt_resources(s: Style, obj: &Json) -> Option<String> {
+    let mut parts = vec![];
+    if let Some(n) = obj["rss_bytes"].as_u64() {
+        parts.push(format!("{} RSS", bytes(n)));
     }
-    if !part.is_empty() {
-        lines.push(format!("runtime: {}", part.join(", ")))
+    if let Some(n) = obj["swap_bytes"].as_u64().filter(|n| *n > 0) {
+        parts.push(format!("{} swap", bytes(n)));
     }
-    if d["limits"].is_object() {
-        lines.push(format!("limits: {}", daemon::limits_text(&d["limits"])))
+    if let Some(n) = obj["cpu_seconds"].as_f64() {
+        let cpu = if n < 60. {
+            format!("{n:.1}s")
+        } else {
+            uptime(n as u64)
+        };
+        parts.push(format!("{cpu} CPU"));
+    }
+    if let Some(n) = obj["threads"].as_u64() {
+        parts.push(format!("{n} thread{}", if n == 1 { "" } else { "s" }));
+    }
+    if let Some(n) = obj["open_fds"].as_u64() {
+        parts.push(format!("{n} FDs"));
+    }
+    (!parts.is_empty()).then(|| parts.join(&s.dim(" · ")))
+}
+
+fn wrap_items(items: &[&str], width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut cur = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let suffix = if i + 1 < items.len() { "," } else { "" };
+        let token = format!("{item}{suffix}");
+        if cur.is_empty() {
+            cur = token;
+        } else if cur.len() + 1 + token.len() <= width {
+            cur.push(' ');
+            cur.push_str(&token);
+        } else {
+            lines.push(cur);
+            cur = token;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
     }
     lines
+}
+
+fn is_stale_binary(p: &Paths, exe: Option<&str>) -> bool {
+    let Some(exe) = exe else {
+        return false;
+    };
+    let running_rel = release_of(p, Path::new(exe));
+    let active_rel = p.current();
+    running_rel.is_some() && active_rel.is_some() && running_rel != active_rel
+}
+
+fn push_proc_block(
+    out: &mut Vec<String>,
+    s: Style,
+    p: &Paths,
+    label: &str,
+    obj: &Json,
+    installed_tag: Option<&str>,
+) {
+    let mut head = vec![format!("PID {}", obj["pid"])];
+    if let Some(n) = obj["uptime_seconds"].as_u64() {
+        head.push(format!("up {}{}", uptime(n), fmt_since(s, obj.s("started_at"))));
+    }
+    out.push(kv(s, label, &head.join(&s.dim(" · "))));
+    if let Some(res) = fmt_resources(s, obj) {
+        out.push(cont(&res));
+    }
+    if let Some(exe) = obj["executable"].as_str() {
+        out.push(cont(&s.dim(&short_path(Path::new(exe)))));
+        if is_stale_binary(p, Some(exe)) {
+            let note = match installed_tag {
+                Some(t) => format!("! older than installed {t} (run: tp restart)"),
+                None => "! older than installed release (run: tp restart)".into(),
+            };
+            out.push(cont(&s.yellow(&note)));
+        }
+    }
+}
+
+fn format_status(
+    s: Style,
+    p: &Paths,
+    cfg: &settings::DaemonConfig,
+    path: Option<&Path>,
+    tag: Option<&str>,
+    version: Option<&str>,
+    target: Option<&Path>,
+    ui: Option<(&Path, Option<&str>)>,
+    service: &Json,
+    d: Option<&Json>,
+) -> String {
+    let mut out = vec![];
+    let header = match d {
+        Some(j) if j.yes("running") => {
+            let mut tail = vec![];
+            if let Some(v) = j["version"].as_str() {
+                tail.push(format!("v{v}"));
+            }
+            if !j.s("hostname").is_empty() {
+                let host = if !j.s("server_id").is_empty() {
+                    format!("{} ({})", j.s("hostname"), j.s("server_id"))
+                } else {
+                    j.s("hostname").to_owned()
+                };
+                tail.push(host);
+            } else if !j.s("server_id").is_empty() {
+                tail.push(j.s("server_id").to_owned());
+            }
+            let suffix = if tail.is_empty() {
+                String::new()
+            } else {
+                s.dim(&format!(" · {}", tail.join(" · ")))
+            };
+            match j.s("status") {
+                "healthy" => {
+                    let lat = j["health_latency_ms"]
+                        .as_u64()
+                        .map_or(String::new(), |v| format!(" ({v}ms)"));
+                    format!(
+                        "{} {}  {}{}{}",
+                        s.green("●"),
+                        s.bold("TurboPaseo"),
+                        s.green("healthy"),
+                        s.dim(&lat),
+                        suffix
+                    )
+                }
+                "unresponsive" => format!(
+                    "{} {}  {}{}",
+                    s.red("●"),
+                    s.bold("TurboPaseo"),
+                    s.red(&format!("unresponsive: {}", j.s("health_error"))),
+                    suffix
+                ),
+                _ => format!(
+                    "{} {}  {}{}",
+                    s.yellow("●"),
+                    s.bold("TurboPaseo"),
+                    s.yellow("starting"),
+                    suffix
+                ),
+            }
+        }
+        Some(_) => format!(
+            "{} {}  {}{}",
+            s.dim("○"),
+            s.bold("TurboPaseo"),
+            s.dim("stopped"),
+            s.dim(&format!(" · {}", cfg.endpoint))
+        ),
+        None => format!(
+            "{} {}  {}",
+            s.yellow("○"),
+            s.bold("TurboPaseo"),
+            s.yellow("not installed")
+        ),
+    };
+    out.push(header);
+
+    // Process section (only detailed when running; compact endpoint when stopped/uninstalled)
+    if let Some(j) = d.filter(|j| j.yes("running")) {
+        out.push(String::new());
+        out.push(section(s, "Process"));
+        if j["supervisor"].is_object() {
+            let label = if j["worker"].is_object() {
+                "Supervisor"
+            } else {
+                "Daemon"
+            };
+            push_proc_block(&mut out, s, p, label, &j["supervisor"], tag);
+            if j["worker"].is_object() {
+                push_proc_block(&mut out, s, p, "Worker", &j["worker"], tag);
+                if let Some(total) = fmt_resources(s, j) {
+                    out.push(kv(s, "Total", &total));
+                }
+            }
+        } else {
+            let mut head = vec![format!("PID {}", j["pid"])];
+            if let Some(w) = j["worker_pid"].as_u64().filter(|n| j["pid"] != *n) {
+                head.push(format!("worker {w}"));
+            }
+            if let Some(n) = j["uptime_seconds"].as_u64() {
+                head.push(format!("up {}{}", uptime(n), fmt_since(s, j.s("started_at"))));
+            }
+            out.push(kv(s, "Daemon", &head.join(&s.dim(" · "))));
+            if let Some(res) = fmt_resources(s, j) {
+                out.push(kv(s, "Resources", &res));
+            }
+            if let Some(exe) = j["executable"].as_str() {
+                out.push(kv(s, "Binary", &s.dim(&short_path(Path::new(exe)))));
+            }
+        }
+        if j["limits"].is_object() {
+            out.push(kv(s, "Limits", &daemon::limits_text(&j["limits"])));
+        }
+
+        // Network section
+        out.push(String::new());
+        out.push(section(s, "Network"));
+        let listen = j["listen"].as_str().unwrap_or(&cfg.endpoint);
+        let listen_meta = match j.s("status") {
+            "healthy" => j["health_latency_ms"]
+                .as_u64()
+                .map_or_else(|| s.green("healthy"), |v| format!("{} {}", s.green("healthy"), s.dim(&format!("({v}ms)")))),
+            "unresponsive" => s.red(&format!("unresponsive: {}", j.s("health_error"))),
+            _ => s.yellow("starting"),
+        };
+        out.push(kv(
+            s,
+            "Listen",
+            &format!("{listen} {} {listen_meta}", s.dim("·")),
+        ));
+        if let Some(extras) = j["extra_listeners"].as_array().filter(|a| !a.is_empty()) {
+            let vals: Vec<_> = extras.iter().filter_map(|v| v.as_str()).collect();
+            out.push(kv(s, "Extra", &vals.join(&s.dim(" · "))));
+        }
+        if let Some(sock) = j["owner_endpoint"].as_str() {
+            out.push(kv(s, "Owner IPC", &s.dim(&short_path(Path::new(sock)))));
+        }
+        if j["relay"].is_object() {
+            let r = &j["relay"];
+            let val = if !r.yes("enabled") {
+                s.dim("disabled")
+            } else {
+                let state = r.s("state");
+                let mut parts = vec![if state == "connected" {
+                    s.green(state)
+                } else {
+                    s.yellow(if state.is_empty() { "unknown" } else { state })
+                }];
+                if let Some(ep) = r["endpoint"].as_str() {
+                    parts.push(ep.to_owned());
+                }
+                if r.yes("use_tls") {
+                    parts.push(s.dim("TLS"));
+                }
+                if let Some(n) = r["connected_clients"].as_u64() {
+                    parts.push(format!("{n} client{}", if n == 1 { "" } else { "s" }));
+                }
+                if let Some(err) = r["last_error"].as_str().filter(|e| !e.is_empty()) {
+                    parts.push(s.red(err));
+                }
+                parts.join(&s.dim(" · "))
+            };
+            out.push(kv(s, "Relay", &val));
+        } else if let Some(state) = j["relay_state"].as_str() {
+            out.push(kv(
+                s,
+                "Relay",
+                &if state == "connected" {
+                    s.green(state)
+                } else {
+                    s.yellow(state)
+                },
+            ));
+        }
+        if j["tailscale"].is_object() {
+            let ts = &j["tailscale"];
+            let state = ts.s("state");
+            let mut parts = vec![match state {
+                "connected" | "running" => s.green(state),
+                "unavailable" | "disabled" => s.dim(state),
+                _ => s.yellow(if state.is_empty() { "unknown" } else { state }),
+            }];
+            if let Some(ip) = ts["ip"].as_str().filter(|v| !v.is_empty()) {
+                parts.push(ip.to_owned());
+            }
+            if let Some(addr) = ts["address"].as_str().filter(|v| !v.is_empty()) {
+                parts.push(s.dim(addr));
+            }
+            out.push(kv(s, "Tailscale", &parts.join(&s.dim(" · "))));
+        }
+
+        // Providers section
+        if let Some(total) = j["providers_total"].as_u64() {
+            let avail = j["providers_available"].as_u64().unwrap_or(0);
+            out.push(String::new());
+            out.push(section(s, &format!("Providers ({avail}/{total} available)")));
+            if let Some(list) = j["providers"].as_array() {
+                let ready: Vec<&str> = list
+                    .iter()
+                    .filter(|item| item.yes("available"))
+                    .map(|item| item.s("name"))
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                let down: Vec<(&str, Option<&str>)> = list
+                    .iter()
+                    .filter(|item| !item.yes("available"))
+                    .map(|item| (item.s("name"), item["error"].as_str()))
+                    .filter(|(n, _)| !n.is_empty())
+                    .collect();
+                if !ready.is_empty() {
+                    let wrapped = wrap_items(&ready, RULE_WIDTH.saturating_sub(KEY_WIDTH + 4));
+                    for (i, line) in wrapped.iter().enumerate() {
+                        if i == 0 {
+                            out.push(kv(s, "Ready", line));
+                        } else {
+                            out.push(cont(line));
+                        }
+                    }
+                }
+                for (i, (name, err)) in down.iter().enumerate() {
+                    let msg = match err {
+                        Some(e) if !e.is_empty() => format!("{} {}", s.yellow(name), s.dim(&format!("({e})"))),
+                        _ => s.yellow(name),
+                    };
+                    if i == 0 {
+                        out.push(kv(s, "Offline", &msg));
+                    } else {
+                        out.push(cont(&msg));
+                    }
+                }
+            }
+        }
+    }
+
+    // System & Storage section
+    out.push(String::new());
+    out.push(section(s, "System & Storage"));
+    if d.is_none_or(|j| !j.yes("running")) {
+        out.push(kv(s, "Endpoint", &cfg.endpoint));
+    }
+    if service.is_object() {
+        let meta = ["manager", "enabled", "active"]
+            .iter()
+            .filter_map(|k| service[*k].as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let val = format!("{} {}", service.s("unit"), s.dim(&format!("({meta})")));
+        out.push(kv(s, "Service", &val));
+        if !service.s("path").is_empty() {
+            out.push(cont(&s.dim(&short_path(Path::new(service.s("path"))))));
+        }
+    }
+    out.push(kv(s, "Home", &short_path(&p.home)));
+    let log_path = d
+        .and_then(|j| j["log_path"].as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.log.clone());
+    let log_size = d
+        .and_then(|j| j["log_bytes"].as_u64())
+        .or_else(|| fs::metadata(&log_path).ok().map(|m| m.len()));
+    let log_val = match log_size {
+        Some(n) => format!("{} {}", short_path(&log_path), s.dim(&format!("({})", bytes(n)))),
+        None => short_path(&log_path),
+    };
+    out.push(kv(s, "Log", &log_val));
+
+    let notice = match d {
+        Some(j) if j.yes("running") => warning(j["executable"].as_str().map(Path::new)),
+        None => unmanaged(p),
+        _ => None,
+    };
+    if let Some(w) = notice {
+        out.push(kv(s, "Note", &s.yellow(&w)));
+    }
+
+    // Installation section
+    out.push(String::new());
+    out.push(section(s, "Installation"));
+    out.push(kv(s, "tp", VERSION));
+    if let Some(path) = path {
+        let t = tag.unwrap_or("unknown");
+        let label = version
+            .filter(|v| !t.contains(*v))
+            .map_or(String::new(), |v| format!(" ({v})"));
+        out.push(kv(
+            s,
+            "paseo-tp",
+            &format!("{t}{label} {} {}", s.dim("·"), s.dim(&short_path(path))),
+        ));
+    } else {
+        out.push(kv(
+            s,
+            "paseo-tp",
+            &format!(
+                "{} {} {}",
+                s.yellow("not installed"),
+                s.dim("·"),
+                s.dim(&short_path(&p.prefix))
+            ),
+        ));
+    }
+    if let Some((ui_path, ui_tag)) = ui {
+        let display = if fs::read_link(p.link("tpui")).ok().as_deref() == Some(ui_path) {
+            p.link("tpui")
+        } else {
+            ui_path.to_path_buf()
+        };
+        let val = match ui_tag {
+            Some(t) => format!("{t} {} {}", s.dim("·"), s.dim(&short_path(&display))),
+            None => s.dim(&short_path(&display)),
+        };
+        out.push(kv(s, "tpui", &val));
+    }
+    let link = p.link("paseo-tp");
+    let link_val = match target {
+        Some(t) => format!("{} -> {}", short_path(&link), short_path(t)),
+        None => format!("{} -> {}", short_path(&link), s.yellow("missing")),
+    };
+    out.push(kv(s, "Link", &s.dim(&link_val)));
+
+    out.join("\n")
 }
 
 fn doctor(c: &Cli, p: &Paths, cfg: settings::DaemonConfig) -> Result {
@@ -774,64 +1302,18 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     let ui = updates::installed_ui(p);
     let service = service::status(|| d.as_ref().and_then(|daemon| daemon["running"].as_bool()));
     let link = p.link("paseo-tp");
-    let mut lines = vec![format!("tp: {VERSION}")];
-    if let Some(path) = &path {
-        let t = tag.as_deref().unwrap_or("unknown");
-        let label = version
-            .as_ref()
-            .filter(|v| !t.contains(*v))
-            .map_or(String::new(), |v| format!(" ({v})"));
-        lines.push(format!("paseo-tp: {t}{label} in {}", path.display()))
-    } else {
-        lines.push(format!("paseo-tp: not installed in {}", p.prefix.display()))
-    }
-    lines.push(format!(
-        "link: {} -> {}",
-        link.display(),
-        target
-            .as_ref()
-            .map_or("missing".into(), |p| p.display().to_string())
-    ));
-    if let Some(ui) = &ui {
-        let display = if fs::read_link(p.link("tpui")).ok().as_ref() == Some(&ui.path) {
-            p.link("tpui")
-        } else {
-            ui.path.clone()
-        };
-        lines.push(format!(
-            "tpui: {}{}",
-            ui.tag
-                .as_ref()
-                .map_or(String::new(), |t| format!("{t} in ")),
-            display.display()
-        ))
-    }
-    lines.push(format!("home: {}", p.home.display()));
-    match &d {
-        Some(j) if j.yes("running") => {
-            lines.extend(runtime(j));
-            lines.extend(warning(j["executable"].as_str().map(Path::new)))
-        }
-        Some(_) => lines.push(format!(
-            "daemon: stopped (configured endpoint {})",
-            cfg.endpoint
-        )),
-        None => {
-            lines.push(format!("endpoint: {}", cfg.endpoint));
-            lines.extend(unmanaged(p))
-        }
-    }
-    if service.is_object() {
-        lines.push(format!(
-            "service: {} ({})",
-            service.s("unit"),
-            ["manager", "enabled", "active"]
-                .iter()
-                .filter_map(|k| service[*k].as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    }
+    let text = format_status(
+        Style::detect(),
+        p,
+        &cfg,
+        path.as_deref(),
+        tag.as_deref(),
+        version.as_deref(),
+        target.as_deref(),
+        ui.as_ref().map(|u| (u.path.as_path(), u.tag.as_deref())),
+        &service,
+        d.as_ref(),
+    );
     c.emit(
         json!({
             "tp_version": VERSION,
@@ -847,18 +1329,43 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
             "service": service,
             "daemon": d,
         }),
-        lines.join("\n"),
+        text,
     )?;
     if bin.is_none() {
         c.note("install it with: tp install")
-    } else if !d.as_ref().unwrap().yes("running") {
-        c.note("start the daemon with: tp start")
+    } else if let Some(daemon) = d.as_ref() {
+        if !daemon.yes("running") {
+            c.note("start the daemon with: tp start")
+        } else if daemon.s("status") == "unresponsive" {
+            c.note("diagnose the daemon with: tp doctor")
+        } else if is_stale_binary(p, daemon["supervisor"]["executable"].as_str()) {
+            match tag.as_deref() {
+                Some(t) => c.note(&format!("restart the daemon to apply {t}: tp restart")),
+                None => c.note("restart the daemon to apply the installed release: tp restart"),
+            }
+        }
     }
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_paths() -> Paths {
+        Paths {
+            prefix: PathBuf::from("/opt"),
+            opt: PathBuf::from("/opt/turbopaseo"),
+            bin: PathBuf::from("/usr/local/bin"),
+            home: PathBuf::from("/home/tester/.paseo"),
+        }
+    }
+    fn test_cfg() -> settings::DaemonConfig {
+        settings::DaemonConfig {
+            data: Json::Null,
+            endpoint: "127.0.0.1:6767".into(),
+            log: PathBuf::from("/home/tester/.paseo/daemon.log"),
+            issue: None,
+        }
+    }
     #[test]
     fn health_urls() {
         assert_eq!(url("[::]:6767").unwrap(), "http://[::1]:6767/api/health");
@@ -873,5 +1380,165 @@ mod tests {
                 .contains("Unavailable on Standard Paseo")
         );
         assert!(warning(Some(Path::new("/opt/turbopaseo/bin/paseo"))).is_none())
+    }
+    #[test]
+    fn clig_color_env() {
+        assert!(Style::from_env(true, None, None, None, Some("xterm-256color")).color);
+        assert!(!Style::from_env(false, None, None, None, Some("xterm-256color")).color);
+        assert!(!Style::from_env(true, Some("1"), None, Some("1"), Some("xterm")).color);
+        assert!(!Style::from_env(true, None, Some("0"), Some("1"), Some("xterm")).color);
+        assert!(!Style::from_env(true, None, None, Some("1"), Some("dumb")).color);
+        assert!(Style::from_env(false, None, None, Some("1"), Some("xterm")).color);
+        assert!(!Style::from_env(false, None, None, Some("0"), Some("xterm")).color);
+    }
+    #[test]
+    fn format_running_structured_plain() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let d = json!({
+            "running": true,
+            "status": "healthy",
+            "health_latency_ms": 1,
+            "listen": "127.0.0.1:6767",
+            "hostname": "speedy3.lan",
+            "server_id": "srv_abc",
+            "version": "0.23.2",
+            "pid": 16357,
+            "worker_pid": 1950397,
+            "uptime_seconds": 3665,
+            "providers_available": 2,
+            "providers_total": 3,
+            "relay_state": "connected",
+            "rss_bytes": 1_800_000_000u64,
+            "swap_bytes": 867_000_000u64,
+            "cpu_seconds": 2668.0,
+            "threads": 37,
+            "open_fds": 162,
+            "executable": "/opt/turbopaseo/paseo-0.23.0-porffor-linux-x64/paseo-daemon",
+            "owner_endpoint": "/run/user/1000/paseo/owner.sock",
+            "log_path": "/home/tester/.paseo/daemon.log",
+            "log_bytes": 4_194_304u64,
+            "supervisor": {
+                "pid": 16357,
+                "uptime_seconds": 3665,
+                "rss_bytes": 20_000_000u64,
+                "cpu_seconds": 0.4,
+                "threads": 4,
+                "open_fds": 19,
+                "executable": "/opt/turbopaseo/paseo-0.23.0-porffor-linux-x64/paseo-daemon",
+            },
+            "worker": {
+                "pid": 1950397,
+                "uptime_seconds": 1200,
+                "rss_bytes": 1_780_000_000u64,
+                "swap_bytes": 867_000_000u64,
+                "cpu_seconds": 2667.6,
+                "threads": 33,
+                "open_fds": 143,
+                "executable": "/opt/turbopaseo/paseo-0.23.2-porffor-linux-x64/paseo-worker",
+            },
+            "relay": {
+                "enabled": true,
+                "state": "connected",
+                "endpoint": "relay.paseo.sh:443",
+                "use_tls": true,
+                "connected_clients": 2,
+                "last_error": null,
+            },
+            "tailscale": {
+                "state": "unavailable",
+                "ip": null,
+                "address": null,
+            },
+            "providers": [
+                { "name": "claude", "available": true, "error": null },
+                { "name": "codex", "available": true, "error": null },
+                { "name": "grok", "available": false, "error": "missing key" },
+            ],
+        });
+        let svc = json!({
+            "unit": "paseo.service",
+            "manager": "systemd",
+            "enabled": "enabled",
+            "active": "inactive",
+            "path": "/home/tester/.config/systemd/user/paseo.service",
+        });
+        let ui = (
+            Path::new("/opt/turbopaseo/paseo-0.23.2/tpui"),
+            Some("tpui-v1.1.14"),
+        );
+        let out = format_status(
+            Style { color: false },
+            &p,
+            &cfg,
+            Some(Path::new("/opt/turbopaseo/paseo-0.23.2")),
+            Some("v0.23.2-tp-11"),
+            Some("0.23.2"),
+            Some(Path::new("/opt/turbopaseo/current/paseo-tp")),
+            Some(ui),
+            &svc,
+            Some(&d),
+        );
+        assert!(out.starts_with("● TurboPaseo  healthy (1ms) · v0.23.2 · speedy3.lan (srv_abc)\n"));
+        assert!(out.contains("Process ────"));
+        assert!(out.contains("Supervisor  PID 16357 · up 1h 1m 5s"));
+        assert!(out.contains("Worker      PID 1950397 · up 20m 0s"));
+        assert!(out.contains("Total       "));
+        assert!(out.contains("Network ────"));
+        assert!(out.contains("Listen      127.0.0.1:6767 · healthy (1ms)"));
+        assert!(out.contains("Owner IPC   /run/user/1000/paseo/owner.sock"));
+        assert!(out.contains("Relay       connected · relay.paseo.sh:443 · TLS · 2 clients"));
+        assert!(out.contains("Tailscale   unavailable"));
+        assert!(out.contains("Providers (2/3 available) ────"));
+        assert!(out.contains("Ready       claude, codex"));
+        assert!(out.contains("Offline     grok (missing key)"));
+        assert!(out.contains("System & Storage ────"));
+        assert!(out.contains("Service     paseo.service (systemd · enabled · inactive)"));
+        assert!(out.contains("Log         /home/tester/.paseo/daemon.log (4.0 MB)"));
+        assert!(out.contains("Installation ────"));
+        assert!(out.contains("paseo-tp    v0.23.2-tp-11 · /opt/turbopaseo/paseo-0.23.2"));
+        assert!(out.contains("tpui        tpui-v1.1.14 · /opt/turbopaseo/paseo-0.23.2/tpui"));
+        assert!(!out.contains("\x1b["));
+    }
+    #[test]
+    fn format_stopped_and_color() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let d = json!({ "running": false });
+        let out = format_status(
+            Style { color: true },
+            &p,
+            &cfg,
+            Some(Path::new("/opt/turbopaseo/paseo-0.23.2")),
+            Some("v0.23.2-tp-11"),
+            Some("0.23.2"),
+            None,
+            None,
+            &Json::Null,
+            Some(&d),
+        );
+        assert!(out.contains("\x1b["));
+        assert!(out.contains("stopped"));
+        assert!(out.contains("Endpoint"));
+        assert!(out.contains("missing"));
+    }
+    #[test]
+    fn format_not_installed() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let out = format_status(
+            Style { color: false },
+            &p,
+            &cfg,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &Json::Null,
+            None,
+        );
+        assert!(out.starts_with("○ TurboPaseo  not installed\n"));
+        assert!(out.contains("paseo-tp    not installed · /opt"));
     }
 }
