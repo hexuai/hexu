@@ -1503,6 +1503,281 @@
       ]
     },
     {
+      "name": "plugin discover",
+      "description": "Preview plugin manifests without executing plugin code.",
+      "effects": "read_only",
+      "mutating": false,
+      "args": [
+        {
+          "name": "source",
+          "type": "string",
+          "description": "local folder, owner/repo, https:// or git@ URL with optional ?path=subdir and #ref",
+          "required": true
+        },
+        {
+          "name": "--path",
+          "type": "path",
+          "description": "scan this repository subfolder"
+        },
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "plugins",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "name": "local",
+          "type": "boolean"
+        }
+      ],
+      "examples": [
+        "hexu plugin discover ./gust"
+      ]
+    },
+    {
+      "name": "plugin add",
+      "description": "Copy one trusted plugin into the selected home. New plugins start disabled unless enabled explicitly.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "source",
+          "type": "string",
+          "description": "local folder, owner/repo, https:// or git@ URL with optional ?path=subdir and #ref",
+          "required": true
+        },
+        {
+          "name": "--path",
+          "type": "path",
+          "description": "scan this repository subfolder"
+        },
+        {
+          "name": "--plugin",
+          "type": "string",
+          "description": "select by ID in a multi-plugin repository"
+        },
+        {
+          "name": "--link",
+          "type": "boolean",
+          "description": "use a live link to a trusted local folder"
+        },
+        {
+          "name": "--enable",
+          "type": "boolean",
+          "description": "enable this plugin and the daemon plugin system"
+        },
+        {
+          "name": "--stage-only",
+          "type": "boolean",
+          "description": "prepare files for registration through a connected daemon"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "description": "require this discovery fingerprint before installing"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "discard edits to an externally installed copy"
+        },
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "type": "string"
+        },
+        {
+          "name": "linked",
+          "type": "boolean"
+        },
+        {
+          "name": "enablePlugins",
+          "type": "boolean"
+        }
+      ],
+      "examples": [
+        "hexu plugin add studio/tools --plugin notes --enable"
+      ]
+    },
+    {
+      "name": "plugin list",
+      "description": "List configured plugins and external plugin sources.",
+      "effects": "read_only",
+      "mutating": false,
+      "args": [
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "plugins",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      ],
+      "examples": [
+        "hexu plugin list"
+      ]
+    },
+    {
+      "name": "plugin update",
+      "description": "Refresh an external plugin from its saved source and path.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "description": "external plugin ID",
+          "required": true
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "discard edits to an externally installed copy"
+        },
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "type": "string"
+        },
+        {
+          "name": "linked",
+          "type": "boolean"
+        },
+        {
+          "name": "enablePlugins",
+          "type": "boolean"
+        }
+      ],
+      "examples": [
+        "hexu plugin update notes"
+      ]
+    },
+    {
+      "name": "plugin remove",
+      "description": "Remove an externally installed plugin or unlink its source.",
+      "effects": "idempotent",
+      "mutating": true,
+      "args": [
+        {
+          "name": "id",
+          "type": "string",
+          "description": "external plugin ID",
+          "required": true
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "description": "discard edits to an externally installed copy"
+        },
+        {
+          "name": "--home",
+          "type": "path",
+          "description": "daemon home (defaults to PASEO_HOME, or the folder that ~/.hexu/paseo leads to: ~/.paseo)"
+        }
+      ],
+      "errors": [
+        "not_found",
+        "conflict",
+        "io",
+        "locked",
+        "usage",
+        "internal"
+      ],
+      "cardinality": "single",
+      "output_fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "path",
+          "type": "string"
+        },
+        {
+          "name": "linked",
+          "type": "boolean"
+        },
+        {
+          "name": "enablePlugins",
+          "type": "boolean"
+        }
+      ],
+      "examples": [
+        "hexu plugin remove notes"
+      ]
+    },
+    {
       "name": "plugins sync",
       "description": "Seed or refresh bundled Paseo plugins for the selected home. Copies bundled plugins from the active release into <home>/plugins and registers newly seeded ones in config.json. Existing user-installed plugins and removed bundled plugins are left untouched.",
       "effects": "idempotent",

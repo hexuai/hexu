@@ -97,7 +97,7 @@ impl AppState {
                 | ("ports", "forward" | "reverse" | "stop_forward")
                 | ("views", "archive" | "arena_launch" | "arena_stop" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
                 | ("subscriptions", "switch")
-                | ("system", "switch_host" | "reload_plugin")
+                | ("system", "switch_host" | "install_plugin" | "link_plugin" | "remove_plugin" | "enable_plugin" | "disable_plugin" | "reload_plugin")
         ) || (domain == "views" && action == "yolo_set" && p["enabled"] == true);
         let dry_run = p["dryRun"] == true;
         let organize = domain == "layout" && organization::supports(action);
@@ -744,6 +744,34 @@ impl AppState {
                     })
                     .collect::<Vec<_>>();
                 Ok(json!({"skills":skills,"loading":self.skills.busy()}))
+            }
+            "install_plugin" | "link_plugin" => {
+                let plugin_id = field(p, "pluginId")?;
+                let path = field(p, "path")?;
+                if !self.features().plugin_source_installation || self.gallery.busy() {
+                    return Err("Plugin installation unavailable or busy.");
+                }
+                if self.plugins.iter().any(|item| item.id == plugin_id) {
+                    return Err("Plugin already installed.");
+                }
+                self.gallery.installing = Some(path.to_owned());
+                self.gallery.error = None;
+                self.changes.pane(Pane::Conversation);
+                self.ask(crate::ask::Ask::InstallPlugin(path.to_owned()));
+                Ok(json!({ "pluginId": plugin_id, "installRequested": true }))
+            }
+            "enable_plugin" | "disable_plugin" | "remove_plugin" => {
+                let plugin_id = field(p, "pluginId")?.to_owned();
+                let plugin = self.plugins.iter().find(|item| item.id == plugin_id).ok_or("Plugin not found.")?;
+                if plugin.required == Some(true) && action != "enable_plugin" {
+                    return Err("Clear the required flag before disabling or removing this plugin.");
+                }
+                self.send_cmd(match action {
+                    "enable_plugin" => UiCommand::PluginEnable { plugin_id },
+                    "disable_plugin" => UiCommand::PluginDisable { plugin_id },
+                    _ => UiCommand::PluginRemove { plugin_id },
+                });
+                Ok(json!({ "pluginId": p["pluginId"], "requested": action }))
             }
             "reload_plugin" => {
                 let plugin_id = field(p, "pluginId")?;
@@ -1816,6 +1844,22 @@ mod tests {
     }
 
     #[test]
+    fn repo_install_requires_a_supported_daemon_and_only_dispatches_once() {
+        let ctx = egui::Context::default();
+        for action in ["install_plugin", "link_plugin"] {
+            let (mut state, mut sent) = test_window();
+            let payload = json!({"domain":"system","action":action,"pluginId":"gust","path":"/plugins/gust","confirm":true});
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload.clone())["ok"], false);
+            let mut info = ServerInfo::default();
+            info.features.plugin_source_installation = true;
+            state.connection = ConnectionState::Connected(info);
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload.clone())["data"]["installRequested"], true);
+            assert_eq!(state.gallery.installing.as_deref(), Some("/plugins/gust"));
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload)["ok"], false);
+        }
+    }
+
+    #[test]
     fn newly_exposed_layout_views_and_system_controls_respect_guards_and_readback() {
         let ctx = egui::Context::default();
         let (mut state, mut sent) = test_window();
@@ -1888,6 +1932,18 @@ mod tests {
         let disabled = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_set", "enabled": false }));
         assert_eq!(disabled["ok"], true);
         assert_eq!(disabled["data"]["enabled"], false);
+
+        for action in ["install_plugin", "link_plugin", "remove_plugin", "enable_plugin", "disable_plugin"] {
+            let mut req = json!({"domain":"system","action":action,"pluginId":"sortie","path":"/tmp/sortie"});
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, req.clone())["ok"], false);
+            req["confirm"] = json!(true);
+            req["dryRun"] = json!(true);
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, req.clone())["ok"], false);
+            if !matches!(action, "install_plugin" | "link_plugin") {
+                req["dryRun"] = json!(false);
+                assert_eq!(dispatch(&mut state, &mut sent, &ctx, req)["data"]["requested"], action);
+            }
+        }
 
         // Guarded reload_plugin + arena_stop.
         let unconfirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "system", "action": "reload_plugin", "pluginId": "sortie" }));

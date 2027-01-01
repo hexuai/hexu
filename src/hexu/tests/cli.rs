@@ -89,14 +89,14 @@ fn schema_help_and_aliases() {
     assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
     expected["version"] = json!(version.trim());
     let commands = expected["commands"].as_array_mut().unwrap();
-    assert_eq!(commands.len(), 38);
+    assert_eq!(commands.len(), 43);
     assert_eq!(
         f.data(&["schema", "skills"])["commands"]
             .as_array()
             .unwrap()
             .len(),
         4
-    );;
+    );
     for item in commands {
         item.as_object_mut().unwrap().shift_remove("examples");
         let name = item["name"].as_str().unwrap();
@@ -1522,3 +1522,6 @@ fn skills_install_and_update_from_git_repository() {
     assert_eq!(result["updated"].as_array().unwrap().len(), 1);
     assert!(read(f.path(".agents/skills/git-skill/SKILL.md")).ends_with("second"));
 }
+
+#[path = "cli/repositories.rs"]
+mod repositories;
