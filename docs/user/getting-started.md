@@ -64,6 +64,7 @@ if you already have the CLI binary.
 - **Headless, container or no systemd**. Run `hexu start`, then follow [the relay or direct connection steps](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
 - **Windows install folder is unwritable**. Select **Change folder** on the error screen, choose a folder you can write to, and review it before selecting **Install**.
 - **Windows file replacement failure**. Close running Hexu programs and select **Retry**. If antivirus is scanning the file, wait for it to finish.
+- **Windows setup reports warnings**. Select **Copy details** to see the full list. If Windows could not update your user PATH, add the installation’s `bin` folder to it and open a new terminal.
 - **Hexu does not open after installation**. Check the launch error, then select **Launch hexu** again or open it later from the Start menu.
 
 ## Connect to an existing backend
