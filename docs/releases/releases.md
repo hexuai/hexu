@@ -20,6 +20,8 @@ Run `hexu status` to see the installed gateway release tag. Gateway releases thr
 
 The shell installer, Windows installer, and `hexu update` resolve the CLI, app, and gateway versions independently. The CLI [update selector](https://github.com/hexuai/hexu-cli/blob/main/src/updates.rs) selects compatible assets for the host and ignores draft releases. The stable channel excludes prereleases. See [update channels](https://github.com/hexuai/hexu-cli/blob/main/docs/headless.md). For the AppImage and the macOS app, `hexu update` and `install.sh` take the newest version from `hexuai/hexu` or `hexuai/hexu-ui` and report it as `hexu-ui-v*`. Preview availability with `hexu update --check --json`.
 
+Both installers keep a newer Hexu CLI in the selected installation folder. If no CLI download is available, an installed CLI can still be used to finish setup for the other components.
+
 Gateway builds can arrive at different times by platform. `hexu update` looks for the newest release with a gateway build for the current host and keeps a newer gateway if one is already installed. When GitHub’s release list is unavailable, the CLI can check the latest release directly. On macOS, `install.sh` can also check earlier releases and keeps an existing published gateway if it is at least as recent as the fallback build.
 
 Windows Setup keeps the installed gateway and its rollback target when it finds only an older build or no compatible build. If a gateway build is pending, Setup can still install the CLI and desktop app. Setup also keeps the installed desktop app when its available download is older or missing, even when Setup upgrades the gateway.

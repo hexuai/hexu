@@ -192,6 +192,37 @@ fn end_to_end_installs_cli_ui_and_daemon_with_sha256_verification() {
 
 #[cfg(unix)]
 #[test]
+fn a_newer_installed_cli_is_used_when_the_release_is_older_or_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("prefix");
+    let cli_exe = prefix.join("bin/hexu");
+    let cli = b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo hexu-v1.1.16-2; fi\nexit 0\n";
+    fs::create_dir_all(cli_exe.parent().unwrap()).unwrap();
+    fs::write(&cli_exe, cli).unwrap();
+    fs::set_permissions(&cli_exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let older_cli = fake_hexu_cli(&tmp.path().join("older-calls.log"));
+    let cli_asset = net::hexu_asset();
+    let (ui_asset, _) = net::ui_asset().unwrap();
+    let ui = fake_hexu_ui();
+    let assets: [(&str, &str, &str, &[u8]); 2] = [
+        (UI_REPO, "hexu-ui-v1.2.0", ui_asset, &ui),
+        (CLI_REPO, "hexu-v1.1.16-1", &cli_asset, &older_cli),
+    ];
+    for published in [&assets[..], &assets[..1]] {
+        let server = MockGitHub::serving(published);
+        let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("Keeping hexu-v1.1.16-2"), "{stdout}");
+        assert!(stdout.contains("hexu-ui:     hexu-ui-v1.2.0"), "{stdout}");
+        assert_eq!(fs::read(&cli_exe).unwrap(), cli);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn rejects_tampered_sha256_without_installing_corrupt_binary() {
     let tmp = tempfile::tempdir().unwrap();
     let cli_log = tmp.path().join("cli.log");

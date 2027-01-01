@@ -283,7 +283,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result {
     }
 }
 
-fn probe_version(program: &Path) -> bool {
+fn version_output(program: &Path, timeout_secs: u64) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.arg("--version");
     for key in [
@@ -297,7 +297,21 @@ fn probe_version(program: &Path) -> bool {
     ] {
         cmd.env_remove(key);
     }
-    fs_ops::run_command(&mut cmd, 30).is_ok_and(|out| out.status.success())
+    let output = fs_ops::run_command(&mut cmd, timeout_secs).ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn probe_version(program: &Path) -> bool {
+    version_output(program, 30).is_some()
+}
+
+fn installed_cli_tag(program: &Path) -> Option<String> {
+    if !program.is_file() {
+        return None;
+    }
+    let version = version_output(program, 5)?;
+    let tag = format!("hexu-v{}", version.strip_prefix("hexu-v").unwrap_or(&version));
+    net::is_hexu_tag(&tag).then_some(tag)
 }
 
 fn emit_download_progress(
@@ -332,12 +346,30 @@ fn emit_download_progress(
 
 fn install_cli(
     net: Net,
-    target: &ReleaseTarget,
+    target: Option<ReleaseTarget>,
     bin_dir: &Path,
     cancelled: &AtomicBool,
     on_event: &mut impl FnMut(ProgressEvent),
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, String)> {
     check_cancelled(cancelled)?;
+    let dest = bin_dir.join(format!("hexu{EXE}"));
+    if let Some(tag) = installed_cli_tag(&dest)
+        && target.as_ref().is_none_or(|target| net::tag_rank(&tag) > net::tag_rank(&target.tag))
+    {
+        on_event(ProgressEvent::Step {
+            component: Component::Cli,
+            status: StepStatus::Done(format!("Keeping {tag}")),
+        });
+        on_event(ProgressEvent::OverallPercent(0.30));
+        return Ok((dest, tag));
+    }
+    let target = target.ok_or_else(|| {
+        InstallerError::new(
+            "not_found",
+            format!("no release found for {}", net::hexu_asset()),
+        )
+        .hint("check https://github.com/hexuai/hexu-cli/releases and retry later")
+    })?;
     on_event(ProgressEvent::Headline(format!(
         "Downloading {}",
         target.asset
@@ -380,14 +412,13 @@ fn install_cli(
         .hint("antivirus software may be blocking it: allow it or wait a moment, then retry (hexu needs 64-bit Windows)"));
     }
 
-    let dest = bin_dir.join(format!("hexu{EXE}"));
     fs_ops::replace_executable(&staged, &dest)?;
     on_event(ProgressEvent::Step {
         component: Component::Cli,
         status: StepStatus::Done(target.tag.clone()),
     });
     on_event(ProgressEvent::OverallPercent(0.30));
-    Ok(dest)
+    Ok((dest, target.tag))
 }
 
 fn download_ui_staged(
@@ -907,15 +938,7 @@ pub fn run_install(
     let DiscoveredReleases { hexu, ui, daemon } = net.discover_releases()?;
     check_cancelled(cancelled)?;
 
-    let cli_target = hexu.ok_or_else(|| {
-        InstallerError::new(
-            "not_found",
-            format!("no release found for {}", net::hexu_asset()),
-        )
-        .hint("check https://github.com/hexuai/hexu-cli/releases and retry later")
-    })?;
-
-    let hexu_exe = install_cli(net, &cli_target, &bin_dir, cancelled, &mut on_event)?;
+    let (hexu_exe, hexu_tag) = install_cli(net, hexu, &bin_dir, cancelled, &mut on_event)?;
 
     let mut warnings = Vec::new();
     let ui_stage_dir = tempfile::tempdir_in(&config.prefix)?;
@@ -1004,7 +1027,7 @@ pub fn run_install(
         prefix: config.prefix.clone(),
         bin_dir,
         hexu_exe,
-        hexu_tag: cli_target.tag,
+        hexu_tag,
         ui_exe,
         ui_tag,
         daemon_exe,

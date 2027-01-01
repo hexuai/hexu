@@ -33,14 +33,14 @@ const latestByRepo = new Map<string, string>();
 const apiReleasesByRepo = new Map<string, ApiRelease[] | null>();
 let broken = "";
 let brokenStatus = 500;
-/** Paths that drop the connection this many more times. */
+/** Downloads that drop the connection this many more times. */
 const flaky = new Map<string, number>();
 
 const server = createServer((request, response) => {
   const path = request.url!;
   if (broken !== "" && path.includes(broken)) return response.writeHead(brokenStatus).end();
   const drops = flaky.get(path) ?? 0;
-  if (drops > 0) {
+  if (request.method === "GET" && drops > 0) {
     flaky.set(path, drops - 1);
     return request.socket.destroy();
   }
@@ -159,6 +159,7 @@ function reset(enableApi = false): void {
 
 type InstallFixture = {
   existing?: "home" | "system" | "none";
+  installedCliVersion?: string;
   installedGateway?: string;
   installedAppVersion?: string;
   installedAppTag?: string;
@@ -192,6 +193,12 @@ async function install(opts: InstallFixture = {}) {
   };
   if (existing === "home") seed(join(home, "Applications"));
   if (existing === "system") seed(systemApps);
+  if (opts.installedCliVersion) {
+    const bin = join(home, "prefix", "bin");
+    mkdirSync(bin, { recursive: true });
+    program(join(bin, "hexu"), `if [ "$1" = --version ]; then echo ${opts.installedCliVersion}; exit; fi
+printf 'kept CLI %s\n' "$1" >> "$HEXU_PREFIX/calls"`);
+  }
   if (opts.installedGateway) {
     const opt = join(home, "prefix", "opt", "hexu");
     const installed = join(opt, "paseo-installed");
@@ -509,6 +516,23 @@ test("replaces an app in /Applications and takes its folder over ~/Applications"
   assert.equal(done.version, "two");
   assert.deepEqual(done.applications, ["hexu.app"]);
   assert.equal(JSON.parse(done.record!).path, done.app);
+});
+
+test("keeps the newer CLI when releases offer only an older or pending download", async () => {
+  for (const pending of [false, true]) {
+    reset(true);
+    const older = "hexu-v1.1.15";
+    releaseIn(CLI_REPO, older, { [HEXU]: hexu(older) });
+    if (pending) files.delete(`${CLI_REPO}/releases/download/${older}/${HEXU}`);
+    releaseIn(SERVER_REPO, "hexu-server-v1.0.5", { [SERVER]: "gateway" });
+    releaseIn(UI_REPO, "hexu-ui-v1.1.19", { [DMG]: image("latest") });
+    const done = await install({ installedCliVersion: pending ? "1.1.16" : "hexu-v1.1.16-2" });
+    assert.equal(done.status, 0, done.output);
+    assert.match(done.output, /Keeping installed CLI hexu-v1\.1\.16/);
+    assert.doesNotMatch(done.output, new RegExp(`Downloading ${HEXU} `));
+    assert.equal(done.calls, "kept CLI install\n");
+    assert.equal(done.version, "latest");
+  }
 });
 
 test("takes older macOS files via Atom when latest lacks them and prefers hexu-server with hexud fallback", async () => {

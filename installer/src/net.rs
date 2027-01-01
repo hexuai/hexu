@@ -428,6 +428,7 @@ impl Net {
         if hexu.is_none()
             && let Some(tag) = cli_latest.as_deref()
             && self.optional_checksum(CLI_REPO, tag, &cli_name)?.is_some()
+            && self.asset_exists(CLI_REPO, tag, &cli_name)?
         {
             hexu = Some(ReleaseTarget {
                 repo: CLI_REPO.to_owned(),
