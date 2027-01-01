@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: bc7af6336932f1b32858b6ea0d93662c9ac7e606
+          ref: 56fbd14b0911a70f887bb772ec6223ac1fda4228
           path: host
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
