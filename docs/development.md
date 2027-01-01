@@ -7,12 +7,30 @@ Use this repository for documentation, plugins, skills, and examples. Build and 
 Use Bun for docs and plugin checks. Run these commands from the umbrella repository root.
 
 ```sh
-bun scripts/check-doc-links.ts README.md docs/architecture.md
-bun test plugins/cua-driver scripts/bundled-plugins.test.ts
+bun scripts/check-doc-links.ts
 gust cargo test --locked -j 64 --manifest-path plugins/parquet/writer/Cargo.toml
 ```
 
-Pass the Markdown paths you edited to the link checker. Use `bun scripts/perf-charts.ts` to regenerate benchmark charts from recorded JSON.
+Pass specific Markdown paths to check just those files. Use `bun scripts/perf-charts.ts` to regenerate benchmark charts from recorded JSON.
+
+### Plugin and installer integration tests
+
+Use sibling checkouts of `hexu-ui` (Manager parity), `hexu-server` (plugin staging and precompilation), `hexu-cli` (installer), and `hexu-paseo` (plugin SDK and Zod). From this checkout on Linux or macOS, initialize the bundled plugins and prepare dependencies once.
+
+```sh
+git submodule update --init
+(cd ../hexu-paseo && npm ci && npm run build:server-deps)
+mkdir -p node_modules
+ln -s ../../hexu-paseo/node_modules/@getpaseo node_modules/@getpaseo
+ln -s ../../hexu-paseo/node_modules/zod node_modules/zod
+(cd ../hexu-cli && gust cargo build --locked --bin hexu)
+```
+
+Run the tracked tests, excluding the submodules' own suites. Set `HEXU_UI_DIR`, `HEXU_SERVER_REPO_DIR`, or `HEXU_BINARY` to absolute paths for nonstandard locations.
+
+```sh
+bun test --timeout 120000 $(git ls-files 'plugins/*.test.ts' 'scripts/*.test.ts' | sed 's|^|./|')
+```
 
 See [adding a plugin](cookbook/adding-a-plugin.md) for development and packaging, and [adding a backend](cookbook/adding-a-backend.md) for gateway or client integration.
 

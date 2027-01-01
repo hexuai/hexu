@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools } from "./agent-tools";
 import { ManagerStore } from "./store";
-import { builtinAction, pluginActions, subscriptionsAction, viewsAction } from "../shared/surface";
+import { builtinAction, layoutAction, pluginActions, subscriptionsAction, viewsAction } from "../shared/surface";
 
-const src = (file: string) => readFileSync(resolve(import.meta.dir, "../../../native/hexu-ui/src", file + ".rs"), "utf8");
+const uiDir = process.env.HEXU_UI_DIR ?? resolve(import.meta.dir, "../../../../hexu-ui");
+const src = (file: string) => readFileSync(resolve(uiDir, "src", file + ".rs"), "utf8");
 function members(file: string, type: string) {
   const body = src(file).split(new RegExp("(?:enum|struct) " + type + " \\{"))[1]!.split("\n}")[0]!;
   return [...body.matchAll(/^    (?:pub(?:\(\w+\))? )?(\w+)\s*[:({,]/gm)].map((m) => m[1]!);
@@ -18,6 +19,12 @@ test("every view and settings section has a Manager navigation route", () => {
   const explorer = src("manager").split("fn parse_explorer_tab")[1]!.split("\n}")[0]!;
   for (const [body, input] of [[views, viewsAction.input.shape.view], [explorer, viewsAction.input.shape.tab]] as const) {
     for (const arm of body.split("\n").filter((line) => line.includes("=> Some("))) {
+      // Desktop opens as pane content. The "cua" open_view alias selects the explorer instead.
+      if (arm.includes("Some(ActiveView::Cua)")) {
+        expect(layoutAction.input.safeParse({ action: "split_right", content: "cua" }).success).toBe(true);
+        expect(src("manager/surface")).toContain('"cua" => Some(PaneContent::cua(');
+        continue;
+      }
       const aliases = [...arm.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
       expect(aliases.some((alias) => input.safeParse(alias).success), arm).toBe(true);
     }
@@ -146,7 +153,7 @@ const pluginControls = {
 };
 const local = {
   pairingCredentials: "LanPairingStart LanPairingSubmitPin LanPairingCancel AddRelayToRemote",
-  clipboardAndNativeFileHandles: "ClipboardSyncPublish UploadFile ReadDroppedLocalImages PickFiles PickBoardAvatar",
+  clipboardAndNativeFileHandles: "ClipboardSyncPublish UploadFile ReadDroppedLocalImages InspectDroppedSidebarFolders PickFiles PickBoardAvatar",
   desktopInput: "CuaDesktopWire",
 };
 const settings = {

@@ -50,7 +50,7 @@ Linux offloads upload/submit/present to render thread. PGO @ load 9-13: UI CPU m
 
 [Scaling report](benchmarks/hexu-ui-scale.html) ([JSON](benchmarks/hexu-ui-scale.json)): text layout cache, streaming Markdown, workspace index rebuilds (`M` measured, `P` projected).
 
-**Pickers/streaming/skills:** [Pickers/web timing](../research/picker-performance.md) ([report](benchmarks/hexu-ui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`native/hexu-ui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
+**Pickers/streaming/skills:** [Pickers/web timing](../research/picker-performance.md) ([report](benchmarks/hexu-ui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`hexu-ui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
 
 ![Measured speedups across hexu-ui, pickers, Find, streaming, and skills](../images/charts/perf-hexu-ui-speedups.svg)
 
@@ -74,6 +74,6 @@ Repo root, `bench`-feature binaries (`hexu-ui-profile.sh` needs Linux `perf`):
 ```sh
 bun scripts/perf-charts.ts
 HEXU_UI_SCRIPT="warm=16,idle=10,hover=10,scroll=10,sidebar=10,click_composer=1,type=10" <bench-build>  # HEXU_UI_PANES=0 for baseline
-python3 scripts/hexu-ui-scale-report.py --run Before=<old-bin> After=<new-bin>
-scripts/hexu-ui-profile.sh <bench-build> update.workspace=10000 after.data
+python3 ../hexu-ui/scripts/hexu-ui-scale-report.py --run Before=<old-bin> After=<new-bin>
+../hexu-ui/scripts/hexu-ui-profile.sh <bench-build> update.workspace=10000 after.data
 ```

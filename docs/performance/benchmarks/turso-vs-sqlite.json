@@ -28,7 +28,7 @@
   "objects": [
     {
       "object": "seen",
-      "title": "hexu-ui Statistics `seen` (Integer PK — Extreme Physical 1B Scale)",
+      "title": "hexu-ui Statistics `seen` (Integer PK – Extreme Physical 1B Scale)",
       "sqlite_max_measured": 1000000000,
       "libsql_max_measured": 10000000,
       "turso_max_measured": 10000000,
@@ -94191,35 +94191,35 @@
       "sample_failures": [
         {
           "name": "opening the daemon database creates the file in WAL mode with production PRAGMAs and incremental auto_vacuum",
-          "error": "TypeError: Cannot read properties of undefined (reading 'checkpoint_fullfsync') |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:87:9 |     at SqliteDaemonDatabase.scoped (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-da"
+          "error": "TypeError: Cannot read properties of undefined (reading 'checkpoint_fullfsync') |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:87:9 |     at SqliteDaemonDatabase.scoped (<checkout>/paseo/packages/server/src/server/database/internal/daemon-da"
         },
         {
           "name": "opening the daemon database refuses a database a newer daemon changed without mutating journal_mode or creating WAL sidecars",
-          "error": "AssertionError: expected [ 'paseo.db', 'paseo.db-tshm', …(1) ] to deeply equal [ 'paseo.db' ] |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:263:36 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 | "
+          "error": "AssertionError: expected [ 'paseo.db', 'paseo.db-tshm', …(1) ] to deeply equal [ 'paseo.db' ] |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:263:36 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 | "
         },
         {
           "name": "keeps the database and its WAL files private to the user, including a file created readable",
-          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-database-o9h3Ft/paseo.db-shm' |     at statSync (node:fs:2194:25) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:311:30 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/d"
+          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-database-o9h3Ft/paseo.db-shm' |     at statSync (node:fs:2194:25) |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:311:30 |     at file://<checkout>/paseo/node_modules/@vitest/runner/d"
         },
         {
           "name": "creates a brand-new database and its WAL files with 0o600 permissions under a permissive umask",
-          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-database-wJ3XBu/paseo.db-shm' |     at statSync (node:fs:2194:25) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:404:30 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/d"
+          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-database-wJ3XBu/paseo.db-shm' |     at statSync (node:fs:2194:25) |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:404:30 |     at file://<checkout>/paseo/node_modules/@vitest/runner/d"
         },
         {
           "name": "statement cache hardening evicts a cached statement when run, get, all, or iterate throws so reuse succeeds cleanly",
-          "error": "Error: step failed: Transaction error: cannot commit - no transaction is active |     at Database.exec (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:218:43) |     at TursoDatabaseSync.exec (file:///home/maci/Projects/turbopaseo/.scratch/turso-b"
+          "error": "Error: step failed: Transaction error: cannot commit - no transaction is active |     at Database.exec (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:218:43) |     at TursoDatabaseSync.exec (file://<checkout>/.scratch/turso-b"
         },
         {
           "name": "checkpoints the WAL off the daemon thread with a 10,000-page writer backstop",
-          "error": "AssertionError: expected undefined to deeply equal { wal_autocheckpoint: 10000 } |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:597:5 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 |     at file://"
+          "error": "AssertionError: expected undefined to deeply equal { wal_autocheckpoint: 10000 } |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:597:5 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 |     at file://"
         },
         {
           "name": "keeps checkpointing on-thread without warnings on Porffor native binaries",
-          "error": "TypeError: Cannot read properties of undefined (reading 'wal_autocheckpoint') |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:626:95 |     at SqliteDaemonDatabase.scoped (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-da"
+          "error": "TypeError: Cannot read properties of undefined (reading 'wal_autocheckpoint') |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:626:95 |     at SqliteDaemonDatabase.scoped (<checkout>/paseo/packages/server/src/server/database/internal/daemon-da"
         },
         {
           "name": "keeps checkpointing on-thread when the database does not enter WAL mode",
-          "error": "TypeError: Cannot read properties of undefined (reading 'wal_autocheckpoint') |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:647:93 |     at SqliteDaemonDatabase.scoped (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-da"
+          "error": "TypeError: Cannot read properties of undefined (reading 'wal_autocheckpoint') |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:647:93 |     at SqliteDaemonDatabase.scoped (<checkout>/paseo/packages/server/src/server/database/internal/daemon-da"
         }
       ],
       "unique_error_signatures": [
@@ -94250,7 +94250,7 @@
       "sample_failures": [
         {
           "name": "timeline write byte bounds tracks streamed byte counts incrementally without re-reading timeline_text per chunk",
-          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
+          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
         }
       ],
       "unique_error_signatures": [
@@ -94275,43 +94275,43 @@
       "sample_failures": [
         {
           "name": "SQLite timeline backend against the memory backend stores the same history and serves the same pages on seeded randomized timelines",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "SQLite timeline durability keeps rows, turns, metrics, provider ids, rewinds, and children across a restart",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "SQLite timeline reads reads a bounded slice of a long history for a page",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "SQLite timeline reads uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "SQLite timeline reads finds active submitted prompt records by client_message_id, ignores retired rows, and isolates scopes",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "timeline write byte bounds bounds 5 MB providerPromptText on ingest and attachProviderMessageId in SQLite and Memory",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "timeline write byte bounds bounds streamed CJK, control-char, and notification-interrupted assistant chunks",
-          "error": "AssertionError: expected [ { item: { …(3) }, …(6) }, …(400) ] to deeply equal [ { item: { …(3) }, …(6) }, …(402) ] |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:968:24 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/c"
+          "error": "AssertionError: expected [ { item: { …(3) }, …(6) }, …(400) ] to deeply equal [ { item: { …(3) }, …(6) }, …(402) ] |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:968:24 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/c"
         },
         {
           "name": "timeline write byte bounds reconciles identical 5 MiB prompts through a later turn",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "timeline write byte bounds tracks streamed byte counts incrementally without re-reading timeline_text per chunk",
-          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
+          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
         },
         {
           "name": "timeline write byte bounds uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter",
-          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1243:69 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
+          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1243:69 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
         }
       ],
       "unique_error_signatures": [
@@ -94357,15 +94357,15 @@
       "sample_failures": [
         {
           "name": "provider switching timeline contract ('sqlite') commits switch marker, scopes rewind to active segment, and protects pre-switch history on null retainedMessageId",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "provider switching timeline contract ('sqlite') judges open rewind and reconciles provider history strictly within the active segment using providerPromptText",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         },
         {
           "name": "provider switching timeline contract ('sqlite') isolates tool call identities, retired keys, turn metrics, and provider children across segments",
-          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file:///home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/@tursod"
+          "error": "SqliteError: prepare failed: Parse error: no query solution |     at convertError (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursodatabase/database-common/dist/compat.js:10:12) |     at Database.prepare (file://<checkout>/.scratch/turso-bench/js/node_modules/@tursod"
         }
       ],
       "unique_error_signatures": [
@@ -94408,7 +94408,7 @@
       "sample_failures": [
         {
           "name": "AgentStorage no lookup scans the whole table",
-          "error": "AssertionError: expected { initialize: [], get: [], …(11) } to deeply equal { initialize: [], get: [], …(11) } |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-storage.test.ts:1311:19 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact"
+          "error": "AssertionError: expected { initialize: [], get: [], …(11) } to deeply equal { initialize: [], get: [], …(11) } |     at <checkout>/paseo/packages/server/src/server/agent/agent-storage.test.ts:1311:19 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact"
         }
       ],
       "unique_error_signatures": [
@@ -94433,43 +94433,43 @@
       "sample_failures": [
         {
           "name": "dev-home seeding exports current catalog rows and leaves runtime state behind",
-          "error": "TypeError: Cannot read properties of undefined (reading 'database') |     at new AgentStorage (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-storage.ts:1068:29) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:91:20 |     at file:"
+          "error": "TypeError: Cannot read properties of undefined (reading 'database') |     at new AgentStorage (<checkout>/paseo/packages/server/src/server/agent/agent-storage.ts:1068:29) |     at <checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:91:20 |     at file:"
         },
         {
           "name": "keeps JSON authoritative after an incomplete legacy scan",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "imports legacy files, then keeps catalog updates and deletions across restarts",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "upgrades an existing catalog and uses indexes for cold startup and workspace reads",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "global prompt recency seeks by workspace and skips excluded, internal, and background rows",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "indexes current and previous provider handles across migration and older writers",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "active reads with many empty workspaces rank candidates in requested workspace order",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "cold daemon execution lookup reads only its indexed owner and follows writes",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         },
         {
           "name": "archive search skips untitled records only when placement cannot match",
-          "error": "TypeError: storage.archivedListingBatches is not a function |     at read (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:554:48) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:559:18 |     at file:///home"
+          "error": "TypeError: storage.archivedListingBatches is not a function |     at read (<checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:554:48) |     at <checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:559:18 |     at file:///home"
         },
         {
           "name": "archived listings leave subsequent scoped reads on the catalog",
-          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
+          "error": "Error: no such table: agent_storage_meta |     at SqliteDaemonDatabase.prepareStatement (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:589:38) |     at execute (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:442"
         }
       ],
       "unique_error_signatures": [
@@ -94496,43 +94496,43 @@
       "sample_failures": [
         {
           "name": "snapshot import rolls back completed batches and retains the last record for duplicate IDs",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-batches-PrYdgB/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-batches-PrYdgB/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
         },
         {
           "name": "dev-home seeding exports current catalog rows and leaves runtime state behind",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-dev-seed-nq4Bvk/source/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-databa"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-dev-seed-nq4Bvk/source/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-databa"
         },
         {
           "name": "keeps JSON authoritative after an incomplete legacy scan",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-incomplete-QbU4CN/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-incomplete-QbU4CN/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "imports legacy files, then keeps catalog updates and deletions across restarts",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-test-MZwoW7/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:1"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-test-MZwoW7/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:1"
         },
         {
           "name": "upgrades an existing catalog and uses indexes for cold startup and workspace reads",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-indexed-1Fh5BG/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-indexed-1Fh5BG/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
         },
         {
           "name": "global prompt recency seeks by workspace and skips excluded, internal, and background rows",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-prompts-cVzVwK/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-prompts-cVzVwK/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
         },
         {
           "name": "indexes current and previous provider handles across migration and older writers",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-handles-Qsw3y5/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-handles-Qsw3y5/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:16"
         },
         {
           "name": "active reads with many empty workspaces rank candidates in requested workspace order",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-sparse-workspaces-K5Qzvz/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-data"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-sparse-workspaces-K5Qzvz/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-data"
         },
         {
           "name": "cold daemon execution lookup reads only its indexed owner and follows writes",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-owner-MjmJFB/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/agent-catalog-owner-MjmJFB/paseo.db: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:"
         },
         {
           "name": "archive search skips untitled records only when placement cannot match",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at /home/maci/Projects"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Parse error: CREATE INDEX on WITHOUT ROWID tables is not supported |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at ~/Projects"
         }
       ],
       "unique_error_signatures": [
@@ -94584,11 +94584,11 @@
       "sample_failures": [
         {
           "name": "chooses the cached scan for a dense project and keeps indexed order",
-          "error": "TypeError: Cannot read properties of undefined (reading 'data_version') |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/workspace-registry-storage.ts:504:80 |     at SqliteDaemonDatabase.scoped (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "TypeError: Cannot read properties of undefined (reading 'data_version') |     at <checkout>/paseo/packages/server/src/server/workspace-registry-storage.ts:504:80 |     at SqliteDaemonDatabase.scoped (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "workspace registry in paseo.db narrow queries are answered by their indexes",
-          "error": "AssertionError: expected [ 'SCAN workspaces' ] to deeply equal [] |     at planOf (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/workspace-registry.test.ts:1658:56) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/workspace-registry.test.ts:1663:25 |     at file:///home/maci/Pr"
+          "error": "AssertionError: expected [ 'SCAN workspaces' ] to deeply equal [] |     at planOf (<checkout>/paseo/packages/server/src/server/workspace-registry.test.ts:1658:56) |     at <checkout>/paseo/packages/server/src/server/workspace-registry.test.ts:1663:25 |     at file://~/Pr"
         }
       ],
       "unique_error_signatures": [
@@ -94812,7 +94812,7 @@
       "sample_failures": [
         {
           "name": "CredentialStore keeps only hashes in the private daemon database and survives a restart",
-          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-credentials-htMGXg/paseo.db-shm' |     at stat (node:internal/fs/promises:1917:18) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/mcp-server/internal/credential-store.test.ts:98:17 |     at file:///home/maci/Projects/turbopaseo/paseo/n"
+          "error": "Error: ENOENT: no such file or directory, stat '/tmp/paseo-credentials-htMGXg/paseo.db-shm' |     at stat (node:internal/fs/promises:1917:18) |     at <checkout>/paseo/packages/server/src/server/mcp-server/internal/credential-store.test.ts:98:17 |     at file://<checkout>/paseo/n"
         }
       ],
       "unique_error_signatures": [
@@ -94909,43 +94909,43 @@
       "sample_failures": [
         {
           "name": "opening the daemon database creates the file in WAL mode with production PRAGMAs and incremental auto_vacuum",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-fpHyw5/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-fpHyw5/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database keeps committed rows across a reopen and runs no migration twice",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-MQCzcL/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-MQCzcL/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database runs only the pending migrations of a module that gained some",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-yvH3iH/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-yvH3iH/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database migrates several modules independently",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-m96xE7/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-m96xE7/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database rolls every migration back when one fails, so the next open retries from the same state",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-anltKZ/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-anltKZ/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database opens a database a newer daemon changed additively, and ignores stores it does not know",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-mg9tNS/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-mg9tNS/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database refuses a database a newer daemon changed in a way this daemon cannot read",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-LTGiNt/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-LTGiNt/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "opening the daemon database refuses a database a newer daemon changed without mutating journal_mode or creating WAL sidecars",
-          "error": "AssertionError: expected [ 'paseo.db', 'paseo.db-wal' ] to deeply equal [ 'paseo.db' ] |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/daemon-database.test.ts:263:36 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 |     at "
+          "error": "AssertionError: expected [ 'paseo.db', 'paseo.db-wal' ] to deeply equal [ 'paseo.db' ] |     at <checkout>/paseo/packages/server/src/server/database/daemon-database.test.ts:263:36 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:302:11 |     at "
         },
         {
           "name": "keeps the database and its WAL files private to the user, including a file created readable",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-0GnBoY/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-0GnBoY/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         },
         {
           "name": "rolls a write back when its callback throws",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-ipd8SP/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-ipd8SP/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:"
         }
       ],
       "unique_error_signatures": [
@@ -94979,43 +94979,43 @@
       "sample_failures": [
         {
           "name": "SQLite timeline backend against the memory backend stores the same history and serves the same pages on seeded randomized timelines",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestTi"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestTi"
         },
         {
           "name": "SQLite timeline durability keeps rows, turns, metrics, provider ids, rewinds, and children across a restart",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-1.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-1.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline durability opens with no child running, since the runtimes that ran them ended with the last daemon",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-2.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-2.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline durability finishes queued writes on close, then refuses new ones",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-3.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-3.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline write failures leaves no part of a failed append",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-4.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-4.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline write failures leaves no part of a failed retirement",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-5.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-5.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "rejects late output only for turns that lost every active row",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-6.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-6.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline reads reads only retired tool metadata when rewinding a large history",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-7.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-7.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline reads reads a bounded slice of a long history for a page",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-8.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-8.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         },
         {
           "name": "SQLite timeline reads reads only the delivery rows asked for and the newest prompt",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-9.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/paseo-database-iplWVO/test-9.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts"
         }
       ],
       "unique_error_signatures": [
@@ -95049,43 +95049,43 @@
       "sample_failures": [
         {
           "name": "chooses the cached scan for a dense project and keeps indexed order",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/workspace-dense-project-KqBCSb/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-dat"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/workspace-dense-project-KqBCSb/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-dat"
         },
         {
           "name": "migrates a legacy workspace snapshot and persists only changed SQLite rows",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/workspace-sqlite-HvCxPD/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.t"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at /tmp/workspace-sqlite-HvCxPD/paseo.db: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.t"
         },
         {
           "name": "workspace registries creates, updates, archives, deletes, and lists project records",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries a corrupt projects file that is not JSON fails loudly and is never overwritten",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries a corrupt projects file that fails validation fails loudly and is never overwritten",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries a missing projects file still loads empty and persists the first mutation",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries writes once per mutation and skips missing-record mutations",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries preserves a concurrent project update when archiving",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries publishes only project mutations that change the persisted lifecycle",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         },
         {
           "name": "workspace registries atomically allocates one opaque project for concurrent exact-root adds",
-          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
+          "error": "DatabaseOpenError: Cannot open the Paseo database at :memory:: failed to consume stmt: Autovacuum is not enabled. Use --experimental-autovacuum flag to enable it. |     at openDaemonDatabase (<checkout>/paseo/packages/server/src/server/database/internal/daemon-database.ts:168:11) |     at openTestWo"
         }
       ],
       "unique_error_signatures": [
@@ -95130,11 +95130,11 @@
       "sample_failures": [
         {
           "name": "timeline write byte bounds tracks streamed byte counts incrementally without re-reading timeline_text per chunk",
-          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
+          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
         },
         {
           "name": "timeline write byte bounds uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter",
-          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1238:60 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
+          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1238:60 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
         }
       ],
       "unique_error_signatures": [
@@ -95196,43 +95196,43 @@
       "sample_failures": [
         {
           "name": "dev-home seeding exports current catalog rows and leaves runtime state behind",
-          "error": "TypeError: Cannot read properties of undefined (reading 'database') |     at new AgentStorage (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-storage.ts:1068:29) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:91:20 |     at file:"
+          "error": "TypeError: Cannot read properties of undefined (reading 'database') |     at new AgentStorage (<checkout>/paseo/packages/server/src/server/agent/agent-storage.ts:1068:29) |     at <checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:91:20 |     at file:"
         },
         {
           "name": "keeps JSON authoritative after an incomplete legacy scan",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "imports legacy files, then keeps catalog updates and deletions across restarts",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "upgrades an existing catalog and uses indexes for cold startup and workspace reads",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "global prompt recency seeks by workspace and skips excluded, internal, and background rows",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "indexes current and previous provider handles across migration and older writers",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "active reads with many empty workspaces rank candidates in requested workspace order",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "cold daemon execution lookup reads only its indexed owner and follows writes",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         },
         {
           "name": "archive search skips untitled records only when placement cannot match",
-          "error": "TypeError: storage.archivedListingBatches is not a function |     at read (/home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:554:48) |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:559:18 |     at file:///home"
+          "error": "TypeError: storage.archivedListingBatches is not a function |     at read (<checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:554:48) |     at <checkout>/paseo/packages/server/src/server/agent/agent-catalog-storage.test.ts:559:18 |     at file:///home"
         },
         {
           "name": "archived listings leave subsequent scoped reads on the catalog",
-          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
+          "error": "SqliteError: no such table: agent_storage_meta |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.prepare (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:131:13) |     at LibsqlDatabaseSync.prepare (fil"
         }
       ],
       "unique_error_signatures": [
@@ -95331,7 +95331,7 @@
       "sample_failures": [
         {
           "name": "receipt, claim and prune statements use their indexes",
-          "error": "SqliteError: cannot commit transaction - SQL statements in progress |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.exec (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:259:13) |     at LibsqlDatabas"
+          "error": "SqliteError: cannot commit transaction - SQL statements in progress |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.exec (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:259:13) |     at LibsqlDatabas"
         }
       ],
       "unique_error_signatures": [
@@ -95356,7 +95356,7 @@
       "sample_failures": [
         {
           "name": "receipt lookups and pruning use their indexes",
-          "error": "SqliteError: cannot commit transaction - SQL statements in progress |     at convertError (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.exec (/home/maci/Projects/turbopaseo/.scratch/turso-bench/js/node_modules/libsql/index.js:259:13) |     at LibsqlDatabas"
+          "error": "SqliteError: cannot commit transaction - SQL statements in progress |     at convertError (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:59:12) |     at Database.exec (<checkout>/.scratch/turso-bench/js/node_modules/libsql/index.js:259:13) |     at LibsqlDatabas"
         }
       ],
       "unique_error_signatures": [
@@ -95453,11 +95453,11 @@
       "sample_failures": [
         {
           "name": "timeline write byte bounds tracks streamed byte counts incrementally without re-reading timeline_text per chunk",
-          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
+          "error": "AssertionError: expected 31 to be +0 // Object.is equality |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1158:23 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20"
         },
         {
           "name": "timeline write byte bounds uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter",
-          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at /home/maci/Projects/turbopaseo/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1238:60 |     at file:///home/maci/Projects/turbopaseo/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
+          "error": "AssertionError: expected 'SEARCH timeline_rows USING INDEX time…' to contain 'timeline_rows_active' |     at <checkout>/paseo/packages/server/src/server/agent/timeline/sqlite-backend.test.ts:1238:60 |     at file://<checkout>/paseo/node_modules/@vitest/runner/dist/chunk-artifact."
         }
       ],
       "unique_error_signatures": [

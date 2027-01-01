@@ -28,7 +28,7 @@ Launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no hexu m
 
 ```sh
 export HEXU_PREFIX="$HOME/.local/hexu-trial" PASEO_HOME="$HOME/.paseo-trial" PASEO_LISTEN=127.0.0.1:6770
-curl -fsSL https://raw.githubusercontent.com/maci0/hexu/main/install.sh | sh
+curl -fsSL https://hexu.ai/install.sh | sh
 "$HEXU_PREFIX/bin/hexu" start
 "$HEXU_PREFIX/bin/hexu" status
 ```
@@ -306,4 +306,4 @@ Keep mounted while active; Git reflinks require same XFS mount (benchmark stock 
 
 Output defaults text in TTY, JSON elsewhere; flags `--output`/`-o auto|text|json`, `--json`, `--quiet`/`-q` (suppress progress). Results → stdout; progress/recovery hints/errors → stderr. `hexu --help` (`-h`) and `hexu --version` return plain text; `hexu schema` gives machine-readable info ([clispec](https://clispec.dev) 0.2; text errors follow 0.3 draft). Non-interactive/JSON skip [migration prompts](#migration-options). Distinct exit codes.
 
-Build [Rust CLI](https://github.com/maci0/hexu-cli) via `make hexu`; test via `make hexu-check` (redirects, checksums, install/update/remove/output vs mock release server). Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).
+Build and test the [Rust CLI](https://github.com/maci0/hexu-cli) from its checkout with `gust cargo build --locked --bin hexu` and `gust cargo test --locked`. See [development](../development.md) for installer tests against a mock release server. Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).

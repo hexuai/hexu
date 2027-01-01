@@ -3,8 +3,8 @@
 <style>body{background:#0b0d12;color:#e5e7eb;font-family:system-ui,sans-serif;max-width:900px;margin:28px auto;padding:0 16px}
 table{border-collapse:collapse;width:100%;margin-bottom:24px;font-size:13px}
 th,td{border:1px solid #232836;padding:6px 10px;text-align:left}th{background:#151924}</style></head>
-<body><h1>native/hexu_ui 12-Decade Scaling Report</h1><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 340" width="820" height="340" style="background:#0f1117;border-radius:10px;font-family:system-ui,sans-serif">
-<text x="72" y="24" fill="#e5e7eb" font-size="14" font-weight="600">native/hexu_ui — 12-Decade Scaling (1 to 100B, Solid = Measured M, Dashed = Projected P)</text>
+<body><h1>hexu-ui 12-Decade Scaling Report</h1><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 340" width="820" height="340" style="background:#0f1117;border-radius:10px;font-family:system-ui,sans-serif">
+<text x="72" y="24" fill="#e5e7eb" font-size="14" font-weight="600">hexu-ui – 12-Decade Scaling (1 to 100B, Solid = Measured M, Dashed = Projected P)</text>
 <line x1="72.0" y1="38" x2="72.0" y2="292" stroke="#1f2430" stroke-width="1"/>
 <text x="72.0" y="324" fill="#9ca3af" font-size="10" text-anchor="middle">1</text>
 <line x1="137.8" y1="38" x2="137.8" y2="292" stroke="#1f2430" stroke-width="1"/>
@@ -84,11 +84,11 @@ th,td{border:1px solid #232836;padding:6px 10px;text-align:left}th{background:#1
 <tr><td>10K</td><td>M</td><td>285.89 ms</td><td></td></tr>
 <tr><td>100K</td><td>P</td><td>6.20 s</td><td>power-law b=1.39</td></tr>
 <tr><td>1M</td><td>P</td><td>153.86 s</td><td>power-law b=1.39</td></tr>
-<tr><td>10M</td><td>N/A</td><td>—</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
-<tr><td>100M</td><td>N/A</td><td>—</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
-<tr><td>1B</td><td>N/A</td><td>—</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
-<tr><td>10B</td><td>N/A</td><td>—</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
-<tr><td>100B</td><td>N/A</td><td>—</td><td>Exceeds single-desktop workspace RAM budget</td></tr></tbody></table><h3>streaming_markdown (slope=0.19, R²_log=0.2367)</h3><table><thead><tr><th>Scale</th><th>Label</th><th>Latency (p50)</th><th>Notes</th></tr></thead><tbody><tr><td>1</td><td>P</td><td>2.76 ms</td><td>power-law b=0.19</td></tr>
+<tr><td>10M</td><td>N/A</td><td>n/a</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
+<tr><td>100M</td><td>N/A</td><td>n/a</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
+<tr><td>1B</td><td>N/A</td><td>n/a</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
+<tr><td>10B</td><td>N/A</td><td>n/a</td><td>Exceeds single-desktop workspace RAM budget</td></tr>
+<tr><td>100B</td><td>N/A</td><td>n/a</td><td>Exceeds single-desktop workspace RAM budget</td></tr></tbody></table><h3>streaming_markdown (slope=0.19, R²_log=0.2367)</h3><table><thead><tr><th>Scale</th><th>Label</th><th>Latency (p50)</th><th>Notes</th></tr></thead><tbody><tr><td>1</td><td>P</td><td>2.76 ms</td><td>power-law b=0.19</td></tr>
 <tr><td>10</td><td>M</td><td>1.86 ms</td><td></td></tr>
 <tr><td>100</td><td>M</td><td>29.50 ms</td><td></td></tr>
 <tr><td>1K</td><td>M</td><td>6.52 ms</td><td></td></tr>
@@ -96,10 +96,10 @@ th,td{border:1px solid #232836;padding:6px 10px;text-align:left}th{background:#1
 <tr><td>100K</td><td>P</td><td>25.18 ms</td><td>power-law b=0.19</td></tr>
 <tr><td>1M</td><td>P</td><td>39.19 ms</td><td>power-law b=0.19</td></tr>
 <tr><td>10M</td><td>P</td><td>60.99 ms</td><td>power-law b=0.19</td></tr>
-<tr><td>100M</td><td>N/A</td><td>—</td><td>Exceeds single-message UI text buffer limit</td></tr>
-<tr><td>1B</td><td>N/A</td><td>—</td><td>Exceeds single-message UI text buffer limit</td></tr>
-<tr><td>10B</td><td>N/A</td><td>—</td><td>Exceeds single-message UI text buffer limit</td></tr>
-<tr><td>100B</td><td>N/A</td><td>—</td><td>Exceeds single-message UI text buffer limit</td></tr></tbody></table><h3>galley_cache_lookup (slope=0.86, R²_log=0.9879)</h3><table><thead><tr><th>Scale</th><th>Label</th><th>Latency (p50)</th><th>Notes</th></tr></thead><tbody><tr><td>1</td><td>M</td><td>1.13 µs</td><td></td></tr>
+<tr><td>100M</td><td>N/A</td><td>n/a</td><td>Exceeds single-message UI text buffer limit</td></tr>
+<tr><td>1B</td><td>N/A</td><td>n/a</td><td>Exceeds single-message UI text buffer limit</td></tr>
+<tr><td>10B</td><td>N/A</td><td>n/a</td><td>Exceeds single-message UI text buffer limit</td></tr>
+<tr><td>100B</td><td>N/A</td><td>n/a</td><td>Exceeds single-message UI text buffer limit</td></tr></tbody></table><h3>galley_cache_lookup (slope=0.86, R²_log=0.9879)</h3><table><thead><tr><th>Scale</th><th>Label</th><th>Latency (p50)</th><th>Notes</th></tr></thead><tbody><tr><td>1</td><td>M</td><td>1.13 µs</td><td></td></tr>
 <tr><td>10</td><td>M</td><td>2.64 µs</td><td></td></tr>
 <tr><td>100</td><td>M</td><td>11.86 µs</td><td></td></tr>
 <tr><td>1K</td><td>M</td><td>44.98 µs</td><td></td></tr>

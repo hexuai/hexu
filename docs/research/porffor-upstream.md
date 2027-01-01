@@ -2,7 +2,7 @@
 
 Prepared 2026-12-24 vs Porffor `728a70c` (alpha 28); unsent. `AI_POLICY.md` requires AI tool/scope disclosure, full diff understanding, and human-written PR descriptions/comments (notes below, not paste text).
 
-1 commit/branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); repros in `.scratch/porf-up/repro/` ran on `728a70c` & branch. At alpha 30 review, only patches `01`,`04`,`05`,`06`,`08`,`10`,`11`,`13`,`26`,`27`,`28`,`29` remained in [`patches/porffor/`](../../patches/porffor/) ([verdicts](porffor-history.md#porffor-alpha-30)); others in git history. Send `stream-web-adapters` first (no existing issues for first 4). [Docs](../README.md) · [Port history](porffor-history.md) · [Streams](#stream-web-adapters) · [File watchers](#fs-watch) · [Garbage collection](#gc-idle-nursery) · [Compiler](#compiler-cold-unit-size-and-lazy-init) · [Submission questions](#ask-before-sending)
+1 commit/branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); repros in `.scratch/porf-up/repro/` ran on `728a70c` & branch. At alpha 30 review, only patches `01`,`04`,`05`,`06`,`08`,`10`,`11`,`13`,`26`,`27`,`28`,`29` remained in [`porffor/patches/`](https://github.com/maci0/hexu-server/tree/main/porffor/patches) ([verdicts](porffor-history.md#porffor-alpha-30)); others in git history. Send `stream-web-adapters` first (no existing issues for first 4). [Docs](../README.md) · [Port history](porffor-history.md) · [Streams](#stream-web-adapters) · [File watchers](#fs-watch) · [Garbage collection](#gc-idle-nursery) · [Compiler](#compiler-cold-unit-size-and-lazy-init) · [Submission questions](#ask-before-sending)
 
 ## `stream-web-adapters`
 
@@ -50,7 +50,7 @@ Patch `35` (`compiler/render.js`, Linux): >=32MB live marks in forked COW child 
 
 ## `gc-span-exhaustion`
 
-Patch `38` (`compiler/render.js`): preserves heap diagnostics, throws `RangeError` when span cannot fit post-collection. Failed small alloc exits 1 (constructing error needs small alloc). Check both @ 32MiB: `bun scripts/porffor-span-oom-check.ts <prepared Porffor checkout>`.
+Patch `38` (`compiler/render.js`): preserves heap diagnostics, throws `RangeError` when span cannot fit post-collection. Failed small alloc exits 1 (constructing error needs small alloc). Check both @ 32MiB: `bun ../hexu-server/scripts/porffor-span-oom-check.ts <prepared Porffor checkout>`.
 
 ## `http-fs-readfile-fastpath`
 

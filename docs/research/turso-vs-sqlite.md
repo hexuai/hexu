@@ -113,4 +113,4 @@ Compiled Paseo TS stores (8: `WorkspaceRegistryTable`, `AgentStorageTable`, `Sql
 
 ## Reproduction
 
-[Report script](../../scripts/turso-vs-sqlite-report.ts) needs local measurements not in repo (use linked JSON for recorded results). Regenerate via `bun scripts/turso-vs-sqlite-report.ts` only after collecting data with `.scratch/turso-bench/` harnesses: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`.
+[Report script](https://github.com/maci0/hexu-server/blob/main/scripts/turso-vs-sqlite-report.ts) needs local measurements not in repo (use linked JSON for recorded results). Regenerate via `bun ../hexu-server/scripts/turso-vs-sqlite-report.ts` only after collecting data with `.scratch/turso-bench/` harnesses: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`.

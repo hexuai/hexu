@@ -41,7 +41,7 @@ Browser suite (8 shards, 0 crashes): 70/~1,480 failed initially; rerun w/ OpenCo
 
 ## Single-submodule unification
 
-2026-12-25. One `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`, pinned `c0eccaaa281b7118cf1e9e1b74e6c5603a8a390c`, from `maci0/paseo-bun`). Porffor edits live there gated on `process.versions.v8 === "0.0.0"`, replacing `work/paseo` & `patches/porffor-paseo/`; only `patches/porffor/` & `patches/porffor-node-modules/` stay here.
+2026-12-25. At the time, a single `paseo` submodule tracked `maci0/paseo` (`0.22.4-bun`, pinned `c0eccaaa281b7118cf1e9e1b74e6c5603a8a390c`, from `maci0/paseo-bun`). Porffor edits moved there behind `process.versions.v8 === "0.0.0"`, replacing `work/paseo` and the separate Paseo patch set. The compiler and dependency patches now live in [hexu-server](https://github.com/maci0/hexu-server/tree/main/porffor).
 
 ## Paseo v0.22.4 rebase
 

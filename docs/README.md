@@ -10,7 +10,7 @@ Task-oriented guides for installing, running, and customizing hexu.
 
 | Guide | What it covers |
 | --- | --- |
-| [Getting started](user/getting-started.md) | Linux/macOS `install.sh`, Windows `hexu-installer.exe`, setup wizard, connecting existing backends, and side-by-side trials. |
+| [Getting started](user/getting-started.md) | Linux/macOS `install.sh`, Windows `hexu-installer-windows-x64.exe`, setup wizard, connecting existing backends, and side-by-side trials. |
 | [Desktop app (`hexu-ui`)](user/desktop-app.md) | Workspaces, split panes, Desktop/CUA tab (local SHM/DMA-BUF, remote TailRemote, binary VNC), Manager, Hive, Arena, themes, mobile and web clients. |
 | [CLI and remote hosts](user/cli-and-hosts.md) | `hexu` lifecycle, `hexu service`, `hexu ssh`, `hexu pair`, `hexu term` / `hexu events`, resource limits, and Linux mount containment. |
 | [Plugins](user/plugins.md) | Discovering and installing repository plugins in Settings or CLI, plus the bundled plugins table. |
@@ -88,4 +88,4 @@ Point-in-time investigations and proposals (see User guides and Architecture abo
 - [Secrets Vault](research/secrets-vault.md) · [SpacetimeDB research](research/spacetimedb.md) · [Upstream issues](research/upstream.md) · [Ideas](research/ideas.md)
 - [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md) · [`hexu-ui` interaction catalog](research/hexu-ui-interaction-catalog.md) · [`hexu-ui` roadmap pointer](research/hexu-ui-roadmap.md)
 - [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))
-- [Images and badges](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)
+- [Images](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/)

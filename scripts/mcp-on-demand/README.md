@@ -6,7 +6,7 @@ Init/ping/discovery use saved catalog; first tool/resource/prompt/completion sta
 
 ## Install
 
-Needs Bun, `/usr/bin/node`, systemd user services, sibling `hexu-paseo` deps (`make porffor-deps`), cached `~/.local/bin/uvx --offline blender-mcp`, `/usr/bin/solidcraft-cli mcp`. Repo root (`check.ts`: temp home/loopback/fake backend; `setup.ts`: writes unit/keys/bundle; neither edits client configs):
+Needs Bun, `/usr/bin/node`, systemd user services, sibling `hexu-paseo` dependencies (`cd ../hexu-paseo && npm ci`), cached `~/.local/bin/uvx --offline blender-mcp`, `/usr/bin/solidcraft-cli mcp`. Repo root (`check.ts`: temp home/loopback/fake backend; `setup.ts`: writes unit/keys/bundle; neither edits client configs):
 ```sh
 bun scripts/mcp-on-demand/check.ts
 bun scripts/mcp-on-demand/setup.ts

@@ -965,7 +965,7 @@
     {
       "id": "interaction_costs_with_targeted_invalidation_run_spread_and_calling_thread_cpu_time_3",
       "heading": "Interaction costs with targeted invalidation",
-      "label": "Interaction costs with targeted invalidation — Run spread and calling-thread CPU time",
+      "label": "Interaction costs with targeted invalidation – Run spread and calling-thread CPU time",
       "columns": [
         "Transition",
         "A p50 µs",
@@ -1468,7 +1468,7 @@
     {
       "id": "interaction_costs_with_targeted_invalidation_run_spread_and_calling_thread_cpu_time_4",
       "heading": "Interaction costs with targeted invalidation",
-      "label": "Interaction costs with targeted invalidation — Run spread and calling-thread CPU time (Run, User s, System s; 6 rows)",
+      "label": "Interaction costs with targeted invalidation – Run spread and calling-thread CPU time (Run, User s, System s; 6 rows)",
       "columns": [
         "Run",
         "User s",
@@ -1518,7 +1518,7 @@
     {
       "id": "interaction_costs_with_targeted_invalidation_excluded_comparison_under_shifting_host_load_5",
       "heading": "Interaction costs with targeted invalidation",
-      "label": "Interaction costs with targeted invalidation — Excluded comparison under shifting host load",
+      "label": "Interaction costs with targeted invalidation – Excluded comparison under shifting host load",
       "columns": [
         "Transition",
         "CPU µs A",
@@ -2021,7 +2021,7 @@
     {
       "id": "interaction_costs_with_targeted_invalidation_excluded_comparison_under_shifting_host_load_6",
       "heading": "Interaction costs with targeted invalidation",
-      "label": "Interaction costs with targeted invalidation — Excluded comparison under shifting host load (Run, User s, System s; 6 rows)",
+      "label": "Interaction costs with targeted invalidation – Excluded comparison under shifting host load (Run, User s, System s; 6 rows)",
       "columns": [
         "Run",
         "User s",

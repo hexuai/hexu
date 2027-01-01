@@ -18,4 +18,4 @@ The shell installer, Windows installer, and `hexu update` resolve the three rele
 
 The `hexu-ui` [update selector](https://github.com/maci0/hexu-ui/blob/main/src/releases.rs) checks the dedicated UI repository for compatible platform assets. A [failed-start app release](../guides/hexu-ui.md#when-a-new-version-does-not-start) can be skipped until a user retries it. Publish fixes under a new tag.
 
-Older installers can still resolve legacy release tags and assets from the previous combined repository. See [updates and rollback](../guides/daemon.md#updates-and-rollback) for operator commands and [Releasing and CI](../cookbook/releasing-and-ci.md) for publishing procedures.
+Installers that only query the former combined repository no longer find releases there. Use the [current installer](../user/getting-started.md) to upgrade. See [updates and rollback](../guides/daemon.md#updates-and-rollback) for operator commands and [Releasing and CI](../cookbook/releasing-and-ci.md) for publishing procedures.

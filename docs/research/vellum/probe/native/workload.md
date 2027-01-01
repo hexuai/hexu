@@ -4,7 +4,7 @@ Rust benchmark: agent switching, timeline warmup, backward paging, larger views 
 
 ## Results
 
-**Use exact page lookups for conversation history.** Latest 100: 3.20 ms p50 incl. decode. Indexed buckets sped larger views, still too slow for input path—keep local working set, worker refresh, incremental stats.
+**Use exact page lookups for conversation history.** Latest 100: 3.20 ms p50 incl. decode. Indexed buckets sped larger views, still too slow for input path – keep local working set, worker refresh, incremental stats.
 
 ### Calibrated local run
 
@@ -16,7 +16,7 @@ Linux Ryzen 9 9950X, standalone 2.19.0+release client. Read-only sample (200 rec
 |Warm 200|2.11 ms|4.22 ms|7.18 ms|
 |Previous 100|2.13 ms|3.63 ms|11.76 ms|
 
-Larger views: 1 ID range vs indexed 100-row bucket equality subs (same IDs; range ran first—order/cache effects possible; 5 samples, exploratory):
+Larger views: 1 ID range vs indexed 100-row bucket equality subs (same IDs; range ran first – order/cache effects possible; 5 samples, exploratory):
 
 |View|Range p50|Buckets p50|Buckets max|
 |---|---:|---:|---:|
@@ -47,7 +47,7 @@ Max scope: 54,524 rows; tool calls: 1,485,646 rows, 6,460,006,532/6,695,234,368 
 
 ## Workload design
 
-[workload.rs](src/workload.rs) deterministically shuffles `(kind,size)` (preserving power-of-two counts/bytes pre-1-row trim), repeats scope lengths 10× with distinct IDs (omits session order, ancestry, real JSON structure, user timing): **Timeline** pages hold ≤100 length-prefixed JSON events from 1 scope, Zstd level 1+Base64 (base=260,720 pages, 66,952,314,740 logical JSON B); **Catalog/graph/usage** fixed-width rows near measured means (contiguous keys for active catalog/recent graph), 4 numeric fields/usage row across 10,770 physical rows modeling [store.rs](../../../../../native/hexu-ui/src/statistics/store.rs)/[store.rs](../../../../../native/hexu-ui/src/agent_graph/store.rs); **Interactive** mirrors [timeline_cache.rs](../../../../../native/hexu-ui/src/timeline_cache.rs) (100-row min tail, ≤200 warmup)—50 deterministic scopes (≥300 events), last 100/last 200/prev 100 via exact page keys (1 conn, verify IDs, unsub between); **Broader** PK range vs indexed-page equality subs (catalog loads 2,800/consumes 2,740—partial last bucket; graph 2,000 recent; usage decodes/sums); **Live** 100 seq 4,348 B rows to subscribed bucket, writer’s own insert callback (not cross-device/UI streaming). Approximates code patterns (uninstrumented clicks); excludes connect, paint, cache hits, FTS, concurrent providers.
+[workload.rs](src/workload.rs) deterministically shuffles `(kind,size)` (preserving power-of-two counts/bytes pre-1-row trim), repeats scope lengths 10× with distinct IDs (omits session order, ancestry, real JSON structure, user timing): **Timeline** pages hold ≤100 length-prefixed JSON events from 1 scope, Zstd level 1+Base64 (base=260,720 pages, 66,952,314,740 logical JSON B); **Catalog/graph/usage** fixed-width rows near measured means (contiguous keys for active catalog/recent graph), 4 numeric fields/usage row across 10,770 physical rows modeling [store.rs](https://github.com/maci0/hexu-ui/blob/main/src/statistics/store.rs)/[store.rs](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph/store.rs); **Interactive** mirrors [timeline_cache.rs](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs) (100-row min tail, ≤200 warmup) – 50 deterministic scopes (≥300 events), last 100/last 200/prev 100 via exact page keys (1 conn, verify IDs, unsub between); **Broader** PK range vs indexed-page equality subs (catalog loads 2,800/consumes 2,740 – partial last bucket; graph 2,000 recent; usage decodes/sums); **Live** 100 seq 4,348 B rows to subscribed bucket, writer’s own insert callback (not cross-device/UI streaming). Approximates code patterns (uninstrumented clicks); excludes connect, paint, cache hits, FTS, concurrent providers.
 
 ## Reproduction
 
@@ -71,7 +71,7 @@ COMMIT;
 SQL
 ```
 
-Opt. [calibrate.rs](src/bin/calibrate.rs) reads hex rows on stdin (keep pipe intact so only totals print; fixed params—resamples don’t auto-retune):
+Opt. [calibrate.rs](src/bin/calibrate.rs) reads hex rows on stdin (keep pipe intact so only totals print; fixed params – resamples don’t auto-retune):
 
 ```sh
 sqlite3 -readonly "$HOME/.paseo/paseo.db" '

@@ -17,7 +17,7 @@ Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targetin
 
    For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use the installed backend CLI through its `hexud` compatibility alias. Run `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
 
-2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
+2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
 3. Open **Tools → Tool Status** and choose **Check again**. The card calls the daemon and displays its Git version or explains that Git is unavailable. Change the heading in [the client entry](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx), then choose **Recompile** to see it change.
 
 ## Choose a client adapter
@@ -36,7 +36,7 @@ Pick the entry files based on where users need to see your plugin. The client ha
 
 1. Put `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility) next to the entry files. Set `id` to a unique, stable install ID. Supply `name`, `description`, and version requirements for the oldest compatible daemon and app. Copy the [checklist manifest](../../examples/plugins/workspace-checklist/paseo-plugin.json) and set your own values.
 2. Use `defineRpc` and Zod schemas to name and validate each operation. Register handlers with `server.handle` in the default export of `index.server.ts`. Read and write through the calling account's `context.paseo` on the `hexu-paseo` backend when accessing daemon resources. Without an explicit permission declaration, RPCs require the Owner's `daemon.manage` permission. See the [bookmark contracts](../../examples/plugins/dual-client-bookmarks/shared/contracts.ts) and [server handlers](../../examples/plugins/dual-client-bookmarks/index.server.ts).
-3. Register UI in the client entry's default export. The [checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) uses `page` for the Tools navigation and `action` with `slash` for the command. The [build monitor](../../examples/plugins/build-monitor/index.hexu.tsx) uses semantic palette colors from `useTheme()` and visible status text. When also targeting Paseo React Native clients, use React Native controls, `theme.colors`, and a compact layout that fits a phone. Read the [native SDK types](../../scripts/plugin-host/hexu.d.ts) and [slot compatibility guide](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows) before choosing a slot.
+3. Register UI in the client entry's default export. The [checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) uses `page` for the Tools navigation and `action` with `slash` for the command. The [build monitor](../../examples/plugins/build-monitor/index.hexu.tsx) uses semantic palette colors from `useTheme()` and visible status text. When also targeting Paseo React Native clients, use React Native controls, `theme.colors`, and a compact layout that fits a phone. Read the [native SDK types](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/hexu.d.ts) and [slot compatibility guide](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows) before choosing a slot.
 
 Use `shared/` for contracts and plain data imported by both sides. Keep UI and daemon dependencies in their respective entries or in `client/` and `server/`. Release timers and subscriptions in cleanup. If your plugin needs to retain state beyond a reload, store it in settings or in the plugin's daemon-side `dataDir`.
 
@@ -64,15 +64,10 @@ Install the subfolder by absolute path during development (`hexu plugin add "$PW
 
 ## Verify both halves
 
-From the hexu checkout root, prepare the compiler and installed dependencies in the sibling `hexu-paseo` checkout (default `../hexu-paseo`, override with `HEXU_PASEO_DIR`). These commands assume a modern Node.js and a C compiler on PATH.
+On Linux, follow the [compiler setup and isolation check](../cookbook/adding-a-plugin.md#3-validate-compilation-and-contracts) with Node.js 24+ and a C compiler. From the umbrella checkout, use the same prepared compiler for the gallery. Keep `hexu-server` and `hexu-paseo` in sibling directories or set `HEXU_SERVER_REPO_DIR` and `HEXU_PASEO_DIR`.
 
-```bash
-git clone -b 0.23.2-tp https://github.com/maci0/hexu-paseo.git ../hexu-paseo
-(cd "${HEXU_PASEO_DIR:-../hexu-paseo}" && npm ci)
-make porffor-compiler
-node scripts/build-porffor-plugin-so.mjs \
-  examples/plugins/build-monitor/index.hexu.tsx /tmp/build-monitor.so
-make porffor-plugin-error-check
+```sh
+node scripts/porffor-plugin-examples-check.ts "$porffor_checkout"
 ```
 
 The gallery check compiles each client entry, including both bookmark entries and the headless bridge, loads each shared library, and exchanges UI events and RPC answers with its server handlers. Add a scenario there when expanding the gallery. For your own plugin, verify valid and invalid requests against the actual daemon, inspect the schemas with Manager's `describe`, and exercise the read and confirmed change paths. Try empty data, a failed request, and recovery, as the [build dashboard scenario](../../scripts/porffor-plugin-examples-check.ts) does.

@@ -30,7 +30,7 @@ Hands-free, silence dominates: after 11 s EN, 1,450 ms silence precedes 45 ms GP
 |X-ASR zh-en (160 ms stream)|640/960 ms|0.727|0.237|687 MB|700 ms / 0.920 / 0.222|
 |Whisper Tiny (growing)|160/160 ms (often wrong)|0.691|0.058|177 MB|English / 0 / 0.058|
 |Zipformer small zh-en (2023, stream)|800/1,760 ms|0.436|0.036|163 MB|380 ms / 0.173 / 0.035|
-|SenseVoice Small int8 (growing)|—|—|—|—|stray fragment / 0.973 / 0.017|
+|SenseVoice Small int8 (growing)|n/a|n/a|n/a|n/a|stray fragment / 0.973 / 0.017|
 
 EN: growing-clip Parakeet beat streamers on latency/acc (cost scales w/ length; @ 45 ms/11 s, 320 ms reruns ≈14% GPU). Streaming audio-bound: X-ASR 26 ms/160 ms step (61-min med, p95 29 ms), held acc to 1.5× speed (same pitch), fell to 0.455 @ 2×. Pause replacement (Parakeet EN, SenseVoice on ZH char): 41 ms (2 s ZH) / 683 ms (18 s EN); send corrected text only. Parakeet Unified EN 0.6B (`transcribe.cpp` v0.6.0, Pub): LibriSpeech 512-clip WER 5.76% @ 80 ms, 1.90% @ 160 ms, 1.64% @ 320 ms, 1.40% @ 1.12 s ([sheet](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/docs/models/parakeet-unified-en-0.6b.md)).
 

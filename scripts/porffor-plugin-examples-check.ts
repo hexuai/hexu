@@ -11,6 +11,8 @@ import { promisify } from "node:util";
 const compiler = process.argv[2];
 assert.ok(compiler, "Pass the prepared Porffor checkout");
 const root = resolve(import.meta.dirname, "..");
+const serverDir = process.env.HEXU_SERVER_REPO_DIR ?? join(root, "../hexu-server");
+const builder = resolve(serverDir, "scripts/build-porffor-plugin-so.mjs");
 const paseoDir = resolve(process.env.HEXU_PASEO_DIR || join(root, "../hexu-paseo"));
 const modules = join(paseoDir, "node_modules");
 const work = mkdtempSync(join(tmpdir(), "porffor-plugin-examples-"));
@@ -123,7 +125,7 @@ async function exercise(name: string, entry: string, screenId: string, scenario:
   const label = name + ":" + entry;
   const library = join(work, name.replaceAll("/", "-") + "-" + entry.replaceAll("/", "-") + ".so");
   const answer = await server(dir, label.replaceAll("/", "-"));
-  await run(process.env.NODE ?? "node", [resolve(import.meta.dirname, "build-porffor-plugin-so.mjs"), join(dir, entry), library],
+  await run(process.env.NODE ?? "node", [builder, join(dir, entry), library],
     { env: { ...env, PORFFOR_BUNDLE_ONLY: "0" }, timeout: 120_000 });
   const plugin = start(library);
   let out: any;
