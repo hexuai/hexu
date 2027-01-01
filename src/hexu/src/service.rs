@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(target_os = "linux")]
+/// The systemd user unit of the daemon. Reports on any system name it.
 pub const UNIT: &str = "hexu.service";
 /// The unit of upstream Paseo. hexu reports and controls it while there is no `hexu.service`.
 #[cfg(target_os = "linux")]

@@ -253,11 +253,16 @@ impl Takeover {
     fn new(from: &str, paths: &[PathBuf], target: &str, enabled: bool, kill: bool) -> Self {
         let dest = service::unit_path();
         let text = |path: &PathBuf| read(path).unwrap_or_default();
-        let order = format!("Conflicts={from}\nAfter={from}\n");
-        let mut body = systemd_content(&text(&paths[0]), target, !kill);
+        let own = format!("Description=hexu daemon\nConflicts={from}\nAfter={from}\n");
+        let unit: String = text(&paths[0])
+            .lines()
+            .filter(|line| field(line, "Description").is_none())
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        let mut body = systemd_content(&unit, target, !kill);
         body = match body.split_once("[Unit]\n") {
-            Some((head, tail)) => format!("{head}[Unit]\n{order}{tail}"),
-            None => format!("[Unit]\n{order}\n{body}"),
+            Some((head, tail)) => format!("{head}[Unit]\n{own}{tail}"),
+            None => format!("[Unit]\n{own}\n{body}"),
         };
         let mut files = vec![(
             dest.clone(),

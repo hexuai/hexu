@@ -1157,6 +1157,7 @@ fn migration_moves_turbopaseo_to_hexu() {
     assert!(own.contains("bin/hexud daemon run --home %h/.paseo"), "{own}");
     assert!(own.contains("bin/hexud daemon restart --home %h/.paseo"), "{own}");
     assert!(!own.contains("paseo-tp"), "{own}");
+    assert!(own.contains("Description=hexu daemon\n") && !own.contains("Paseo Daemon"), "{own}");
     assert_eq!(
         read(f.path("cfg/systemd/user/hexu.service.d/limits.conf")),
         "[Service]\nMemoryMax=8G\n"
