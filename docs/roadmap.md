@@ -74,3 +74,11 @@ See [Next-wave feature roadmap and parallel workstream design](research/next-wav
 - [Dictation roadmap](research/dictation-roadmap.md): Context biasing and low-latency local speech experiments.
 - [Vellum](research/vellum/README.md): Synchronized shared-state and bounded-window probes.
 - [Ideas](research/ideas.md): Unscheduled proposals.
+
+## Parallelized & Sharded Test Runners
+
+- **Goal:** Keep PR CI, integration suites, and release verification fast (targeting sub-minute feedback) as the Rust, TypeScript, desktop UI, server, and plugin test suites grow.
+- **Planned work:**
+  - Partition Rust test binaries (`cargo-nextest` sharding across Sortie runner shards) so large crates (`hexu-ui`, `hexu-cli`, `hexu-server`, `installer`) run test partitions concurrently instead of on a single runner.
+  - Shard backend (`hexu-paseo` Vitest/Bun) and plugin integration/interop test matrices across parallel workers with shared pre-built test artifacts (compile once, fan out test execution across N workers).
+  - Explore distributed test execution over the Sortie/`gust` worker pool for both CI and local developer runs, with automated flaky-test isolation and shard balancing by historical test duration.
