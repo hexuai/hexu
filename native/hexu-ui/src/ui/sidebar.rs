@@ -342,7 +342,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         }
     };
     if full_width {
+        let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         body(ui);
+        if visible.is_positive() {
+            state.sidebar_drop_rect = Some(visible);
+        }
     } else {
         let id = "paseo_left_sidebar";
         let frame = egui::Frame::new()
@@ -352,13 +356,17 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .default_size(width)
             .show_separator_line(false)
             .frame(frame);
-        FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
+        let dock_rect = FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show_dock(ui, fit::DockEdge::Left, width, frame, visibility, |ui| {
                 pane::show_sliding(ui, Pane::Sidebar, sidebar_key, ui.max_rect(), |ui| {
                     body(ui);
                     0.0
                 })
             });
+        let visible = dock_rect.intersect(ui.clip_rect());
+        if visible.is_positive() {
+            state.sidebar_drop_rect = Some(visible);
+        }
     }
 }
 

@@ -1370,9 +1370,24 @@ impl AppState {
                 }
                 DaemonEvent::WorkspaceCreated { workspace, agent, error } => {
                     let ws_id = workspace.id.clone();
+                    let ws_label = workspace.display_name().to_owned();
                     self.workspaces.insert(ws_id.clone(), workspace);
                     self.rebuild_sorted_workspaces();
                     self.sidebar_tree.mark_dirty();
+                    if self.pending_drop_workspace_creates > 0 && agent.is_none() {
+                        self.pending_drop_workspace_creates -= 1;
+                        self.select_workspace(ws_id);
+                        if let Some(error) = error {
+                            self.show_toast(
+                                Toast::warning("Workspace created with a warning").detail(error),
+                            );
+                        } else if ws_label.is_empty() {
+                            self.show_toast(Toast::done("Created workspace"));
+                        } else {
+                            self.show_toast(Toast::done(format!("Created workspace {ws_label}")));
+                        }
+                        continue;
+                    }
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
                         // Keep message on page and target the created workspace even if the user
@@ -1401,6 +1416,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::CreateFailed(error) => {
+                    if self.pending_drop_workspace_creates > 0 && !self.creating {
+                        self.pending_drop_workspace_creates -= 1;
+                        self.show_toast(Toast::failed("Workspace not created").detail(error));
+                        continue;
+                    }
                     self.new_workspace_sent_prompt = None;
                     self.finish_creating();
                     self.show_toast(Toast::failed("No agent started").detail(error));
@@ -1932,6 +1952,17 @@ impl AppState {
                             (0, _) => format!("Attached {file_label}"),
                             _ => format!("Attached {img_label} and {file_label}"),
                         }));
+                    }
+                }
+                DaemonEvent::DroppedSidebarFoldersInspected { directories } => {
+                    if self.is_remote_host() {
+                        self.show_toast(Toast::warning(
+                            "Local folders can only create workspaces on the local host",
+                        ));
+                    } else if !matches!(self.connection, ConnectionState::Connected(_)) {
+                        self.show_toast(Toast::warning("Not connected to the daemon"));
+                    } else {
+                        self.handle_sidebar_dropped_directories(directories);
                     }
                 }
                 DaemonEvent::ClipboardSyncReceived {

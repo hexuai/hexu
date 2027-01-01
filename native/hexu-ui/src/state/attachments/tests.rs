@@ -339,3 +339,309 @@ fn opt_in_clipboard_sync_publishes_and_applies_without_ping_pong() {
     state.on_local_clipboard_copy(incoming_text);
     assert!(cmd_rx.try_recv().is_err(), "applied remote clipboard must not ping-pong back");
 }
+
+#[test]
+fn sidebar_folder_drop_offloads_inspection_and_creates_workspace_with_project_id() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    state.active_view = ActiveView::Conversation;
+    state
+        .project_by_root
+        .insert("/tmp/example-project".into(), "prj-42".into());
+
+    let dropped = vec![
+        std::path::PathBuf::from("/tmp/example-project/"),
+        std::path::PathBuf::from("/tmp/plain.txt"),
+    ];
+    state.handle_sidebar_dropped_paths(&dropped);
+
+    match cmd_rx.try_recv().expect("InspectDroppedSidebarFolders command") {
+        UiCommand::InspectDroppedSidebarFolders { paths } => {
+            assert_eq!(paths, dropped);
+        }
+        other => panic!("expected InspectDroppedSidebarFolders, got {other:?}"),
+    }
+    assert!(state.drop_workspace_confirm.is_empty());
+
+    // Worker reports only the directory.
+    event_tx
+        .send(DaemonEvent::DroppedSidebarFoldersInspected {
+            directories: vec![std::path::PathBuf::from("/tmp/example-project/")],
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(
+        state.drop_workspace_confirm.front().map(|p| p.to_string_lossy().into_owned()),
+        Some("/tmp/example-project".into())
+    );
+
+    // Confirming sends CreateWorkspace with normalized path, matched project_id, and idempotency_key.
+    let confirmed = state.drop_workspace_confirm.pop_front().unwrap();
+    state.create_workspace_from_dropped_folder(confirmed);
+    assert_eq!(state.pending_drop_workspace_creates, 1);
+
+    match cmd_rx.try_recv().expect("CreateWorkspace command") {
+        UiCommand::CreateWorkspace(params) => {
+            assert_eq!(params.title, None);
+            assert!(params.agent.is_none());
+            assert!(params.idempotency_key.is_some());
+            match params.source {
+                crate::protocol::WorkspaceSource::Directory { path, project_id } => {
+                    assert_eq!(path, "/tmp/example-project");
+                    assert_eq!(project_id.as_deref(), Some("prj-42"));
+                }
+                other => panic!("expected WorkspaceSource::Directory, got {other:?}"),
+            }
+        }
+        other => panic!("expected CreateWorkspace, got {other:?}"),
+    }
+
+    // WorkspaceCreated auto-selects even though active_view is not NewWorkspace, and shows a done toast.
+    let ws = crate::protocol::WorkspaceDescriptor {
+        id: "ws-dropped".into(),
+        name: "example-project".into(),
+        workspace_directory: Some("/tmp/example-project".into()),
+        ..Default::default()
+    };
+    event_tx
+        .send(DaemonEvent::WorkspaceCreated {
+            workspace: ws,
+            agent: None,
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.pending_drop_workspace_creates, 0);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-dropped"));
+    let toast = state.toast.as_ref().expect("done toast");
+    assert_eq!(toast.kind, crate::toast::Kind::Done);
+    assert!(toast.title.contains("example-project"));
+}
+
+#[test]
+fn sidebar_folder_drop_create_failed_shows_workspace_not_created() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    state.create_workspace_from_dropped_folder(std::path::PathBuf::from("/tmp/missing"));
+    assert!(matches!(
+        cmd_rx.try_recv().ok(),
+        Some(UiCommand::CreateWorkspace(_))
+    ));
+    assert_eq!(state.pending_drop_workspace_creates, 1);
+
+    event_tx
+        .send(DaemonEvent::CreateFailed("Directory not found".into()))
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.pending_drop_workspace_creates, 0);
+    let toast = state.toast.as_ref().expect("failed toast");
+    assert_eq!(toast.kind, crate::toast::Kind::Failed);
+    assert_eq!(toast.title, "Workspace not created");
+    assert_eq!(toast.detail, "Directory not found");
+}
+
+#[test]
+fn sidebar_folder_drop_guards_remote_host_disconnected_and_non_directories() {
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut remote_state = AppState::new(
+        "ws://192.168.1.50:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    remote_state.connection = ConnectionState::Connected(ServerInfo::default());
+    remote_state.handle_sidebar_dropped_paths(&[std::path::PathBuf::from("/tmp")]);
+    assert!(cmd_rx.try_recv().is_err());
+    assert!(remote_state.drop_workspace_confirm.is_empty());
+    assert!(remote_state.composer_text.is_empty());
+    let toast = remote_state.toast.as_ref().expect("remote warning toast");
+    assert_eq!(toast.kind, crate::toast::Kind::Warning);
+    assert!(toast.title.contains("local host"));
+
+    let mut disconnected_state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        None,
+        AppConfig::default(),
+    );
+    disconnected_state.handle_sidebar_dropped_paths(&[std::path::PathBuf::from("/tmp")]);
+    assert!(disconnected_state.drop_workspace_confirm.is_empty());
+    let toast = disconnected_state.toast.as_ref().expect("disconnected toast");
+    assert_eq!(toast.title, "Not connected to the daemon");
+
+    let mut local_state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        None,
+        AppConfig::default(),
+    );
+    local_state.connection = ConnectionState::Connected(ServerInfo::default());
+    local_state.handle_sidebar_dropped_directories(Vec::new());
+    assert!(local_state.drop_workspace_confirm.is_empty());
+    assert!(local_state.composer_text.is_empty());
+    let toast = local_state.toast.as_ref().expect("non-dir toast");
+    assert_eq!(toast.kind, crate::toast::Kind::Warning);
+    assert_eq!(toast.title, "Drop a folder to create a workspace");
+}
+
+#[test]
+fn wayland_dnd_tracks_pointer_position_and_routes_drops_by_sidebar_rect() {
+    let dir = std::env::temp_dir().join(format!("hexu-ui-wayland-drop-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "hi").unwrap();
+
+    let ctx = egui::Context::default();
+    let (dnd_tx, dnd_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        None,
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    state.wayland_dnd_rx = Some(dnd_rx);
+    state.sidebar_drop_rect = Some(egui::Rect::from_min_max(
+        egui::Pos2::new(0.0, 0.0),
+        egui::Pos2::new(260.0, 800.0),
+    ));
+
+    // Enter inside sidebar, move outside, move back inside.
+    dnd_tx
+        .send(crate::wayland_dnd::WaylandDndEvent::Hovering {
+            hovering: true,
+            pos: Some(egui::Pos2::new(100.0, 200.0)),
+        })
+        .unwrap();
+    state.drain_wayland_dnd_events(None, &ctx, None);
+    assert!(state.wayland_dnd_hovering);
+    assert_eq!(state.wayland_dnd_pos, Some(egui::Pos2::new(100.0, 200.0)));
+    assert!(state.is_pos_in_sidebar_drop(state.wayland_dnd_pos));
+
+    dnd_tx
+        .send(crate::wayland_dnd::WaylandDndEvent::Motion(egui::Pos2::new(500.0, 200.0)))
+        .unwrap();
+    state.drain_wayland_dnd_events(None, &ctx, None);
+    assert_eq!(state.wayland_dnd_pos, Some(egui::Pos2::new(500.0, 200.0)));
+    assert!(!state.is_pos_in_sidebar_drop(state.wayland_dnd_pos));
+
+    // Leave clears hovering and position.
+    dnd_tx
+        .send(crate::wayland_dnd::WaylandDndEvent::Hovering {
+            hovering: false,
+            pos: None,
+        })
+        .unwrap();
+    state.drain_wayland_dnd_events(None, &ctx, None);
+    assert!(!state.wayland_dnd_hovering);
+    assert_eq!(state.wayland_dnd_pos, None);
+
+    // Drop arrives after Hovering(false) with the captured drop_pos inside sidebar.
+    dnd_tx
+        .send(crate::wayland_dnd::WaylandDndEvent::DroppedPaths {
+            paths: vec![dir.clone()],
+            pos: Some(egui::Pos2::new(120.0, 300.0)),
+        })
+        .unwrap();
+    state.drain_wayland_dnd_events(None, &ctx, None);
+    assert_eq!(state.drop_workspace_confirm.len(), 1);
+    assert!(state.composer_text.is_empty());
+
+    // Drop outside sidebar routes to composer unchanged.
+    dnd_tx
+        .send(crate::wayland_dnd::WaylandDndEvent::DroppedPaths {
+            paths: vec![file.clone()],
+            pos: Some(egui::Pos2::new(600.0, 300.0)),
+        })
+        .unwrap();
+    state.drain_wayland_dnd_events(None, &ctx, None);
+    assert!(state.composer_text.contains(&file.to_string_lossy().into_owned()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dropped_directory_normalization_preserves_roots_and_bundle_names() {
+    for (input, expected) in [
+        (r"C:\", r"C:\"),
+        ("C:/", "C:/"),
+        (r"C:\repo\", r"C:\repo"),
+        (r"\\server\share\", r"\\server\share"),
+        (r"\\server\share\dir\", r"\\server\share\dir"),
+        ("/", "/"),
+        ("/Applications/Example.app/", "/Applications/Example.app"),
+    ] {
+        assert_eq!(super::normalize_dir_str(input), expected);
+    }
+    assert!(!super::same_directory("C:", r"C:\"));
+    assert!(super::same_directory(r"C:\repo\", "C:/repo"));
+    assert!(super::same_directory(r"\\server\share\dir\", "//server/share/dir"));
+    #[cfg(not(windows))]
+    assert_eq!(super::normalize_dir_str(r"/unix/a\b\"), r"/unix/a\b\");
+}
+
+#[test]
+fn dropped_windows_directory_matches_project_roots_with_either_separator() {
+    use crate::protocol::{ProjectDescriptor, WorkspaceSource};
+
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+    state.connection = crate::state::ConnectionState::Connected(crate::protocol::ServerInfo::default());
+
+    let projects = [
+        ("drive", "C:/", r"C:\", r"C:\"),
+        ("repo", "C:/repo/", r"C:\repo\", r"C:\repo"),
+        ("share", r"\\server\share\dir\", "//server/share/dir/", "//server/share/dir"),
+    ];
+    event_tx.send(DaemonEvent::ProjectsListed(projects.iter().map(|(id, root, _, _)| {
+        ProjectDescriptor {
+            project_id: (*id).into(),
+            project_root_path: (*root).into(),
+            ..Default::default()
+        }
+    }).collect())).unwrap();
+    state.drain_daemon_events(&ctx);
+
+    for (id, _, dropped, expected) in projects {
+        state.create_workspace_from_dropped_folder(dropped.into());
+        let UiCommand::CreateWorkspace(params) = cmd_rx.try_recv().unwrap() else {
+            panic!("expected CreateWorkspace for {dropped}");
+        };
+        let WorkspaceSource::Directory { path, project_id } = params.source else {
+            panic!("expected a directory source for {dropped}");
+        };
+        assert_eq!(path, expected);
+        assert_eq!(project_id.as_deref(), Some(id));
+    }
+}
