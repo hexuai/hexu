@@ -27,7 +27,8 @@ physical phone, `127.0.0.1` refers to the phone itself.
 
 The apps remember a direct address without a query after a successful
 connection. Pairing links and query-bearing addresses stay in the current
-app session.
+app session. Editing the address field changes the next attempt. A failed or
+cancelled attempt leaves your saved address available for the next launch.
 
 An iOS Simulator on the daemon’s Mac can use `ws://127.0.0.1:6767/ws`. An
 Android emulator can use a loopback URL when its app checkout’s test guide
