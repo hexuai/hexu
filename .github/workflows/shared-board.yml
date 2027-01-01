@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: maci0/hexu-server
-          ref: 129bb72a6742b666e22fb8bbafc90133fd72724f
+          ref: 9ad0dcfd75e5c787035ae6639976026b721bc3ed
           path: .deps/hexu-server
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

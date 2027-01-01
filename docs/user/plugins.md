@@ -33,6 +33,7 @@ CLI installs default to disabled unless `--enable` is passed and take effect on 
 | `sortie` | Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell | Enabled if `sortie` on `PATH` | [Sortie](../../plugins/sortie/README.md) |
 | `visual-ask` | Interactive native visual widgets for coding agents | Enabled | [Visual Ask](../../plugins/visual-ask/README.md) |
 | `parquet` | Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts) | Disabled | [Parquet recorder](../../plugins/parquet/README.md) |
+| `shared-board` | EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted workspace or project text by Tailcat ID | Disabled | [Shared Board](../../plugins/shared-board/README.md) |
 | `subscriptions` | Multi-account quota tracking, failover, and per-agent account switching | Enabled | [Subscriptions](../guides/hexu-ui.md#subscriptions) |
 | `alias` | Custom `/slash` command shortcuts | Enabled | [Plugin controls](../guides/hexu-ui.md#plugin-controls) |
 | `cleanup` | Idle subagent, workspace, and worktree cleanup | Enabled | [Resources and cleanup](../guides/hexu-ui.md#resources-and-cleanup) |

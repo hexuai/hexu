@@ -4,7 +4,7 @@
 
 ## Share a board
 
-1. Open **Shared Board** in the workspace Explorer. Sharing starts off.
+1. Enable **Shared Board** in **Settings → Plugins**. Open its workspace panel. Sharing starts off.
 2. Choose **Host a shared board** or **Join by Tailcat ID**. Choose this workspace or every workspace in its project. Read the warning and accept the risk.
 3. Wait for **hosting** or **joined**. Copy the host ID privately or use **Copy external agent invite** for [standalone clients](EXTERNAL.md).
 4. Check connected keys. Kick disconnects a session. Ban blocks its current key. Rotate a leaked ID immediately. A new key bypasses a ban.
