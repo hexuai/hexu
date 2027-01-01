@@ -160,21 +160,21 @@ export function buildGuidancePrompt(input: {
       ? `via custom socket ${local.socketPath}`
       : "on the user's local desktop";
     return [
-      `Computer use is enabled for **This computer** (${modeNote}) through the \`cua\` MCP server.`,
-      "You are sharing the user's real screen and apps: avoid disturbing unrelated windows, inspect state before clicking, and stop immediately if the user takes control.",
+      `Computer use: **This computer** (${modeNote}) through the \`cua\` MCP server.`,
+      "You share the user's real screen and apps: avoid disturbing unrelated windows, inspect state before clicking, and stop immediately if the user takes control.",
     ].join(" ");
   }
 
   if (resolution.ready && resolution.effective === "private-desktop") {
     const shareNote =
       privateDesktop.workspaceShare === "rw"
-        ? "The workspace folder is mounted read-write at /workspace."
+        ? "Workspace folder: read-write at /workspace."
         : privateDesktop.workspaceShare === "ro"
-          ? "The workspace folder is mounted read-only at /workspace."
-          : "No host workspace folders are mounted.";
+          ? "Workspace folder: read-only at /workspace."
+          : "No host folders are mounted.";
     return [
-      `Computer use is enabled for **Its own desktop** (isolated ${privateDesktop.isolation} Linux desktop container \`${privateDesktop.containerName}\`) through the \`cua\` MCP server.`,
-      `${shareNote} Your desktop actions do not touch the user's own screen.`,
+      `Computer use: **Its own desktop** (isolated ${privateDesktop.isolation} Linux container \`${privateDesktop.containerName}\`) through the \`cua\` MCP server.`,
+      `${shareNote} Your actions do not touch the user's screen.`,
     ].join(" ");
   }
 
@@ -188,7 +188,7 @@ export function buildGuidancePrompt(input: {
         ? "This computer"
         : "Its own desktop";
     const reason = resolution.reason ?? "The configured target is not ready.";
-    return `Computer use is pinned to **${label}**, which is currently unavailable: ${reason} Do not assume computer-use tools are active; tell the user how to enable or start it in the Computer Use panel.`;
+    return `Computer use is pinned to **${label}**, now unavailable: ${reason} Do not assume computer-use tools are active; tell the user how to enable or start it in the Computer Use panel.`;
   }
 
   return null;
