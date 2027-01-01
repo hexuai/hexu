@@ -19,6 +19,7 @@ on:
       - 'native/hexu-ui/macos/**'
       - 'native/hexu-ui/windows/**'
       - 'native/hexu-ui/skills/**'
+      - 'native/hexu-ui/src/skills/catalog.rs'
       - 'native/hexu-ui/src/protocol.rs'
       - 'native/hexu-ui/src/turbopaseo.rs'
       - 'native/hexu-ui/testdata/**'

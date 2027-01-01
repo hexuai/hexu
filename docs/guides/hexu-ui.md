@@ -194,6 +194,8 @@ Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` 
 
 ## Skills
 
+For offline installation and scripted updates, see [manage local skills](daemon.md#manage-local-skills).
+
 **Settings → Skills**: **Install hexu skills** (local Linux/macOS) and **Install built-in skills** (daemon).
 
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).

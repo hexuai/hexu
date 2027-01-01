@@ -1,5 +1,6 @@
 //! Local copies of the skills shipped by hexu-ui and the active hexu release.
 
+use super::catalog::{MANIFEST, is_release_skill};
 use super::{HOME_ROOTS, ROOTS, SKILL_FILES, exchange};
 use crate::display::home_relative;
 use sha2::{Digest, Sha256};
@@ -9,7 +10,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const MANIFEST: &str = ".paseo-managed-files.json";
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
 /// Installed skills in `folder` whose files differ from the release.
@@ -72,8 +72,7 @@ impl Check {
                     let Ok(name) = entry.file_name().into_string() else {
                         continue;
                     };
-                    if !(matches!(name.as_str(), "paseo" | "hexu")
-                        || name.starts_with("paseo-"))
+                    if !is_release_skill(&name)
                         || !entry.file_type().is_ok_and(|kind| kind.is_dir())
                         || catalog.contains_key(&name)
                     {

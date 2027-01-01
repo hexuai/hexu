@@ -30,6 +30,7 @@ impl Fixture {
             .env("HEXUD_DIR", self.path("unpacked"))
             .env("HEXU_GITHUB", "http://127.0.0.1:9")
             .env_remove("HEXU_HOME")
+            .env_remove("CODEX_HOME")
             .env_remove("PASEO_HOST")
             .env_remove("PASEO_PASSWORD")
             .env_remove("HEXU_SSH_CONFIG")
@@ -88,7 +89,14 @@ fn schema_help_and_aliases() {
     assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
     expected["version"] = json!(version.trim());
     let commands = expected["commands"].as_array_mut().unwrap();
-    assert_eq!(commands.len(), 39);
+    assert_eq!(commands.len(), 43);
+    assert_eq!(
+        f.data(&["schema", "skills"])["commands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     for item in commands {
         item.as_object_mut().unwrap().shift_remove("examples");
         let name = item["name"].as_str().unwrap();
@@ -1192,6 +1200,327 @@ fn migration_moves_turbopaseo_to_hexu() {
     );
     let again = plain(&["migrate", "--fix"]);
     assert_eq!(again["changed"], false, "{}", again["applied"]);
+}
+
+fn skill_status(result: &Value, name: &str) -> Option<Value> {
+    result["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .cloned()
+}
+
+#[test]
+fn skills_list_reports_empty_installations_and_offline_bundles() {
+    let f = Fixture::new();
+    let result = f.data(&["skills", "list", "--json"]);
+    let items = result["skills"].as_array().unwrap();
+    assert!(items.len() >= 5);
+    assert!(items.iter().all(|row| row["status"] == "available"));
+    let row = skill_status(&result, "hexu-ui-plugin").unwrap();
+    assert_eq!(row["source"], "bundled");
+    assert!(row["path"].as_str().unwrap().ends_with("hexu-ui-plugin"));
+    assert!(!f.path(".agents").exists());
+    assert!(!f.path(".hexu").exists());
+
+    let out = f.run(&["skills", "list", "--output", "text"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("hexu-ui-plugin"));
+    assert!(text.contains("available"));
+}
+
+#[test]
+fn skills_install_single_and_all_from_binary() {
+    let f = Fixture::new();
+    let args = ["skills", "install", "hexu-ui-plugin", "--json"];
+    let skill = f.path(".agents/skills/hexu-ui-plugin");
+    let descriptor = skill.join("SKILL.md");
+    let script = skill.join("scripts/preview.ts");
+    assert_eq!(f.data(&args)["installed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        read(&descriptor),
+        include_str!("../../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md")
+    );
+    assert_eq!(
+        read(&script),
+        include_str!("../../../native/hexu-ui/skills/hexu-ui-plugin/scripts/preview.ts")
+    );
+    let manifest = skill.join(".paseo-managed-files.json");
+    let before = fs::metadata(&manifest).unwrap().modified().unwrap();
+    assert_eq!(f.data(&args)["unchanged"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::metadata(manifest).unwrap().modified().unwrap(), before);
+    let result = f.data(&["skills", "list"]);
+    assert_eq!(
+        skill_status(&result, "hexu-ui-plugin").unwrap()["status"],
+        "installed"
+    );
+
+    fs::write(&descriptor, "my edits").unwrap();
+    assert_eq!(f.data(&args)["skipped_user"].as_array().unwrap().len(), 1);
+    assert_eq!(read(&descriptor), "my edits");
+    let result = f.data(&["skills", "install", "hexu-ui-plugin", "--force"]);
+    assert_eq!(result["installed"].as_array().unwrap().len(), 1);
+    assert!(read(descriptor).starts_with("---"));
+
+    let result = f.data(&["skills", "install", "--all"]);
+    assert!(result["installed"].as_array().unwrap().len() >= 4);
+    assert_eq!(result["unchanged"].as_array().unwrap().len(), 1);
+    let result = f.data(&["skills", "list"]);
+    assert!(
+        result["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "installed")
+    );
+    f.fails(
+        &["skills", "install", "hexu-ui-plugin", "--all"],
+        2,
+        "usage",
+    );
+    f.fails(&["skills", "install"], 2, "usage");
+}
+
+#[test]
+fn skills_local_source_and_custom_root_persist_for_update_and_remove() {
+    let f = Fixture::new();
+    let doc = "---\nname: 'sample-skill'\ndescription: A sample skill\n---\n";
+    let source = f.put("source/nested/folder/SKILL.md", doc);
+    f.put("source/nested/folder/scripts/run", "version 1");
+    f.put("source/second/SKILL.md", "# No frontmatter");
+    let result = f.data(&[
+        "skills", "install", "--all", "--from", "source", "--dir", "custom",
+    ]);
+    assert_eq!(result["installed"].as_array().unwrap().len(), 2);
+    assert_eq!(read(f.path("custom/sample-skill/SKILL.md")), doc);
+    assert_eq!(read(f.path("custom/sample-skill/scripts/run")), "version 1");
+    let existing = f.data(&["skills", "list"]);
+    assert_eq!(
+        skill_status(&existing, "sample-skill").unwrap()["source"],
+        "local"
+    );
+    fs::write(&source, format!("{doc}v2")).unwrap();
+    fs::remove_file(f.path("source/nested/folder/scripts/run")).unwrap();
+    let rows = f.data(&["skills", "list"]);
+    assert_eq!(
+        skill_status(&rows, "sample-skill").unwrap()["status"],
+        "update-available"
+    );
+
+    let check = f.data(&["skills", "update", "--check", "--all"]);
+    assert_eq!(check["update_available"].as_array().unwrap().len(), 1);
+    assert_eq!(check["unchanged"].as_array().unwrap().len(), 1);
+    assert_eq!(read(f.path("custom/sample-skill/SKILL.md")), doc);
+    let result = f.data(&["skills", "update", "sample-skill"]);
+    assert_eq!(result["updated"].as_array().unwrap().len(), 1);
+    assert!(!f.path("custom/sample-skill/scripts/run").exists());
+    assert_eq!(
+        read(f.path("custom/sample-skill/SKILL.md")),
+        format!("{doc}v2")
+    );
+    let result = f.data(&["skills", "remove", "sample-skill"]);
+    assert_eq!(result["removed"].as_array().unwrap().len(), 1);
+    assert!(!f.path("custom/sample-skill").exists());
+    assert!(source.exists());
+}
+
+#[test]
+fn skills_update_check_and_force_guard_user_changes() {
+    let f = Fixture::new();
+    let original = f.put("source/example/SKILL.md", "# Upstream v1");
+    f.data(&["skills", "install", "example", "--from", "source"]);
+    let path = f.path(".agents/skills/example/SKILL.md");
+    let marker = f.path(".agents/skills/example/.paseo-managed-files.json");
+    let original_marker = read(&marker);
+    fs::write(&original, "# Upstream v2").unwrap();
+    let check = f.data(&["skills", "update", "example", "--check"]);
+    assert_eq!(check["update_available"].as_array().unwrap().len(), 1);
+    assert_eq!(read(&path), "# Upstream v1");
+    assert_eq!(read(&marker), original_marker);
+
+    fs::write(&path, "# My change").unwrap();
+    f.put(".agents/skills/example/user-note", "keep this");
+    assert_eq!(
+        skill_status(&f.data(&["skills", "list"]), "example").unwrap()["status"],
+        "modified"
+    );
+    for args in [
+        ["skills", "update", "--all"],
+        ["skills", "update", "--check"],
+    ] {
+        let result = f.data(&args);
+        assert_eq!(result["skipped_user"].as_array().unwrap().len(), 1);
+        assert_eq!(read(&path), "# My change");
+        assert_eq!(read(&marker), original_marker);
+    }
+    let check = f.data(&["skills", "update", "example", "--check", "--force"]);
+    assert_eq!(check["update_available"].as_array().unwrap().len(), 1);
+    assert_eq!(read(&path), "# My change");
+    let result = f.data(&["skills", "update", "example", "--force"]);
+    assert_eq!(result["updated"].as_array().unwrap().len(), 1);
+    assert_eq!(read(path), "# Upstream v2");
+    assert!(!f.path(".agents/skills/example/user-note").exists());
+    assert_ne!(read(marker), original_marker);
+}
+
+#[test]
+fn skills_remove_requires_force_for_unmanaged_changes() {
+    let f = Fixture::new();
+    f.data(&["skills", "install", "hexu-ui-tabbar"]);
+    let extra = f.put(".agents/skills/hexu-ui-tabbar/notes.txt", "my notes");
+    f.fails(
+        &["skills", "remove", "hexu-ui-tabbar", "--json"],
+        4,
+        "conflict",
+    );
+    assert_eq!(read(&extra), "my notes");
+    let result = f.data(&["skills", "remove", "hexu-ui-tabbar", "--force"]);
+    assert_eq!(result["removed"].as_array().unwrap().len(), 1);
+    assert!(!extra.exists());
+    let unknown = f.put(".agents/skills/third-party/SKILL.md", "unmanaged");
+    f.fails(
+        &["skills", "remove", "third-party", "--force"],
+        3,
+        "not_found",
+    );
+    assert_eq!(read(unknown), "unmanaged");
+}
+
+#[test]
+fn skills_reject_traversal_in_names_sources_and_destinations() {
+    let f = Fixture::new();
+    f.fails(&["skills", "install", "../escape"], 2, "usage");
+    f.fails(&["skills", "remove", "../escape", "--force"], 2, "usage");
+    f.fails(
+        &[
+            "skills",
+            "install",
+            "hexu-ui-tabbar",
+            "--dir",
+            "elsewhere/../outside",
+        ],
+        2,
+        "usage",
+    );
+    f.put("source/folder/SKILL.md", "---\nname: ../../escape\n---\n");
+    f.fails(
+        &["skills", "install", "--all", "--from", "source"],
+        2,
+        "usage",
+    );
+    assert!(!f.path("outside").exists());
+    assert!(!f.path(".agents").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_reject_symlinked_roots_descriptors_and_destinations() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    let outside = f.put("outside/SKILL.md", "outside");
+    symlink(f.path("outside"), f.path("linked-root")).unwrap();
+    f.fails(
+        &[
+            "skills",
+            "install",
+            "hexu-ui-tabbar",
+            "--dir",
+            "linked-root/sub",
+            "--force",
+        ],
+        9,
+        "io",
+    );
+    f.fails(
+        &["skills", "install", "--all", "--from", "linked-root"],
+        9,
+        "io",
+    );
+    fs::create_dir_all(f.path("src/folder")).unwrap();
+    symlink(&outside, f.path("src/folder/SKILL.md")).unwrap();
+    f.fails(&["skills", "install", "--all", "--from", "src"], 9, "io");
+    fs::create_dir_all(f.path(".agents/skills")).unwrap();
+    symlink(f.path("outside"), f.path(".agents/skills/hexu-ui-tabbar")).unwrap();
+    f.fails(&["skills", "install", "hexu-ui-tabbar", "--force"], 9, "io");
+    f.fails(&["skills", "remove", "hexu-ui-tabbar", "--force"], 9, "io");
+    assert_eq!(read(outside), "outside");
+    assert!(!f.path("outside/sub").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_update_uses_active_release_and_legacy_hashes() {
+    use sha2::{Digest, Sha256};
+
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    f.put("prefix/opt/hexu/paseo-test/skills/paseo/SKILL.md", "latest");
+    let descriptor = f.put(".claude/skills/paseo/SKILL.md", "previous");
+    f.put(
+        ".claude/skills/paseo/.paseo-managed-files.json",
+        &json!({
+            "version": 1,
+            "files": {"SKILL.md": format!("{:x}", Sha256::digest("previous"))}
+        })
+        .to_string(),
+    );
+    let row = skill_status(&f.data(&["skills", "list"]), "paseo").unwrap();
+    assert_eq!(row["status"], "update-available");
+    assert_eq!(row["source"], "bundled");
+    assert_eq!(
+        f.data(&["skills", "update", "paseo"])["updated"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(read(descriptor), "latest");
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_install_and_update_from_git_repository() {
+    let f = Fixture::new();
+    let descriptor = f.put(
+        "repo/skills/folder/SKILL.md",
+        "---\nname: git-skill\n---\nfirst",
+    );
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(f.path("repo"))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Initial skill"]);
+    let url = format!("file://{}", f.path("repo").display());
+    let result = f.data(&["skills", "install", "git-skill", "--from", &url]);
+    assert_eq!(result["installed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        skill_status(&f.data(&["skills", "list"]), "git-skill").unwrap()["source"],
+        "git"
+    );
+    fs::write(descriptor, "---\nname: git-skill\n---\nsecond").unwrap();
+    git(&["commit", "-qam", "Update skill"]);
+    let result = f.data(&["skills", "update", "git-skill", "--check"]);
+    assert_eq!(result["update_available"].as_array().unwrap().len(), 1);
+    let result = f.data(&["skills", "update", "git-skill"]);
+    assert_eq!(result["updated"].as_array().unwrap().len(), 1);
+    assert!(read(f.path(".agents/skills/git-skill/SKILL.md")).ends_with("second"));
 }
 
 #[path = "cli/repositories.rs"]
