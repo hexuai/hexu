@@ -52,7 +52,7 @@ For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional
 - **Certificate `is not trusted`**. For TLS inspection, add your organization’s root certificate to the system store or set `SSL_CERT_FILE` to its path. Retry.
 - **`GitHub is limiting requests`, HTTP 403/429**. Retry after a few minutes.
 - **`127.0.0.1:6767` busy**. Usually Paseo or TurboPaseo. Preview with `hexu migrate --dry-run`, quit the old daemon or stop its service (`systemctl --user stop paseo.service`).
-- **Headless, container or no systemd**. Run `hexu start`, then [`hexu pair`](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
+- **Headless, container or no systemd**. Run `hexu start`, then follow [the relay or direct connection steps](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
 - **Windows install folder is unwritable**. Select **Change folder** on the error screen, choose a folder you can write to, and review it before selecting **Install**.
 - **Windows file replacement failure**. Close running Hexu programs and select **Retry**. If antivirus is scanning the file, wait for it to finish.
 - **Hexu does not open after installation**. Check the launch error, then select **Launch hexu** again or open it later from the Start menu.
