@@ -1,4 +1,5 @@
 use super::*;
+use crate::skill_catalog::{LEGACY_SKILL_ALIASES, is_release_skill};
 use std::collections::HashSet;
 
 const ROOTS: &[&str] = &[
@@ -73,7 +74,7 @@ pub(super) fn outdated(release: &Path) -> Vec<String> {
     };
     for dir in files::list(release.join("skills")) {
         let name = dir.file_name().unwrap().to_string_lossy();
-        if !matches!(&*name, "paseo" | "hexu") && !name.starts_with("paseo-") {
+        if !is_release_skill(&name) {
             continue;
         }
         let source = dir.join("SKILL.md");
@@ -113,7 +114,12 @@ pub(super) fn outdated(release: &Path) -> Vec<String> {
                     .and_then(|s| s.strip_suffix(".ts"))
                     .is_some_and(slug);
             if slug(skill) && ok_rel {
-                compare(skill, rel, hash)
+                compare(skill, rel, hash);
+                for &(legacy, canonical) in LEGACY_SKILL_ALIASES {
+                    if canonical == skill {
+                        compare(legacy, rel, hash);
+                    }
+                }
             }
         }
     }

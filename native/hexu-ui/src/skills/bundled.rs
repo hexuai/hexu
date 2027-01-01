@@ -1,6 +1,8 @@
 //! Local copies of the skills shipped by hexu-ui and the active hexu release.
 
-use super::catalog::{MANIFEST, is_release_skill};
+use super::catalog::{
+    LEGACY_SKILL_ALIASES, MANIFESTS, is_manifest_file, is_release_skill,
+};
 use super::{HOME_ROOTS, ROOTS, SKILL_FILES, exchange};
 use crate::display::home_relative;
 use sha2::{Digest, Sha256};
@@ -92,6 +94,13 @@ impl Check {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => check.errors.push(format!("{}: {e}", bundle.display())),
+        }
+        for &(legacy, canonical) in LEGACY_SKILL_ALIASES {
+            if !catalog.contains_key(legacy)
+                && let Some(files) = catalog.get(canonical).cloned()
+            {
+                catalog.insert(legacy.into(), files);
+            }
         }
         let mut roots: Vec<_> = ROOTS
             .iter()
@@ -218,7 +227,7 @@ fn read_bundle(root: &Path, relative: &Path, files: &mut Files) -> io::Result<()
         let kind = entry.file_type()?;
         if kind.is_dir() {
             read_bundle(root, &path, files)?;
-        } else if kind.is_file() && path != Path::new(MANIFEST) {
+        } else if kind.is_file() && !is_manifest_file(&path) {
             files.insert(path, fs::read(entry.path())?);
         }
     }
@@ -288,21 +297,24 @@ impl Change {
                 fs::create_dir_all(path.parent().unwrap())?;
                 fs::write(path, bytes)?;
             }
-            let manifest = new.join(MANIFEST);
-            if manifest.is_file() {
-                let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-                if value["version"] != 1 || !value["files"].is_object() {
-                    return Err(io::Error::other("Unsupported Paseo skill manifest."));
+            for manifest_name in MANIFESTS {
+                let manifest = new.join(manifest_name);
+                if manifest.is_file() {
+                    let mut value: serde_json::Value =
+                        serde_json::from_slice(&fs::read(&manifest)?)?;
+                    if value["version"] != 1 || !value["files"].is_object() {
+                        return Err(io::Error::other("Unsupported skill manifest."));
+                    }
+                    for (file, bytes) in self.files.iter() {
+                        let key = file.to_string_lossy().replace('\\', "/");
+                        let digest: String = Sha256::digest(bytes)
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect();
+                        value["files"][key] = digest.into();
+                    }
+                    fs::write(manifest, format!("{value:#}\n"))?;
                 }
-                for (file, bytes) in self.files.iter() {
-                    let key = file.to_string_lossy().replace('\\', "/");
-                    let digest: String = Sha256::digest(bytes)
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect();
-                    value["files"][key] = digest.into();
-                }
-                fs::write(manifest, format!("{value:#}\n"))?;
             }
             if dir.canonicalize()? != *dir || hashes(dir, &self.files)? != self.installed {
                 return Err(io::Error::other("Skill changed during update."));

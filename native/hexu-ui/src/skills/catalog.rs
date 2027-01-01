@@ -1,5 +1,9 @@
 /// The files of the bundled skills, by their path in a skills directory.
-pub(crate) const SKILL_FILES: [(&str, &[u8]); 7] = [
+pub(crate) const SKILL_FILES: [(&str, &[u8]); 8] = [
+    (
+        "hexu-ui/SKILL.md",
+        include_bytes!("../../skills/hexu-ui/SKILL.md"),
+    ),
     (
         "hexu-ui-tabbar/SKILL.md",
         include_bytes!("../../skills/hexu-ui-tabbar/SKILL.md"),
@@ -13,12 +17,12 @@ pub(crate) const SKILL_FILES: [(&str, &[u8]); 7] = [
         include_bytes!("../../skills/hexu-ui-plugin/scripts/preview.ts"),
     ),
     (
-        "paseo-tidy/SKILL.md",
-        include_bytes!("../../skills/paseo-tidy/SKILL.md"),
+        "hexu-tidy/SKILL.md",
+        include_bytes!("../../skills/hexu-tidy/SKILL.md"),
     ),
     (
-        "paseo-tidy/scripts/tidy.ts",
-        include_bytes!("../../skills/paseo-tidy/scripts/tidy.ts"),
+        "hexu-tidy/scripts/tidy.ts",
+        include_bytes!("../../skills/hexu-tidy/scripts/tidy.ts"),
     ),
     (
         "hexu-ui-bug-triage/SKILL.md",
@@ -54,11 +58,34 @@ pub(crate) const ROOTS: &[&str] = &[
     ".microagent/skills",
 ];
 
-pub(crate) fn is_release_skill(name: &str) -> bool {
-    matches!(name, "paseo" | "hexu") || name.starts_with("paseo-")
+/// Renamed bundled skills mapped from their legacy name to their current canonical name.
+#[allow(dead_code)]
+pub(crate) const LEGACY_SKILL_ALIASES: &[(&str, &str)] = &[("paseo-tidy", "hexu-tidy")];
+
+#[allow(dead_code)]
+pub(crate) fn canonical_skill_name(name: &str) -> &str {
+    LEGACY_SKILL_ALIASES
+        .iter()
+        .find_map(|&(legacy, canonical)| (legacy == name).then_some(canonical))
+        .unwrap_or(name)
 }
 
-pub(crate) const MANIFEST: &str = ".paseo-managed-files.json";
+pub(crate) fn is_release_skill(name: &str) -> bool {
+    matches!(name, "hexu" | "paseo")
+        || name.starts_with("hexu-")
+        || name.starts_with("paseo-")
+}
+
+pub(crate) const MANIFEST: &str = ".hexu-managed-files.json";
+#[allow(dead_code)]
+pub(crate) const LEGACY_MANIFEST: &str = ".paseo-managed-files.json";
+#[allow(dead_code)]
+pub(crate) const MANIFESTS: [&str; 2] = [MANIFEST, LEGACY_MANIFEST];
+
+#[allow(dead_code)]
+pub(crate) fn is_manifest_file(path: &std::path::Path) -> bool {
+    MANIFESTS.iter().any(|name| path == std::path::Path::new(name))
+}
 
 #[derive(Default)]
 pub(crate) struct Frontmatter {

@@ -1,6 +1,6 @@
 use super::source::{SkillFile, Tree, hashes};
 use super::*;
-use crate::skill_catalog::MANIFEST;
+use crate::skill_catalog::{LEGACY_MANIFEST, MANIFEST, is_manifest_file};
 use std::path::Component;
 
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
@@ -170,6 +170,14 @@ pub(super) fn read_json(path: &Path) -> Result<Option<Json>> {
     Ok(optional_file(path)?.map(|bytes| serde_json::from_slice(&bytes).unwrap_or_default()))
 }
 
+pub(super) fn read_manifest_json(dir: &Path) -> Result<Option<Json>> {
+    let primary = optional_file(&dir.join(MANIFEST))?;
+    let legacy = optional_file(&dir.join(LEGACY_MANIFEST))?;
+    Ok(primary
+        .or(legacy)
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap_or_default()))
+}
+
 fn optional_file(path: &Path) -> Result<Option<Vec<u8>>> {
     if regular(path)? {
         Ok(Some(read_file(path)?.bytes))
@@ -209,7 +217,7 @@ fn tree(root: &Path, reading_source: bool) -> Result<Tree> {
             if is_link(&meta) {
                 return Err(unsafe_path(&path));
             }
-            if relative == Path::new(MANIFEST)
+            if is_manifest_file(&relative)
                 || reading_source && relative.file_name().is_some_and(|part| part == ".git")
             {
                 continue;
@@ -248,6 +256,7 @@ fn tree(root: &Path, reading_source: bool) -> Result<Tree> {
 pub(super) struct Snapshot {
     pub hashes: Json,
     marker: Option<Vec<u8>>,
+    legacy_marker: Option<Vec<u8>>,
 }
 
 impl Snapshot {
@@ -259,17 +268,23 @@ impl Snapshot {
             return Err(unsafe_path(path));
         }
         let marker = optional_file(&path.join(MANIFEST))?;
+        let legacy_marker = optional_file(&path.join(LEGACY_MANIFEST))?;
         let hashes = hashes(&tree(path, false)?);
-        Ok(Some(Self { hashes, marker }))
+        Ok(Some(Self {
+            hashes,
+            marker,
+            legacy_marker,
+        }))
     }
 
     pub fn has_marker(&self) -> bool {
-        self.marker.is_some()
+        self.marker.is_some() || self.legacy_marker.is_some()
     }
 
     pub fn marker(&self) -> Json {
         self.marker
             .as_deref()
+            .or(self.legacy_marker.as_deref())
             .and_then(|raw| serde_json::from_slice(raw).ok())
             .unwrap_or_default()
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::skill_catalog::{HOME_ROOTS, MANIFEST, ROOTS};
+use crate::skill_catalog::{HOME_ROOTS, ROOTS, canonical_skill_name, is_release_skill};
 use source::{Catalog, Source, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use store::Snapshot;
@@ -119,7 +119,7 @@ impl Roots {
                     let _lock = store::update_lock(&path)?;
                     store::recover(&path)?;
                 }
-                let bundled = bundle.get(&name);
+                let bundled = bundled_for(bundle, &name);
                 if listing && bundled.is_some() && store::linked(&path)? {
                     linked.push(path);
                     continue;
@@ -136,24 +136,40 @@ impl Roots {
 struct Installed {
     path: PathBuf,
     source: Source,
+    explicit_source: bool,
     snapshot: Snapshot,
     modified: bool,
 }
 
+fn bundled_for<'a>(bundle: &'a Catalog, name: &str) -> Option<&'a Tree> {
+    bundle
+        .get(name)
+        .or_else(|| bundle.get(canonical_skill_name(name)))
+}
+
 impl Installed {
     fn read(path: PathBuf, bundled: Option<&Tree>) -> Result<Option<Self>> {
-        let known = bundled.is_some();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let known_bundled = bundled.is_some();
         match fs::symlink_metadata(&path) {
             Ok(meta) if store::is_dir(&meta) => {}
-            Ok(_) if known => return Err(store::unsafe_path(&path)),
+            Ok(_) if known_bundled => return Err(store::unsafe_path(&path)),
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         }
-        let marker = store::read_json(&path.join(MANIFEST))?;
+        let marker = store::read_manifest_json(&path)?;
         let origin = marker
             .as_ref()
             .and_then(|value| Source::from_record(&value["hexu_source"]));
+        let managed_release = is_release_skill(name)
+            && marker
+                .as_ref()
+                .is_some_and(|value| managed_hashes(value).is_some());
+        let known = known_bundled || managed_release;
         if origin.is_none()
             && !(known && (marker.is_some() || store::regular(&path.join("SKILL.md"))?))
         {
@@ -164,9 +180,13 @@ impl Installed {
         };
         let marker_value = snapshot.marker();
         let origin = Source::from_record(&marker_value["hexu_source"]);
+        let managed_release =
+            is_release_skill(name) && managed_hashes(&marker_value).is_some();
+        let known = known_bundled || managed_release;
         if origin.is_none() && !known {
             return Ok(None);
         }
+        let explicit_source = origin.is_some();
         let source = origin.unwrap_or(Source::Bundled);
         let actual = &snapshot.hashes;
         let modified = if let Some(expected) = managed_hashes(&marker_value) {
@@ -177,6 +197,7 @@ impl Installed {
         Ok(Some(Self {
             path,
             source,
+            explicit_source,
             snapshot,
             modified,
         }))
@@ -270,7 +291,7 @@ fn list(
             "modified"
         } else {
             let latest = match &skill.source {
-                Source::Bundled => bundle.get(skill.name()),
+                Source::Bundled => bundled_for(&bundle, skill.name()),
                 Source::Local(_) => catalogs
                     .entry(skill.source.clone())
                     .or_insert_with(|| skill.source.load(paths).unwrap_or_default())
@@ -336,7 +357,13 @@ fn install(c: &Cli, paths: &Paths, roots: &Roots, name: Option<&str>) -> Result 
         .unwrap_or(Source::Bundled);
     let catalog = source.load(paths)?;
     let selected = if let Some(name) = name {
-        vec![(name, catalog.get(name).ok_or_else(|| not_found(name))?)]
+        let tree = if source == Source::Bundled {
+            bundled_for(&catalog, name)
+        } else {
+            catalog.get(name)
+        }
+        .ok_or_else(|| not_found(name))?;
+        vec![(name, tree)]
     } else {
         catalog
             .iter()
@@ -406,7 +433,17 @@ fn update(c: &Cli, paths: &Paths, bundle: Catalog, installed: Vec<Installed>) ->
         if !catalogs.contains_key(&skill.source) {
             catalogs.insert(skill.source.clone(), skill.source.load(paths)?);
         }
-        if !catalogs[&skill.source].contains_key(skill.name()) {
+        let target_tree = if skill.source == Source::Bundled {
+            bundled_for(&catalogs[&skill.source], skill.name())
+        } else {
+            catalogs[&skill.source].get(skill.name())
+        };
+        if target_tree.is_none() {
+            if skill.source == Source::Bundled && c.get("name").is_none() && !skill.explicit_source
+            {
+                unchanged.push(skill.path);
+                continue;
+            }
             return Err(error(
                 "not_found",
                 format!("source no longer contains {}", skill.name()),
@@ -415,7 +452,11 @@ fn update(c: &Cli, paths: &Paths, bundle: Catalog, installed: Vec<Installed>) ->
         plan.push(skill);
     }
     for skill in plan {
-        let tree = &catalogs[&skill.source][skill.name()];
+        let tree = if skill.source == Source::Bundled {
+            bundled_for(&catalogs[&skill.source], skill.name()).unwrap()
+        } else {
+            &catalogs[&skill.source][skill.name()]
+        };
         if !skill.modified && matches_tree(&skill.snapshot, tree) {
             unchanged.push(skill.path);
         } else if c.has("check") {
