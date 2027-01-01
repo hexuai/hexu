@@ -262,6 +262,17 @@ hexu start
 
 If the `hexu` task already exists, use `hexu service enable` in place of `hexu service install`. To restore Paseo, stop Hexu with `hexu stop`, disable its sign-in task with `hexu service disable`, then use the `/Enable` command shown in the migration report or enable the previous task in Task Scheduler. Start Paseo with `paseo daemon start`.
 
+#### Restore the original Alias plugin
+
+After switching to upstream Paseo, Doctor may report missing entry points for Hexu’s bundled `alias` plugin. Upstream Paseo 0.23.3 loads the original `paseo-alias` source, which has TypeScript entry points and uses the legacy settings file.
+
+1. Stop the daemon using the shared home. Find the home in `hexu status` and make a copy of its `config.json`.
+2. Use the original `paseo-alias` checkout with `index.server.ts` and `index.client.tsx`. If you need a source copy, extract [Alias v0.2.1](https://github.com/maci0/paseo-alias/tree/v0.2.1) outside the shared `plugins` directory.
+3. In `config.json`, set `plugins.alias.enabled` to `false` and add or restore a `paseo-alias` entry under `plugins`. Set its `source` to `directory`, its `path` to the absolute checkout path, and its `enabled` field to `true`. Keep the other plugin entries and `pluginsEnabled` value. Windows JSON can use a path such as `C:/Users/you/paseo-alias`.
+4. Start upstream Paseo on the shared home. Run `paseo plugin ls paseo-alias` and check that its status is `running`. Alias reads `plugin-settings/paseo-alias/aliases.json` in place. Keep that file and `plugin-settings/alias/aliases.json` where they are. Use the configuration change for this handoff because upstream Paseo can delete settings when you remove a plugin.
+
+To switch back, stop Paseo and restore the two Alias entries from the saved configuration before starting Hexu. Keep any unrelated configuration changes made since the backup.
+
 ---
 
 ## Step 5: Verify everything works
