@@ -1,12 +1,12 @@
 # Write and ship a plugin
 
-Start with a working server RPC and a small native page, then choose a client adapter, add settings, and expose deliberate actions to Manager. The [gallery](../../examples/plugins/README.md) has runnable source for each pattern.
+Build a daemon RPC and native page, then add settings and Manager actions. [Runnable examples](../../examples/plugins/README.md)
 
 ## Install your first plugin in five minutes
 
-Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targeting an upstream Paseo daemon). For the native preview, use hexu on Linux with the checkout's Porffor compiler, Node.js, a C compiler, and esbuild available. Prepare the toolchain once using the commands under [Verify both halves](#verify-both-halves).
+Use a local test daemon and `hexu` CLI (`paseo` for upstream Paseo). Native preview requires Linux, hexu, [prepared Porffor toolchain](#verify-both-halves), Node.js, C compiler and esbuild. The starter checks Git on the daemon’s PATH.
 
-1. From the checkout root, copy the [external tool starter](../../examples/plugins/external-repo-starter/hexu-plugin/) to a development folder and install it.
+1. Review the [starter](../../examples/plugins/external-repo-starter/hexu-plugin/). From the checkout root, copy and install it.
 
    ```bash
    plugin_dir="$(mktemp -d)/hexu-plugin"
@@ -15,69 +15,75 @@ Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targetin
    hexu plugin list
    ```
 
-   For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use the installed backend CLI through its `hexud` compatibility alias. Run `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
+   Start the test daemon with the updated configuration. For live installation on a remote or custom daemon, use the backend CLI’s `hexud` alias instead of the two `hexu` commands. For example, on Paseo run `hexud --host localhost:6778 plugin install "$plugin_dir"` then `hexud --host localhost:6778 plugin ls`. Verify `external-repo-starter` is running.
 
-2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
-3. Open **Tools → Tool Status** and choose **Check again**. The card calls the daemon and displays its Git version or explains that Git is unavailable. Change the heading in [the client entry](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx), then choose **Recompile** to see it change.
+2. If hexu cannot locate the checkout, set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs`. Connect to that daemon. Enable **Settings → Plugins → Run compiled plugins** and select **Compile** on the plugin row.
+3. **Tools → Tool Status → Check again** shows the daemon’s Git version or explains its absence. Edit the installed [client heading](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx) and **Recompile** to verify.
 
 ## Choose a client adapter
 
-Pick the entry files based on where users need to see your plugin. The client handles input and navigation. The daemon handles validation, data, and tool execution.
+Clients handle input and navigation. Daemons validate, manage data and execute tools. See [entry priority and SDKs](../reference/plugin-interface.md#adapters).
 
-| Target | Entry to copy | Pattern |
-| --- | --- | --- |
-| hexu native | `index.hexu.tsx` using `hexu/plugin` | [Workspace Checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) registers one **Tools** row, its page, and a slash command. |
-| Paseo backend clients (web and mobile) | `index.client.tsx` using the Paseo SDK and React Native | [Focus Timer](../../examples/plugins/focus-timer/index.client.tsx) uses a composer dock pill and a settings page. Its entry also compiles for hexu. |
-| Existing DSH browser half | `package.json` with `dsh.client` and an `exports["./client"]` entry | [DSH Notes](../../examples/plugins/dsh-notes/) implements the matching daemon RPCs. See the [DSH adapter contract](../reference/plugin-interface.md#dsh-plugins). |
-| Headless with Manager actions | `index.server.ts` and `managerActions` in the manifest | [Snippet Vault](../../examples/plugins/snippet-vault/) declares RPC-backed actions without shipping a client entry. |
-| Dual client (`hexu` native + Paseo client fallback) | Both client entries, one `index.server.ts` | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) shares RPC definitions and validation. hexu prefers `index.hexu.tsx`; Paseo clients load `index.client.tsx`. |
+- [Workspace Checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) · Native `index.hexu.tsx` (`hexu/plugin`) registers a Tools row/page and slash command.
+- [Focus Timer](../../examples/plugins/focus-timer/index.client.tsx) · Paseo React Native `index.client.tsx` adds a web/mobile composer dock pill and settings page. Also compiles for hexu.
+- [DSH Notes](../../examples/plugins/dsh-notes/) · Declare `dsh.client` and `exports["./client"]` in `package.json`. Pair the browser half with [daemon RPCs](../reference/plugin-interface.md#dsh-plugins).
+- [Snippet Vault](../../examples/plugins/snippet-vault/) · Headless `index.server.ts` with manifest `managerActions`.
+- [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) · Both clients share one server, RPCs and validation. hexu prefers the native entry. Paseo loads `index.client.tsx`.
 
 ## Define the manifest, RPC, and UI
 
-1. Put `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility) next to the entry files. Set `id` to a unique, stable install ID. Supply `name`, `description`, and version requirements for the oldest compatible daemon and app. Copy the [checklist manifest](../../examples/plugins/workspace-checklist/paseo-plugin.json) and set your own values.
-2. Use `defineRpc` and Zod schemas to name and validate each operation. Register handlers with `server.handle` in the default export of `index.server.ts`. Read and write through the calling account's `context.paseo` on the `hexu-paseo` backend when accessing daemon resources. Without an explicit permission declaration, RPCs require the Owner's `daemon.manage` permission. See the [bookmark contracts](../../examples/plugins/dual-client-bookmarks/shared/contracts.ts) and [server handlers](../../examples/plugins/dual-client-bookmarks/index.server.ts).
-3. Register UI in the client entry's default export. The [checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) uses `page` for the Tools navigation and `action` with `slash` for the command. The [build monitor](../../examples/plugins/build-monitor/index.hexu.tsx) uses semantic palette colors from `useTheme()` and visible status text. When also targeting Paseo React Native clients, use React Native controls, `theme.colors`, and a compact layout that fits a phone. Read the [native SDK types](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/hexu.d.ts) and [slot compatibility guide](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows) before choosing a slot.
+1. Place [`hexu-plugin.json` or `paseo-plugin.json`](external-plugins.md#repository-layout) beside entries. Customize the [checklist manifest](../../examples/plugins/workspace-checklist/paseo-plugin.json) with unique stable `id`, `name`, `description` and minimum daemon/app versions.
+2. Define [contracts](../../examples/plugins/dual-client-bookmarks/shared/contracts.ts) with `defineRpc` and Zod. Register [handlers](../../examples/plugins/dual-client-bookmarks/index.server.ts) via `server.handle` in `index.server.ts`’s default export. Access `hexu-paseo` resources through the caller’s `context.paseo`. Undeclared RPC permissions default to Owner’s `daemon.manage`.
+3. Check [SDK types](https://github.com/maci0/hexu-server/blob/main/scripts/plugin-host/hexu.d.ts) and [slot support](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows). Register UI in the client default export. Use `page` for Tools, `action` with `slash` for commands, and [semantic `useTheme()` colors plus visible status text](../../examples/plugins/build-monitor/index.hexu.tsx). Paseo clients need phone-sized layouts, React Native controls and `theme.colors`.
 
-Use `shared/` for contracts and plain data imported by both sides. Keep UI and daemon dependencies in their respective entries or in `client/` and `server/`. Release timers and subscriptions in cleanup. If your plugin needs to retain state beyond a reload, store it in settings or in the plugin's daemon-side `dataDir`.
+Share contracts and plain data in `shared/`. Isolate dependencies in entries or `client/` and `server/`. Clean up timers and subscriptions. Persist across reloads via settings or daemon-side `dataDir`.
 
 ## Add typed settings
 
-Define a versioned schema with `defineSettings`. [Focus Timer's preferences](../../examples/plugins/focus-timer/shared/contracts.ts) declare host-scoped durations with numeric bounds and defaults. Its [server](../../examples/plugins/focus-timer/index.server.ts) calls `server.registerSettings` and reads the current preferences each time it starts a session.
-
-In [the settings page](../../examples/plugins/focus-timer/index.client.tsx), use `useSettings` to load values and return the current draft to the form. Save with the revision captured when the user started editing. If another client saved first, show the error and let the user reload. Validate at the daemon boundary even if the form prevents invalid input. The AOT client uses a Zod shim.
+- [Schema](../../examples/plugins/focus-timer/shared/contracts.ts) · Version with `defineSettings`. Focus Timer bounds host-scoped durations and supplies defaults.
+- [Server](../../examples/plugins/focus-timer/index.server.ts) · Call `server.registerSettings` and read current preferences each session start. Always validate server-side, even with form checks. AOT uses a Zod shim.
+- [Form](../../examples/plugins/focus-timer/index.client.tsx) · Load values and display drafts via `useSettings`. Save against the revision at edit start. On conflicting saves, show the error and offer reload.
 
 ## Expose actions to Manager
 
-Use `effect: "read"` for read-only operations and `effect: "change"` for operations that mutate state or trigger work. Manager asks for confirmation on changes. Keep reads and changes distinct, as [Build Monitor](../../examples/plugins/build-monitor/index.hexu.tsx) does with status and retry.
+Separate `effect: "read"` from `effect: "change"` (mutations or triggered work require confirmation). [Build Monitor](../../examples/plugins/build-monitor/index.hexu.tsx) separates status from retry.
 
-- Native clients call `ui.action` with an ID, title, object-shaped JSON Schema input, and a handler. The handler usually requests a server RPC.
-- The Paseo adapter derives actions from the RPCs the client imports. Describe, classify, or hide them by ID in `managerActions`, as [Focus Timer](../../examples/plugins/focus-timer/paseo-plugin.json) does.
-- For a server-only plugin, opt specific RPCs into Manager with `"rpc": true` in [the manifest](../../examples/plugins/snippet-vault/paseo-plugin.json). Each action key must match the RPC name. Provide `title`, `description`, `effect`, and object-shaped JSON Schema `input`. hexu compiles a bridge from the manifest so Manager can describe and run the action in the usual way.
+- Native · Register `ui.action` with ID, title, object-shaped JSON Schema input and handler (usually calls an RPC).
+- Paseo · Describe, classify or hide imported RPCs by ID in [`managerActions`](../../examples/plugins/focus-timer/paseo-plugin.json).
+- Headless · [Opt in](../../examples/plugins/snippet-vault/paseo-plugin.json) with `"rpc": true` per RPC. Match keys to RPC names. Supply `title`, `description`, `effect` and object-shaped JSON Schema `input`. hexu compiles a bridge for discovery and execution.
 
-Treat action inputs as untrusted and validate them in the server handler. Return small structured results. [Snippet Vault](../../examples/plugins/snippet-vault/index.server.ts) returns names and lengths to Manager and leaves the content RPC unlisted. Avoid returning credentials, private contents, raw environment variables, or raw subprocess errors. See [Manager limits](../reference/plugin-interface.md#safety-and-limits) for confirmation, output limits, and required client configuration.
+Validate untrusted inputs server-side. Return compact structured results without credentials, private content, raw environment variables or subprocess errors. [Snippet Vault](../../examples/plugins/snippet-vault/index.server.ts) lists names and lengths, leaving content RPC unlisted. Check [confirmation, output and client limits](../reference/plugin-interface.md#safety-and-limits).
 
 ## Ship the plugin in a tool repository
 
-Put an independent plugin root inside your existing tool checkout. For example, `gust/hexu-plugin/` can sit alongside the tool's source, with its own manifest, server entry, native entry, and README. Copy the [external repo starter](../../examples/plugins/external-repo-starter/hexu-plugin/README.md) and point your server probe at your tool. Keep tool commands fixed or validate allowed arguments before running them. Set a short timeout and return only the fields the UI or Manager needs.
+Copy the [starter](../../examples/plugins/external-repo-starter/hexu-plugin/README.md) alongside tool sources (e.g. `gust/hexu-plugin/`) with manifest, server, native entry and README. Probe your tool using fixed commands or validated arguments. Set a short timeout. Return only required UI or Manager fields.
 
-Install the subfolder by absolute path during development (`hexu plugin add "$PWD/hexu-plugin" --link --enable`). For a managed Git install, use `hexu plugin add 'owner/tool?path=hexu-plugin#v1.0.0'` (or `hexud plugin install github:owner/tool:hexu-plugin --ref v1.0.0` on a running daemon). The daemon loads the manifest in the selected subfolder. For discovery and installation through hexu, see [Install a plugin from a repository](external-plugins.md).
+[Install from a subfolder](external-plugins.md). The daemon loads its manifest.
+
+- Local development · `hexu plugin add "$PWD/hexu-plugin" --link --enable`
+- Managed Git · `hexu plugin add 'owner/tool?path=hexu-plugin#v1.0.0'`
+- Running daemon · `hexud plugin install github:owner/tool:hexu-plugin --ref v1.0.0`
 
 ## Verify both halves
 
-On Linux, follow the [compiler setup and isolation check](../cookbook/adding-a-plugin.md#3-validate-compilation-and-contracts) with Node.js 24+ and a C compiler. From the umbrella checkout, use the same prepared compiler for the gallery. Keep `hexu-server` and `hexu-paseo` in sibling directories or set `HEXU_SERVER_REPO_DIR` and `HEXU_PASEO_DIR`.
+On Linux with Node.js 24+ and a C compiler, [prepare Porffor and check isolation](../cookbook/adding-a-plugin.md#3-validate-compilation-and-contracts). From the umbrella checkout, reuse that compiler with sibling `hexu-server` and `hexu-paseo` repositories (overrides `HEXU_SERVER_REPO_DIR` and `HEXU_PASEO_DIR`).
 
 ```sh
 node scripts/porffor-plugin-examples-check.ts "$porffor_checkout"
 ```
 
-The gallery check compiles each client entry, including both bookmark entries and the headless bridge, loads each shared library, and exchanges UI events and RPC answers with its server handlers. Add a scenario there when expanding the gallery. For your own plugin, verify valid and invalid requests against the actual daemon, inspect the schemas with Manager's `describe`, and exercise the read and confirmed change paths. Try empty data, a failed request, and recovery, as the [build dashboard scenario](../../scripts/porffor-plugin-examples-check.ts) does.
+The [gallery check](../../scripts/porffor-plugin-examples-check.ts) compiles every client (both bookmark entries and headless bridge included), loads each library and exchanges UI events and RPC answers with handlers. Add scenarios for new examples.
 
-After editing server code, reload the plugin on the test daemon using the installed backend CLI. With its `hexud` compatibility alias, run `hexud plugin reload <id>`. Run `hexud plugin logs <id>` if startup or an RPC fails. For native client changes, recompile in hexu. For a React Native (`index.client.tsx`) client change, reload the plugin and test in a narrow window and a dark theme.
+Test valid and invalid daemon requests, Manager `describe` schemas, reads, confirmed changes, empty data, failures and recovery as in the build dashboard scenario.
+
+- Server edits · `hexud plugin reload <id>` on the test daemon. For startup or RPC failures, run `hexud plugin logs <id>`.
+- Native edits · Recompile in hexu.
+- React Native (`index.client.tsx`) · Reload and test narrow windows and dark themes.
 
 | Symptom | Check |
 | --- | --- |
-| No Tools row | Confirm the plugin is running on the connected daemon, compiled plugins are on, and the entry registers a page. |
-| AOT reports a missing export | Check the adapter's supported imports and use a supported primitive. |
-| Compile cannot find Porffor or esbuild | Prepare the pinned compiler and install dependencies in `HEXU_PASEO_DIR` (default `../hexu-paseo`). |
-| RPC rejects or the form stops saving | Read plugin logs, compare input and output schemas, and reload stale settings before saving again. |
-| Manager cannot find the action | Check whether the loaded library advertises it, the manifest hides it, or a fresh compile is needed. |
+| Missing Tools row | Connected daemon running plugin, compiled plugins enabled, page registered |
+| Missing AOT export | Adapter imports and supported primitives |
+| Missing Porffor/esbuild | Pinned compiler and dependencies in `HEXU_PASEO_DIR` (default `../hexu-paseo`) |
+| RPC/save failure | Logs and input/output schemas. Reload stale settings before retrying. |
+| Missing Manager action | Library advertisement, manifest visibility and recompilation |

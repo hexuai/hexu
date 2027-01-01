@@ -1,45 +1,35 @@
 # Plugins
 
-Plugins extend hexu with daemon RPCs, agent tools, Manager actions, and native `hexu-ui` screens. **Review plugin source before enabling:** plugins execute with the daemon's host permissions.
+Plugins add daemon RPCs, agent tools, Manager actions and native `hexu-ui` screens. **Review source before enabling. Plugins inherit daemon permissions.**
 
 ## Install plugins from a repository or folder
 
 ### Desktop (`hexu-ui`)
 
-1. Open **Settings → Plugins → Add from repo / folder**.
-2. Pick **Active workspace**, paste a local path or Git source (`owner/repo`, HTTPS, or SSH with optional `?path=...#ref`), or click **Choose folder**.
-3. Click **Discover**, inspect the ID, adapter, badges, and declared permissions, then choose **Install** (copy) or **Link** (local development checkout).
+[Discover and inspect plugins](../guides/external-plugins.md#desktop) under **Settings → Plugins → Add from repo / folder**. Choose **Install** to copy or **Link** for development.
 
 ### CLI (`hexu plugin`)
 
-```sh
-hexu plugin discover ./gust --json
-hexu plugin add ./gust --plugin gust --link --enable
-hexu plugin list
-hexu plugin update gust
-hexu plugin remove gust
-```
+Follow the [CLI walkthrough](../guides/external-plugins.md#cli). Installs default to disabled. Use `--enable` to activate at next daemon start.
 
-CLI installs default to disabled unless `--enable` is passed and take effect on the next daemon start. See [repository plugin installation](../guides/external-plugins.md) for source URL syntax, manifest rules (`hexu-plugin.json` / `paseo-plugin.json`), and Manager installation actions.
+See [Git sources, manifests and Manager actions](../guides/external-plugins.md#source-reference).
 
 ## Bundled plugins
 
-`hexu install` seeds bundled plugins on fresh or hexu-managed homes (leaving unmigrated upstream Paseo homes untouched until `hexu migrate` or `hexu plugins sync`):
+[`hexu install`](../guides/daemon.md#bundled-plugins) seeds fresh or managed homes. Existing upstream Paseo homes require `hexu migrate` or `hexu plugins sync`.
 
-| Plugin | Purpose | Default | Guide |
-| --- | --- | --- | --- |
-| `manager` | Pinned workspace assistant, voice commands, Memory, layout/schedule/MicroVM actions | Enabled | [Manager](../../plugins/manager/README.md) |
-| `cua-driver` | Host and container Computer Use (`Desktop` tab) with DMA-BUF/SHM, TailRemote, and VNC | Enabled | [Computer Use](../../plugins/cua-driver/README.md) |
-| `sortie` | Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell | Enabled if `sortie` on `PATH` | [Sortie](../../plugins/sortie/README.md) |
-| `visual-ask` | Interactive native visual widgets for coding agents | Enabled | [Visual Ask](../../plugins/visual-ask/README.md) |
-| `parquet` | Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts) | Disabled | [Parquet recorder](../../plugins/parquet/README.md) |
-| `shared-board` | EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted workspace or project text by Tailcat ID | Disabled | [Shared Board](../../plugins/shared-board/README.md) |
-| `subscriptions` | Multi-account quota tracking, failover, and per-agent account switching | Enabled | [Subscriptions](../guides/hexu-ui.md#subscriptions) |
-| `alias` | Custom `/slash` command shortcuts | Enabled | [Plugin controls](../guides/hexu-ui.md#plugin-controls) |
-| `cleanup` | Idle subagent, workspace, and worktree cleanup | Enabled | [Resources and cleanup](../guides/hexu-ui.md#resources-and-cleanup) |
-| `daybreak` | Hardware-key-gated workflow mode | Enabled if eligible key found | [Plugin controls](../guides/hexu-ui.md#plugin-controls) |
-| `yolo` | Time-boxed auto-approval mode (`/yolo`) | Enabled (unarmed) | [Plugin controls](../guides/hexu-ui.md#plugin-controls) |
+- [`manager`](../../plugins/manager/README.md) (enabled) Pinned workspace assistant, voice commands, Memory, layout/schedule/MicroVM actions
+- [`cua-driver`](../../plugins/cua-driver/README.md) (enabled) Host and container Computer Use (`Desktop` tab) with DMA-BUF/SHM, TailRemote, and VNC
+- [`sortie`](../../plugins/sortie/README.md) (enabled if `sortie` on `PATH`) Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell
+- [`visual-ask`](../../plugins/visual-ask/README.md) (enabled) Interactive native visual widgets for coding agents
+- [`parquet`](../../plugins/parquet/README.md) (disabled) Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts)
+- [`shared-board`](../../plugins/shared-board/README.md) (disabled) EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted workspace or project text by Tailcat ID
+- [`subscriptions`](../guides/hexu-ui.md#subscriptions) (enabled) Multi-account quota tracking, failover, and per-agent account switching
+- [`alias`](../guides/hexu-ui.md#plugin-controls) (enabled) Custom `/slash` command shortcuts
+- [`cleanup`](../guides/hexu-ui.md#resources-and-cleanup) (enabled) Idle subagent, workspace, and worktree cleanup
+- [`daybreak`](../guides/hexu-ui.md#plugin-controls) (enabled if eligible key found) Hardware-key-gated workflow mode
+- [`yolo`](../guides/hexu-ui.md#plugin-controls) (enabled, unarmed) Time-boxed auto-approval mode (`/yolo`)
 
 ## Authoring plugins
 
-To build your own plugin with `index.hexu.tsx`, typed settings, and Manager actions, follow [Adding a plugin](../cookbook/adding-a-plugin.md) and the [plugin authoring guide](../guides/writing-plugins.md).
+[Build a plugin](../cookbook/adding-a-plugin.md) with [`index.hexu.tsx`, typed settings and Manager actions](../guides/writing-plugins.md).

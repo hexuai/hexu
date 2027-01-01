@@ -1,39 +1,38 @@
 # hexu-ui Interaction Catalog & 50% CPU/GPU Cycle Reduction – Handoff
 
-Working handoff for cataloging every user interaction in `hexu-ui` and reducing both CPU cycles and GPU cycles by at least 50% without losing functionality or changing look and feel.
-
-Companion inventory: [hexu-ui User Interaction Catalog](hexu-ui-interaction-catalog.md).
+Checkpoint for reducing `hexu-ui` CPU and GPU work. The [interaction catalog](hexu-ui-interaction-catalog.md) was complete at this checkpoint. The performance target remained open.
 
 ## Acceptance criteria
 
-- Exhaustive catalog of every user interaction in `hexu-ui` (done; see [hexu-ui-interaction-catalog.md](hexu-ui-interaction-catalog.md)).
-- >= 50% reduction in both UI-thread CPU cycles/frame and GPU render-pass time/frame on identical inputs without altering appearance or removing functionality.
-- Exact `--bench-digest` parity (all 1,363 lines, identical SHA-256 on fixed `HOME`/`PASEO_HOME`).
-- Pixel-identical verification (`HEXU_UI_BENCH_VERIFY_DAMAGE=1` and `HEXU_UI_SCRIPT` + `HEXU_UI_SHOTS` under Xvfb).
-- Work-count and cache-key unit tests (each proven once to fail on a planted fault); never weaken existing tests, digests, or budgets.
-- Alternating ABABAB `--release --locked --features bench` runs (`120` rounds, `taskset -c 2,5,10,8`, fresh isolated temp homes, `/usr/bin/time -v` RSS and CPU) recorded in [performance.md](../performance/performance.md), plus `make -C ../hexu-ui check`, `bun ../hexu-ui/vendor/vendor.ts --check`, and `bun scripts/check-doc-links.ts`.
+Wave 4 requires **at least 50% lower UI-thread CPU cycles and GPU render-pass time per frame** on identical inputs, preserving appearance and functionality. Never weaken tests, digests or budgets.
+
+1. Add work-count and cache-key tests. Prove each fails once on a planted fault.
+2. Build `--release --locked --features bench`. With fixed `HOME`/`PASEO_HOME`, match all 1,363 `--bench-digest` lines and baseline SHA-256 `0732369d234d5dcad928142e0fd88ea01b0404494094ee501d14d526886bb809`.
+3. Require identical pixels with `HEXU_UI_BENCH_VERIFY_DAMAGE=1` and Xvfb `HEXU_UI_SCRIPT` + `HEXU_UI_SHOTS`.
+4. Alternate untouched baseline and optimized `--release` builds ABABAB. Use `120` rounds, `taskset -c 2,5,10,8`, fresh isolated temporary homes and `/usr/bin/time -v` for RSS and CPU. Compare `--bench-interactions --bench-json` and `--bench-render` (full, `HEXU_UI_BENCH_DAMAGE=1` and `HEXU_UI_BENCH_SHADER_STATS=1`).
+5. Run `make -C ../hexu-ui check` (desktop/mobile), `bun ../hexu-ui/vendor/vendor.ts --check` and `cargo test --manifest-path ../hexu-ui/vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib`. Remove stray vendor `Cargo.lock`.
+6. Record results in [performance.md](../performance/performance.md). Run `bun scripts/check-doc-links.ts`.
 
 ## Baseline & hardware physics
 
-Host: Linux, AMD Ryzen 9 9950X, AMD Radeon RX 7900 XTX (`RADV NAVI31`, Mesa 26.3.3-arch3.1), Rust 1.101.0, pinned `taskset -c 2,5,10,8`.
+Linux, AMD Ryzen 9 9950X, Radeon RX 7900 XTX (`RADV NAVI31`, Mesa 26.3.3-arch3.1), Rust 1.101.0. Build and pin as above.
 
-- **Baseline release binary (`--release --locked --features bench`):**
-  - `--bench-digest` (1,363 lines): SHA-256 `0732369d234d5dcad928142e0fd88ea01b0404494094ee501d14d526886bb809`.
-  - `--bench-interactions --bench-json` weighted mean across 42 transitions:
-    - CPU cycles/frame p50: **2,985,899** (50% target: **<= 1,492,950**)
-    - CPU instructions/frame p50: **3,881,075** (50% target: **<= 1,940,538**)
-    - CPU allocs/frame p50: **1,781**
-    - GPU pass p50: **17.84 µs** (50% target: **<= 8.92 µs**)
-  - `--bench-render` (`HEXU_UI_FRAMES=60 HEXU_UI_BENCH_SHADER_STATS=1`, full redraw vs `HEXU_UI_BENCH_DAMAGE=1`):
-    - `Home`: 12.64 µs (71.4M frags) vs **2.68 µs** (-79% with damage)
-    - `Sidebar`: 13.56 µs (72.4M frags) vs **3.76 µs** (-72% with damage)
-    - `Split`: 17.48 µs (94.0M frags) vs **5.00 µs** (-71% with damage)
-    - `Conversation`: 16.92 µs (95.1M frags, `Conversation: due = 60`) vs **6.88 µs** (-59% with damage)
-    - `Diff`: 32.64 µs (320.8M frags = 5.35M frags/frame)
+`--bench-interactions --bench-json` weighted p50 means across 42 transitions, per frame
+
+- CPU cycles 2,985,899 (target ≤ 1,492,950), instructions 3,881,075 (target ≤ 1,940,538), allocations 1,781
+- GPU pass 17.84 µs (target ≤ 8.92 µs)
+
+`--bench-render` (`HEXU_UI_FRAMES=60 HEXU_UI_BENCH_SHADER_STATS=1`), full redraw → `HEXU_UI_BENCH_DAMAGE=1` in µs, with full-redraw fragments
+
+- `Home` 12.64 → 2.68 (−79%, 71.4M)
+- `Sidebar` 13.56 → 3.76 (−72%, 72.4M)
+- `Split` 17.48 → 5.00 (−71%, 94.0M)
+- `Conversation` 16.92 → 6.88 (−59%, 95.1M, `Conversation: due = 60`)
+- `Diff` 32.64 (320.8M, 5.35M/frame)
 
 ### RX 7900 XTX (`RADV NAVI31`) GPU micro-probe findings
 
-Measured via offscreen `wgpu` `1280×820` `Rgba8Unorm` pass timestamps (p50 of 30 frames after 10 warmups, synchronized per frame as in the benchmark harness):
+Offscreen `wgpu` `1280×820` `Rgba8Unorm` pass timestamps, synchronized per frame as in the harness. Median of 30 frames after 10 warmups.
 
 | Case | GPU p50 (µs) | Takeaway |
 | --- | ---: | --- |
@@ -56,80 +55,75 @@ Measured via offscreen `wgpu` `1280×820` `Rgba8Unorm` pass timestamps (p50 of 3
 
 ## Completed in this checkpoint
 
-1. **Exhaustive UI interaction catalog:** [hexu-ui-interaction-catalog.md](hexu-ui-interaction-catalog.md) covering all 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `SettingsSection` tabs, 28 remappable `ShortcutAction` bindings, fixed shortcuts, window chrome, overlays, dialogs, ambient modes, media/markdown viewers, and shared widgets.
-2. **GPU dynamic mesh batching & occlusion culling (`hexu-ui/vendor/egui-wgpu/` + `local.patch`):**
-   - `renderer.rs`: batches contiguous dynamic `Primitive::Mesh` draws sharing `(texture_id, eff_clip)` across disjoint bounding boxes (`widest_cut` scissor widening, intrusive linked-list scratch buffers with zero per-frame allocations, staging index rebasing), skips empty and fully-occluded dynamic meshes before upload, raises hardware `max_scan_indices` to `1024` (with `<= 1280` index scan threshold covering `window_shadow` + modal rounded-rect feathering without scanning huge text meshes), and enables hardware `subtract_occluders` scissor-splitting on large low-index meshes (`>= 120,000 px²`, `<= 64` indices).
-   - `occlude.rs`: extends `cull_mesh_geometry_into` to subtract later opaque occluders from translucent flat-color quads and convex fans (`dialog_backdrop`, `window_shadow`) at geometry level without promoting translucent shapes to occluders; checks `uv == 0` before alpha in `is_solid_vertex`.
-   - `egui.wgsl`: switches `fs_main_gamma_fast` from `textureSample` to `textureSampleLevel(..., 0.0)` (all egui textures have 1 mip level).
-   - Verified with `bun ../hexu-ui/vendor/vendor.ts --check` and `cargo test -p egui-wgpu --lib`.
-3. **Retained draw context-roll minimization (`hexu-ui/src/pane/gpu.rs`):**
-   - `draw_kept`: widens unclipped retained draw scissors to full screen (`[0, 0, width, height]`) whenever all moved triangles fit inside `cut`, and schedules pairwise-disjoint draws across multi-group panes (`groups.len() > 1`) via a stack-allocated `u64` bitmask topological scheduler prioritizing `(view, eff_cut, chunk_id, texture)`.
-   - Measured GPU impact (bench-fast vs release baseline, full-frame pass): `Diff` `--bench-render` fragments **-54%** (`320.8M → 148.5M`) and GPU pass **-30%** (`32.64 → 22.84 µs`); interaction p95 drops on `explorer.files` (`32.2 → 16.9 µs`), `explorer.changes` (`30.2 → 17.0 µs`), `explorer.diff_close` (`44.9 → 33.2 µs`), `tab.hover.press` (`19.8 → 13.7 µs`), `palette.open` (`19.6 → 14.0 µs`), `lightbox.close` (`25.0 → 18.8 µs`), `palette.clear` (`28.0 → 22.4 µs`). Weighted mean full-frame GPU dropped `17.84 → 16.11 µs` (-9.7%) before CPU retention cuts.
-4. **Viewport-bounded syntax highlighting (`hexu-ui/src/diff_cache.rs`, `hexu-ui/src/ui/explorer.rs`):**
-   - Adds `PreviewCache::highlight_up_to` so `show_source_at` highlights visible viewport lines (+ 8-line margin) on frame 1 and schedules incremental offscreen highlighting on follow-up frames instead of running `syntect` across all lines synchronously.
-5. **Complete top-level pane retention keys (`hexu-ui/src/ui/sidebar.rs`, `explorer.rs`, `page.rs`):**
-   - Adds complete retention keys for `Pane::Sidebar`, `Pane::Explorer`, `Pane::Composer`, `Pane::Conversation`, and includes `state.schedules` in `page_key` (`Pane::Page`).
+The catalog covers 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `SettingsSection` tabs, 28 remappable `ShortcutAction` bindings, fixed shortcuts, chrome, overlays, dialogs, ambient modes, media/Markdown and shared widgets.
+
+**Dynamic meshes** (`hexu-ui/vendor/egui-wgpu/` and `local.patch`)
+
+- `renderer.rs` batches contiguous `Primitive::Mesh` draws sharing `(texture_id, eff_clip)` across disjoint bounds using `widest_cut` scissor widening, intrusive linked-list scratch (zero frame allocations) and staging index rebasing. Skip empty/fully occluded meshes before upload. Hardware `max_scan_indices` rose to `1024` with `<= 1280` scan threshold for `window_shadow` and modal rounded-rect feathering, avoiding large text scans. Hardware `subtract_occluders` splits scissors at `>= 120,000 px²` and `<= 64` indices.
+- `occlude.rs` · `cull_mesh_geometry_into` subtracts later opaque occluders from translucent flat-color quads and convex fans (`dialog_backdrop`, `window_shadow`) without making them occluders. `is_solid_vertex` checks `uv == 0` before alpha.
+- `egui.wgsl` · `fs_main_gamma_fast` replaces `textureSample` with `textureSampleLevel(..., 0.0)` for single-mip egui textures.
+- Verified with `bun ../hexu-ui/vendor/vendor.ts --check` and `cargo test -p egui-wgpu --lib`.
+
+**Retention and highlighting**
+
+- `hexu-ui/src/pane/gpu.rs` · `draw_kept` widens retained scissors to `[0, 0, width, height]` when moved triangles fit `cut`. For `groups.len() > 1`, a stack `u64` bitmask schedules pairwise-disjoint draws topologically by `(view, eff_cut, chunk_id, texture)` to reduce context rolls.
+- `hexu-ui/src/diff_cache.rs` and `hexu-ui/src/ui/explorer.rs` · `show_source_at` uses `PreviewCache::highlight_up_to` on visible lines plus 8 on frame 1, deferring remaining `syntect` work incrementally.
+- `hexu-ui/src/ui/sidebar.rs`, `explorer.rs`, `page.rs` · Complete keys for `Pane::Sidebar`, `Pane::Explorer`, `Pane::Composer` and `Pane::Conversation`. `page_key` includes `state.schedules` for `Pane::Page`.
+
+**Full-frame GPU results** (release baseline → bench-fast, before CPU retention cuts)
+
+Weighted mean `17.84 → 16.11 µs` (−9.7%). `Diff` `--bench-render` fragments `320.8M → 148.5M` (−54%), pass `32.64 → 22.84 µs` (−30%). Interaction p95 also fell.
+
+- `explorer.files` `32.2 → 16.9 µs`, `explorer.changes` `30.2 → 17.0 µs`, `explorer.diff_close` `44.9 → 33.2 µs`
+- `tab.hover.press` `19.8 → 13.7 µs`, `palette.open` `19.6 → 14.0 µs`, `lightbox.close` `25.0 → 18.8 µs`, `palette.clear` `28.0 → 22.4 µs`
 
 ### Rejected experiments in this session (do not repeat as-is)
 
-- **Early return on view change in `app_frame.rs` before `show_active_view`:** Skipping Pass 0 of `show_active_view` after sidebar/tab clicks caused Pass 1 to see an unpinned timeline, triggering `timeline/view.rs` (`"pinning the timeline end"`) on Pass 1 when egui's 2-pass cap deferred pinning to the next frame (`tab.hover.release` +191% ins, `tour.conversation_to_split` +283% ins, `tour.spydr_to_resources` +178% ins). Fix `timeline/view.rs` pinning first before reconsidering early discard.
-- **Unbounded `max_scan_indices = 2048` on all hardware `Managed(0)` dynamic meshes:** Scanning huge text/list meshes added ~10% CPU instructions on dynamic frames; keep hardware scan bounded to `mesh.indices.len() <= 1280 || !active_occs.is_empty()` with `max_scan_indices = 1024`.
-- **Bypassing `pane.rs` full-click invalidation without updating architecture:** Existing `pane::tests` (`a_part_that_looks_as_before_a_click_takes_its_picture_over`, `a_press_outside_the_sidebar_consumes_only_a_clean_picture`, `writing_and_moving_in_the_palette_paints_no_panel`) assert `KEPT.is_empty()` after click release and full repaint on palette `Escape` / theme-list `ArrowDown`; additionally, recording throwaway pressed-state GPU uploads on press regressed CPU cycles +24%.
+- Returning early in `app_frame.rs` skipped `show_active_view` pass 0 after sidebar/tab clicks. Pass 1 hit `timeline/view.rs` `"pinning the timeline end"`. egui’s two-pass cap deferred pinning another frame. Instructions rose 191% (`tab.hover.release`), 283% (`tour.conversation_to_split`) and 178% (`tour.spydr_to_resources`). Fix pinning first.
+- Hardware `max_scan_indices = 2048` across all `Managed(0)` dynamic meshes scanned large text/lists (+~10% instructions on dynamic frames). Keep `max_scan_indices = 1024` and `mesh.indices.len() <= 1280 || !active_occs.is_empty()`.
+- Bypassing `pane.rs` full-click invalidation violates the repaint contracts below. Recording disposable pressed-state GPU uploads raised CPU cycles 24%.
 
 ## Remaining bottlenecks & exact root causes
 
 ### CPU (`perf record -e cycles:u` + per-transition diagnostics)
 
-1. **`paseo-graph` background thread (~55%–70% of total process CPU on the 4 pinned cores):**
-   - `hexu-ui/src/ui/agent_graph.rs` spawns `paseo-graph` on `tour.resources_to_graph`; `skybox::image(limit)` runs heavy procedural image generation/resizing without checking `owner.strong_count() != 0` and without caching the immutable `limit`-keyed image, starving the UI thread's L3 cache and CPU slots during subsequent interactions.
-2. **UI-thread SVG icon & font rasterization (`tiny_skia`/`usvg` ~10%, `skrifa`/`vello_common` ~18% of UI thread):**
-   - `hexu-ui/src/icon_atlas.rs` preloads only `SHELL_16/14/12` and rasterizes all other icons synchronously on the UI thread via `resvg` on first sight (`palette.open`, `tools.schedules_content`, `Settings`).
-   - `palette.open` (12.4M ins), `palette.highlight` (13.8M ins), `tools.schedules_content` (16.3M ins), and `explorer.file_content` (17.8M ins) all trigger first-sight font weight/monospace glyph rasterization (`skrifa` hinting + `vello_common`) and icon rasterization on the UI thread.
-3. **Full-window repaints on clicks, focus changes, and overlay keys (`hexu-ui/src/pane.rs`):**
-   - **Important test contract discovered:** existing tests in `hexu-ui/src/pane/tests.rs` explicitly assert:
-     - `a_part_that_looks_as_before_a_click_takes_its_picture_over`: `KEPT` is empty after a click (`"a click keeps nothing"`).
-     - `a_press_outside_the_sidebar_consumes_only_a_clean_picture`: release after press repaints `Sidebar` (`paints == 1`).
-     - `writing_and_moving_in_the_palette_paints_no_panel`: `Escape` repaints both panels, `ArrowDown` when `lists_themes()` is true repaints both panels, and `window.state.command_center.open` may be `false` while `focused == Some(field_id())`.
-   - Any retention optimization in `pane.rs` must respect these existing test contracts (never weaken tests) or cut the cost inside the repaint itself:
-     - Speed up `Recording::finish` / `pane/gpu.rs::upload_meshes` (`tris_overlap_rect` is the #1 non-allocator hexu-ui symbol in `perf`, plus `alloc`/`realloc` is ~25% of UI thread cycles).
-     - Narrow `pane.rs` `stale != 0` widening (`Page | Overlay | Chrome | Titlebar`), keeping only genuinely affected panes dirty (verify against `pane::tests`).
-     - Eliminate `timeline/view.rs` (`"pinning the timeline end"`) double-pass discards on tab/workspace/split switches (`tab.hover.press`, `sidebar.workspace`, `tour.conversation_to_split`).
-     - Fix `Conversation: due = 60` (`vendor/egui/src/containers/scroll_area.rs` physics repainting `Conversation` every frame in `--bench-render` without shifting 1 px in `--bench-digest`).
-4. **Heavy single-view layout/paint hotspots:**
-   - `tour.graph_to_settings` (`settings.rs`: 8–16 `Appearance` theme preview cards).
-   - `tour.spydr_to_resources` (`processes.rs`: 36 process rows + storage/disk work).
-   - `tools.schedules_content` (`schedules.rs`: ISO timestamp parsing via `jiff`, repeated per-row formatting/layout).
-   - `palette.open` / `palette.highlight` (`command_center.rs`: `paint_highlighted_text` uncached `LayoutJob`s, `Matcher::new` per frame, `cached_matching_sections` scoring).
-   - `explorer.file_content` (`explorer.rs`: `show_code` syntax highlighting + monospace glyph shaping).
+**Wave 3A. Graph, allocation and rasterization**
+
+- `tour.resources_to_graph` starts `paseo-graph` in `hexu-ui/src/ui/agent_graph.rs` (~55%–70% process CPU across four pinned cores). Procedural `skybox::image(limit)` generation/resizing competes for L3 and CPU on later interactions. Add cancellation via `owner.strong_count() != 0` and cache immutable images by `limit` in `agent_graph::skybox`/`atlas`.
+- Optimize `Recording::finish` / `pane/gpu.rs::upload_meshes`. `tris_overlap_rect` leads non-allocator hexu-ui symbols in `perf`. `alloc`/`realloc` take ~25% of UI cycles. In `pane/gpu.rs::tris_overlap_rect` and `Batches::add_exact`, precompute triangle bounds or skip exact tests for disjoint coarse areas. Reuse `Vec` scratch.
+- UI thread shares are ~10% SVG (`tiny_skia`/`usvg`), ~18% fonts (`skrifa` hinting/`vello_common`). `hexu-ui/src/icon_atlas.rs` preloads only `SHELL_16/14/12`. Other icons rasterize synchronously via `resvg` on first use, including `Settings`. Investigate broader background preload and bounded `icon_atlas.rs` caching of immutable white `Kind::Ui` bitmaps.
+
+**Wave 3B. Repaints and hot views**
+
+Clicks, focus and overlay keys trigger full repaints in `hexu-ui/src/pane.rs`. Narrow `stale != 0` expansion (`Page | Overlay | Chrome | Titlebar`) to affected panes or reduce repaint work. Preserve the following `pane::tests` in `hexu-ui/src/pane/tests.rs`.
+
+- `a_part_that_looks_as_before_a_click_takes_its_picture_over` requires empty `KEPT` (`KEPT.is_empty()`) after clicks (`"a click keeps nothing"`).
+- `a_press_outside_the_sidebar_consumes_only_a_clean_picture` repaints `Sidebar` on release (`paints == 1`).
+- `writing_and_moving_in_the_palette_paints_no_panel` repaints both panels on `Escape` and theme-list `ArrowDown` (`lists_themes()`). `window.state.command_center.open` may be `false` with `focused == Some(field_id())`.
+
+First-use icons and font-weight/monospace glyphs affect all four measured transitions below.
+
+- `palette.open` (12.4M instructions) and `palette.highlight` (13.8M) · Cache `command_center.rs` `paint_highlighted_text` galleys (uncached `LayoutJob`) and the `Matcher` built per frame by `Matcher::new`. Check `cached_matching_sections` scoring.
+- `tools.schedules_content` (16.3M) · In `schedules.rs` parse ISO `next_run_at` once on `SchedulesListed`. Avoid per-frame `jiff` parsing, allocations and repeated row formatting/layout.
+- `explorer.file_content` (17.8M) · Check `explorer.rs` `show_code` highlighting and monospace shaping.
+
+Also optimize `tour.graph_to_settings` (`settings.rs`, 8–16 `Appearance` previews) and `tour.spydr_to_resources` (`processes.rs`, 36 rows plus storage/disk).
+
+Remove timeline pinning double passes on `tab.hover.press`, `sidebar.workspace` and `tour.conversation_to_split`. Fix `Conversation: due = 60` in `vendor/egui/src/containers/scroll_area.rs`. Physics repaints every `--bench-render` frame despite zero pixel movement in `--bench-digest`. Preserve exact parity.
 
 ### GPU (`17.84 → 16.11 µs` so far; target `<= 8.92 µs`)
 
-1. **Full-frame floor physics on RX 7900 XTX (`bench/interactions/gpu.rs` uses `LoadOp::Clear` + full redraw every frame):**
-   - A single 1280×820 blended `fs_main_gamma_fast` quad with `LoadOp::Clear` already takes **8.40 µs** on idle-clock RX 7900 XTX; 40 unbatched scissor draws add +4 µs; each extra 1× overdraw layer adds +4.4 µs.
-   - To break below **8.92 µs** full-frame (and push real windowed `HEXU_UI_BENCH_DAMAGE=1` frames even further below 2.7–6.9 µs):
-     - Collapse multi-group retained panes (`Sidebar` 23 rows = 46 draws, `Conversation` 15 rows = 33 draws) into single index-packed draws on frame 1 (copying only `u32` indices into the shared `Chunk` instead of waiting `STILL = 4` frames for `fold()`, eliminating 40–70 `draw_indexed` calls and viewport/scissor changes per frame).
-     - Eliminate redundant opaque background layers painted at the same depth (e.g., `page.rs` `paseo_composer_panel` + `CentralPanel` painting `p.surface0` over `app_frame.rs` `paint_card_fill(p.surface0)` – 3× screen fills before occlusion culling, and dynamic/callback boundaries prevent cross-callback geometry culling unless `CallbackTrait::occluders` + dynamic culling cover them).
-     - Investigate cross-callback batching or shader/vertex-fetch cost (`Unorm8x4` color attribute vs `u32` unpack in `vs_main`, `egui-wgpu` single-pass solid-opaque handling without triggering RADV's `blend: None` hazard).
-     - Measure both full-frame (`bench/interactions` and `--bench-render`) and damage-tracked (`HEXU_UI_BENCH_DAMAGE=1`, which matches real desktop `winit.rs` on Linux Vulkan).
+**Wave 3C. Draw calls and overdraw**
+
+`bench/interactions/gpu.rs` clears and redraws every frame. One blended full-screen `fs_main_gamma_fast` quad with `LoadOp::Clear` already costs 8.40 µs at idle clocks. Forty unbatched scissor draws add ~4 µs, each extra layer ~4.4 µs.
+
+1. Pack retained `u32` indices into shared `Chunk` on frame 1 in `pane/gpu.rs`. Target two draws total for `Sidebar` (23 rows, 46 draws) and `Conversation` (15 rows, 33 draws), saving 40–70 `draw_indexed` calls and viewport/scissor changes before `fold()` at `STILL = 4`.
+2. Audit >1.2× overdraw with `HEXU_UI_BENCH_SHADER_STATS=1` on `Home`, `Sidebar`, `Conversation`, `Split`, `Diff`, `palette.*` and `lightbox.*`. Remove redundant layers among three same-depth fills from `page.rs` `paseo_composer_panel` and `CentralPanel` painting `p.surface0` over `app_frame.rs` `paint_card_fill(p.surface0)`. Cross-callback geometry culling requires `CallbackTrait::occluders` and dynamic culling.
+3. Investigate cross-callback batching, `Unorm8x4` versus `u32` color unpack in `vs_main` and single-pass opaque `egui-wgpu` rendering respecting the RADV `blend: None` hazard.
 
 ## Next steps when resuming
 
-1. **Wave 3A – Eliminate `paseo-graph` starvation & `tris_overlap_rect` / allocator hot paths:**
-   - Add early cancellation (`owner.strong_count() != 0`) and immutable `limit`-keyed caching in `agent_graph::skybox`/`atlas`.
-   - Optimize `pane/gpu.rs::tris_overlap_rect` and `Batches::add_exact` (precompute per-primitive triangle bounds or skip exact check when coarse areas are disjoint; reuse `Vec` scratch buffers to cut `alloc`/`realloc` traffic).
-   - Investigate `icon_atlas.rs` bounded raster cache for immutable white `Kind::Ui` bitmaps + expanding background preload list.
-2. **Wave 3B – Hot view & timeline cuts:**
-   - Eliminate redundant `timeline/view.rs` `"pinning the timeline end"` discards on tab/workspace/split switches.
-   - Cache `command_center.rs` highlighted row galleys / `Matcher` and optimize `schedules.rs` (pre-parse `next_run_at` timestamps once on `SchedulesListed`, avoid per-frame `jiff` parsing & string allocs), `settings.rs` theme preview cards, and `processes.rs`.
-   - Fix `Conversation: due = 60` in `--bench-render` while preserving exact `--bench-digest`.
-3. **Wave 3C – GPU draw/overdraw collapse:**
-   - Pack multi-group retained `Chunk` indices in `pane/gpu.rs` so `Sidebar`/`Conversation` execute in 2 draws immediately on frame 1.
-   - Audit remaining >1.2× overdraw frames via `HEXU_UI_BENCH_SHADER_STATS=1` (`Home`, `Sidebar`, `Conversation`, `Split`, `Diff`, `palette.*`, `lightbox.*`) and eliminate redundant layers.
-4. **Wave 4 – Final verification, ABABAB `--release` benchmark & docs:**
-   - Add work-count and cache-key unit tests (verify each fails once on a planted fault).
-   - Build `--release --locked --features bench`, verify exact `--bench-digest` SHA-256 `0732369d234d5dcad928142e0fd88ea01b0404494094ee501d14d526886bb809` and pixel-identical `HEXU_UI_SHOTS` under Xvfb.
-   - Run alternating ABABAB 120-round `--release` benchmarks (`taskset -c 2,5,10,8`, fresh isolated temp homes, `/usr/bin/time -v`), comparing untouched baseline vs optimized build on `--bench-interactions --bench-json` and `--bench-render` (full + `HEXU_UI_BENCH_DAMAGE=1` + `HEXU_UI_BENCH_SHADER_STATS=1`).
-   - Run `make -C ../hexu-ui check` (desktop + mobile), `bun ../hexu-ui/vendor/vendor.ts --check`, `cargo test --manifest-path ../hexu-ui/vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib` (removing any stray vendor `Cargo.lock`), update [performance.md](../performance/performance.md), and run `bun scripts/check-doc-links.ts`.
+Work through 3A–3C above, then [verify Wave 4](#acceptance-criteria). Measure full frames (`bench/interactions` and `--bench-render`) and damage tracking (`HEXU_UI_BENCH_DAMAGE=1` matches Linux Vulkan `winit.rs`). Aim below 8.92 µs full-frame and improve on 2.7–6.9 µs damage-tracked.
 
 ## Quick reproduction commands
 

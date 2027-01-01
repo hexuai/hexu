@@ -1,135 +1,122 @@
 # Vellum as a backend for hexu-ui
 
-**Start with focus sets and Board read markers. Build the session archive as the common source for historical screens. Choose Spydr as the first substantial workflow to move out of the desktop.** Those choices solve different problems. Preferences need agreement across devices, history needs capture before deletion, and Spydr needs a coordinator that survives a window closing.
-
-The [running experiment](README.md) establishes private per-user deferrals and revision checks. Everything below is a proposed mapping based on the checkout and the linked SpacetimeDB documentation. The inventory covers the desktop’s [22 active views](https://github.com/maci0/hexu-ui/blob/main/src/state.rs), [10 Explorer tabs](https://github.com/maci0/hexu-ui/blob/main/src/state/explorer.rs) and controls shared across screens. It does not assume every host advertises every feature.
+The [prototype](README.md) demonstrates private per-user deferrals and revision checks. This proposal maps [22 desktop views](https://github.com/maci0/hexu-ui/blob/main/src/state.rs), [10 Explorer tabs](https://github.com/maci0/hexu-ui/blob/main/src/state/explorer.rs) and shared controls. The snapshot excludes standalone `Cua` and `VisualAsk` views. Host capabilities vary.
 
 [Mechanisms](#which-spacetimedb-feature-does-the-work) · [Desktop views](#inventory-of-desktop-views) · [Explorer](#explorer-tabs) · [Shared controls](#shared-controls-and-decisions) · [Workflow designs](#five-places-where-the-rules-matter) · [Verification](#decision-and-verification-plan)
 
 ## What changes for a user?
 
-Imagine starting a run on a workstation, checking it from a laptop and opening the project again after the provider cleans up its session folder.
+Adopt in stages. One host process could serve separately authorized roles.
 
-1. The laptop receives your saved focus sets and Board read positions. Selecting a set on the laptop leaves the workstation’s selection alone.
-2. Both devices show the same recorded task dependencies, review decisions and session history. A separate worker on the workstation can continue launching approved work while both windows are closed.
-3. After source cleanup, the project still has a history of runs, model usage, agents, outcomes and gaps. Playback depends on an explicit content retention policy. A historical row never implies that the provider can resume the session.
-
-The first step needs only a database and clients. The second needs a worker with execution access. The third needs a collector on each host where unobserved files might disappear. They can share one host process with separately authorized roles.
+1. **Sync focus sets and Board read markers** between workstation and laptop using clients and database alone. Set selection stays device-local.
+2. **Archive sessions** for all historical screens. Collect before provider cleanup on every host where unobserved files might disappear. Preserve runs, usage, agents, outcomes and gaps. Playback requires explicit content retention. History never guarantees resumability.
+3. **Move Spydr coordination out of the desktop first** among substantial workflows. Both devices see common dependencies, reviews and history. An authorized workstation worker launches approved tasks with both windows closed.
 
 ## Four ways to map an existing feature
 
-The decisive question is who can change the underlying fact. Two writable copies of an upstream feature would make a stock client a source of silent conflicts.
+Assign one writer per fact to prevent silent conflicts with stock clients.
 
-| Treatment | Authoritative writer | What Vellum does | What code could go away in connected mode |
-| --- | --- | --- | --- |
-| Own | Vellum reducer | Validate a command, commit private rows, publish the caller’s view | Per-device merge rules and bespoke propagation for UI-only state |
-| Derive | Existing daemon, plugin or host observer | Maintain a read-only summary with source, revision and freshness | Repeated historical scans and aggregation on each device with complete coverage |
-| Coordinate | Vellum for decisions, host for external effects | Record workflow transitions, claims and outcomes | Window ownership, local workflow checkpoints and client-driven advancement for migrated runs |
-| Keep | Existing client, daemon or plugin | No dependency on Vellum | None. Adding a round trip would add failure modes. |
+- **Own** · Reducers validate commands, commit private rows and publish caller views. Retire device-side merging and custom propagation for connected UI-only state.
+- **Derive** · Daemon, plugin or host observer writes. Read-only summaries include source, revision and freshness. Complete coverage can replace per-device historical scans and aggregation.
+- **Coordinate** · Vellum records decisions, transitions, claims and outcomes. Hosts execute effects. Migrated runs shed window ownership, local checkpoints and client advancement.
+- **Keep** · Existing client, daemon or plugin remains independent. Extra requests would add failure modes without retiring code.
 
 ### Which SpacetimeDB feature does the work?
 
-| Mechanism | Concrete use | Constraint that changes the design |
-| --- | --- | --- |
-| [Private tables and access controls](https://spacetimedb.com/docs/tables/access-permissions/) | Read positions, case state, normalized session facts | Check both the writer’s authority and the reader’s current membership. Possession of an ID proves neither. |
-| [Transactional reducers](https://spacetimedb.com/docs/functions/reducers/) | Allocate a unique focus name, advance a cursor, close a task and update its parent | A retry must have no external effects. Use stable command IDs for retries across connections. |
-| [Sender-specific views](https://spacetimedb.com/docs/functions/views/) | Return just my sets or the workspaces I can inspect | Put the access check inside the view. Use anonymous views only for identical, non-sensitive results across users. |
-| [Indexes](https://spacetimedb.com/docs/tables/indexes/) and [table design](https://spacetimedb.com/docs/tables/performance/) | Seek by owner and host, run and parent, session and time | Index the rows read by a transition. Keep frequently changing counters separate from large descriptions. A small result can still require a large scan. |
-| [Subscriptions](https://spacetimedb.com/docs/clients/subscriptions/) and [pagination](https://spacetimedb.com/docs/how-to/app-patterns/pagination/) | Always subscribe to small lists. Load an individual run or historical page on demand. | Subscription SQL has no `ORDER BY` or `LIMIT`. Bound results inside a view or by indexed ranges. Sort the returned set deterministically on the client. |
-| [Scheduled tables](https://spacetimedb.com/docs/tables/schedule-tables/) | Reconsider a snooze, reclaim a lease, roll up old facts | Missed interval ticks can be skipped. Overdue rows can dispatch out of order. Recheck the deadline and revision and reconcile outstanding work after restart. |
-| [Event tables](https://spacetimedb.com/docs/tables/event-tables/) | Optional transient activity pulses for viewers already connected | Inserts disappear after the transaction. Never use them as the only record of an alert, an approval, a job or an archive fact. |
-| [Rust SDK](https://spacetimedb.com/docs/clients/rust/) | Background connection, initial snapshot, change callbacks, confirmed reads | Use confirmed reads for durable handoffs. A response about an external effect still needs independent evidence from the host. |
-| [Procedures](https://spacetimedb.com/docs/functions/procedures/) | Optional HTTP enrichment, such as importing a versioned public price catalog | HTTP and database changes cannot commit atomically. Keep credentials and provider actions in the existing host integrations. |
+- [Private tables and access controls](https://spacetimedb.com/docs/tables/access-permissions/) · For read positions, cases and normalized sessions, verify writer authority and current reader membership. IDs prove neither.
+- [Transactional reducers](https://spacetimedb.com/docs/functions/reducers/) · Allocate unique focus names, advance cursors or close tasks and update parents atomically. Retry across connections with stable command IDs and no external effects.
+- [Sender-specific views](https://spacetimedb.com/docs/functions/views/) · Check access inside views returning personal sets or authorized workspaces. Anonymous views require identical, nonsensitive results for everyone.
+- [Indexes](https://spacetimedb.com/docs/tables/indexes/) and [table design](https://spacetimedb.com/docs/tables/performance/) · Index transition reads by owner/host, run/parent or session/time. Separate volatile counters from large descriptions. Small results can require large scans.
+- [Subscriptions](https://spacetimedb.com/docs/clients/subscriptions/) and [pagination](https://spacetimedb.com/docs/how-to/app-patterns/pagination/) · Subscribe continuously to small lists, loading runs/history pages on demand. Subscription SQL lacks `ORDER BY` and `LIMIT`. Bound results inside views or by indexed ranges. Sort deterministically on clients.
+- [Scheduled tables](https://spacetimedb.com/docs/tables/schedule-tables/) · Revisit snoozes, reclaim leases and aggregate old facts. Ticks may be skipped and overdue rows dispatched out of order. Recheck deadlines/revisions and reconcile pending work after restart.
+- [Event tables](https://spacetimedb.com/docs/tables/event-tables/) · Optional activity pulses reach connected viewers. Inserts vanish after commit. Never rely on them alone for alerts, approvals, jobs or archives.
+- [Rust SDK](https://spacetimedb.com/docs/clients/rust/) · Background connections, snapshots and callbacks. Require confirmed reads for durable handoffs and independent host evidence of external effects.
+- [Procedures](https://spacetimedb.com/docs/functions/procedures/) · Optional HTTP enrichment, e.g. versioned public prices. HTTP and database changes cannot commit atomically. Keep credentials and provider actions in host integrations.
 
 ## Inventory of desktop views
 
-Each entry names the proposed server responsibility and the part that must still work without it. The identifiers match the Rust enum so a new view can be checked against this list.
+Rust names link to related source. Existing responsibilities must work without Vellum.
 
-| ActiveView | Treatment and possible server logic | Existing boundary |
+| ActiveView | Proposed Vellum role | Existing responsibility |
 | --- | --- | --- |
-| Conversation | Derive session, turn and tool summaries, last activity, model changes and historical links | Keep the live [timeline](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs), stream assembly, command delivery, permissions, local find and cached rendering |
-| NewWorkspace | Own optional named launch presets and recent target IDs | [Project and workspace creation](https://github.com/maci0/hexu-ui/blob/main/src/state/workspaces.rs), path validation, Git checks and failure recovery stay on the live host. Keep unsent drafts local. |
-| BetterPaseoTasks | Derive lane counts and a cross-host review list from normalized agent facts | [Kanban](https://github.com/maci0/hexu-ui/blob/main/src/ui/better_paseo.rs) represents agents. It is separate from provider todos and the workspace message board. Keep keyboard navigation and action availability local. |
-| Schedules | Derive a cross-host run history, next known deadlines and missed-outcome warnings | [Schedules and heartbeats](https://github.com/maci0/hexu-ui/blob/main/src/ui/schedules.rs) keep their upstream writer and timer. Never create a second launch trigger. |
-| Processes | Derive low-frequency per-project resource history and cleanup findings | [Resource probes](https://github.com/maci0/hexu-ui/blob/main/src/processes.rs), live samples, process identity checks, signals and CPU limits stay on the host |
-| Skills | Derive installed versions, target host and last observed drift | [Skills](https://github.com/maci0/hexu-ui/blob/main/src/skills.rs) installation and validation remain specific to the target. Avoid copying skill bodies by default. |
-| Subscriptions | Derive opt-in redacted quota snapshots and reset times for comparison | The [account integration](https://github.com/maci0/hexu-ui/blob/main/src/accounts.rs) owns authentication, account changes and agent selection. Cache no tokens. |
-| Aliases | Derive a searchable directory of aliases reported by the plugin | Preserve [plugin](../../../plugins/alias/) resolution and mutation semantics. Never shadow a rename. |
-| Cleanup | Derive candidates with observed risk reasons and observation times | [Stale detection](https://github.com/maci0/hexu-ui/blob/main/src/stale.rs) needs current activity, worktree and in-use checks before action. An old assessment never authorizes removal. |
-| Yolo | Keep. At most display a redacted, expiring observation of host mode. | [Permission mode](https://github.com/maci0/hexu-ui/blob/main/src/ui/yolo.rs) and expiry stay under existing controls. Never restore authorization from preference sync. |
-| AotPlugin | Own optional per-user presentation preferences keyed by plugin and schema version | [Plugin runtime](https://github.com/maci0/hexu-ui/blob/main/src/plugin_aot.rs) owns its state tree, capabilities and actions. Require an explicit data contract per integration. |
-| Settings | Own an allowlist of portable preferences, focus sets and saved layouts | [Local config](https://github.com/maci0/hexu-ui/blob/main/src/config.rs) retains device overrides. Daemon settings, pairing, upgrades, shortcuts with OS conflicts and secrets retain their existing owners. |
-| AgentGraph | Derive identity links, time-bounded edges, first and last observation and historical replay buckets | Keep [graph rendering](https://github.com/maci0/hexu-ui/blob/main/src/ui/agent_graph.rs), camera, selection and animation local. Preserve unknown relationships as unknown. |
-| Arena | Coordinate participants, completion barriers, judge eligibility, verdict and history | [Arena](https://github.com/maci0/hexu-ui/blob/main/src/arena.rs) still needs a worker for launches, late cancellations and answer extraction. Keep the duel, timing and theme local. |
-| Spydr | Coordinate task trees, holds, retries, reviews, concurrency and claims | [Spydr](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs) requires an executor for worktrees, provider calls, result collection and cancellation. See the transition design below. |
-| Terminal | Keep. Optionally own a named layout referring to reconnectable session IDs. | [Terminal](https://github.com/maci0/hexu-ui/blob/main/src/terminal.rs) byte ordering, input, replay offsets, screen buffers and search stay on the existing path. Never replicate keystrokes. |
-| Browser | Keep. Consider opt-in named bookmarks with sensitive parameters excluded. | [Browser](https://github.com/maci0/hexu-ui/blob/main/src/browser.rs) navigation, scheme checks, cookies, screenshots, input and live pages stay outside Vellum. |
-| Statistics | Derive corrected usage buckets, project totals, model/effort breakdowns and calendar summaries | [Readers](https://github.com/maci0/hexu-ui/blob/main/src/statistics/readers.rs) parse host files. Chart layout, date selection and formatting remain local. |
-| Map | Reuse workspace summaries from the sidebar and optionally own named groupings | [Tile placement](https://github.com/maci0/hexu-ui/blob/main/src/ui/workspace_map.rs), zoom and hit testing depend on this screen. |
-| Sweep | Own keep/snooze decisions and conditional undo. Derive candidates only with adequate visit coverage. | [Sweep](https://github.com/maci0/hexu-ui/blob/main/src/ui/sweep.rs) keeps local review order, filters, progress, current selection and confirmation. |
-| ImportSessions | Derive discovered session identities, import links, coverage and duplicate warnings | [Import](https://github.com/maci0/hexu-ui/blob/main/src/session_import.rs) requires actual source availability and a supported host operation. Archived metadata cannot recreate the provider’s files. |
-| BugReports | Coordinate case milestones, review gates, captured artifact references and duplicate detection | [Bug reports](https://github.com/maci0/hexu-ui/blob/main/src/bug_reports.rs) keep local crash detection, redaction, sandbox checks, credentials and publishing on the authorized host. |
+| [Conversation](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs) | Derive session/turn/tool summaries, last activity, model changes and history links | Live timeline, stream assembly, command delivery, permissions, local find and cached rendering |
+| [NewWorkspace](https://github.com/maci0/hexu-ui/blob/main/src/state/workspaces.rs) | Own optional named launch presets and recent target IDs | Host creates projects/workspaces, validates paths and Git, recovers failures. Drafts stay local. |
+| [BetterPaseoTasks](https://github.com/maci0/hexu-ui/blob/main/src/ui/better_paseo.rs) | Derive lane counts and cross-host review from normalized agents | Kanban tracks agents separately from provider todos and Board. Local keyboard navigation and action availability. |
+| [Schedules](https://github.com/maci0/hexu-ui/blob/main/src/ui/schedules.rs) | Derive cross-host runs, known deadlines and missing outcomes | Upstream owns schedules, heartbeats and timers. Never duplicate triggers. |
+| [Processes](https://github.com/maci0/hexu-ui/blob/main/src/processes.rs) | Derive low-frequency project resource history and cleanup findings | Host probes, live samples, process identity checks, signals and CPU limits |
+| [Skills](https://github.com/maci0/hexu-ui/blob/main/src/skills.rs) | Derive installed versions, host and last observed drift | Target-specific installation and validation. Avoid copying bodies by default. |
+| [Subscriptions](https://github.com/maci0/hexu-ui/blob/main/src/accounts.rs) | Derive opt-in redacted quota comparisons and reset times | Account integration handles authentication, changes and agent selection. Never cache tokens. |
+| [Aliases](../../../plugins/alias/) | Derive a searchable index of plugin-reported aliases | Preserve plugin resolution and mutations. Never shadow renames. |
+| [Cleanup](https://github.com/maci0/hexu-ui/blob/main/src/stale.rs) | Derive timestamped candidates and observed risks | Recheck activity, worktree and current use. Stale assessments never authorize removal. |
+| [Yolo](https://github.com/maci0/hexu-ui/blob/main/src/ui/yolo.rs) | Keep. At most show redacted, expiring host mode. | Existing permissions and expiry controls. Never restore authorization via sync. |
+| [AotPlugin](https://github.com/maci0/hexu-ui/blob/main/src/plugin_aot.rs) | Own optional presentation preferences per user/plugin/schema version | Runtime owns state tree, capabilities and actions. Require explicit integration contracts. |
+| [Settings](https://github.com/maci0/hexu-ui/blob/main/src/config.rs) | Own allowlisted portable preferences, focus sets and saved layouts | Device overrides, daemon settings, pairing, upgrades, OS-conflicting shortcuts and secrets |
+| [AgentGraph](https://github.com/maci0/hexu-ui/blob/main/src/ui/agent_graph.rs) | Derive identity links, time-bounded edges, observation range and replay buckets | Local rendering, camera, selection and animation. Preserve unknown relationships. |
+| [Arena](https://github.com/maci0/hexu-ui/blob/main/src/arena.rs) | Coordinate contestants, completion barriers, judge eligibility, verdict and history | Worker launches, cancels late agents and extracts answers. Local duel, timing and theme. |
+| [Spydr](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs) | Coordinate task trees, holds, retries, reviews, concurrency and claims | Executor manages worktrees, provider calls, results and cancellation. |
+| [Terminal](https://github.com/maci0/hexu-ui/blob/main/src/terminal.rs) | Keep. Optionally own named layouts referencing reconnectable session IDs. | Byte ordering, input, replay offsets, buffers and search. Never replicate keystrokes. |
+| [Browser](https://github.com/maci0/hexu-ui/blob/main/src/browser.rs) | Keep. Consider opt-in bookmarks excluding sensitive parameters. | Navigation, scheme checks, cookies, screenshots, input and live pages |
+| [Statistics](https://github.com/maci0/hexu-ui/blob/main/src/statistics/readers.rs) | Derive corrected usage buckets, project totals, model/effort breakdowns and calendar | Host file parsing, local chart layout, date selection and formatting |
+| [Map](https://github.com/maci0/hexu-ui/blob/main/src/ui/workspace_map.rs) | Reuse sidebar summaries, optionally own named groups | Screen-specific tile placement, zoom and hit testing |
+| [Sweep](https://github.com/maci0/hexu-ui/blob/main/src/ui/sweep.rs) | Own keep/snooze and conditional undo. Derive candidates only with adequate visit coverage. | Local review order, filters, progress, selection and confirmation |
+| [ImportSessions](https://github.com/maci0/hexu-ui/blob/main/src/session_import.rs) | Derive session identities, import links, coverage and duplicate warnings | Imports require available sources and host support. Metadata cannot recreate provider files. |
+| [BugReports](https://github.com/maci0/hexu-ui/blob/main/src/bug_reports.rs) | Coordinate milestones, reviews, artifact references and duplicate detection | Authorized host handles crashes, redaction, sandbox checks, credentials and publishing. |
 
 ## Explorer tabs
 
-Reuse the same data for Explorer, Overview and workspace cards. A separate table per widget would reproduce the duplication this design is meant to remove.
+Share records across Explorer, Overview and workspace cards.
 
-| ExplorerTab | Useful shared result | Keep at the source or on the device |
+| ExplorerTab | Shared | Source or device |
 | --- | --- | --- |
-| Files | Optional recent file references scoped to repository and revision | [Directory listings](https://github.com/maci0/hexu-ui/blob/main/src/state/explorer.rs), unsaved files, editor state, permissions and bounded directory caches |
-| Changes | Change counts and review marks keyed by repository, base, head and working-tree revision | [Diff construction](https://github.com/maci0/hexu-ui/blob/main/src/diff_cache.rs), live hunks, split widths, scroll and Git mutations. Invalidate marks when content changes. |
-| Tasks | Per-agent completed/total and last observed todo state | [Provider todos](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/tasks.rs) remain provider-owned. A missing partial snapshot does not complete a task. |
-| Disk | Timestamped size totals and trends per workspace | [Measurement](https://github.com/maci0/hexu-ui/blob/main/src/worktrees.rs), path resolution and deletion checks |
-| Processes | Reuse the Processes view’s summaries | Live process trees and actions. A reused PID is a different process. |
-| Subagents | Persist stable parent/child links and historical outcomes | [Provider tree](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/subagents.rs) and archive controls require current agent state |
-| Board | Own a read cursor per user, host, workspace and feed generation | [Board](https://github.com/maci0/hexu-ui/blob/main/src/board.rs) posts, replies, server pins and delivery remain plugin-owned. Keep drafts and scroll following local. |
-| Sortie | Last known session status and expiry if the plugin exposes them | [Plugin UI](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/sortie.rs), VM provisioning, credentials, file transfers and commands |
-| Cua | At most a redacted availability indicator | [Computer Use](https://github.com/maci0/hexu-ui/blob/main/src/cua.rs) display streams, input, private desktops and control permissions |
-| Memory | Optional counts by category and last update | [Manager memory](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/memory.rs) text, edits and deletion stay with its current owner. Never copy private memory into a generic index by default. |
+| [Files](https://github.com/maci0/hexu-ui/blob/main/src/state/explorer.rs) | Optional recent references per repository/revision | Listings, unsaved files, editor state, permissions and bounded caches |
+| [Changes](https://github.com/maci0/hexu-ui/blob/main/src/diff_cache.rs) | Counts and review marks per repository/base/head/worktree revision | Diffs, live hunks, split widths, scroll and Git mutations. Invalidate marks on content changes. |
+| [Tasks](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/tasks.rs) | Completed/total and last observed todos per agent | Provider owns todos. Partial omissions never establish completion. |
+| [Disk](https://github.com/maci0/hexu-ui/blob/main/src/worktrees.rs) | Timestamped workspace sizes and trends | Measurement, path resolution and deletion checks |
+| Processes | Reuse Processes summaries | Live trees and actions. Reused PIDs identify different processes. |
+| [Subagents](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/subagents.rs) | Stable parent/child links and historical outcomes | Provider tree and archive controls require current agent state. |
+| [Board](https://github.com/maci0/hexu-ui/blob/main/src/board.rs) | Own cursor per user/host/workspace/feed generation | Plugin owns posts, replies, pins and delivery. Local drafts and scroll following. |
+| [Sortie](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/sortie.rs) | Last status and expiry if exposed | Plugin UI, VM provisioning, credentials, transfers and commands |
+| [Cua](https://github.com/maci0/hexu-ui/blob/main/src/cua.rs) | At most redacted availability | Display streams, input, private desktops and control permissions |
+| [Memory](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/memory.rs) | Optional category counts and last update | Manager retains text, edits and deletion. No generic indexing of private memory by default. |
 
 ## Shared controls and decisions
 
-These are the opportunities that a screen-by-screen migration would miss. Each row describes one reusable result and its limits.
-
-| Consumer | What to share | What stays local or upstream |
+| Consumer | Shared | Local or upstream |
 | --- | --- | --- |
-| [Sidebar](https://github.com/maci0/hexu-ui/blob/main/src/ui/sidebar.rs), inbox, Map, Kanban, [Overview](https://github.com/maci0/hexu-ui/blob/main/src/ui/overview.rs) | One agent summary and one workspace summary, with counts for visible categories | Live permission requests, selected row, subagent visibility, pinned order, naming mode, grouping, hit testing and row heights |
-| [Focus sets and navigation](https://github.com/maci0/hexu-ui/blob/main/src/navigate.rs) | Named sets, project and workspace membership, optional last-visited timestamps | Active set, back/forward stack, held keys, switcher order and temporary filters |
-| [Command center](https://github.com/maci0/hexu-ui/blob/main/src/ui/command_center.rs) and [search](https://github.com/maci0/hexu-ui/blob/main/src/search.rs) | Saved scopes and a bounded historical catalog of IDs and labels | Fuzzy scoring, prefix parsing, keyboard selection and rejecting replies to superseded queries. Keep live transcript search on its existing index. |
-| [Composer](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer.rs), profiles, broadcast, Daybreak and heartbeats | Named recipient groups and non-sensitive model preferences | Resolve every recipient again before sending. Preserve plugin behavior, provider availability, queued messages, attachments, microphone input and drafts. Never auto-send a synced draft. |
-| [Queue](https://github.com/maci0/hexu-ui/blob/main/src/queue.rs), permission prompts and [Manager](https://github.com/maci0/hexu-ui/blob/main/src/manager.rs) | History of observed outcomes and references to unresolved work | Existing APIs own delivery, edit, cancel, approval and memory. Manager actions that navigate or manipulate windows must still reach a specific running client. |
-| [Execution waterfall](https://github.com/maci0/hexu-ui/blob/main/src/ui/execution_timeline.rs), [turn rail](https://github.com/maci0/hexu-ui/blob/main/src/ui/turn_rail.rs) and tool details | Finalized step counts, spans, category durations and outcome per turn | Keep partial tool streams, markdown, hover, crosshairs, turn positions and previews local. Summed parallel durations can exceed wall time. |
-| [Budget notices](https://github.com/maci0/hexu-ui/blob/main/src/budgets.rs), [model hints](https://github.com/maci0/hexu-ui/blob/main/src/ui/mode_rates.rs) and [context bars](https://github.com/maci0/hexu-ui/blob/main/src/compaction.rs) | Threshold crossings, observed compaction points and price revisions scoped to the billing route | Keep current provider capability checks, estimates while typing, formatting and any decision to stop a live agent on the existing path |
-| [Desktop alerts](https://github.com/maci0/hexu-ui/blob/main/src/alerts.rs) and badges | Durable event ID, per-user acknowledgment, optional device claim and expiry | Each OS handles sound, quiet mode, focus, click routing and notification replacement. Delivery across an OS crash cannot be guaranteed exactly once. |
-| [Tabs](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs), splits, workspace presets and [session restore](https://github.com/maci0/hexu-ui/blob/main/src/session.rs) | Explicitly saved layout templates with stable target references | Do not drive another device’s live tabs. Keep monitor geometry, cursor, scroll, open cards, last selection and unsent inputs local. |
-| [Stroll](https://github.com/maci0/hexu-ui/blob/main/src/ui/stroll.rs), [Vibe](https://github.com/maci0/hexu-ui/blob/main/src/band.rs), graph and visual themes | Reuse status transitions and optional historical buckets | Keep audio, animation timing, appearance previews, fonts, motion policy, textures and frame invalidation on device |
-| [Clipboard](https://github.com/maci0/hexu-ui/blob/main/src/clipboard_sync.rs), voice, pairing, terminal, ports and uploads | No new shared payload | Preserve opt-in transport, filtering, OS permissions and short-lived capabilities. Do not persist content through the archive. |
-| [Compact layout](https://github.com/maci0/hexu-ui/blob/main/src/ui/phone.rs) and [mobile bridge](https://github.com/maci0/hexu-ui/blob/main/mobile/src/lib.rs) | Reuse small, versioned read models if a mobile client adopts Vellum | Compact layout and native mobile are different clients. Neither gains support simply because Rust bindings exist. Keep stock connections usable. |
+| [Sidebar](https://github.com/maci0/hexu-ui/blob/main/src/ui/sidebar.rs), inbox, Map, Kanban, [Overview](https://github.com/maci0/hexu-ui/blob/main/src/ui/overview.rs) | Agent and workspace summaries with visible category counts | Live permissions, selection, subagent visibility, pinned order, naming, grouping, hit tests and row heights |
+| [Focus sets and navigation](https://github.com/maci0/hexu-ui/blob/main/src/navigate.rs) | Named sets, project/workspace membership, optional visit times | Active set, history stack, held keys, switcher order and temporary filters |
+| [Command center](https://github.com/maci0/hexu-ui/blob/main/src/ui/command_center.rs) and [search](https://github.com/maci0/hexu-ui/blob/main/src/search.rs) | Saved scopes and bounded historical ID/label catalog | Fuzzy ranking, prefix parsing, keyboard selection, stale-query rejection and existing live transcript index |
+| [Composer](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer.rs), profiles, broadcast, Daybreak and heartbeats | Recipient groups and nonsensitive model preferences | Revalidate recipients before sending. Preserve plugin behavior, provider availability, queues, attachments, microphone and drafts. Never auto-send synced drafts. |
+| [Queue](https://github.com/maci0/hexu-ui/blob/main/src/queue.rs), permission prompts and [Manager](https://github.com/maci0/hexu-ui/blob/main/src/manager.rs) | Observed outcomes and unresolved references | Existing delivery, edit, cancellation, approval and memory APIs. Window actions require a specific running client. |
+| [Execution waterfall](https://github.com/maci0/hexu-ui/blob/main/src/ui/execution_timeline.rs), [turn rail](https://github.com/maci0/hexu-ui/blob/main/src/ui/turn_rail.rs) and tool details | Final step counts, spans, category durations and outcome per turn | Partial streams, Markdown, hover, crosshairs, turn positions and previews. Parallel durations can exceed elapsed time. |
+| [Budget notices](https://github.com/maci0/hexu-ui/blob/main/src/budgets.rs), [model hints](https://github.com/maci0/hexu-ui/blob/main/src/ui/mode_rates.rs) and [context bars](https://github.com/maci0/hexu-ui/blob/main/src/compaction.rs) | Billing-route thresholds crossed, observed compactions and price revisions | Provider checks, typing estimates, formatting and live stop decisions |
+| [Desktop alerts](https://github.com/maci0/hexu-ui/blob/main/src/alerts.rs) and badges | Durable event ID, user acknowledgment, optional device claim and expiry | OS sound, quiet mode, focus, click routing and replacement. OS crashes preclude exactly-once guarantees. |
+| [Tabs](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs), splits, workspace presets and [session restore](https://github.com/maci0/hexu-ui/blob/main/src/session.rs) | Explicitly saved templates with stable targets | Never control another device’s live tabs. Keep monitor geometry, cursor, scroll, open cards, last selection and unsent input local. |
+| [Stroll](https://github.com/maci0/hexu-ui/blob/main/src/ui/stroll.rs), [Vibe](https://github.com/maci0/hexu-ui/blob/main/src/band.rs), graph and visual themes | Status transitions and optional history buckets | Audio, animation timing, appearance previews, fonts, motion policy, textures and frame invalidation |
+| [Clipboard](https://github.com/maci0/hexu-ui/blob/main/src/clipboard_sync.rs), voice, pairing, terminal, ports and uploads | No new payload | Preserve opt-in transport, filtering, OS permissions and short-lived capabilities. Never archive content. |
+| [Compact layout](https://github.com/maci0/hexu-ui/blob/main/src/ui/phone.rs) and [mobile bridge](https://github.com/maci0/hexu-ui/blob/main/mobile/src/lib.rs) | Small versioned read models if adopted | Distinct clients need separate integration beyond Rust bindings. Preserve stock connections. |
 
 ## Five places where the rules matter
 
-The following designs specify what to write, how to handle concurrency and what must still work after a disconnect.
-
 ### 1. Focus sets and Board cursors
 
-**Focus sets are the lowest-risk first feature.** Today [FocusSet::holds](https://github.com/maci0/hexu-ui/blob/main/src/navigate.rs) accepts either a workspace or its project. Preserve that distinction. Adding a project should include tomorrow’s workspaces without writing membership rows for each one.
+**Start with focus sets for lowest risk.** Preserve [FocusSet::holds](https://github.com/maci0/hexu-ui/blob/main/src/navigate.rs) semantics. Project membership includes future workspaces without enumerating them.
 
-Store a set under a stable ID, an owner, a display name and a revision. Store membership separately by set, host, kind and target. Allocate names in the create transaction using the current blank-name fallback and numeric suffix rule. On concurrent edits, use explicit add/remove operations instead of toggles. Retry a repeated add safely. Reject edits to a deleted set and retain a deletion marker until outstanding devices have reconciled. Keep selection by ID on each device. An upstream project deletion should leave a resolvable missing reference until the user removes it.
+- Store set ID, owner, name and revision. Allocate names transactionally using existing blank fallback and numeric suffixes.
+- Key memberships by set, host, kind and target. Use explicit add/remove, allowing safe repeat adds. Select locally by stable set ID.
+- Reject edits after deletion. Retain deletion markers until outstanding devices reconcile. Keep missing upstream project references resolvable until user removal.
 
-**Board has a simpler merge rule.** [mark_read](https://github.com/maci0/hexu-ui/blob/main/src/board.rs) records the maximum post ID. On a first feed without a saved position, the existing code starts at the latest post. Initialize only when both the shared cursor and the prior local position are absent. Otherwise opening a fresh laptop could clear unread posts elsewhere.
+[mark_read](https://github.com/maci0/hexu-ui/blob/main/src/board.rs) takes the maximum post ID. Initialize to latest only after confirming both shared and prior local cursors absent. Otherwise a new laptop could clear unread posts elsewhere.
 
-| Input in one feed generation | Expected result |
-| --- | --- |
-| A has seen 40, B reconnects with 32 | The reducer keeps 40 |
-| Available post IDs are 38, 40, 45 and 49, including replies | Two unread posts. Subtracting 40 from 49 gives the wrong count. |
-| A new device opens the feed before its cursor subscription applies | Wait for the initial result before initializing. Display an unknown badge in the interim. |
-| A feed is recreated and IDs restart at 1 | Use a new verified generation. If no stable generation exists, keep the marker local or offer an explicit reset. |
-
-A cursor sync needs no post bodies. Computing an unread count centrally would additionally require a complete set of visible post IDs, including deletions and replies. Keep that calculation local until the source supplies them.
+- Within one feed generation, keep cursor 40 when another device reconnects at 32. IDs 38, 40, 45 and 49 mean two unread including replies. Count posts, never subtract IDs.
+- Show unknown until initial subscription applies. If recreated IDs restart at 1, verify a new generation or keep markers local/offer explicit reset.
+- Sync without bodies. Count locally until complete visible IDs, deletions and replies support central counting.
 
 ### 2. One status record, several interpretations
 
-[AgentSnapshot::agent_status](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs), [attention_priority](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) and [KanbanLane::from_status](https://github.com/maci0/hexu-ui/blob/main/src/ui/better_paseo.rs) answer different questions. Normalize the snapshot once using the existing Rust logic on the observer. Store the resulting status, its rule version, host, agent, workspace, parent, observation revision, last user message and last activity. Do not send permission bodies or raw error strings to classify rows.
+Normalize once on the observer using Rust [AgentSnapshot::agent_status](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs). Store status, rule version, host, agent, workspace, parent, observation revision, last user message and last activity. Exclude permission bodies and raw errors from classification.
+
+[attention_priority](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) ranks agents. [KanbanLane::from_status](https://github.com/maci0/hexu-ui/blob/main/src/ui/better_paseo.rs) assigns lanes.
 
 | Effective agent status | Attention order | Kanban lane |
 | --- | --- | --- |
@@ -140,81 +127,77 @@ A cursor sync needs no post bodies. Computing an unread count centrally would ad
 | Running | 5 | Running |
 | Idle | 6 | Done |
 
-Archived membership is separate. The order is a comparator, not a rule to show all six statuses in the inbox. A pending permission can win over running. A quota notice may cease to apply after a newer user message. A workspace marked failed by the daemon can be rate limited in hexu-ui. A single persisted “priority” would lose information.
+Keep archive membership and inbox inclusion separate from rank. Pending permissions can outrank running. New messages may supersede quota notices. Daemon failures may appear rate-limited locally. Storing priority alone loses these distinctions.
 
-For an agent move, remove its old workspace contribution and add its new one in the same reducer. If the former newest agent leaves, look up the next newest in an index. Do the same for the most urgent status. Include subagent and ordinary counts separately. A partial page cannot establish that absent agents were removed. Only reconcile absence after a complete snapshot for that scope or an explicit deletion event.
+Move workspace contributions atomically in one reducer. Replace departing newest or most urgent agents by indexed lookup. Count subagents separately. Infer removal only from complete scoped snapshots or explicit deletions, never partial pages.
 
-hexu-ui already has constant-time lookups for waiting counts and latest workspace activity. The gain is a historical or cross-host view when a window lacks full state. Keeping the same indexes live in both places for a single connected desktop could cost more. Compare both paths before removing any local index.
+Local waiting counts and latest activity already have constant-time lookups. Shared indexes help historical or incomplete cross-host views but can cost more on one connected desktop. Compare before retiring local indexes.
 
 ### 3. Sweep, budgets and context estimates
 
-Three seemingly simple indicators have different definitions of time or completeness.
-
-- **Sweep** uses the latest visit or user message, falling back to creation. The selected workspace counts as touched now. Non-idle workspaces stay out. A script touching file timestamps should not postpone review. [Keep lasts 90 days and Snooze lasts a week](https://github.com/maci0/hexu-ui/blob/main/src/ui/sweep.rs). Extend the [deferral experiment](module.ts) with conditional undo. Undo A’s revision only if B has not superseded it. Restore the previous absolute deadline, including no deadline. The demo accepts only positive durations and cannot do this yet.
-- **Budgets** currently treat Pi and OMP usage as cumulative and use lower bounds for rounded totals. Preserve missing values. Never add a cumulative snapshot to a previously accumulated total. Persist separate token and cost threshold transitions by session and policy revision, including recovery below the limit. Record an alert once per crossing. A price estimate from historical statistics is insufficient authority for cancellation.
-- **Compaction** currently remembers the latest positive observation by provider and model. A shared version should also scope by host, settings fingerprint and window size where available. If those settings are unavailable, keep observations separate across hosts. Retain the distinction between an observed point and a provider default.
+- **Sweep** · Idle only. Use latest visit or user message, otherwise creation. Selection counts as now. Ignore file timestamps. [Keep lasts 90 days and Snooze lasts a week](https://github.com/maci0/hexu-ui/blob/main/src/ui/sweep.rs). Extend the [deferral experiment](module.ts) with conditional undo. Undo only unsuperseded revisions, restoring the prior absolute deadline or none. The demo only accepts positive durations.
+- **Budgets** · Pi/OMP totals are cumulative. Never add snapshots to prior totals. Preserve missing values and use rounded totals’ lower bounds. Track token and cost crossings separately by session/policy revision, including recovery. Alert once per crossing. Historical price estimates cannot authorize cancellation.
+- **Compaction** · Preserve latest positive observations per provider/model separately from defaults. Add host, settings fingerprint and window size where available. Never merge hosts when settings are missing.
 
 ### 4. Spydr as a durable coordinator
 
-This is the clearest case for moving substantial logic. [Spydr’s current implementation](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs) advances tasks, saves state, owns a run from one window and handles agent creation, reads, retries and cancellation. [The user guide](../../guides/hexu-ui.md#hive) tells users to keep hexu-ui open for launching agents.
+In [Spydr’s current implementation](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs), one window owns each run, advancing tasks, saving state and handling agent creation, reads, retries and cancellation. [Launches require an open window](../../guides/hexu-ui.md#hive).
 
-A proposed module would own the following private records. Keep sensitive task descriptions and results in host storage unless their replication is explicitly enabled. A reference needs a retention policy of its own if the workflow must outlive provider cleanup.
+Proposed private records follow. Keep sensitive descriptions/results on hosts unless replication is explicitly enabled. References surviving provider cleanup need retention policies.
 
-| Record | Key or index | Invariant |
+| Record | Key | Invariant |
 | --- | --- | --- |
-| Run | Host and run ID | Record the run’s depth choice. Read current host-wide limits and enforce capacity across runs. |
-| Task | Run and task ID, indexed by parent | One parent per child. Enforce configured depth, task and attempt limits, including unlimited options. Only the parent creates children. |
-| Call | Task, attempt, role and worker seat | One logical creation key per call. Keep the returned agent ID even if it differs from the requested ID. |
-| Claim | Call and generation | Only the current holder can advance a claimed call. A lost lease alone does not prove the external operation failed. |
-| Decision | Task and offered result revision | Approve or return only the exact result the reviewer saw |
-| Activity | Run and monotonic sequence | Preserve ordered milestones for reconnecting viewers. Bound the live window independently of archival retention. |
+| Run | Host/run | Save depth. Enforce current host capacity across runs. |
+| Task | Run/task, parent index | Only the sole parent creates children. Respect depth, task and attempt limits including unlimited settings. |
+| Call | Task/attempt/role/worker seat | One creation key. Preserve returned agent ID even if different from requested. |
+| Claim | Call/generation | Only current holder advances. Lease loss cannot prove external failure. |
+| Decision | Task/offered revision | Approve or return exactly the reviewed result. |
+| Activity | Run/monotonic sequence | Ordered reconnect milestones. Bound live data separately from retention. |
 
-The module should advance affected tasks and ancestors instead of scanning every run on every client. Preserve the current transition rules before optimizing them.
+Preserve transitions before optimizing. Advance affected tasks and ancestors without full client scans.
 
-1. A parent waits until all children are closed and unheld. Recheck them when a hold changes. A failed child is not closed.
-2. A ready leaf queues the configured worker seats. A ready parent queues one synthesizer. Keep the decomposer, aggregator and reviewer roles distinct. Enforce total capacity at claim time across simultaneous workers.
-3. An authorized host executor claims a call, records the stable creation key durably and submits it through the existing client protocol. Preserve the identifier before launching. Only use a retry path with a verified daemon deduplication guarantee.
-4. The executor reports the agent ID and result reference. A stale generation cannot advance a task. Reconcile a late successful launch even after a stop so a real agent is never orphaned. Keep sibling results out of worker inputs.
-5. A reviewed root either awaits user approval or closes according to its settings. Rejecting a result invalidates the old offer. Closing a child wakes only the affected ancestors.
-6. A scheduled check identifies expired claims. A new worker first checks the recorded external state. For a lost response on a host without a safe lookup or deduplicated retry, expose an uncertain state for review. Never start another paid run merely because a timer fired.
+1. Parents wait for all children closed and unheld. Failures remain open. Recheck hold changes.
+2. Ready leaves queue configured worker seats, ready parents one synthesizer. Separate decomposer, aggregator and reviewer. Enforce global capacity at claim.
+3. Authorized host executor claims, durably records the stable creation key **before launch**, then submits via existing client protocol. Retry only with verified daemon deduplication.
+4. Report agent ID and result reference. Reject stale advancement. Reconcile late launches even after stop to prevent orphan agents. Never expose sibling results to workers.
+5. Reviewed roots await approval or close per settings. Rejection invalidates offers. Child closure wakes affected ancestors only.
+6. Schedule expiry checks. Replacement workers inspect recorded external state first. Without safe lookup or deduplicated retry, flag lost replies as uncertain for review. **Timers alone never justify paid reruns.**
 
-**Migration boundary:** import an inactive run or create a new Vellum-owned run. Never let the current window scheduler and a host worker both advance the same run. Existing local runs keep their original owner until handed over. Losing Vellum should freeze new claims while the executor saves observations for reconciliation. Stock agent controls remain usable.
+Import inactive runs or create Vellum-owned runs. Existing runs retain window ownership until handoff. Never advance from both window and worker. During outages freeze claims, save executor observations for reconciliation and retain stock agent controls.
 
 ### 5. Arena and bug reports
 
-Reuse the claim and decision rules only after the Spydr executor is reliable.
+Reuse claim and decision rules only after the Spydr executor proves reliable.
 
-- [Arena](https://github.com/maci0/hexu-ui/blob/main/src/arena.rs) needs two successful final submissions before creating one judge call. Partial text followed by an error is insufficient. Preserve first-line verdict parsing and the cancellation of late-created agents. Closing a window currently has consequences for work in flight. Explicitly choose whether a new round should continue in the background.
-- [Bug reports](https://github.com/maci0/hexu-ui/blob/main/src/bug_reports.rs) have Cause, Issue, Fix and Pull steps with separate consent. Store a versioned decision against the exact target and artifact. A changed patch invalidates earlier approval. A host must recheck the sandbox and repository before acting. Reconcile an existing issue or pull request after a lost reply before retrying. Never grant unattended publishing merely because a database row changed.
+- [Arena](https://github.com/maci0/hexu-ui/blob/main/src/arena.rs) · Require two successful final submissions before one judge call. Partial text followed by failure never qualifies. Preserve first-line parsing and late-agent cancellation. Closing windows currently affects active work. Explicitly decide background continuation per new round.
+- [Bug reports](https://github.com/maci0/hexu-ui/blob/main/src/bug_reports.rs) · Require separate Cause, Issue, Fix and Pull consent. Version decisions against exact targets and artifacts. Changed patches invalidate approval. Hosts recheck sandbox and repository. Reconcile existing issues/PRs before retrying lost replies. Row changes never authorize unattended publishing.
 
 ## Subscription lifetime and recovery
 
-The [history design](history.md#how-the-ui-reads-history) shows how the client combines archived turns with live streams. Do not stream the entire archive to reconstruct an ordinary sidebar.
+[Combine archived turns and live streams](history.md#how-the-ui-reads-history) without streaming entire archives for sidebars.
 
-| Lifetime | Subscribe to | Release or recover |
-| --- | --- | --- |
-| Signed-in user | Accessible hosts, named focus sets, small preferences and counts | On logout or access loss, clear protected rows, cached previews and subscriptions for that identity |
-| Selected host | Active workspace summaries and the viewer’s relevant cursors | Change the connection generation on switch. Discard late callbacks from the prior generation. |
-| Visible screen | A bounded page of cards, one run’s task tree, one neighborhood of the graph or a visible date range | Replace subscriptions as scope changes. Bound overlapping pages and deduplicate by stable ID. |
-| Historical detail | A page before a stable time and ID boundary, with a fixed observation cutoff if consistency is required | Explicitly load older pages. New arrivals should not move the reader’s current selection. |
-| Active interaction | No new database dependency | Keystrokes, pointer movement, scrolling and frame construction use ready local data |
+- **User** · Subscribe to accessible hosts, named sets, small preferences and counts. On logout/access loss drop protected rows, cached previews and subscriptions for that identity. For immediate revocation forbid offline access.
+- **Host** · Active workspace summaries and relevant viewer cursors. Advance generation on switch. Discard stale callbacks.
+- **Screen** · Bound cards, one run tree, graph neighborhood or visible dates. Replace on scope changes. Limit overlapping pages and deduplicate stable IDs.
+- **History** · Page explicitly before stable time/ID boundaries. Fix observation cutoff when consistency matters. Preserve selection across arrivals.
+- **Interaction** · Keystrokes, pointer, scrolling and frames depend only on ready local data.
 
-Process SDK callbacks on a worker. Publish coherent batches to the UI. Apply them through the existing state change mechanism and invalidate affected [retained panes](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs). A subscription’s initial snapshot must replace only its own scope. Removing a row from a page does not establish deletion in the archive. On permission loss, stop serving previously cached protected data. If immediate revocation is required, disallow offline access to that class of records.
+Process SDK callbacks on workers. Apply coherent batches through existing UI state changes. Invalidate affected [retained panes](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs). Initial snapshots replace only subscribed scope. Page eviction never implies archive deletion.
 
-Use additive [schema migrations](https://spacetimedb.com/docs/databases/automatic-migrations/) and version public views separately from the daemon protocol. Keep an older client in the release test. If the module is incompatible, disable its integration for that connection. Never fall back to starting a second workflow coordinator.
+Use additive [schema migrations](https://spacetimedb.com/docs/databases/automatic-migrations/). Version public views independently of daemon protocol. Release-test an older client. Disable incompatible modules per connection. Never start a fallback coordinator.
 
 ## Decision and verification plan
 
-Evaluate each phase separately. Run synthetic data in isolated homes with a pinned upstream daemon and the fork. Keep live providers and chargeable external actions out of fault injection.
+Test phases separately on isolated synthetic homes with pinned upstream daemon and fork. Exclude live providers and billable actions from fault injection.
 
-| Phase | Evidence to collect | Reject or revise the design if… |
+| Phase | Exercise | Reject or revise on |
 | --- | --- | --- |
-| 1. Focus sets, Board cursors and Sweep | Two clients edit concurrently. Reconnect an old device, reset a feed, undo a superseded deferral, revoke access and sign in as another user. | An offline edit reverses a newer decision, unread counts disappear, or a prior user’s data remains visible. |
-| 2. Archive and history | Capture provider-only and daemon sessions. Remove fixture roots, wipe client caches and restore from backup on a fresh client. Compare graph links, token buckets and coverage against known inputs. | Missing data looks complete, a deleted session reappears after intentional purge, or totals double count. |
-| 3. Status views | Feed identical snapshot sequences to existing Rust indexes and the module. Include partial pages, an agent move, subagent filters, a quota stop and new work. Compare every transition. | The active client regresses behind its current daemon, or summaries disagree without an explicit coverage gap. |
-| 4. Spydr | Compare transition logs against the [existing Spydr tests](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs). Kill the worker before submission, after creation but before acknowledgment, during result collection and after approval. Race two claimants. | A paid action is duplicated, a sibling sees another worker’s result, a paused parent advances, or a late-created agent escapes reconciliation. |
-| 5. Optional integrations | Replay Arena cancellation and changed-artifact consent cases with fake executors. Exercise a stock client concurrently. | A background action runs without current authority or compatibility requires patching upstream. |
+| 1. Focus, Board, Sweep | Concurrent edits from two clients, stale reconnect, feed reset, superseded undo, revocation and user switch | Reversed newer decisions, lost unread counts or exposed prior data |
+| 2. Archive | Capture provider-only and daemon sessions, remove fixtures, wipe caches, restore backup on fresh client. Check graph links, token buckets and coverage against fixtures. | Hidden gaps, resurrected purges or double counting |
+| 3. Status | Compare every Rust index/module transition on identical partial pages, moves, subagent filters, quota stop and new work | Client lagging current daemon or unexplained summary differences without coverage gaps |
+| 4. Spydr | Compare logs against [existing Spydr tests](https://github.com/maci0/hexu-ui/blob/main/src/spydr.rs). Race claimants. Kill worker before submission, between creation and acknowledgment, during collection and after approval. | Duplicate paid actions, sibling leakage, paused parent advancement or unreconciled late agents |
+| 5. Optional | Replay Arena cancellation and changed-artifact consent with fake executors alongside stock client | Unauthorized background effects or required upstream patches |
 
-For each phase compare local-only, connected and reconnecting modes on identical inputs. Record bytes and rows per initial subscription, update fan-out, reducer time, worker CPU, peak client and server memory, disk growth, cold start and time to visible change. For desktop changes measure whole-frame p50/p95/p99, cycles and instructions separately from GPU time. Track how many local writers and reconciliation paths can actually be retired. No benchmark or code-size reduction is claimed here.
+Compare identical local-only, connected and reconnecting inputs per phase. Measure initial subscription bytes/rows, update fan-out, reducer latency, worker CPU, peak client/server memory, disk growth, cold start and visible latency. Separate whole-frame p50/p95/p99, cycles and instructions from GPU time. Count removable writers and reconciliation paths. No measured savings claimed.
 
-**Decision rule:** a single-device deployment that only needs durable history should first compare against a collector writing SQLite. Vellum earns its ongoing operational cost when multiple clients share decisions or a workflow must continue without a window. A complete rewrite of the UI state model is unnecessary for either benefit.
+**Decision** · Compare SQLite collection first for single-device history. Shared decisions or window-independent workflows can justify Vellum’s operating costs without rewriting UI state.

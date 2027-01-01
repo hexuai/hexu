@@ -1,10 +1,10 @@
 # Recipe: Adding a plugin
 
-Create a plugin with daemon RPCs, a native `hexu-ui` screen, typed settings, and Manager actions, then verify both halves end to end. For the full walkthrough and troubleshooting table, see [Write and ship a plugin](../guides/writing-plugins.md).
+Build and test a native screen, daemon RPCs, typed settings and Manager actions. See the [walkthrough and troubleshooting guide](../guides/writing-plugins.md).
 
 ## 1. Scaffold a self-contained plugin folder
 
-Copy [`examples/plugins/external-repo-starter/hexu-plugin/`](../../examples/plugins/external-repo-starter/hexu-plugin/) or start with this layout inside your tool repository:
+Copy the [starter](../../examples/plugins/external-repo-starter/hexu-plugin/) into your tool repository or create this layout.
 
 ```text
 my-tool/
@@ -15,21 +15,22 @@ my-tool/
     index.hexu.tsx      # native hexu/plugin UI (Tools page, slash command, actions)
 ```
 
-- **Choose your client adapter:** Use `index.hexu.tsx` (`hexu/plugin`) for native `hexu-ui`, add `index.client.tsx` (`@getpaseo/plugin/client`) if you also target Paseo React Native web/mobile clients, or omit the client entry and declare `"rpc": true` under `managerActions` for a headless Manager plugin. See [plugin interface](../reference/plugin-interface.md#adapters).
-- **Expose read-only summaries:** Add `managerSummary` in the manifest and implement RPC `manager.summary` following the [plugin summary contract](../reference/plugin-summaries.md).
+For [dual clients](../reference/plugin-interface.md#adapters), add `index.client.tsx` (`@getpaseo/plugin/client`). Headless plugins omit clients and set `"rpc": true` per `managerActions` entry. For read-only summaries, declare `managerSummary` and implement [`manager.summary`](../reference/plugin-summaries.md).
 
 ## 2. Link and test on a local daemon
+
+Review the source before enabling. Set the manifest ID to `my-tool` for this example.
 
 ```sh
 hexu plugin discover ./my-tool --json
 hexu plugin add ./my-tool --plugin my-tool --link --enable
 ```
 
-In `hexu-ui`, enable **Settings → Plugins → Run compiled plugins**, click **Compile** on your plugin row, and verify your page or Manager action. After editing server code on a running test daemon, use the installed backend CLI. Its `hexud` compatibility alias supports `hexud plugin reload <id>` and `hexud plugin logs <id>`.
+Start the test daemon with the new configuration. [Compile and verify](../guides/writing-plugins.md#install-your-first-plugin-in-five-minutes) your page or Manager action in `hexu-ui`. [Reload server edits and check logs](../guides/writing-plugins.md#verify-both-halves).
 
 ## 3. Validate compilation and contracts
 
-From the [server checkout](https://github.com/maci0/hexu-server), prepare the compiler with `make porffor-deps` and `make porffor-compiler`. From the umbrella checkout, set `porffor_checkout` to the prepared compiler source directory.
+In [hexu-server](https://github.com/maci0/hexu-server), run `make porffor-deps` then `make porffor-compiler`. From the umbrella checkout, use the prepared compiler source directory.
 
 ```sh
 porffor_checkout=/path/to/prepared/porffor
@@ -43,4 +44,4 @@ node ../hexu-server/scripts/build-porffor-plugin-so.mjs \
 node ../hexu-server/scripts/porffor-plugin-error-check.ts "$porffor_checkout"
 ```
 
-See the [plugin examples gallery](../../examples/plugins/README.md) for runnable patterns across all adapters.
+[Runnable examples by adapter](../../examples/plugins/README.md)

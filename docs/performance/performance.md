@@ -1,17 +1,17 @@
 # Performance
 
-[Benchmark reports](#performance-document-set) hold comparisons and raw data; [measurement log](#measurement-log) indexes changes, conditions, and rejections.
+[Reports and data](#performance-document-set) · [Changes, conditions and rejections](#measurement-log)
 
 [Docs](../README.md) · [Desktop](performance-hexu-ui.md) · [Daemon](performance-runtime.md) · [Benchmarks](benchmarks/)
 
 ## Performance Document Set
 
-Run commands from the umbrella checkout with sibling component repositories unless a section specifies another directory. The measurement log records historical binary names, targets and flags from the measured revisions.
+Unless specified, run from the umbrella checkout with sibling repositories. Log entries retain historical binaries, targets and flags.
 
-HTML files are interactive local reports; JSON files hold raw data.
+Open HTML reports locally for interaction or JSON for raw data.
 
 - [hexu-ui frame budgets, scaling, flamegraphs](performance-hexu-ui.md): retained GPU panels, `N=1..100K`, Find, Markdown, skills ([report](benchmarks/hexu-ui-perf.html), [JSON](benchmarks/hexu-ui-perf.json), [render frames JSON](benchmarks/hexu-ui-render-frames.json), [flamegraphs](performance-hexu-ui.md#interactive-flamegraph-and-regression-index))
-- Desktop measurements in JSON cover [interactions](benchmarks/hexu-ui-interactions.json), [render occlusion](benchmarks/hexu-ui-render-occlusion.json), [sub-millisecond frames and tabs](benchmarks/hexu-ui-sub1ms-and-tabs.json), and [conversation and workspace switching](benchmarks/hexu-ui-perf-log-tables.json).
+- Desktop JSON · [Interactions](benchmarks/hexu-ui-interactions.json), [occlusion](benchmarks/hexu-ui-render-occlusion.json), [sub-millisecond frames and tabs](benchmarks/hexu-ui-sub1ms-and-tabs.json), [conversation and workspace switches](benchmarks/hexu-ui-perf-log-tables.json)
 - [Native Porffor runtime & subsystems](performance-runtime.md): vs Node, patches 24-26, PTY, `node:sqlite`, `deps/xterm` ([flamegraph](benchmarks/porffor-flamegraph.html), [primitive sweep](benchmarks/porffor-primitive-sweep.html), [PTY JSON](benchmarks/porffor-pty-bench.json))
 - [Desktop pickers & web turn timing](../research/picker-performance.md) ([report](benchmarks/hexu-ui-pickers.html), [desktop check](benchmarks/hexu-ui-desktop-check.html), [profiles](benchmarks/picker-profiles/))
 - [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](../research/turso-vs-sqlite.md) ([report](benchmarks/turso-vs-sqlite.html), [JSON](benchmarks/turso-vs-sqlite.json))
@@ -21,9 +21,9 @@ HTML files are interactive local reports; JSON files hold raw data.
 
 ## UI interaction benchmark
 
-The [interaction suite](https://github.com/maci0/hexu-ui/blob/main/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820 against a synthetic daemon. It asserts each destination in the sidebar, Explorer, lightbox, command palette and view-switching tour. The fixtures contain multiple workspaces and tabs, conversation history with two PNG previews, a file tree, diffs, Board posts, schedules, Spydr runs, a process snapshot and agent relationships.
+The [interaction suite](https://github.com/maci0/hexu-ui/blob/main/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820, checking sidebar, Explorer, lightbox, palette and tour destinations. A synthetic daemon supplies multiple workspaces and tabs, history with two PNG previews, files, diffs, Board posts, schedules, Spydr runs, processes and agent relationships.
 
-Build and run from the repository root. Give each run a fresh state directory and keep the adapter, CPU affinity and round count fixed across builds.
+Compare release builds in ABABAB order with fresh state per run. Fix adapter, CPU affinity and rounds. Save each JSON file to compare distributions and within-build variation before inferring effects.
 
 ```sh
 cargo build --manifest-path ../hexu-ui/Cargo.toml --locked --release --features bench
@@ -33,17 +33,17 @@ HEXU_HOME="$bench_home/hexu" XDG_CONFIG_HOME="$bench_home/config" \
   ../hexu-ui/target/release/hexu-ui --bench-interactions --bench-json > interactions.json
 ```
 
-The human-readable table goes to stderr. Add `--bench-json` for the JSON summary and individual samples on stdout. `HEXU_UI_FRAMES` sets the number of rounds and defaults to 120. A rehearsal discovers the controls via accessibility bounds before sampling. Each round starts each route with a fresh app and reverses the cold and hover order every other round.
+Tables go to stderr. `--bench-json` sends summaries and samples to stdout. After rehearsing with accessibility bounds, each round (`HEXU_UI_FRAMES`, default 120) starts fresh apps per route, alternating cold/hover order.
 
-- CPU frame time spans input processing, layout, tessellation, upload and queue submission. JSON also includes calling-thread CPU time. Linux perf events count instructions and cycles on the calling thread. The allocation counter covers the process and can include concurrent worker activity.
-- GPU time covers the render pass. Timestamp readback and device waits happen outside the CPU interval. Unsupported timestamp or performance counters appear as `n/a` in the table and `null` in JSON.
-- Tour transitions include the pointer-down, pointer-up and next frame. `tour.overall` pools the frames of the tour. Report p50/p95/p99 and the maximum per-frame CPU time. Instructions, cycles and allocations in the table are per-frame medians.
-- Each tab sample starts with the destination timeline and attachment bytes loaded. The inline Markdown image arrives through the synthetic daemon. The hover path advances the input clock to the 50 ms prefetch deadline, replays the response and waits for both previews before clicking. The cold path replays that response after first paint. The benchmark counts raster jobs queued and mock image requests through first paint. It reports ready dimensions for both sources and sums the absolute height change of their two rows between first paint and settled paint. Worker waits are outside the measured intervals.
-- For comparison, run two release builds in alternating ABABAB order with matching settings. Keep each run's raw JSON. Compare the distributions and within-build spread before attributing a difference to a change.
+- CPU frames include input, layout, tessellation, upload and queue submission. JSON adds calling-thread CPU time. Tables report per-frame median instructions and cycles (Linux perf, calling thread) and allocations (process-wide, including concurrent workers).
+- GPU time measures the render pass. CPU timing excludes timestamp readback and device waits. Unsupported counters show `n/a` (table) or `null` (JSON).
+- Tours count pointer-down, pointer-up and the following frame. `tour.overall` pools them. Report per-frame CPU p50/p95/p99 and maximum.
+- Tabs preload destination history and attachment bytes. Hover advances to the 50 ms prefetch deadline, replays the daemon’s inline Markdown image response and awaits both previews before clicking. Cold replays after first paint. Timing excludes worker waits.
+- Count queued raster jobs and mock image requests through first paint. Report both sources’ dimension readiness and sum absolute row-height changes from first to settled paint.
 
 ### Linux release baseline
 
-Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Radeon RX 7900 XTX (RADV NAVI31) (Mesa 26.3.3-arch3.1). Each run uses 120 rounds pinned to logical CPUs 2,5,10,8. The time triples are p50/p95/p99. The measured implementation is `776edd74`, based on main at `0280e784`. Each cell is the median of the three runs except CPU max, which is the largest frame observed across the runs. GPU times measure the render pass. Windows and macOS are unchecked.
+Linux release `776edd74` (main `0280e784`), Rust 1.101.0, AMD Ryzen 9 9950X, Radeon RX 7900 XTX (RADV NAVI31, Mesa 26.3.3-arch3.1). Three 120-round runs pinned to logical CPUs 2,5,10,8. Cells show run medians (triples p50/p95/p99) except CPU max (worst frame overall). Windows and macOS unchecked.
 
 | Transition | Frames | CPU µs | CPU max µs | GPU µs | Instructions | Cycles | Allocations |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -92,36 +92,41 @@ Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Rade
 | `tour.split_to_conversation` | 360 | 1056/3571/5658 | 164142 | 17/18/18 | 3001117 | 5066088 | 1641 |
 | `tour.spydr_to_resources` | 360 | 732/10645/16760 | 110151 | 15/18/18 | 1938392 | 3568780 | 1074 |
 
-Image work counts and layout deltas pool the three runs.
+Image counts and layout changes pool all three runs.
 
 | First paint | Dimensions ready, min | Image requests, max | Decodes queued, max | Row height delta, p50/p95/p99/max pt |
 | --- | ---: | ---: | ---: | ---: |
 | `tab.cold.first_paint` | 0/2 | 1 | 1 | 80.0/80.0/108.0/108.0 |
 | `tab.hover.first_paint` | 2/2 | 0 | 0 | 0.0/0.0/0.0/0.0 |
 
-The shared host produced tour CPU p50 values of 2,484, 1,031 and 981 µs across the three runs. The median calling-thread CPU p50/p95/p99 is 960/5,190/8,973 µs. The image work counts and zero prefetched layout delta hold in all 360 pairs.
+Shared-host tour CPU p50 by run was 2,484/1,031/981 µs. Median calling-thread p50/p95/p99 was 960/5,190/8,973 µs. All 360 pairs reproduced the image counts and zero hover layout shift.
 
-From `hexu-ui`, run `cargo test --locked -j 16 --features bench -- bench tab_prefetch`. The Linux test run reports 16 passed, 0 failed, 2 ignored and 2,605 filtered out. Bypassing hover prefetch in the test process trips the first-frame image readiness assertion.
+Linux, from `hexu-ui` · `cargo test --locked -j 16 --features bench -- bench tab_prefetch` passed 16, failed 0, ignored 2 and filtered 2,605. Bypassing hover prefetch failed first-frame image readiness.
 
 ### Interaction costs with targeted invalidation
 
-The first 120-round run at `6a9698b7` plus the fixture repair in `1b2857f7` ranked hover first paint (2,863 µs), cold first paint (2,598), palette jump (2,578), file content (2,384), palette open (2,230), highlight (2,165) and schedule content (1,864) highest by whole-frame p50. The new Explorer request ID was missing in both halves of the fixture's file exchange, so the merged revision did not compile with `bench`. Both builds echo the ID and use the same benchmark inputs and assertions.
+At `6a9698b7`, both fixture endpoints lacked the new Explorer request ID, breaking `bench` compilation. Both builds use the `1b2857f7` repair (echo ID, matching upstream `400dea10`), identical inputs and assertions.
 
-The tour's largest tails were Graph to Settings and Spydr to Resources at 12,726 and 8,683 µs p95. Their pointer-up frames alone took 26.69M and 19.44M instructions at p50. The input has 12 workspaces, 32 history items per conversation before previews, two images, 80 lines of Rust, 12 schedules, 36 processes and eight Spydr runs.
+These transitions had the highest whole-frame p50 times (µs) in the first 120-round run.
 
-- File, Explorer, image and schedule replies mark their consumers. Obsolete file replies leave panes alone. A primary press to the right of the sidebar may use the preceding clean sidebar picture once, before dispatch to the rail or page. Releases and retries repaint. Palette navigation accepts redundant empty modifier events.
-- Clipped theme cards keep their widget and layout. Drag readers share the press snapshot. The view comparison borrows the current selection.
-- The graph worker samples grain and eddies once per point across six 680 × 512 maps and the small discs. It stops atlas generation when its owning view is destroyed. Switching away with the view still alive keeps the worker. Repeated app teardown in this suite magnifies the benefit of cancellation.
+- First paint, hover 2,863 and cold 2,598
+- Palette jump 2,578, file content 2,384, palette open 2,230, highlight 2,165, schedule content 1,864
 
-Use the [interaction benchmark](#ui-interaction-benchmark) build and environment above with `/usr/bin/time -v taskset -c 2,5,10,8 "$binary" --bench-interactions --bench-json`. A is `1b2857f7` and B is `f311515d` (subsequent changes affect only tests and docs). The fixture repair matches upstream `400dea10`. Both use Rust 1.101.0 on Linux with the same Ryzen 9 9950X, RX 7900 XTX and RADV Mesa 26.3.3-arch3.1 as the earlier baseline. Neither build has libghostty-vt. The six runs alternate ABABAB with fresh homes and 120 rounds apiece.
+Worst tour transitions (p95 µs, pointer-up p50 instructions) were Graph → Settings (12,726, 26.69M) and Spydr → Resources (8,683, 19.44M). Inputs included 12 workspaces, 32 history items per conversation before previews, two images, 80 Rust lines, 12 schedules, 36 processes and eight Spydr runs.
 
-The table reports whole-frame CPU preparation through queue submission, with GPU pass time separate. Triples give p50/p95/p99 in µs. Arrows run from A to B. Each value is the median of three runs except max, the worst frame across three. The p50 delta uses unrounded times. Instructions and cycles count user space on the calling thread. Allocation counts cover the process. All three counters are per-frame medians. First paint and press can report the same frame. The tour total pools its steps.
+- File, Explorer, image and schedule replies mark consumers. Stale file replies spare panes. Before rail/page dispatch, primary presses right of the sidebar may reuse its previous clean picture once. Releases and retries repaint. Palette navigation tolerates redundant empty modifier events.
+- Clipped theme cards retain widgets and layout. Drag readers share a press snapshot. View comparisons borrow the selection.
+- The graph worker samples grain and eddies once per point across six 680 × 512 maps and small discs. Destroying the view cancels atlas generation. Switching away keeps it running. Frequent test teardown magnifies cancellation savings.
 
-**No transition reached a 99% latency cut.** Four of 44 rows had lower p50, four had lower p95 and eleven had lower p99. Only hover preparation separated the builds across all three runs at each percentile. Its p50 fell 56.8%, instructions 71.1%, cycles 58.2% and allocations 72.8%. Explorer expansion, conversation to split and Resources to Graph had lower p50 with overlapping ranges.
+Compare A (`1b2857f7`) → B (`f311515d`, later edits only tests/docs). Use the [benchmark setup](#ui-interaction-benchmark) and [Linux baseline](#linux-release-baseline) hardware, driver and toolchain without libghostty-vt. Run ABABAB with fresh homes, 120 rounds each and `/usr/bin/time -v taskset -c 2,5,10,8 "$binary" --bench-interactions --bench-json`.
 
-The other 40 rows had higher p50. Hover and cold first paint took 12.1% and 13.8% longer despite 7.0% and 7.8% fewer instructions. Palette jump rose 32.8% with nearly unchanged instructions. Tour p99 rose 27.1%. The shared host's one-minute load ranged from 23 to 40 at run boundaries. All six processes ran on the normal scheduler at nice -4. The spread precludes a general speedup claim.
+Use baseline timing and aggregation per build (µs). CPU p50 deltas use unrounded values. Calling-thread instructions and cycles count user space. Press and first paint may coincide.
 
-All 360 hover samples per build had both dimensions ready at first paint, zero requests and decodes queued through first paint, and 0.0 pt row height change. On both cold paths, minimum readiness was 0/2, maximum requests and decodes were one each, and p50/p95/p99/max height changes were 80/108/108/108 pt.
+**No transition cut latency 99%.** Of 44 rows, 4 improved p50, 4 p95 and 11 p99. Only hover preparation showed non-overlapping run ranges at every percentile (p50 −56.8%, instructions −71.1%, cycles −58.2%, allocations −72.8%). Other p50 improvements overlapped (Explorer expansion, conversation → split, Resources → Graph).
+
+The remaining 40 p50s rose. Hover/cold first paint rose 12.1%/13.8% despite 7.0%/7.8% fewer instructions. Palette jump rose 32.8% at nearly constant instructions. Tour p99 rose 27.1%. All six used normal scheduling, nice -4. Shared-host one-minute load at run boundaries ranged 23–40. The spread prevents a general speedup claim.
+
+Per build, all 360 hover samples had both dimensions ready, zero requests or queued decodes through first paint and 0.0 pt shift. Cold readiness reached a minimum of 0/2, requests and decodes peaked at one each, and shift p50/p95/p99/max was 80/108/108/108 pt.
 
 | Transition | CPU µs A | CPU µs B | p50 Δ | Max µs | GPU µs | Instructions | Cycles | Allocations |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -173,7 +178,7 @@ All 360 hover samples per build had both dimensions ready at first paint, zero r
 <details>
 <summary>Run spread and calling-thread CPU time</summary>
 
-Each CPU p50 column lists the three runs in order. Tail deltas use whole-frame CPU time. Thread triples exclude time off CPU.
+CPU p50 values follow run order. Tail deltas cover whole frames. Thread triples exclude off-CPU time.
 
 | Transition | A p50 µs | B p50 µs | p95 Δ | p99 Δ | Thread µs | Instructions Δ | Cycles Δ | Allocations Δ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -224,7 +229,7 @@ Each CPU p50 column lists the three runs in order. Tail deltas use whole-frame C
 
 </details>
 
-Total process times include workers and untimed setup. Peak RSS is in KiB.
+Both process tables include workers and untimed setup. Peak RSS uses KiB.
 
 | Run | User s | System s | Peak RSS |
 |---|---:|---:|---:|
@@ -235,14 +240,14 @@ Total process times include workers and untimed setup. Peak RSS is in KiB.
 | A9 | 99.57 | 2.73 | 421812 |
 | B9 | 54.47 | 3.02 | 333496 |
 
-No new workers or cross-frame caches were added. Two separate 12-round profiles (`perf record -e cycles:u -F 1999`) attributed 65.99% of 39.21B sampled cycles to `paseo-graph` on A and 23.06% of 23.66B on B. Image previews accounted for 0.37% and 0.73%, grammar for 0.18% and 0.36%. These are process profiles under different host loads. They identify worker costs outside the UI counters.
+No added workers or cross-frame caches. Separate 12-round process profiles (`perf record -e cycles:u -F 1999`) captured worker costs outside UI counters under different host loads. Of 39.21B/23.66B sampled cycles (A/B), `paseo-graph` took 65.99%/23.06%, image previews 0.37%/0.73% and grammar 0.18%/0.36%.
 
-Painting every pane directly increased work. In two alternating 12-round B trials with normal retention then `HEXU_UI_PANES=0`, hover preparation went from 818,024 to 2,600,264 instructions and 543 to 1,413 allocations, then from 817,934 to 2,597,684 and 526 to 1,399. Tour p50 instructions rose from 2.65M and 2.66M to 2.94M. Wall times varied too widely to infer a speedup.
+Direct painting increased work. Two alternating 12-round B trials (retained → `HEXU_UI_PANES=0`) raised hover preparation instructions from 818,024 → 2,600,264 and 817,934 → 2,597,684, allocations from 543 → 1,413 and 526 → 1,399, and tour p50 instructions from 2.65M and 2.66M to 2.94M. Wall-time variation precludes speedup claims.
 
 <details>
 <summary>Excluded comparison under shifting host load</summary>
 
-An initial attempt switched scheduling class from normal on A to idle on B and stopped before B finished. A subsequent full ABABAB series stayed at normal priority but the shared host's one-minute load fell from 72 to 23. All 44 CPU medians fell, yet every row's A and B p50 ranges overlapped. For example, palette jump p50 ran at 6,905/6,449/1,664 µs on A and 6,611/2,067/2,953 µs on B with only 0.1% more instructions. These results use the same columns as the main comparison and do not establish speedups.
+Aborted before B finished when scheduling changed from normal (A) to idle (B). A full normal-priority ABABAB rerun saw shared-host one-minute load drop 72 → 23. All 44 CPU medians fell with overlapping p50 ranges. Palette jump p50 (µs) was 6,905/6,449/1,664 vs 6,611/2,067/2,953 (+0.1% instructions). Same columns as above. No demonstrated speedup.
 
 | Transition | CPU µs A | CPU µs B | p50 Δ | Max µs | GPU µs | Instructions | Cycles | Allocations |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -291,7 +296,7 @@ An initial attempt switched scheduling class from normal on A to idle on B and s
 | `tour.split_to_conversation` | 2516/6055/8321 | 867/3986/6146 | -65.6% | 14301 → 28597 | 17/18/18 → 17/19/19 | 3002825 → 2116169 | 11443525 → 4338044 | 1633 → 1052 |
 | `tour.spydr_to_resources` | 3159/19801/24879 | 1017/9130/12683 | -67.8% | 31838 → 29209 | 15/18/18 → 15/18/18 | 1969857 → 1967529 | 9738742 → 5108103 | 1069 → 1067 |
 
-Total process times include workers and untimed setup. Peak RSS is in KiB.
+Peak RSS in KiB.
 
 | Run | User s | System s | Peak RSS |
 |---|---:|---:|---:|
@@ -304,16 +309,20 @@ Total process times include workers and untimed setup. Peak RSS is in KiB.
 
 </details>
 
-Both `--bench-digest` outputs contain 1,363 identical lines (SHA-256 `2c578a7c100d251ceab16108095e32a6e63704b208192dcdc0818635a9a43c8a`). Use the same config path for comparisons because Settings displays it. Under Xvfb at 1440 × 960 with motion and the HUD disabled, an isolated disconnected window produced byte-identical kept and fresh PNGs at all four stops in each build. The corresponding PNGs also match across builds. The shots cover settled views. The press test compares shapes on the input frame.
+Both `--bench-digest` outputs matched across 1,363 lines (SHA-256 `2c578a7c100d251ceab16108095e32a6e63704b208192dcdc0818635a9a43c8a`). Use identical config paths because Settings displays them. At four settled stops, kept and fresh PNGs matched byte-for-byte within and across builds (isolated disconnected Xvfb window, 1440 × 960, motion and HUD off). The press test compares input-frame shapes.
 
 ```sh
 HEXU_UI_SCRIPT='warm=1,point.0.92.0.15=0.7,shot=6,view.Schedules=1,shot=6,view.Settings=1,shot=6,notch.0.65.0.66=1.3,shot=6' \
   HEXU_UI_SHOTS="$shots" "$binary" --url ws://127.0.0.1:49328/ws --no-builtin-plugins
 ```
 
-Linux `cargo test --locked --features bench` in `hexu-ui` with `ionice -c 2 -n 4` passed 2,641, failed 2 and ignored 12. Both failures also reproduce on A. The palette scroll test measures 4 pt instead of 11 pt of overhang and the refreshing subscriptions test expects spinner motion. Without an explicit starting I/O priority the priority restoration test also failed on A and B. Windows and macOS are unchecked.
+Linux, `hexu-ui` · `ionice -c 2 -n 4` with `cargo test --locked --features bench` passed 2,641, failed 2, ignored 12. Both failures reproduce on A (palette overhang 4 pt vs expected 11 pt, subscriptions refresh expects spinner motion). Without explicit initial I/O priority, restoration also failed on both builds. Windows and macOS unchecked.
 
-From `hexu-ui`, the 64 focused tests passed both in parallel and serially (0 failed, 0 ignored, 2,591 filtered out). The viewport and revision prefetch test previously raced worker completion. A test-only barrier now holds both new jobs pending through the existing assertions. Seven planted faults each failed the corresponding check before restoration. They disabled sidebar reuse, rejected empty palette modifier notifications, invalidated all panes, deep-cloned the drag snapshot, painted clipped labels, ignored graph cancellation and perturbed the shared grain sample.
+In `hexu-ui`, 64 focused tests passed serially and in parallel (0 failed, 0 ignored, 2,591 filtered). A test barrier fixes the viewport/revision prefetch race by holding both new jobs pending through assertions. Checks caught all seven temporary faults.
+
+- Disabled sidebar reuse, rejected empty palette modifier notifications, invalidated every pane
+- Deep-cloned drag snapshot, painted clipped labels
+- Ignored graph cancellation, altered shared grain sample
 
 ```sh
 cargo test --locked --features bench -- bench::interactions pane::tests tab_prefetch \
@@ -322,7 +331,7 @@ cargo test --locked --features bench -- bench::interactions pane::tests tab_pref
 
 ## Measurement log
 
-Use the links in each row to compare changes to the same part of the system.
+Compare measurements by area.
 
 | Area | Measurements |
 | --- | --- |
@@ -341,19 +350,42 @@ Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cac
 
 ## CUA desktop streaming and input
 
-The CUA private-desktop panel uses a three-tier zero-network transport (falling back to `capture_preview` and JSON `send_input` on older daemons):
+Private desktops use three transports without extra network connections. Older daemons fall back to `capture_preview` and JSON `send_input`.
 
-0. **Local Linux zero-copy GPU DMA-BUF (`plugins/cua-driver/server/container.ts`, `hexu-ui/src/main.rs`, `hexu-ui/src/cua/shm.rs`):** On Linux hosts with `/dev/dri`, containers receive `--device /dev/dri` and `hexu-ui` enables `wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` when supported (Windows also opts into `VULKAN_EXTERNAL_MEMORY_WIN32` when available). `ShmConnection` listens on optional `dmabufSockPath` and hot-swaps `ShmGpuSurface::from_dmabuf_fd` / `import_dmabuf_texture` when single-plane GPU VRAM DMA-BUFs arrive over `SCM_RIGHTS` via `wgpu-hal` `texture_from_dmabuf_fd` (`VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` + `VK_EXT_image_drm_format_modifier`), eliminating CPU `memcpy`, DDR5 traffic, and PCIe transfers for 120-1,880+ FPS full-screen 8K (`7680x4320`) frames.
-1. **Local Unix zero-copy POSIX SHM (`plugins/cua-driver/server/shm-bridge.ts`, `hexu-ui/src/cua/shm.rs`):** On Linux (and Unix hosts including macOS via `#[cfg(unix)]` `mmap` -> Metal `Bgra8Unorm`), a host-owned `0700` directory (`$XDG_RUNTIME_DIR/paseo-cua-shm` or `/dev/shm/paseo-cua-shm-$UID`) is bind-mounted into Linux desktop containers at `/run/paseo-cua-shm:rw`. When `musl-gcc` is available on Linux, `ShmBridgeManager` compiles a ~105 KB static zero-dependency raw-X11 C bridge once (`-static -O3 -pthread`, cached in the SHM directory; falls back to the v2 Python `ctypes` bridge otherwise) that speaks MIT-SHM 1.2 (`AttachFd` + 32-deep pipelined `ShmGetImage`), `DAMAGE`, `XFIXES`, `XRandR` (`RRScreenChangeNotify` live resize), and `XTEST` directly over `/tmp/.X11-unix/X1`, disables software `xfwm4` compositing when `/dev/dri` is absent, writes damaged `Bgra8Unorm` rectangles into a 64-slot seqlock ring backed by a 32 MB L3-cache-resident circular pixel arena, and runs a dedicated `pthread` input thread on its own X11 socket consuming the lock-free SHM SPSC ring (`in_head`/`in_tail`, gated by daemon-owned `control_allowed`) with a zero-syscall 500 us adaptive `pause` spin window before sleeping in cross-process Linux `FUTEX_WAIT` (`bridge_sleeping = 2`). On the host, `ShmConnection` uploads dirty slices directly from `mmap` into a persistent `wgpu::TextureFormat::Bgra8Unorm` texture via `wgpu::Queue::write_texture` (zero swizzle, zero `BindGroup` churn), tracks `live_dimensions()` across `XRandR` resizes, skips wake syscalls while active (`consumer_sleeping`), wakes sleeping Linux bridges via `SYS_futex(FUTEX_WAKE)` (`in.sock` fallback on Python/non-Linux), and touches a 1x1 sentinel `set_partial` before `render_cache::try_replay` so frames present without invalidating retained panes or replay.
-2. **Zero-network binary VNC fallback & cross-platform low-latency input (`plugins/cua-driver/server/vnc-stream.ts`, `hexu-ui/src/cua/vnc.rs`, `hexu-ui/src/ui/cua.rs`, `hexu-ui/src/main.rs`):** Remote daemons, Windows, macOS without SHM, and pre-existing containers without `/run/paseo-cua-shm` stream raw RFB 3.8 frames over Paseo binary plugin subscriptions (`0x20`) and pipelined `desktop_wire` RPCs (`0x22`) via the container runtime's local exec channel (no host/bridge TCP networking; `tp3_shm` carries frames locally). A persistent Rust decoder decodes `CopyRect`, `Tight` (`libjpeg-turbo` SIMD -> `zune-jpeg` SIMD + lossless fill/palette/zlib), `ZRLE` (`zlib-rs`), `Raw`, `ContinuousUpdates` (`-313`), `Fence` (`-312`), `DesktopSize` (`-223`), and `Cursor` (`-239`) into a coalescing dirty-rect mailbox uploaded via `TextureHandle::set_partial`. Across all platforms (Linux, macOS, Windows, and remote VNC), `eframe::App::raw_input_hook` (`ui::cua::forward_raw_input_early`) forwards hover `PointerMoved` events before `egui` layout/tessellation, `sync_surface_config` sets `desired_maximum_frame_latency = Some(1)` while CUA controls the desktop, and the remote cursor sprite paints on a foreground layer (including on `try_replay` frames) without repainting `Pane::Explorer` or `Pane::Conversation`.
+**0. Local Linux GPU DMA-BUF** (`plugins/cua-driver/server/container.ts`, `hexu-ui/src/main.rs`, `hexu-ui/src/cua/shm.rs`)
+
+Linux hosts with `/dev/dri` pass `--device /dev/dri` to containers. Where supported, `hexu-ui` enables `wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` (Windows opts into `VULKAN_EXTERNAL_MEMORY_WIN32`).
+
+`ShmConnection` receives single-plane VRAM buffers via `SCM_RIGHTS` on optional `dmabufSockPath`. It hot-swaps textures through `ShmGpuSurface::from_dmabuf_fd` / `import_dmabuf_texture` and `wgpu-hal`’s `texture_from_dmabuf_fd` (`VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`). Full-screen 8K (`7680x4320`, 120–1,880+ FPS) avoids CPU `memcpy`, DDR5 and PCIe frame transfers.
+**1. Local Unix POSIX SHM** (`plugins/cua-driver/server/shm-bridge.ts`, `hexu-ui/src/cua/shm.rs`)
+
+The runtime bind-mounts the host-owned `0700` directory (`$XDG_RUNTIME_DIR/paseo-cua-shm` or `/dev/shm/paseo-cua-shm-$UID`) at `/run/paseo-cua-shm:rw` inside Linux desktop containers. Unix clients use `#[cfg(unix)]` and `mmap` (Metal `Bgra8Unorm` on macOS).
+
+- On Linux with `musl-gcc`, `ShmBridgeManager` builds and caches a standalone ~105 KB static C bridge once in the SHM directory (`-static -O3 -pthread`). Otherwise it uses Python v2 `ctypes`.
+- The bridge speaks raw X11 on `/tmp/.X11-unix/X1` using MIT-SHM 1.2 (`AttachFd`, 32-deep `ShmGetImage` pipeline), `DAMAGE`, `XFIXES`, `XRandR` (`RRScreenChangeNotify` resize) and `XTEST`. Without `/dev/dri` it disables `xfwm4` software compositing. Dirty `Bgra8Unorm` rectangles enter a 64-slot seqlock ring backed by a circular 32 MB L3-resident pixel arena.
+- A dedicated input `pthread` with its own X11 socket reads a lock-free SPSC ring (`in_head`/`in_tail`, daemon-gated by `control_allowed`). After work it spins adaptively for 500 us (`pause`, no syscalls), then sleeps via cross-process Linux `FUTEX_WAIT` (`bridge_sleeping = 2`).
+- `ShmConnection` uploads dirty slices directly from `mmap` to persistent `wgpu::TextureFormat::Bgra8Unorm` via `wgpu::Queue::write_texture`, avoiding swizzles and `BindGroup` churn. It tracks `live_dimensions()` across resizes, skips active wakeups (`consumer_sleeping`) and wakes sleeping Linux bridges via `SYS_futex(FUTEX_WAKE)` (`in.sock` for Python/non-Linux). A 1x1 `set_partial` sentinel before `render_cache::try_replay` presents frames without invalidating retained panes or replay.
+**2. Binary VNC fallback** (`plugins/cua-driver/server/vnc-stream.ts`, `hexu-ui/src/cua/vnc.rs`, `hexu-ui/src/ui/cua.rs`, `hexu-ui/src/main.rs`)
+
+Remote daemons, Windows, macOS without SHM and existing containers lacking `/run/paseo-cua-shm` use raw RFB 3.8 over runtime-local exec without host/bridge TCP. Paseo uses binary plugin subscriptions (`0x20`) and pipelined `desktop_wire` RPCs (`0x22`), with `tp3_shm` locally.
+
+A persistent Rust decoder coalesces dirty rectangles in a mailbox for `TextureHandle::set_partial`. It handles `CopyRect`, `Tight` (`libjpeg-turbo` SIMD → `zune-jpeg` SIMD, lossless fill/palette/zlib), `ZRLE` (`zlib-rs`), `Raw`, `ContinuousUpdates` (`-313`), `Fence` (`-312`), `DesktopSize` (`-223`) and `Cursor` (`-239`).
+
+**Input on all platforms, including remote VNC**
+
+- `eframe::App::raw_input_hook` (`ui::cua::forward_raw_input_early`) forwards hover `PointerMoved` before `egui` layout/tessellation.
+- During CUA control, `sync_surface_config` sets `desired_maximum_frame_latency = Some(1)`.
+- The foreground remote cursor also paints during `try_replay` without repainting `Pane::Explorer` or `Pane::Conversation`.
+
+### Streaming measurements
 
 2026-12-30, isolated `docker.io/trycua/xfce-cua:latest` (`1280x900` & `7680x4320`, `Xtigervnc 1.12.0` / `libgbm.so.1` on `/dev/dri/renderD128`), default host (Ryzen 9 9950X, Radeon RX 7900 XTX), `hexu-ui` builds (`live_8k_120fps_dmabuf_wgpu_end_to_end`, `live_shm_1000fps_wgpu_end_to_end`, and `live_tigervnc_end_to_end`, `--locked -- --ignored`):
 
 - **Baseline (`docker exec` `ffmpeg -f x11grab -frames:v 1` + `base64` + SHA-256, 5 s):** `10.09` FPS (`99.0` ms p50, `102.3` ms p99), `80.2%` container CPU even on a static desktop, `0.42 MB/s`; control input serialized one JSON `send_input` RPC per RTT with a `250 ms` open settle and `pane::scrub` repainting on every pointer move.
 - **Zero-copy GPU DMA-BUF full-screen 8K (`7680x4320`, `132.7 MB/f`, `libgbm` on `/dev/dri/renderD128` -> `SCM_RIGHTS` -> `wgpu` `texture_from_dmabuf_fd` -> full 8K-to-8K WGSL textured-quad render pass + GPU wait, 3 s):** `1,887.7` FPS (`5,664` GPU frames, `250.5 GB/s` effective VRAM throughput, `499.1 us` p50 / `686.9 us` p95 full-frame GPU completion, `0` CPU bytes copied).
 - **Zero-copy MIT-SHM 1.2 static C bridge -> `wgpu` `Bgra8Unorm` (unthrottled, 3 s, 32 MB L3 arena):**
-  - `32x32` dirty rect (`1,024 px/f`): `211,814.6`-`279,390.2` FPS (`635k`-`838k` GPU frames, bridge `245k`-`360k` FPS), `write_texture` `2.5`-`2.8 us` p50 / `3.5`-`3.9 us` p95.
-  - `64x64` dirty rect (`4,116 px/f`): `96,592.6` FPS (`289,782` GPU frames, `397.6 Mpix/s` = `1.59 GB/s`, bridge `97,015.5` FPS), `write_texture` `3.7 us` p50 / `7.5 us` p95.
+  - `32x32` dirty rect (`1,024 px/f`): `211,814.6`-`279,390.2` FPS (`635k`-`838k` GPU uploads, bridge `245k`-`360k` FPS), `write_texture` `2.5`-`2.8 us` p50 / `3.5`-`3.9 us` p95.
+  - `64x64` dirty rect (reported average `4,116 px/f`): `96,592.6` FPS (`289,782` GPU uploads, `397.6 Mpix/s` = `1.59 GB/s`, bridge `97,015.5` FPS), `write_texture` `3.7 us` p50 / `7.5 us` p95.
   - `200x400` / `640x480` / `1280x900` (Python v1 bridge baseline on `xfce-cua`): `16,728.3` FPS median (`1,438 Mpix/s` = `5.75 GB/s`, `31.0 us` p50) / `4,214.5` FPS (`8.53 GB/s`, `189.2 us` p50) / `1,865.5` FPS (`8.11 GB/s`, `398.3 us` p50).
 - **Zero-copy MIT-SHM 1.2 static C bridge at 8K (`7680x4320`, `132.7 MB/f`, software `Xtigervnc :2`, 2 s):** `32x32` dirty `400,324.0` FPS (`1.8 us` p50), `64x64` dirty `255,187.2` FPS (`3.0 us` p50, `4.18 GB/s`), `200x400` dirty `24,168.7` FPS (`31.2 us` p50, `7.73 GB/s`), `1920x1080` region `418.0` FPS (`954.8 us` p50), full `7680x4320` 8K software frame `36.9` FPS (`22.48 ms` p50, `4.90 GB/s`, bounded by DDR5 1-thread copy ceiling of `100.7` FPS / `13.36 GB/s` and `Xtigervnc` `ShmGetImage` at `28.9` FPS).
 - **Zero-copy MIT-SHM 1.2 idle & 60 FPS CPU:** static C bridge v3 (dedicated input thread + `FUTEX_WAIT`, zero idle spin on timeout) idle `0.33%` container CPU (`-99.6%`; v2 single-threaded `1.08%`); 60 FPS UI anim `59.4` FPS at `3.74%` container CPU incl. generator (`-95.3%`).
@@ -368,7 +400,8 @@ The CUA private-desktop panel uses a three-tier zero-network transport (falling 
 - **VNC fallback 60 FPS photographic (`960x600`, 4 s, `Tight` + `libjpeg-turbo` -> `zune-jpeg` SIMD):** `68.06` FPS, `22.4%` container CPU incl. generator (`-72.1%`), `15.54 MB/s`, Rust decode `129.4 us` p50 / `615.8 us` p95.
 - **`Explorer.Cua` render frame (`--bench-render`, Radeon RX 7900 XTX, 120 f):** CPU `137.9 / 226.8 / 238.1 us` (p50/p95/p99), GPU pass `16.6 / 17.4 / 17.9 us`, `938,704` ins, `657,474` cycles.
 
-**Rejected:**
+### Rejected streaming variants
+
 - **Polling `recv(in_sock, MSG_DONTWAIT)` on every spin iteration + spinning after idle `poll`/`FUTEX_WAIT` timeouts:** inflated v3 bridge idle CPU to `2.33%` and hot RTT to `461.03 us` p50; moving legacy `in_sock` checks off the fast spin path and only entering the 500 us spin window after real work dropped idle CPU to `0.33%` and hot RTT by 11x.
 - **SHM bridge with `xfwm4` software compositing enabled (`use_compositing=true`) + `XDamageReportBoundingBox` on shared `Xlib`/`XCB`:** capped at `902-918` FPS (`poll=1,005-1,172 us`) because `xfwm4` redirected windows through a software copy and 1 ms GLib repaint timer; disabling software compositing when `/dev/dri` is absent raised `XDamageReportNonEmpty` delivery from `897/s` to `40,616/s` and end-to-end GPU throughput to `16,728.3` FPS median (`1,865.5` FPS full-screen).
 - **Raising `Xtigervnc` `FrameRate` (`vncconfig -set FrameRate=1000`):** rejected by `Xtigervnc 1.12.0` (`setting param FrameRate=1000 failed`), capping VNC at ~60-68 FPS.
@@ -379,22 +412,22 @@ The CUA private-desktop panel uses a three-tier zero-network transport (falling 
 
 ## Sub-1 ms Zen, Find, Settings, Platinum and Agent Graph frames
 
-Seven targeted cuts bring Zen mid-flight transitions, Find, Settings, Mac OS 9 Platinum, Agent Graph views, and Glass/Aero Explorer views cleanly under the 1 ms UI-thread p95 budget without changing any pixel.
+Seven changes brought Zen transitions, Find, Settings, Mac OS 9 Platinum, Agent Graph and Glass/Aero Explorer below 1 ms UI-thread p95 with identical pixels. Paths below are relative to `hexu-ui/src/`.
 
-- **GPU pane batch overlap (`hexu-ui/src/pane/gpu.rs`):** [gpu.rs](https://github.com/maci0/hexu-ui/blob/main/src/pane/gpu.rs) pairs each sub-area in `Batch::areas` with its triangle index range and rejects non-overlapping batches by bounding box before checking triangles, removing quadratic `tris_overlap_areas` scans on dense views such as `PlatinumSettings`.
-- **Zen mid-flight retention (`hexu-ui/src/pane.rs`, `hexu-ui/src/ui/app_frame.rs`, `hexu-ui/src/ui/sidebar.rs`, `hexu-ui/src/ui/explorer.rs`):** [pane.rs](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs) adds `show_sliding` (horizontal clip narrowing only while `clip.width() < place.width()`) and tracks `drawn_x` on `Kept` so sliding docks and contained chat rows stay retained during the Zen dock slide instead of forcing direct repaints via `paint_direct`.
-- **Find retention (`hexu-ui/src/ui/find.rs`, `hexu-ui/src/ui/page.rs`, `hexu-ui/src/ui/timeline/view.rs`, `hexu-ui/src/ui/timeline/rows.rs`, `hexu-ui/src/flow.rs`):** Non-split Find renders its overlay bar outside `Pane::Conversation`, keys `Pane::Conversation` on `Find::render_key()`, tracks queued scroll frames via `Find::scrolled`, and keeps the other six panels retained on steady Find frames (`flow::is_drawer_moving` keeps `overview_drawer` direct while fading).
-- **Settings and Mac OS 9 Platinum (`hexu-ui/src/ui/settings.rs`, `hexu-ui/src/macos9.rs`, `hexu-ui/src/ui/page.rs`):** [settings.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/settings.rs) retains the Settings header, left nav, Appearance theme grid, and below-grid cards with `Part::exact_clip` so offscreen theme previews stay culled while nav hover skips body repaints; [page.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/page.rs) retains the Mac OS 9 tab rail in `Pane::Chrome`; [macos9.rs](https://github.com/maci0/hexu-ui/blob/main/src/macos9.rs) batches `caption`'s outer and inner bevels into one `Mesh`.
-- **Agent Graph views and scratch reuse (`hexu-ui/src/ui/agent_graph.rs`, `hexu-ui/src/ui/agent_graph/atlas.rs`, `hexu-ui/src/ui/agent_graph/views.rs`, `hexu-ui/src/ui/agent_graph/views/art.rs`):** Static backdrop art (`valley`, `finder`, `rack`, `silk`, `vents`, `meter`) caches pre-tessellated `Arc<Mesh>` keyed on rect, tessellation options, and theme colors; each ambient tile retains via `pane::area`; `View` reuses per-frame scratch buffers, caches row height and axis labels, stores `(radius, radius_sq)` in `NameDiscs`, and pre-reserves `Canvas::planet` geometry.
-- **Board and Spydr timeline (`hexu-ui/src/ui/explorer/board.rs`, `hexu-ui/src/ui/spydr/timeline.rs`):** [board.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/board.rs) borrows posts and member slices instead of cloning per visible post; [timeline.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/spydr/timeline.rs) uses `paint_cached_text` on ruler ticks and rows.
+- [GPU batches](https://github.com/maci0/hexu-ui/blob/main/src/pane/gpu.rs) pair `Batch::areas` entries with triangle index ranges. Bounding-box rejection before triangle tests avoids quadratic `tris_overlap_areas` scans in dense views like `PlatinumSettings`.
+- [Zen](https://github.com/maci0/hexu-ui/blob/main/src/pane.rs) tracks `Kept`’s `drawn_x`. `show_sliding` narrows horizontal clips only when `clip.width() < place.width()`, retaining sliding docks and chat rows without `paint_direct` (`ui/app_frame.rs`, `ui/sidebar.rs`, `ui/explorer.rs`).
+- Non-split Find draws its bar outside `Pane::Conversation`, keys that pane on `Find::render_key()` and tracks queued scroll frames with `Find::scrolled`. Six other panels stay retained at steady state. `flow::is_drawer_moving` keeps fading `overview_drawer` direct (`ui/find.rs`, `ui/page.rs`, `ui/timeline/view.rs`, `ui/timeline/rows.rs`, `flow.rs`).
+- [Settings](https://github.com/maci0/hexu-ui/blob/main/src/ui/settings.rs) retains header, left navigation, Appearance grid and cards below via `Part::exact_clip`. Offscreen previews stay culled and navigation hover skips body repaints. [Platinum](https://github.com/maci0/hexu-ui/blob/main/src/ui/page.rs) retains its tab rail in `Pane::Chrome` and [batches](https://github.com/maci0/hexu-ui/blob/main/src/macos9.rs) both `caption` bevels into one `Mesh`.
+- Agent Graph caches pre-tessellated `Arc<Mesh>` backdrops (`valley`, `finder`, `rack`, `silk`, `vents`, `meter`) by rect, tessellation options and theme colors. `pane::area` retains ambient tiles. `View` reuses frame scratch buffers, caches row height and axis labels, stores `(radius, radius_sq)` in `NameDiscs` and pre-reserves `Canvas::planet` geometry (`ui/agent_graph.rs`, `ui/agent_graph/atlas.rs`, `ui/agent_graph/views.rs`, `ui/agent_graph/views/art.rs`).
+- [Board](https://github.com/maci0/hexu-ui/blob/main/src/ui/explorer/board.rs) borrows posts and member slices, avoiding per-visible-post clones. [Spydr](https://github.com/maci0/hexu-ui/blob/main/src/ui/spydr/timeline.rs) uses `paint_cached_text` for ruler ticks and rows.
 
 ### Whole-frame measurements
 
-Baseline is `origin/main` at `c9596fe2`. Both binaries are locked `release` builds with `--features bench`, measured in four balanced AB/BA pairs at 1280x820 on Linux (Ryzen 9 9950X, Radeon RX 7900 XTX, load 4.35-5.35). GPU panes run 240 measured frames per scene; CPU fallback (`HEXU_UI_BENCH_SHAPES=1`) runs 120 measured frames. Triples are median `p50/p95/p99` across the four runs (baseline → optimized). CPU covers layout through submission; GPU covers the render pass. Worker thread count is unchanged.
+`origin/main` (`c9596fe2`) → optimized, locked `release` builds with `--features bench`, unchanged worker count. Four balanced AB/BA pairs at 1280x820 on Linux (Ryzen 9 9950X, Radeon RX 7900 XTX, load 4.35–5.35). Triples show median `p50/p95/p99` across runs. CPU spans layout through submission, GPU the render pass.
 
 Peak RSS across the 20 scenes: GPU panes `290.5 → 291.1 MiB`; CPU fallback `289.8 → 290.7 MiB`.
 
-**GPU panes (`wgpu`, 4 balanced AB/BA pairs, 240 frames):**
+**GPU panes (`wgpu`, 240 measured frames per scene)**
 
 | Scene | CPU µs (p50/p95/p99) | GPU µs (p50/p95/p99) | Ins p50 (M) | Cyc p50 (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -419,7 +452,7 @@ Peak RSS across the 20 scenes: GPU panes `290.5 → 291.1 MiB`; CPU fallback `28
 | LiquidGlass | 203/456/752 → 210/541/1,140 | 19/19/19 → 19/19/19 | 0.97 → 0.97 | 0.96 → 0.96 |
 | VistaAero | 193/445/666 → 201/511/764 | 19/19/19 → 19/20/20 | 0.93 → 0.93 | 0.92 → 0.95 |
 
-**CPU fallback (`HEXU_UI_BENCH_SHAPES=1`, 4 balanced AB/BA pairs, 120 frames):**
+**CPU fallback (`HEXU_UI_BENCH_SHAPES=1`, 120 measured frames per scene)**
 
 | Scene | CPU µs (p50/p95/p99) | GPU µs (p50/p95/p99) | Ins p50 (M) | Cyc p50 (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -446,20 +479,27 @@ Peak RSS across the 20 scenes: GPU panes `290.5 → 291.1 MiB`; CPU fallback `28
 
 ### Verification and rejected variants
 
-- **Verification:** `hexu-ui --bench-digest` matched `c9596fe2` on all 1,363 frames (0 diffs). Xvfb screenshot captures (`HEXU_UI_SCRIPT` + `HEXU_UI_SHOTS`) across Mac OS 9, Dark, Light, Vista Aero, Liquid Glass, Settings, Agent Graph, and Spydr on `wgpu`, Vulkan `llvmpipe`, and `glow` matched byte for byte on all 36 `base == cand` pairs and all 18 `cand kept == anew` pairs (`AE=0`). `cargo test --locked --bin hexu-ui` passed 2,568 tests (0 failed, 5 ignored), and all five new work-count and cache tests failed on planted faults. macOS and Windows were not run locally.
-- **Rejected:** Unconditionally setting `wide = full` in `pane::show_sliding` broke `static_cb` folding at rest (`draws: groups` jumped from 720 to 4,560 and 949 digest frames differed); replacing feathered `rect_stroke` with crisp `edge()` on `macos9::caption` Minimize/Maximize icons shifted 32 anti-aliased pixels; wrapping `settings::theme_grid` in a default `pane::row` (with vertical `MARGIN` expansion) painted all 17 theme previews on viewport resize instead of only visible ones.
+- `hexu-ui --bench-digest` matched `c9596fe2` on 1,363 frames (0 diffs).
+- Xvfb (`HEXU_UI_SCRIPT` + `HEXU_UI_SHOTS`) matched all 36 `base == cand` and 18 `cand kept == anew` pairs byte-for-byte (`AE=0`) across Mac OS 9, Dark, Light, Vista Aero, Liquid Glass, Settings, Agent Graph and Spydr on `wgpu`, Vulkan `llvmpipe` and `glow`.
+- `cargo test --locked --bin hexu-ui` passed 2,568 (0 failed, 5 ignored). Planted faults tripped all five new work-count and cache tests. macOS and Windows untested locally.
+
+Rejected variants
+
+- Always setting `wide = full` in `pane::show_sliding` broke resting `static_cb` folding (`draws: groups` 720 → 4,560, 949 digest mismatches).
+- Crisp `edge()` replacing feathered `rect_stroke` shifted 32 anti-aliased pixels on `macos9::caption` Minimize/Maximize icons.
+- Default `pane::row` around `settings::theme_grid` expanded vertical `MARGIN`, painting all 17 previews on viewport resize instead of visible ones alone.
 
 ## Tab groups, agent trees and Find
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows IDs and the member slices of unfiltered groups. Pinned and filtered members still follow the original ordering rules. Header actions and drag reordering can change membership during a frame, so those paths take an owned snapshot.
+The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows IDs and unfiltered group slices, preserving pinned and filtered order. Header actions and drag reordering snapshot membership because it can change mid-frame.
 
-The [subagent index](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) stores sibling IDs in contiguous ranges and shares one root name across descendants. [Find](https://github.com/maci0/hexu-ui/blob/main/src/ui/find.rs) streams character and byte offsets, uses `memchr2` for sparse ASCII candidates and compacts matching rows as the query grows. The x86-64 binary includes SSE2 and AVX2 implementations of the scan. For queries over 32 characters in non-ASCII text, Knuth–Morris–Pratt matching bounds the work on repeated prefixes.
+The [subagent index](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) stores contiguous sibling IDs and shares root names with descendants. [Find](https://github.com/maci0/hexu-ui/blob/main/src/ui/find.rs) streams character/byte offsets and compacts rows as queries grow. Sparse ASCII scans use `memchr2` (x86-64 includes SSE2 and AVX2). For queries over 32 characters in non-ASCII text, Knuth–Morris–Pratt bounds repeated-prefix work.
 
 ### Whole frames and memory
 
-The baseline is [#254](https://github.com/maci0/hexu/pull/254) at `d000bdce`. Locked release builds use the `bench` feature. Arrows show baseline → optimized, using the median of each build’s runs. The shared host has a Ryzen 9 7950X with a Radeon RX 7900 XTX, Mesa 26.3.2 and Linux 7.3.10. Benchmark processes use at most 3 GiB each with swap disabled.
+[#254](https://github.com/maci0/hexu/pull/254) (`d000bdce`) → optimized, median runs of locked `bench` release builds. Shared Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Linux 7.3.10. Each process capped at 3 GiB without swap.
 
-The [render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) run on four logical CPUs at 1280×820, with 40 warmup frames followed by 360 measured frames. There are four pairs, two starting with each build. The four CPUs were selected by sampling idle time before the run. Triples give p50/p95/p99. CPU includes layout through submission. GPU covers the render pass.
+[Rendering](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) used four logical CPUs selected by prior idle sampling, 1280×820, 40 warmup and 360 measured frames, four pairs (each build first twice). Triples show p50/p95/p99 for CPU layout through submission and GPU render pass.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -471,15 +511,15 @@ The [render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.r
 | Sidebar | 130/211/261 → 124/199/235 | 28/28/29 → 28/28/29 | 0.57/0.99/1.17 → 0.57/0.99/1.17 | 0.56/0.96/1.18 → 0.54/0.93/1.09 |
 | Conversation | 159/245/312 → 144/210/238 | 35/35/36 → 35/35/36 | 0.64/1.17/1.21 → 0.64/1.17/1.22 | 0.69/1.11/1.35 → 0.65/0.98/1.08 |
 
-The 2,000-tab scene with 1,999 tabs in a collapsed group went from 2,404/2,537/2,706 to 404/537/705 allocation calls per frame. The scene with 500 ungrouped tabs went from 1,450/1,616/1,752 to 950/1,083/1,251. Peak RSS over the seven scenes was 185,166 → 185,712 KiB. Both tab scenes improved at all three CPU percentiles. DenseFind improved at p50 but regressed at p95 and p99. LongChat p99 also rose.
+Both tab scenes improved all CPU percentiles. Allocations per frame fell from 2,404/2,537/2,706 to 404/537/705 (1,999 of 2,000 tabs collapsed together) and 1,450/1,616/1,752 to 950/1,083/1,251 (500 ungrouped). DenseFind improved p50 but regressed p95/p99. LongChat p99 rose. Seven-scene peak RSS was 185,166 → 185,712 KiB.
 
-All 1,363 frame digests matched #254. The task board and palette screenshots matched byte for byte across builds and between retained and fresh draws under Xvfb/glow at the same cursor phase. One baseline pair differed only by the 1×20-pixel blinking cursor. X11 logged two BadWindow messages on exit in each session.
+All 1,363 frame digests matched #254. Xvfb/glow board and palette screenshots matched byte-for-byte across builds and retained/fresh draws at equal cursor phase. One baseline pair differed only by the blinking 1×20-pixel cursor. X11 logged two BadWindow messages per session on exit.
 
 ### Calling-thread measurements
 
-The [scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) use one logical CPU. The 10K sweep uses the same four pairs as rendering. The 100K measurements use three additional alternating pairs, starting with #254.
+[Scale tests](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) used one logical CPU. The 10K sweep shared rendering’s four pairs. Three additional 100K pairs alternated, #254 first.
 
-Allocation traffic counts bytes across the process, including reallocations. The fixtures use synthetic tabs, agents, workspaces and history rows. Typing and hover costs are per key or frame.
+Synthetic tabs, agents, workspaces and history rows. Allocation bytes include process-wide reallocations. Typing costs are per key, hover per frame.
 
 | Case | Size | CPU µs | Instructions (M) | Cycles (M) | Cache misses | Allocated bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -495,11 +535,11 @@ Allocation traffic counts bytes across the process, including reallocations. The
 | `tabs.broadcast` | 100K | 25,274.73 → 25,443.49 | 121.53 → 98.14 | 130.84 → 128.49 | 705,131 → 722,007 | 7,657,444 → 7,557,444 |
 | `sort.one_workspace` | 100K | 92,643.61 → 84,308.22 | 346.53 → 278.32 | 477.11 → 430.92 | 4,663,057 → 1,771,184 | 2,720,000 → 2,720,000 |
 
-- Building the 100K subagent chain used 600,058 → 200,023 allocation calls. Peak extra heap for that operation was 30,233,086 → 20,119,840 bytes. Median peak RSS for the 100K sweep was 352,528 → 434,728 KiB.
-- [Sorting](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) in the single-workspace path compares packed timestamps through seconds, then full strings on ties. Any irregular prefix triggers full comparisons for that sort. The six-byte prefix fits in the padding of the existing 24-byte record on 64-bit targets. [Sidebar grouping](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs) carries workspace references through bundling and row construction. Its 10K peak extra heap was 60,661 → 191,733 bytes.
-- Sorting 100K agents in one workspace reduced cache misses by 62% while requesting the same 2.72 MB. Multi-send setup at that size took 0.7% more CPU time. Find typing varied across sweeps with little change in instruction count.
+- 100K subagent chain · 600,058 → 200,023 allocations, 30,233,086 → 20,119,840 peak extra heap bytes. Median 100K sweep peak RSS was 352,528 → 434,728 KiB.
+- [Single-workspace sorting](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) compares packed timestamps through seconds, breaking ties with full strings. Any irregular prefix forces full comparisons throughout. Six bytes fit existing 24-byte record padding on 64-bit targets. [Sidebar grouping](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs) passes workspace references through bundling and row construction (10K peak extra heap 60,661 → 191,733 bytes).
+- At 100K agents, single-workspace sorting cut cache misses 62% at unchanged 2.72 MB requested. Multi-send setup used 0.7% more CPU time. Find typing varied across sweeps despite similar instruction counts.
 
-The mixed 100K sweep increased median peak RSS by 23%. Individual peaks were 351,904 / 360,040 / 352,528 KiB before and 352,936 / 435,224 / 434,728 KiB after. To separate the operations, three more alternating pairs per case ran in fresh processes, optimized first. Every isolated median fell, but the mixed-run increase remains unexplained.
+Mixed 100K median peak RSS rose 23% (KiB per run, 351,904/360,040/352,528 → 352,936/435,224/434,728). Three more alternating pairs per case in fresh processes (optimized first) lowered every isolated median. The mixed increase remains unexplained.
 
 | 100K case | Peak process RSS (KiB) |
 | --- | ---: |
@@ -510,14 +550,17 @@ The mixed 100K sweep increased median peak RSS by 23%. Individual peaks were 351
 
 ### Narrowing the timestamp optimization
 
-Packing for every workspace slowed the 10K cross-workspace sort in six of eight extra pairs. It took 12.84 → 13.63 ms and 62.21 → 66.83M cycles despite fewer instructions (25.91 → 22.69M). The single-workspace sort took 12.12 → 12.57 ms and 59.42 → 61.08M cycles in the same pairs and improved in five. Only the path that sorts the same records twice keeps packing.
+Packing all timestamps slowed 10K cross-workspace sorting in six of eight extra pairs (12.84 → 13.63 ms, 62.21 → 66.83M cycles despite 25.91 → 22.69M instructions). Single-workspace sorting improved in five pairs but measured 12.12 → 12.57 ms and 59.42 → 61.08M cycles. Only the path sorting identical records twice retains packing.
 
 <details>
 <summary>Measurements before removing packing from the cross-workspace sort</summary>
 
-A separate 100K sweep on this build under load measured 338.12 → 123.99 ms for the chain, 115.42 → 58.65 ms for tab ordering, 65.28 → 59.76 ms for multi-send and 220.33 → 124.16 ms for the single-workspace sort. Process RSS peaked at 339,716 → 339,484 KiB.
+Separate loaded 100K sweep before narrowing (ms) · chain 338.12 → 123.99, tab ordering 115.42 → 58.65, multi-send 65.28 → 59.76, single-workspace sort 220.33 → 124.16. Peak process RSS 339,716 → 339,484 KiB.
 
-The 960-frame runs started with a one-minute host load of 20 and finished at 40. The launcher paused between pairs when available memory fell below 6 GiB and resumed at 12 GiB. Peak RSS was 181,780 → 180,972 KiB. A second comparison used four less busy cores and 480 measured frames with 185,618 → 184,690 KiB peak RSS. Each build ran first twice across four pairs at each length.
+Each comparison used four pairs, each build first twice.
+
+- 960 frames · One-minute load 20 → 40. Between pairs the launcher paused below 6 GiB available and resumed at 12 GiB. Peak RSS 181,780 → 180,972 KiB.
+- 480 measured frames on four quieter cores · Peak RSS 185,618 → 184,690 KiB.
 
 | Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -536,11 +579,11 @@ The 960-frame runs started with a one-minute host load of 20 and finished at 40.
 | Sidebar | 480 | 124/197/240 → 123/194/230 | 28/28/29 → 28/29/30 | 0.57/0.99/1.17 → 0.57/0.99/1.17 | 0.54/0.92/1.05 → 0.54/0.91/1.03 |
 | Conversation | 480 | 135/206/222 → 137/205/219 | 35/36/36 → 35/36/36 | 0.59/1.17/1.21 → 0.59/1.17/1.21 | 0.59/0.95/1.02 → 0.61/0.95/1.02 |
 
-Under load, grouped tabs used fewer instructions and improved at p50, but p95 rose from 1,418 to 1,888 µs. The 500 open tabs and both Find scenes also had higher tail latency. On less busy cores, grouped and open tab p95 fell. DenseFind p95 remained higher at 791 → 852 µs.
+Under load, grouped tabs cut instructions and p50 but raised p95 (1,418 → 1,888 µs). Tails also rose for 500 open tabs and both Find scenes. Quieter cores lowered grouped/open tab p95 while DenseFind p95 still rose (791 → 852 µs).
 
 </details>
 
-Run the large cases with the [instrumented release build](#whole-frames).
+Use the [instrumented release build](#whole-frames) for large cases.
 
 ```sh
 ../hexu-ui/target/release/hexu-ui --bench-scale tabs.grouped=100000,tabs.broadcast=100000,sort.one_workspace=100000,subagents.chain=100000
@@ -549,14 +592,18 @@ HEXU_UI_FRAMES=360 HEXU_UI_SCENES=GroupedTabs,OpenTabs,Conversation,LongChat,Lon
 
 ### Earlier comparisons
 
-A first version used an eight-byte timestamp key and deferred reading hidden command-palette metadata. The extra key grew every sort record from 24 to 32 bytes. In four balanced 10K pairs the agent sort rose from 4.20 to 4.35 ms and palette typing rose from 2.89 to 3.12 ms. The final build packs the key into six bytes and restores the original palette matcher.
+An eight-byte timestamp key grew sort records from 24 to 32 bytes. This build deferred hidden palette metadata reads. Four balanced 10K pairs slowed agent sorting (4.20 → 4.35 ms) and palette typing (2.89 → 3.12 ms). Final build uses six bytes and the original palette matcher.
 
-The isolated 10K sort model took 0.74 → 0.78 ms with bytewise comparison of compact keys and 0.74 → 0.50 ms with a numeric comparison. Interleaving key construction with the initial lookup took 0.79 ms with bytewise comparison. A 100K model with two sorts took 34.7 → 24.1 ms with the numeric key. This measures sorting padded records, excluding workspace rebuilds. The complete app measurements above include those rebuilds.
+Isolated padded-record sorts exclude workspace rebuilds included above. At 10K, bytewise compact keys took 0.74 → 0.78 ms (0.79 ms building keys during initial lookup), numeric keys 0.74 → 0.50 ms. Two 100K sorts with numeric keys took 34.7 → 24.1 ms.
 
 <details>
 <summary>Earlier frame measurements and controls</summary>
 
-The first tests under load used three alternating pairs of 360 frames per scene. One-minute host load was about 22–30. This build still retried long Unicode matches at each candidate and reserved one extra root slot. Three subsequent pairs used 480 frames after those two changes. The last four pairs used 960 frames, with each build going first twice. All three comparisons use #254 as the baseline. Timing varied even on controls with similar instruction counts.
+Against #254, even controls with similar instructions varied in time.
+
+- 360 frames/scene, three alternating pairs, one-minute load ~22–30. Long Unicode matches retried each candidate. Index reserved one extra root slot.
+- 480 frames, three pairs after both fixes.
+- 960 frames, four pairs, each build first twice.
 
 | Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -577,13 +624,20 @@ The first tests under load used three alternating pairs of 360 frames per scene.
 | DenseFind | 960 | 732/780/869 → 723/851/1,025 | 51/52/53 → 51/52/53 | 8.46/8.51/8.51 → 8.21/8.26/8.28 | 3.85/4.05/4.46 → 3.79/4.06/4.45 |
 | LongChat | 960 | 542/660/855 → 550/649/769 | 35/36/37 → 35/36/37 | 5.39/6.42/6.62 → 5.39/6.42/6.62 | 2.76/3.14/3.82 → 2.78/3.16/3.44 |
 
-The earlier 100K sweep under load took 332.75 → 148.13 ms for the subagent chain, 115.91 → 82.88 ms for tab ordering, 66.99 → 61.35 ms for multi-send and 220.46 → 112.13 ms for sorting within a workspace. After sizing links exactly, a lighter-load run took 131.49 → 62.68 ms, 33.71 → 32.54 ms, 21.50 → 20.11 ms and 75.17 → 72.54 ms respectively.
+Earlier 100K sweep (ms)
+
+| Operation | Loaded | Exact link sizing, lighter load |
+| --- | --- | --- |
+| Subagent chain | 332.75 → 148.13 | 131.49 → 62.68 |
+| Tab ordering | 115.91 → 82.88 | 33.71 → 32.54 |
+| Multi-send | 66.99 → 61.35 | 21.50 → 20.11 |
+| Single-workspace sort | 220.46 → 112.13 | 75.17 → 72.54 |
 
 </details>
 
 ### Isolated work and rejected variants
 
-These Linux `rustc -O` probes exercise extracted routines or simplified data models on one logical CPU. They exclude rendering, I/O and command delivery. Times are medians of three alternating pairs unless noted.
+Linux `rustc -O` probes isolate routines or simplified models on one logical CPU, excluding rendering, I/O and command delivery. Default times are medians of three alternating pairs.
 
 | Operation | Synthetic input | #254 → optimized |
 | --- | --- | ---: |
@@ -600,26 +654,26 @@ These Linux `rustc -O` probes exercise extracted routines or simplified data mod
 | Find 100 consecutive `é` characters | Same text | 339 → 390 µs |
 | Find `éx` | Same text | 445 → 656 µs |
 
-- Strip construction used 100,005 → 5 allocation calls and requested 6,565,963 → 3,277,099 bytes. Each process dropped one warmup sample and took the median of five runs. The full `tabs.grouped` command also assembles the workspace tab list and returns an owned order.
-- Multi-send validates targets once and deduplicates by the stable address of each agent during the immutable borrow. Later subscriptions recheck membership. A separate standard hash set of borrowed strings took 10.5–12.4 ms for validation alone versus 7.3–7.8 ms before. Bulk reopening moves IDs out of the closed set, filters the batch against existing tabs and keeps pending cancellations closed.
-- Work cards borrow paths and edit rows. They collect detail IDs on clicks. If row IDs repeat, the expanded diff still includes every matching row in the original order.
-- Scanning short file names with a scalar loop slowed two runs from 303/356 to 404/457 µs. Keeping extra title prefixes cut a three-query lookup model from 856 to 353 µs but retained another 100 KB per 10K agents and required additional invalidation. The final version omits both variants.
-- A 32-byte scalar chunk scan slowed dense Find matches from 490 to 646 µs and short matches from 18 to 25 ns.
-- An intermediate streaming search retried prefixes on every near miss. For the 1,001-character query above, replacing it with Knuth–Morris–Pratt reduced the number of character folds from 49,549,500 to 50,000 and time from 275,879 to 321 µs. Dense 100-character matches took 276 → 347 µs in this separate comparison. The prefix table uses one temporary machine word per query character.
-- The first agent index reserved space only for children, forcing a reallocation for the root. Reserving one more slot reduced requested bytes from 3,549,160 to 2,749,280 in the 10K chain model. With 100K children under two roots that slot was still insufficient. Sizing after discovery cut the retained array from 200,002 to 100,002 slots (8,000,080 → 4,000,080 bytes).
-- Differential probes matched 100,000 Find cases, 100,000 timestamp comparisons, 10,000 trees with cycles and missing parents and 4,950 edit selections with repeated IDs. Deliberately restoring extra copies, over-allocation, repeated folding, incorrect offsets or a truncated time key failed the corresponding guards.
+- Strip construction · 100,005 → 5 allocations, 6,565,963 → 3,277,099 requested bytes. Per process, discard one warmup and take five-run medians. Full `tabs.grouped` also builds workspace tabs and returns owned order.
+- Multi-send validates once, deduplicating by stable agent address during immutable borrow. Subscriptions recheck membership. A separate standard borrowed-string hash set slowed validation alone (7.3–7.8 → 10.5–12.4 ms). Bulk reopen moves IDs from the closed set, excluding open tabs and keeping pending cancellations closed.
+- Work cards borrow paths and edit rows, collecting detail IDs on click. Expanded diffs preserve all matching rows in order, including duplicate IDs.
+- Rejected scalar short-filename scan (303/356 → 404/457 µs) and cached title prefixes (three-query model 856 → 353 µs, extra 100 KB per 10K agents plus invalidation).
+- A 32-byte scalar chunk scan slowed dense Find matches (490 → 646 µs) and short matches (18 → 25 ns).
+- Replacing streamed prefix retries on near misses with Knuth–Morris–Pratt cut folds (49,549,500 → 50,000) and time (275,879 → 321 µs) for the 1,001-character query above. Dense 100-character matches regressed (276 → 347 µs) in this separate comparison. Prefix storage costs one temporary machine word per query character.
+- Reserving children alone forced root reallocation. One extra slot cut 10K chain requests (3,549,160 → 2,749,280 bytes) but fell short for 100K children under two roots. Sizing after discovery cut retained slots from 200,002 to 100,002 (8,000,080 → 4,000,080 bytes).
+- Differential matches · 100,000 Find cases, 100,000 timestamp comparisons, 10,000 trees with cycles and missing parents, 4,950 repeated-ID edit selections. Guards caught reintroduced copies, over-allocation, repeated folding, wrong offsets and truncated time keys.
 
 ## Tab drawing and agent lists
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows IDs for layout, indexes groups once per pass and builds a new drag order only when a tab or group moves. Settled tabs beyond the 48-pixel margin around the clip skip title and icon painting unless active, focused, hovered or showing a menu. Keyboard actions, drag geometry, accessibility and selection still run.
+The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) borrows layout IDs, indexes groups once per pass and rebuilds drag order only on tab/group moves. Settled tabs >48 pixels outside the clip skip title/icon painting unless active, focused, hovered or showing a menu. Keyboard actions, drag geometry, accessibility and selection still run.
 
-Fitting skips sorting when all widths exceed the first share and the minimum width is at least that share. The Linux x86-64 release emits vector `minps` instructions for clamping.
+Fitting skips sorting if every width exceeds the first share and minimum width meets or exceeds it. Linux x86-64 release builds vectorize clamping (`minps`).
 
 ### Release frame measurements
 
-Arrows compare the baseline to the optimized build. The baseline is [#249](https://github.com/maci0/hexu/pull/249) at `fc5f9cde`. The shared host runs Linux 7.3.10 with a Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2 and Rust 1.100.1. Locked release builds use the `bench` feature. Each run starts with 40 warmup frames. Frame comparisons use medians of three alternating pairs except for the 1,920-frame LongChat check, which uses four pairs, two in each order. Benchmark processes have a 3 GiB limit and no swap. The 960-frame pairs start with the optimized build.
+Baseline [#249](https://github.com/maci0/hexu/pull/249) (`fc5f9cde`) → optimized. Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Locked `bench` releases, 3 GiB process limit, no swap, 40 warmup frames per run. Frame results use medians of three alternating pairs (optimized first at 960 frames). LongChat at 1,920 frames uses four pairs, two per order.
 
-The [render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) use four logical CPUs and 1280×820 pixels. CPU covers layout through submission. GPU covers only the render pass. Triples give p50/p95/p99.
+[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) · four logical CPUs, 1280×820 pixels, p50/p95/p99. CPU spans layout through submission, GPU only the render pass.
 
 | Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -637,14 +691,14 @@ The [render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.r
 | Conversation | 150 | 158/215/233 → 158/208/248 | 17/17/18 → 17/17/18 | 0.74/1.20/1.22 → 0.74/1.20/1.21 | 0.75/1.02/1.13 → 0.74/0.97/1.04 |
 | Sidebar | 150 | 127/199/225 → 122/197/224 | 14/14/14 → 14/14/14 | 0.57/1.00/1.17 → 0.57/1.00/1.17 | 0.57/0.97/1.10 → 0.55/0.95/1.09 |
 
-- OpenTabs redraws 500 ungrouped tabs. Allocation calls per frame went from 4,493/4,626/4,795 to 1,450/1,583/1,752 over 480 frames. GroupedTabs redraws 2,000 tabs with all but one collapsed into one chip. Its median allocation count went from 4,408 to 2,404 over 480 frames. Geometry and input still visit the full strip.
-- The 480-frame OpenTabs GPU p95 increased from 17 to 33 µs despite unchanged shape, job and mesh byte percentiles. LongChat CPU p95 increased from 699 to 777 µs with nearly identical instruction counts. The OpenTabs GPU increase disappeared in the 960-frame repeat. LongChat CPU p99 rose from 893 to 1,232 µs in that run. Over 1,920 frames its p99 fell slightly, but p95 remained higher for both CPU and GPU. The data show no consistent LongChat gain. Compare builds at equal run lengths because the proportion of frames repainting the conversation varies.
-- Peak RSS was 187,112 → 185,140 KiB across the six scenes, 187,452 → 185,728 KiB across the four 480-frame scenes and 145,592 → 144,112 KiB across the two 960-frame scenes. The separate LongChat check used 145,142 → 144,398 KiB.
-- All 1,363 frame digests matched. The task board and command palette screenshots matched byte for byte across builds and between retained and fresh draws under Xvfb/glow. Both X11 sessions logged two BadWindow messages on exit. Seven guards caught seven deliberately introduced faults in a separate test copy. Disabling the culling guard painted 256 titles in a 920-pixel strip and failed the visibility test.
+- Both scenes traverse the full strip for geometry and input. Over 480 frames, OpenTabs (500 ungrouped tabs) cut allocations/frame from 4,493/4,626/4,795 to 1,450/1,583/1,752. GroupedTabs (2,000 tabs, all but one collapsed into one chip) cut median allocations from 4,408 to 2,404.
+- Compare equal run lengths because conversation repaint frequency varies. OpenTabs GPU p95 rose at 480 frames despite unchanged shape, job and mesh byte percentiles, then recovered at 960. LongChat showed no consistent gain. CPU p95 rose at 480 despite nearly identical instruction counts, CPU p99 rose at 960 and fell slightly vs baseline at 1,920, where both CPU and GPU p95 remained higher.
+- Peak RSS (KiB) · six scenes 187,112 → 185,140, four 480-frame scenes 187,452 → 185,728, two 960-frame scenes 145,592 → 144,112, separate LongChat 145,142 → 144,398.
+- All 1,363 frame digests matched. Xvfb/glow task board and command palette screenshots were byte-identical across builds and retained/fresh draws. Both X11 sessions logged two BadWindow messages on exit. Seven guards caught all seven injected faults in a test copy. Disabling the culling guard painted 256 titles across 920 pixels, failing visibility.
 
 ### Tab operations at scale
 
-[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) run on one logical CPU and measure the calling thread. Allocated bytes include reallocations across the process. The fixture uses synthetic data, with no live sessions. The first two sizes alternate three times per build, interleaved with render runs. Size counts tabs for tab operations, agents for sorting and chain construction, workspaces and files for the palette, and rows for chat hover. The 100K repeat uses five alternating pairs, starting with the optimized binary, without interleaved rendering.
+[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) · synthetic data, no live sessions, one logical CPU. Measurements cover the calling thread except allocation bytes (process-wide, including reallocations). Size counts tabs for tab operations, agents for sorting/chains, workspaces and files for palette, rows for chat hover. First two sizes use three alternating pairs interleaved with rendering. The 100K repeat uses five pairs alternating from optimized, without rendering.
 
 | Operation | Size | CPU ms | Instructions (M) | Cycles (M) | Cache misses | Allocated bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -666,11 +720,11 @@ The [render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.r
 | `tabs.close_others` | 100K repeat | 98.23 → 66.01 | 385.16 → 262.52 | 524.35 → 353.41 | 3,082,728 → 2,159,499 | 12,432,649 → 8,685,512 |
 | `sort.one_workspace` | 100K repeat | 75.88 → 76.04 | 346.50 → 346.70 | 402.87 → 406.66 | 4,181,034 → 4,352,103 | 2,720,000 → 2,720,000 |
 
-Ordering 100,000 tabs used 200,009 → 100,008 allocation calls and 12,054,853 → 9,665,963 bytes of peak extra heap. Closing other tabs used 200,019 → 100,019 calls. Its peak extra heap increased from 5,338,241 to 6,386,809 bytes because the closed set now fills before pruning open tabs and groups. Peak process RSS across all four 100K operations in the separate sweep was 358,716 → 359,452 KiB.
+At 100,000 tabs, ordering used 200,009 → 100,008 allocations and 12,054,853 → 9,665,963 peak extra heap bytes. Closing others used 200,019 → 100,019 allocations but 5,338,241 → 6,386,809 peak extra bytes because the closed set fills before pruning open tabs and groups. Separate sweep peak RSS (all four 100K operations) was 358,716 → 359,452 KiB.
 
-An earlier version halved allocation calls for ordering but left its cycles flat at 327.53M → 328.07M. Closing other tabs regressed in five pairs from 88.48 to 104.19 ms (469.36M → 551.83M cycles, 385.14M → 388.75M instructions). The final version skips redundant lookups for grouped tabs, checks filtering and activity in one pass, reuses one reading-position key and uses the closed set for pruning when it was empty. Older closed tabs keep their pins.
+Earlier, ordering halved allocations with flat cycles (327.53M → 328.07M). Closing others slowed across five pairs (88.48 → 104.19 ms, 469.36M → 551.83M cycles, 385.14M → 388.75M instructions). Final code skips redundant grouped-tab lookups, combines filtering and activity checks, reuses one reading-position key and prunes via the closed set if initially empty. Older closed tabs retain pins.
 
-Building the 10K subagent tree used approximately 58M instructions in both builds. Its timing moved in opposite directions across runs. The tree traversal changes affect queries after construction. At 100K, setting multi-send targets took 3.6% longer in the separate sweep with unchanged allocation counts. This case includes subscription setup. The composer models below cover the summary and picker separately.
+Both 10K subagent tree builds took ~58M instructions with inconsistent timing changes. Traversal changes affect subsequent queries. In the separate 100K sweep, multi-send target setup (including subscriptions) slowed 3.6% with unchanged allocation counts. Composer models below isolate summary and picker.
 
 Run the large tab operations and frame comparison with the [instrumented build](#whole-frames).
 
@@ -681,7 +735,7 @@ HEXU_UI_FRAMES=480 HEXU_UI_SCENES=GroupedTabs,OpenTabs,LongChat,LongFind ../hexu
 
 ### Isolated work and storage
 
-The following Linux `rustc -O` models use synthetic records. Times are per operation, with the median across three alternating pairs unless noted. They exclude GPU work, network traffic and disk I/O.
+Synthetic Linux `rustc -O` models exclude GPU, network and disk I/O. Default times are per-operation medians across three alternating pairs.
 
 | Operation | Size | Before → after |
 | --- | --- | ---: |
@@ -698,19 +752,19 @@ The following Linux `rustc -O` models use synthetic records. Times are per opera
 | Find the latest open agent, five pairs | 10K agents | 496 → 183 µs |
 | Move one changed creation time from the middle to the end, five pairs | 10K agents | 511 → 11.8 µs |
 
-- The tab list matched the original JSON or error and resulting groups across 8,192 generated requests. Indexing eight tabs in the split picker cost 205 ns versus 72 ns scanning them. Lists up to 16 still use the scan. Deferring the order until a drag commits avoids a 208 µs copy of 10,000 IDs on intermediate frames.
-- History prefetch builds a membership index only after eight stale rows in the same drain. Warming 10,000 loaded conversations took 561 → 230 µs and avoided 10,000 ID copies. Unconditional filtering slowed the empty-cache case from 178 to 243 µs. The final cold case took 178 µs versus 184 µs initially.
-- [Multi-send](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer/broadcast.rs) counts statuses and borrows up to six chips. Two pairs at 10,000 targets took 1,331–1,372 → 230–239 µs and removed 20,000 ID copies. At 1,024 targets the picker membership model took 3,513–3,635 → 95–148 µs. Clipped rows still register keyboard and accessibility interactions.
-- [Agent trees](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) use iterative traversal. In a 100,000-node tree with eight children per full branch and every fourth agent running, a full count took 25.64 → 15.56 ms. The best-case yes/no check found work on the first child, visiting one descendant instead of 99,999. It took 23.52 ms → 61 ns with four old and 100,000 new checks per run. This measures a warm early exit only. Confirmation still counts every unfinished descendant and cancellation retains depth-first order. Provider ordering took 42.33 → 27.19 ms and matched 10,000 generated trees including cycles and duplicate IDs.
-- [Disconnect snapshots](https://github.com/maci0/hexu-ui/blob/main/src/client/snapshot.rs) share immutable directories with the writer. Five pairs with 10,000 agents and 10,000 workspaces measured the handoff alone at 7.59 ms → 110 ns, near the timer floor. Encoding and compression on the writer took 15.09 → 12.48 ms. Save peak RSS fell from 36,604 to 16,900 KiB. The load path reuses one JSON buffer and took 18.68 → 17.66 ms with overlapping times and 23,576 → 20,732 KiB peak RSS. Freeing each buffer separately was rejected after peak RSS rose from 23,564 to 25,684 KiB. These tests exclude SQLite and thread scheduling.
+- Tab lists matched original JSON or errors and resulting groups across 8,192 generated requests. Split picker scans up to 16 tabs (eight tabs took 72 ns scanning vs 205 ns indexing). Deferring order until drag commit saves a 208 µs copy of 10,000 IDs per intermediate frame.
+- History prefetch indexes membership only after eight stale rows per drain. Warming 10,000 loaded conversations took 561 → 230 µs, saving 10,000 ID copies. Unconditional filtering slowed empty-cache runs (178 → 243 µs). Final cold time was 178 µs vs 184 µs initially.
+- [Multi-send](https://github.com/maci0/hexu-ui/blob/main/src/ui/composer/broadcast.rs) counts statuses and borrows up to six chips. Two 10,000-target pairs saved 20,000 ID copies (1,331–1,372 → 230–239 µs). Picker membership at 1,024 targets took 3,513–3,635 → 95–148 µs. Clipped rows retain keyboard and accessibility interactions.
+- [Agent trees](https://github.com/maci0/hexu-ui/blob/main/src/subagents.rs) traverse iteratively. Counting 100,000 nodes (eight children per full branch, every fourth agent running) took 25.64 → 15.56 ms. Warm best-case checks found work immediately (99,999 → one descendant, 23.52 ms → 61 ns, four old vs 100,000 new checks/run). Confirmation counts every unfinished descendant. Cancellation remains depth-first. Provider ordering took 42.33 → 27.19 ms and matched 10,000 generated trees including cycles and duplicate IDs.
+- [Disconnect snapshots](https://github.com/maci0/hexu-ui/blob/main/src/client/snapshot.rs) share immutable directories with the writer. Five pairs (10,000 agents, 10,000 workspaces, excluding SQLite and scheduling) measured handoff alone at 7.59 ms → 110 ns (near timer floor), writer encoding/compression at 15.09 → 12.48 ms and save peak RSS at 36,604 → 16,900 KiB. Loads reuse one JSON buffer (18.68 → 17.66 ms with overlapping times, peak RSS 23,576 → 20,732 KiB). Freeing buffers separately raised peak RSS (23,564 → 25,684 KiB), so we rejected it.
 
 ## Large tab sets and agent indexes
 
-These measurements compare `fc880e4c` from [#241](https://github.com/maci0/hexu/pull/241) with the follow-up based on `c6b70d6e`. Both use the same benchmark fixtures. Numbers are medians of three alternating pairs of locked release builds with the `bench` feature on a shared Linux 7.3.10 host with a Ryzen 9 7950X and a Radeon RX 7900 XTX. Release benchmark processes have a 3 GiB limit and no swap. Scale runs use one logical CPU and rendering uses four.
+`fc880e4c` ([#241](https://github.com/maci0/hexu/pull/241)) → `c6b70d6e`-based follow-up. Identical fixtures, medians of three alternating pairs, locked `bench` releases (3 GiB, no swap). Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX. Logical CPUs · one for scale, four for rendering.
 
 ### Tab and agent operations
 
-[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) use 10,000 items or bytes, except `first.graph` with 750 agents. CPU time and hardware counters cover the calling thread. Allocations cover the process. The tab fixture puts all agents in one workspace, selects the first and groups the rest in reverse order. The multi-send case selects every open tab. Closing other tabs keeps running agents open. The bulk close case is measured separately after the final change to ID ownership. Other cases and the mixed sweep precede that change.
+[Scale cases](https://github.com/maci0/hexu-ui/blob/main/src/bench.rs) · 10,000 items or bytes (`first.graph` uses 750 agents). CPU time and hardware counters cover the calling thread, allocations the process. Tabs share one workspace, first selected, rest grouped in reverse. Multi-send selects all open tabs. Closing others preserves running agents. Only the separate bulk close measurement follows the final ID ownership change. Other cases and the mixed sweep precede it.
 
 | Case | CPU µs | Instructions (M) | Cycles (M) | Cache misses |
 | --- | ---: | ---: | ---: | ---: |
@@ -724,7 +778,7 @@ These measurements compare `fc880e4c` from [#241](https://github.com/maci0/hexu/
 | `frame.hover` | 480 → 475 | 6.02 → 6.05 | 2.53 → 2.53 | 88,309 → 85,844 |
 | `first.graph` | 3,939 → 3,650 | 39.59 → 28.60 | 20.63 → 19.07 | 123,444 → 121,593 |
 
-Allocated bytes include reallocations. Peak extra bytes measure the largest increase in live heap during the operation.
+Allocated bytes include reallocations. Peak extra bytes track maximum live heap growth during each operation.
 
 | Case | Allocation calls | Allocated bytes | Peak extra bytes |
 | --- | ---: | ---: | ---: |
@@ -738,16 +792,16 @@ Allocated bytes include reallocations. Peak extra bytes measure the largest incr
 | `frame.hover` | 1,222 → 1,222 | 1,136,883 → 1,136,856 | 1,125,078 → 1,125,078 |
 | `first.graph` | 10,471 → 10,468 | 29,819,999 → 29,823,723 | 27,735,189 → 27,738,933 |
 
-- The [agent index](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) reuses ID buffers and shares status results between the workspace and global lists. With one large workspace both sort orders use the same buffer. A second buffer raised peak extra heap to 565,333 bytes in that case.
-- The [command palette](https://github.com/maci0/hexu-ui/blob/main/src/ui/command_center.rs) checks ASCII prefixes before scanning other candidate positions. It distributes large sets of closely spaced scores into 64 bins in source order. Other score ranges use comparison sorting.
-- [History loading](https://github.com/maci0/hexu-ui/blob/main/src/state/timeline.rs) reuses a parsed timestamp for activity, row clocks and millisecond tool timing. At 10,000 rows with a shared timestamp, CPU per row was 0.820 → 0.762 µs, instructions 9,092 → 8,668, cycles 4,362 → 4,024 and allocations 8.2 → 7.2.
-- The first [multi-send and bulk close](https://github.com/maci0/hexu-ui/blob/main/src/state/tabs.rs) variants allocated 1,184,868 and 2,657,558 bytes respectively. Skipping an identical subscription list avoids a second multi-send index. Filtering the original tab vector in place brought bulk close to 1,871,222 bytes but raised the peak to 1,120,335. The final version releases the temporary index first and moves the IDs to the closed set. Peak RSS for the mixed sweep was 534,248 → 538,520 KiB.
+- The [agent index](https://github.com/maci0/hexu-ui/blob/main/src/state/index.rs) reuses ID buffers and shares workspace/global status results. For one large workspace, both sort orders share a buffer. A second raised peak extra heap to 565,333 bytes.
+- The [command palette](https://github.com/maci0/hexu-ui/blob/main/src/ui/command_center.rs) checks ASCII prefixes first, then other positions. It bins large, tightly clustered score sets in source order (64 bins) and comparison-sorts other ranges.
+- [History loading](https://github.com/maci0/hexu-ui/blob/main/src/state/timeline.rs) reuses parsed timestamps for activity, row clocks and millisecond tool timing. Per row (10,000 rows sharing one timestamp) · 0.820 → 0.762 µs CPU, 9,092 → 8,668 instructions, 4,362 → 4,024 cycles, 8.2 → 7.2 allocations.
+- Early [multi-send and bulk close](https://github.com/maci0/hexu-ui/blob/main/src/state/tabs.rs) allocated 1,184,868 and 2,657,558 bytes respectively. Skipping identical subscriptions saves a second multi-send index. In-place tab filtering cut bulk close to 1,871,222 bytes but raised peak to 1,120,335. Final code frees the temporary index before moving IDs into the closed set. Mixed sweep peak RSS was 534,248 → 538,520 KiB.
 
-A separate run at 100,000 tabs used 358,888 KiB peak RSS. Thread CPU time was 68.8 ms for `tabs.grouped`, 25.9 ms for `tabs.broadcast`, 96.0 ms for `tabs.close_others`, 76.6 ms for `sort.one_workspace`. This run includes synthetic state and command construction only. It does not open live sessions.
+Separate 100,000-tab run (synthetic state and command construction only, no live sessions) · 358,888 KiB peak RSS. Thread CPU (ms) · `tabs.grouped` 68.8, `tabs.broadcast` 25.9, `tabs.close_others` 96.0, `sort.one_workspace` 76.6.
 
 ### Whole frames with tabs
 
-[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) measure 150 frames at 1280×820 after 40 warmups. Both tab scenes redraw the tab pane on each frame. GroupedTabs has 2,000 tabs, with all but the first collapsed into one chip. OpenTabs has 500 ungrouped tabs. Triples are p50/p95/p99. CPU includes layout, tessellation, upload and submit. GPU timestamps cover the render pass.
+[Render cases](https://github.com/maci0/hexu-ui/blob/main/src/bench/render.rs) · 150 frames at 1280×820 after 40 warmups, p50/p95/p99. Both redraw the tab pane every frame. GroupedTabs collapses all but the first of 2,000 tabs into one chip. OpenTabs shows 500 ungrouped tabs. CPU covers layout, tessellation, upload and submission. GPU covers the render pass.
 
 | Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
 | --- | ---: | ---: | ---: | ---: |
@@ -758,15 +812,15 @@ A separate run at 100,000 tabs used 358,888 KiB peak RSS. Thread CPU time was 68
 | Conversation | 173/231/299 → 181/258/354 | 41/42/44 → 41/42/44 | 0.94/1.17/1.26 → 0.94/1.17/1.26 | 0.82/1.07/1.23 → 0.85/1.20/1.52 |
 | LongChat | 617/979/1,299 → 591/737/913 | 41/42/43 → 41/42/43 | 6.00/6.27/6.39 → 6.03/6.30/6.42 | 3.06/4.63/5.49 → 2.98/3.80/4.59 |
 
-The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) builds one ordering per draw. Pins lead the list and collapsed groups borrow their member IDs. The four most urgent status dots fit in a fixed array. GroupedTabs allocation calls per frame were 8,431/8,547/8,711 → 4,400/4,516/4,680. Peak RSS across the six scenes was 228,268 → 227,080 KiB.
+The [tab strip](https://github.com/maci0/hexu-ui/blob/main/src/ui/tabs.rs) orders once per draw, pins first. Collapsed groups borrow member IDs. A fixed array holds the four most urgent status dots. GroupedTabs allocations/frame · 8,431/8,547/8,711 → 4,400/4,516/4,680. Six-scene peak RSS · 228,268 → 227,080 KiB.
 
-[Streamed tables](https://github.com/maci0/hexu-ui/blob/main/src/markdown.rs) keep width maxima only for completed rows. An unfinished link can shrink the last cell. A lone pipe still displays as a paragraph until the next cell arrives. A test appending to 128 rows checks that at most two rows need width measurements.
+[Streamed tables](https://github.com/maci0/hexu-ui/blob/main/src/markdown.rs) retain width maxima only for completed rows because unfinished links can shrink the last cell. A lone pipe remains a paragraph until another cell arrives. Appending to 128 rows tests that at most two require remeasurement.
 
-Ordinary conversation and settled graph frames showed no speedup. One optimized run was slow across all scenes, with GroupedTabs at 2,285 µs p50 versus 630 and 612 µs in the other two. The 1 ms p95 target does not hold on every run.
+Ordinary conversation and settled graph frames saw no speedup. One optimized run slowed across scenes (GroupedTabs p50 2,285 vs 630 and 612 µs). Some runs miss the 1 ms p95 target.
 
-Back-to-back `--bench-digest` runs matched on all 1,363 frames, including 18 with a 360-tab group. Keeping the chip collapsed during expansion in a test copy changed all six expanded frames. A repeat of the reference binary at a different time changed some sidebar frames.
+Back-to-back `--bench-digest` runs matched all 1,363 frames, including 18 with a 360-tab group. Forcing the test chip closed changed all six expanded frames. Rerunning the reference binary later changed some sidebar frames.
 
-With fresh state, the task board and command palette screenshots matched byte for byte across both builds and between retained and fresh draws. Both Xvfb/glow sessions logged two X11 `BadWindow` errors on exit and returned status 0.
+With fresh state, task board and command palette screenshots matched byte-for-byte across builds and retained/fresh draws. Both Xvfb/glow sessions exited 0 with two X11 `BadWindow` errors each.
 
 Run the tab cases with the [instrumented build](#whole-frames).
 
@@ -777,17 +831,17 @@ HEXU_UI_FRAMES=150 HEXU_UI_SCENES=GroupedTabs,OpenTabs ../hexu-ui/target/release
 
 ### Isolated measurements
 
-These Linux `rustc -O` runs exercise individual operations. Times are medians across alternating pairs. They exclude rendering and GPU work.
+Linux `rustc -O` operation medians across alternating pairs exclude rendering and GPU work.
 
-- For [sidebar search](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs), five pairs with simplified names and 10,000 agents in one workspace took 728 → 0.193 µs for a first-title hit and 673 → 367 µs for a miss. Both went from 10,008 allocations to 5 (359,006 → 191 bytes). Searching 10,000 single-agent workspaces for three words took 14.30 → 7.46 ms. Checking the workspace names first avoids fetching IDs when they already match. Rejected eager ID lookup after a 0.80 → 2.88 ms all-name-hit run.
-- For the [timeline cache](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs), three pairs on in-memory SQLite with a minimal row decoder took 7,010 → 13.84 µs for two active messages separated by 100,000 retired text chunks. The reader groups sequence starts up to 64 apart and reuses the prepared statement. Reading 100 messages spaced two apart took 56.88 → 56.10 µs. Seeking across every gap took 156–173 µs versus 95–103 µs in a separate pilot. The large-row fixture now retains 262,144 bytes of scratch after the read. Previously the worker held 16,777,480 bytes until its next request.
-- The [line diff](https://github.com/maci0/hexu-ui/blob/main/src/line_diff.rs) can match every shared line directly when their sequences agree, including duplicates. Otherwise the original search decides the alignment. Five pairs of 20 calls on 1,000 lines with every twentieth line unchanged took 8,907 → 55.3 µs for operations on pre-split lines and 4,183 → 91.8 µs for counts from strings. Reordered pairs still took 42.89M instructions. A 1,200-line case above the edit cutoff took 56 → 61 µs. Operations and counts matched on 580,168 pairs. Rejected always allocating the presence vector for reorders (+1,000 bytes and 2,319 → 2,383 µs for 1,000 lines).
-- For [tab ordering](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs), three pairs with 10,000 equal-length IDs took 117.6 → 1.01 ms for one reversed collapsed group, 113.9 → 1.26 ms for reversed pins and 205.2 → 0.94 ms for the group with every third tab pinned. Reusing the strip order for the count and last tab reduced allocated bytes from 3.51 to 0.74 MB for the collapsed group. A single ordering call on eight plain tabs took 235 → 95 ns and on eight grouped tabs 457 → 634 ns. The old UI called it twice. Rejected Fx hashing after two pairs with 100,000 sequential IDs took 214–280 ms versus 31–40 ms with Rust's default hasher.
-- For [workspace placement](https://github.com/maci0/hexu-ui/blob/main/src/state/workspaces.rs), three pairs in a 10,000-ID model with reverse custom order took 101.9 → 1.30 ms. Restoring 10,000 tabs with 5,000 already open took 99.6 → 0.95 ms. Ordinary ten-tab results overlapped at 174 → 144 ns. Placement and restoration matched the original across 10,000 randomized states.
+- [Sidebar search](https://github.com/maci0/hexu-ui/blob/main/src/sidebar_tree.rs) · five pairs, simplified names, 10,000 agents in one workspace. First-title hit 728 → 0.193 µs, miss 673 → 367 µs. Both cut allocations from 10,008 to 5 (359,006 → 191 bytes). Three words across 10,000 single-agent workspaces took 14.30 → 7.46 ms. Matching workspace names first skips ID fetches. Eager lookup slowed all-name hits (0.80 → 2.88 ms) and was rejected.
+- [Timeline cache](https://github.com/maci0/hexu-ui/blob/main/src/timeline_cache.rs) · three pairs, in-memory SQLite, minimal row decoder. Two active messages separated by 100,000 retired text chunks took 7,010 → 13.84 µs. The reader groups sequence starts up to 64 apart and reuses the prepared statement. Reading 100 messages spaced two apart took 56.88 → 56.10 µs. A separate pilot found seeking every gap slower (156–173 vs 95–103 µs). After large-row reads the worker retains 262,144 scratch bytes, previously 16,777,480 until the next request.
+- [Line diff](https://github.com/maci0/hexu-ui/blob/main/src/line_diff.rs) matches shared lines directly when sequences agree (including duplicates), otherwise retaining original alignment search. Five pairs of 20 calls (1,000 lines, every twentieth unchanged) · pre-split operations 8,907 → 55.3 µs, string counts 4,183 → 91.8 µs. Reorders still cost 42.89M instructions. Above cutoff (1,200 lines) · 56 → 61 µs. Operations and counts matched across 580,168 pairs. Rejected unconditional presence-vector allocation for reorders (+1,000 bytes, 2,319 → 2,383 µs at 1,000 lines).
+- [Tab ordering](https://github.com/maci0/hexu-ui/blob/main/src/tabs_layout.rs) · three pairs, 10,000 equal-length IDs. Reversed collapsed group 117.6 → 1.01 ms, reversed pins 113.9 → 1.26 ms, group with every third tab pinned 205.2 → 0.94 ms. Reusing strip order for count and last tab cut collapsed-group allocations (3.51 → 0.74 MB). Eight tabs per call (previously two calls) · plain 235 → 95 ns, grouped 457 → 634 ns. Rejected Fx hashing (two pairs, 100,000 sequential IDs, 214–280 ms vs Rust default 31–40 ms).
+- [Workspace placement](https://github.com/maci0/hexu-ui/blob/main/src/state/workspaces.rs) · three pairs, 10,000 IDs in reverse custom order, 101.9 → 1.30 ms. Restoring 10,000 tabs (5,000 open) took 99.6 → 0.95 ms. Ordinary ten-tab timings overlapped (174 → 144 ns). Both operations matched across 10,000 randomized states.
 
 ### Graph collision checks
 
-The [agent graph](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph.rs) packs each project’s positions and radii into groups of eight for vectorized distance tests. If any pair could collide, the solver checks the batch in the original order. A collision can move a node into range of the next one. Three pairs with seeded positions and no springs gave matching tick counts and position checksums. The largest project needs 96 bytes of scratch per eight agents, rounded to vector capacity.
+The [agent graph](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph.rs) vectorizes distance tests over eight positions and radii per project batch. Any potential collision triggers original-order checks throughout that batch because collisions can create new neighbors. Three seeded, springless pairs matched tick counts and position checksums. Scratch for the largest project costs 96 bytes per eight agents, rounded to vector capacity.
 
 | Graph tick | Elapsed p50/p95/p99 µs | Instructions (M) | Cycles (M) | Peak RSS (KiB) |
 | --- | ---: | ---: | ---: | ---: |
@@ -797,13 +851,21 @@ The [agent graph](https://github.com/maci0/hexu-ui/blob/main/src/agent_graph.rs)
 
 ## Render pipeline and occlusion
 
-Retained pane coverage (`Pane::Page`, `Pane::Overlay`, `Pane::Chrome`, `Pane::Titlebar`), GPU-retained card meshes, exact triangle-overlap batch coalescing, back-to-front opaque occlusion culling (`egui-wgpu` and `egui_glow`), adapter-specialized shaders (`fs_main_gamma_fast`, `fs_main_gamma_sw`, and blend-free software solid pipelines), cached static Liquid Glass / Vista Aero backdrops, and `egui`/`epaint` hot-path cuts reduce both CPU preparation and render-pass cost across hardware GPU and CPU software fallback renderers without altering the appearance. No new persistent worker threads are added.
+These changes cut CPU preparation and render-pass costs on hardware and software renderers without visual changes or new persistent worker threads.
+
+- Retain `Pane::Page`, `Pane::Overlay`, `Pane::Chrome`, `Pane::Titlebar` and GPU card meshes. Cache static Liquid Glass and Vista Aero backdrops.
+- Coalesce batches using exact triangle overlap. Cull opaque occlusion back-to-front (`egui-wgpu` and `egui_glow`).
+- Specialize shaders by adapter (`fs_main_gamma_fast`, `fs_main_gamma_sw`, blend-free software solid pipelines) and trim `egui`/`epaint` hot paths.
 
 ### Inputs and counting
 
-Both builds use Linux Sortie, Rust 1.101.0, and `cargo build --release --locked --features bench` in `hexu-ui` with identical `ghostty-vt` linkage. A is `e72cbe59`. B is this branch. All runs execute on the shared Ryzen 9 9950X host (Radeon RX 7900 XTX for hardware Vulkan/OpenGL, Mesa `llvmpipe` via `/usr/share/vulkan/icd.d/lvp_icd.json` for software Vulkan, and `LIBGL_ALWAYS_SOFTWARE=1` for software OpenGL) in alternating ABABAB order. Offscreen `--bench-render` runs use `HEXU_UI_FRAMES=120` on all 37 scenes for Radeon and `HEXU_UI_FRAMES=40` on 10 representative scenes for `llvmpipe`. Windowed `glow` runs use Xvfb (`1280x820`, dark theme, custom titlebar, isolated config with VSync, motion, and FPS HUD off) with `HEXU_UI_SCRIPT="warm=1.0,hover=3.0,view.Settings=0.8,hover=3.0"`. macOS and Windows were not tested.
+A (`e72cbe59`) → B (this branch), ABABAB on shared Ryzen 9 9950X. Linux Sortie, Rust 1.101.0, identical `ghostty-vt` linkage, `cargo build --release --locked --features bench` in `hexu-ui`. macOS and Windows untested.
 
-CPU preparation and pass intervals remain separate; do not add them. Each cell shows A → B taking the median across the 3 alternating runs for p50/p95/p99 (other columns are p50). Strict speedup checks follow the same rule as [Full frames by screen](#full-frames-by-screen): the slowest candidate run beats the fastest baseline run and the median delta exceeds the larger within-build spread (requiring time, instructions, and cycles for CPU; pass time independently for GPU/software pass; excluding `Statistics`).
+- Hardware Vulkan/OpenGL · Radeon RX 7900 XTX. Software · Mesa `llvmpipe` via `/usr/share/vulkan/icd.d/lvp_icd.json` (Vulkan) or `LIBGL_ALWAYS_SOFTWARE=1` (OpenGL).
+- Offscreen `--bench-render` · `HEXU_UI_FRAMES=120` across all 37 Radeon scenes, `HEXU_UI_FRAMES=40` across 10 representative `llvmpipe` scenes.
+- Windowed `glow` · Xvfb, `1280x820`, dark theme, custom titlebar, isolated config, VSync/motion/FPS HUD off, `HEXU_UI_SCRIPT="warm=1.0,hover=3.0,view.Settings=0.8,hover=3.0"`.
+
+**Never add CPU preparation and pass intervals.** Cells report medians across 3 runs per build (p50/p95/p99 or p50 alone). [Strict speedups](#full-frames-by-screen) exclude `Statistics` and require the slowest candidate to beat the fastest baseline, with median delta exceeding both within-build spreads. CPU must qualify on time, instructions and cycles. GPU/software pass time qualifies independently.
 
 | Mode | Order | Peak RSS in KiB, A → B |
 | --- | --- | --- |

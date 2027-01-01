@@ -1,19 +1,19 @@
 # Install a plugin from a repository
 
-Use the desktop app or the `hexu` CLI to find a plugin in a larger repository. Git must be on the host's PATH for remote sources. **Review the source before enabling a plugin.** Plugins run with the daemon's permissions. The author declares permissions and capabilities, and the daemon does not enforce those declarations as a sandbox.
+**Review source before enabling.** Plugins inherit daemon permissions. Declared permissions and capabilities provide no sandbox. Remote sources require Git on the host’s `PATH`.
 
 ## Desktop
 
-1. Connect to a local daemon that supports plugin installation. Install the matching `hexu` CLI on this computer.
+1. Connect to a compatible local daemon and install the matching `hexu` CLI locally.
 2. Open **Settings → Plugins → Add from repo / folder**.
-3. Choose **Active workspace**, paste a folder or Git source, or use **Choose folder** on Linux or Windows.
-4. Select **Discover**. Check the ID, directory, adapter, server and client badges, and permissions.
-5. Select **Install** for a copy or **Link** for local development. Confirm to enable the plugin. This also switches on daemon plugins if needed.
-6. Check the installed card for startup errors. Use **Reload** after editing a linked plugin.
+3. Select **Active workspace**, paste a folder or Git source, or **Choose folder** (Linux/Windows).
+4. Select **Discover**. Check ID, directory, adapter, server/client badges and permissions.
+5. **Install** copies files. **Link** uses a development checkout. Confirm for live activation, enabling daemon plugins if needed.
+6. Check the installed card for errors. **Reload** linked edits.
 
 ## CLI
 
-Preview candidates without running the plugins. Supply `--plugin` when the repository has several. If IDs repeat, narrow the search with `--path`.
+Discovery runs no plugin code. Select among multiple plugins with `--plugin`. Disambiguate duplicate IDs with `--path`.
 
 ```sh
 hexu plugin discover ./gust --json
@@ -23,26 +23,24 @@ hexu plugin update gust
 hexu plugin remove gust
 ```
 
-New CLI installs default to disabled. `--enable` enables both the entry and the plugin system. CLI configuration changes take effect on the next daemon start. Use the desktop flow for a live install. To remove a running plugin, remove it in Settings first, then use the CLI to clean up the copy or link.
-
-The CLI stores files under `PASEO_HOME/plugins/<id>` and private source records under `plugins/.hexu-sources/<id>`. Use `--home` to select a different daemon home. Updates reuse the source, ref and relative directory. Link updates refresh file mappings without editing the checkout. Removing a link leaves the checkout intact.
-
-If a copy has local edits, back it up before using `--force` with add, update or remove. The installer refuses unrelated installations even with `--force`. If registration fails after staging, fix the reported error and retry or run `hexu plugin remove <id>` to discard the staged files.
+- New installs default to disabled. `--enable` activates both plugin and plugin system at next daemon start. For live changes, use [Desktop](#desktop). Remove running plugins in Settings before CLI cleanup.
+- Under the daemon home (`--home`), files live in `PASEO_HOME/plugins/<id>` and private records in `plugins/.hexu-sources/<id>`. Updates reuse source, ref and relative directory. Link updates refresh mappings. Neither updating nor removing links edits the checkout.
+- **Back up edited copies before forced add, update or removal.** Even `--force` refuses unrelated installations. After staged registration fails, fix and retry or discard with `hexu plugin remove <id>`.
 
 ## Source reference
 
-Local directories take precedence over GitHub shorthand. Remote sources support `owner/repo`, `https://host/owner/repo.git` and `git@host:owner/repo.git`. Use Git credentials configured on the host. Append `#ref` for a branch, tag or commit. The default is the remote HEAD. Use a commit for reproducibility.
+Local folders override GitHub shorthand. Remote sources use host Git credentials and accept `owner/repo`, `https://host/owner/repo.git` or `git@host:owner/repo.git`. Append `#ref` (branch, tag or commit, default remote HEAD). Pin commits for reproducibility.
 
 ```sh
 hexu plugin discover 'studio/tools?path=integrations/gust#main'
 hexu plugin add 'https://github.com/studio/tools.git#v1' --path integrations/gust --enable
 ```
 
-Discovery lists the root, `hexu-plugin/`, `paseo-plugin/`, `.hexu/plugins/*` and `plugins/*` first, then other matches up to three levels below the search directory. It skips hidden directories except `.hexu`, plus `node_modules`, `target`, `dist` and `build`. Narrow searches exceeding 4,096 directories or 128 plugins with `--path`. Subdirectories must be relative and cannot contain `..` or symlinks.
+Discovery prioritizes root, `hexu-plugin/`, `paseo-plugin/`, `.hexu/plugins/*` and `plugins/*`, then searches three levels deep. It skips hidden directories except `.hexu`, plus `node_modules`, `target`, `dist` and `build`. Above 4,096 directories or 128 plugins, narrow with `--path`. Require relative subdirectories without `..` or symlinks.
 
 ## Repository layout
 
-Ship a self-contained directory. The installer copies its contents except Git metadata. Keep dependencies and assets inside it and avoid symlinks. A tool such as gust could ship this tree.
+Bundle dependencies and assets without symlinks. Installation copies the directory except Git metadata.
 
 ```text
 gust/
@@ -64,10 +62,14 @@ gust/
 }
 ```
 
-IDs match `[a-z][a-z0-9-]*` with a 128-byte limit. The daemon reserves `paseo`. A manifest can be named `hexu-plugin.json` or `paseo-plugin.json`. If both exist, their JSON must agree. The installer supplies a Paseo-compatible manifest and maps legacy `index.tpui.tsx` or `.ts` entries to the [hexu adapter](../reference/plugin-interface.md#adapters). For links that need compatibility files, run update after adding top-level files.
+- IDs must match `[a-z][a-z0-9-]*` (128 bytes maximum, `paseo` reserved).
+- `hexu-plugin.json` and `paseo-plugin.json` must agree if both exist. The installer supplies a Paseo-compatible manifest and maps legacy `index.tpui.tsx` or `.ts` to the [hexu adapter](../reference/plugin-interface.md#adapters).
+- Update links requiring compatibility files after adding top-level files.
 
 ## Manager
 
-Use `manager_system_action` with `{"action":"discover_plugins","source":"/work/gust"}` on the daemon host. Review the untrusted result. Pass the same source, optional `path`, selected `pluginId` and returned `fingerprint` to `install_plugin` or `link_plugin`. The fingerprint checks the manifest, entry types, relative path and remote commit. Local code can change independently.
+Mutations require `confirm: true` and one connected desktop window. Preview without staging using `dryRun: true`.
 
-All mutations require `confirm: true` and one connected desktop window. Use `dryRun: true` to preview without staging. Use `plugins` to check the result after a request. The actions `enable_plugin`, `disable_plugin`, `reload_plugin` and `remove_plugin` take `pluginId`. Removal unregisters the plugin just as in Settings.
+1. On the daemon host call `manager_system_action` with `{"action":"discover_plugins","source":"/work/gust"}`. Treat results as untrusted.
+2. Pass the same source, optional `path`, selected `pluginId` and returned `fingerprint` to `install_plugin` or `link_plugin`. The fingerprint covers manifest, entry types, relative path and remote commit. Local code can change independently.
+3. Check results with `plugins`. Use `pluginId` for `enable_plugin`, `disable_plugin`, `reload_plugin` or `remove_plugin`. Removal unregisters as in Settings.
