@@ -6,7 +6,7 @@ Build the native `hexu-paseo` backend from pinned sources in [`hexuai/hexu-serve
 
 ## Build from source
 
-Follow [server development](https://github.com/hexuai/hexu-server/blob/main/docs/development.md) for the toolchain and companion checkouts. Run the following commands from the `hexu-server` repository root with sibling umbrella and `0.23.2-tp` backend checkouts.
+Follow [server development](https://github.com/hexuai/hexu-server/blob/main/docs/development.md) for the toolchain and companion checkouts. Run the following commands from the `hexu-server` repository root with sibling umbrella and `0.23.3-hexu` backend checkouts.
 
 ```sh
 make porffor-deps

@@ -29,7 +29,7 @@ Downloads use SHA-256. Existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`) st
 
 ### Updates
 
-Shortly after launch and every 6 h, hexu checks `hexu-ui`, `hexu` and `hexu-server`. The bottom-left notice and **Settings → Updates** show available or ready versions.
+Shortly after launch and every 6 h, hexu checks `hexu-ui`, `hexu` and `hexu-server`. The bottom-left notice and **Settings → Updates** show available or ready versions. **Updates** has a card each for the desktop app, the local server and the CLI, with its own version and progress. **Roll back** returns the server or the CLI to the version before. **Update all** appears when more than one has an update.
 
 - Click to update and restart. **Daemon reloads can stop agents** and require confirmation.
 - **Dismiss** hides the notice until another version. Zen Mode, Settings and dialogs hide it temporarily.
@@ -95,7 +95,7 @@ Opens on first launch. Reopen via **Settings → Setup wizard** or Command Cente
 | Level | Pages | More on pages of a lower level |
 | --- | --- | --- |
 | Simple | Appearance, Text and layout, Chat, Notifications, Updates | |
-| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks (Better Paseo), Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
+| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks, Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
 | Expert | Git, Performance, Doctor | Agent shell, metadata, system prompt, tools, workspace limits; Manager request log; resource limits, mounts and migration check |
 | Experimental | Experimental: microVMs, Auto-optimize, compiled plugins, plugin catalog, Agent Freeze, Shared Board, each with its risk | Building plugins from source |
 
@@ -134,7 +134,7 @@ Tabs, groups and splits restore per daemon. The sidebar picker shows live status
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Settings → Updates → Install hexu CLI and daemon** and wizard **Install and start** fetch a missing CLI first.
+Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Settings → Updates → Install hexu CLI and server** and wizard **Install and start** fetch a missing CLI first.
 
 1. Compare **hexu (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
@@ -247,7 +247,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/hexuai/hexu-paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/skills/paseo-board/SKILL.md).
 
 ![Workspace board with a pinned shipping question, a reply and a New divider](../images/screenshots/hexu-ui-board.png)
 
