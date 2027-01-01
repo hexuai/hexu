@@ -3637,9 +3637,12 @@ fn draw_workspace_row(
     // The chat of the pinned Manager has a row of its own above the list.
     let shows_manager = state.manager_row_visible() && state.is_manager_chat_selected();
     let shows_agent = is_open && state.active_view == ActiveView::Conversation && !shows_manager;
-    // Terminals and browser tabs belong to the workspace, not to one of its agents.
-    let shows_tab =
-        is_open && matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
+    // Terminals, browser tabs, and the desktop tab belong to the workspace/host, not to one agent.
+    let shows_tab = is_open
+        && matches!(
+            state.active_view,
+            ActiveView::Terminal | ActiveView::Browser | ActiveView::Cua
+        );
     let is_active_ws = starts_agent || shows_agent || shows_tab;
     if !is_active_ws && ui.rect_contains_pointer(slot) {
         actions.hovered = Some((id, SidebarHoverTarget::Workspace(workspace_id.clone())));
@@ -4857,7 +4860,14 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     let mut switch_to = None;
     let mut open_settings = false;
     let mut open_local_daemon = false;
+    let mut open_desktop_tab = false;
     let is_local = crate::local_diff::is_local_daemon(&state.daemon_url);
+    let is_connected = matches!(state.connection, ConnectionState::Connected(_));
+    let desktop_row_label = if state.cua_is_remote_host() {
+        "Open remote desktop"
+    } else {
+        "Open desktop tab"
+    };
     let states: Vec<String> = state.config.hosts.iter().map(|host| host_status(state, p, host).2).collect();
     let rows = state.config.hosts.iter().zip(&states).map(|(host, detail)| (&*host.label, &**detail));
     let style = SelectStyle {
@@ -4876,6 +4886,14 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             }
         }
         menu_separator(ui, p);
+        if is_connected {
+            let desktop_row = MenuRow {
+                icon: Some(Icon::Monitor),
+                label: desktop_row_label,
+                ..Default::default()
+            };
+            open_desktop_tab = menu_row(ui, p, desktop_row).clicked();
+        }
         if is_local {
             let daemon_row = MenuRow {
                 icon: Some(Icon::SquareTerminal),
@@ -4891,7 +4909,9 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         };
         open_settings = menu_row(ui, p, row).clicked();
     });
-    if open_local_daemon {
+    if open_desktop_tab {
+        state.open_cua_tab();
+    } else if open_local_daemon {
         settings::open_local_daemon_section();
         state.active_view = ActiveView::Settings;
     } else if open_settings {

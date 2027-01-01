@@ -2068,6 +2068,7 @@ mod tests {
             "TerminalTabs",
             "ToggleQuickTerminal",
             "BrowserTabs",
+            "CuaDesktopTab",
             "NextAttention",
             "NextTab",
             "PrevTab",

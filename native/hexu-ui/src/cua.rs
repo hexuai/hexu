@@ -357,6 +357,94 @@ pub struct TargetResolution {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TailRemoteStatus {
+    pub supported: bool,
+    pub unsupported_reason: Option<String>,
+    pub installed: bool,
+    pub running: bool,
+    pub mode: Option<String>,
+    pub url: Option<String>,
+    pub binary_path: Option<String>,
+    pub error: Option<String>,
+}
+
+impl TailRemoteStatus {
+    /// Returns the trimmed viewer URL when TailRemote is running and exposes a non-empty URL.
+    pub fn ready_url(&self) -> Option<&str> {
+        self.running
+            .then_some(self.url.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+    }
+
+    /// Short mode badge label when TailRemote reports its transport mode.
+    pub fn mode_label(&self) -> Option<&'static str> {
+        match self.mode.as_deref().map(str::trim) {
+            Some("tailscale") => Some("Tailscale"),
+            Some("direct") => Some("Direct"),
+            _ => None,
+        }
+    }
+}
+
+/// Removes query parameters, fragments, and userinfo from a URL before rendering it in UI text,
+/// tooltips, titles, or logs so sensitive `?token=` credentials are never exposed.
+pub fn redact_url_for_display(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_query = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed);
+    let Some((scheme, rest)) = without_query.split_once("://") else {
+        return without_query.to_owned();
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    format!("{scheme}://{host_port}{path}")
+}
+
+/// User-selected transport preference for the Desktop tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CuaTransportPreference {
+    #[default]
+    Auto,
+    TailRemote,
+    Vnc,
+}
+
+/// Resolved transport backing the CUA Desktop view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CuaActiveTransport {
+    /// Local Linux zero-copy MIT-SHM / DMA-BUF surface.
+    Shm,
+    /// Optional external TailRemote WebRTC viewer on a remote host.
+    TailRemote,
+    /// Binary WebSocket VNC stream over Paseo.
+    Vnc,
+    /// Screenshot polling fallback (`capture_preview`).
+    Preview,
+}
+
+impl CuaActiveTransport {
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Shm => "SHM",
+            Self::TailRemote => "TailRemote",
+            Self::Vnc => "VNC",
+            Self::Preview => "Preview",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CuaStatus {
@@ -370,6 +458,9 @@ pub struct CuaStatus {
     pub hints: Vec<String>,
     /// Empty with plugins that do not check them.
     pub prerequisites: Vec<Prerequisite>,
+    /// Optional external TailRemote host status reported by `cua-driver`.
+    #[serde(default)]
+    pub tailremote: Option<TailRemoteStatus>,
     pub updated_at: String,
 }
 
@@ -433,9 +524,10 @@ pub struct CuaWatchTarget {
 }
 
 /// A screen that an agent may work on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Screen {
     ThisComputer,
+    #[default]
     OwnDesktop,
 }
 
@@ -519,6 +611,16 @@ impl CuaPreview {
             return Some((id, egui::Vec2::new(w as f32, h as f32)));
         }
         self.texture(ctx).map(|t| (t.id(), t.resolution_vec2()))
+    }
+
+    /// Returns the last known pixel resolution `[width, height]` of this preview, if any.
+    pub fn resolution(&self) -> Option<[usize; 2]> {
+        if let Some((_, [w, h])) =
+            self.shm_surface.as_ref().and_then(shm::ShmSurfaceState::texture_info)
+        {
+            return Some([w as usize, h as usize]);
+        }
+        self.texture.as_ref().map(egui::TextureHandle::resolution)
     }
 
     /// Marks the window surface dirty via a 4-byte `set_partial` on a 1x1 sentinel so `egui-wgpu`
@@ -795,6 +897,26 @@ pub struct CuaState {
     shm_conn: Option<shm::ShmConnection>,
     /// Set when the connected daemon/plugin does not support `stream_desktop`; falls back to `capture_preview`.
     pub stream_fallback: bool,
+    /// Whether the user explicitly opened the Desktop tab in the workspace tab rail.
+    pub tab_open: bool,
+    /// Whether the user closed the Desktop tab for the current host session.
+    pub tab_dismissed: bool,
+    /// Active screen shown in the standalone Desktop tab (`ActiveView::Cua`).
+    pub tab_screen: Screen,
+    /// Whether the Desktop tab is showing the setup/configuration view instead of the canvas.
+    pub tab_settings_open: bool,
+    /// Preferred remote desktop transport in the Desktop tab.
+    pub transport_pref: CuaTransportPreference,
+    /// Whether the non-intrusive TailRemote install hint was dismissed for this session.
+    pub tailremote_hint_dismissed: bool,
+    /// Embedded Chromium tab ID dedicated to rendering the TailRemote WebRTC viewer.
+    pub tailremote_tab_id: Option<String>,
+    /// Last TailRemote URL opened in `tailremote_tab_id` (kept private, never rendered raw).
+    pub tailremote_loaded_url: Option<String>,
+    /// True while waiting for `BrowserCommand::OpenTab` to report the new TailRemote tab ID.
+    pub tailremote_pending_open: bool,
+    /// Focus widget ID of the embedded TailRemote viewport inside the Desktop tab.
+    pub tailremote_viewport_focus: Option<egui::Id>,
 }
 
 /// Set in the number of each request for a picture of this app. The compiled page of the plugin asks for
@@ -871,7 +993,18 @@ impl CuaState {
         }
         self.previews = Default::default();
         self.control = Default::default();
+        self.tailremote_loaded_url = None;
+        self.tailremote_pending_open = false;
+        self.tailremote_viewport_focus = None;
         self.clear_stream_state(true);
+    }
+
+    pub fn is_shm_active(&self) -> bool {
+        self.shm_conn.is_some()
+    }
+
+    pub fn preview_resolution(&self, screen: Screen) -> Option<[usize; 2]> {
+        self.previews[screen as usize].resolution()
     }
 
     fn clear_stream_state(&mut self, reset_fallback: bool) {
@@ -1330,6 +1463,214 @@ impl AppState {
         matches!(self.connection, ConnectionState::Connected(_)) && self.has_plugin(PLUGIN)
     }
 
+    /// True when connected to a remote host (either non-local URL or forwarded tunnel to another host).
+    pub(crate) fn cua_is_remote_host(&self) -> bool {
+        !self.daemon_url.trim().is_empty() && !self.is_local_host()
+    }
+
+    /// Concise display label for the connected remote host, never containing URL query strings or tokens.
+    pub(crate) fn cua_remote_host_label(&self) -> Option<String> {
+        if !self.cua_is_remote_host() {
+            return None;
+        }
+        if let Some(host) = self.config.hosts.iter().find(|h| {
+            h.is_at(&self.daemon_url)
+                || h.relay_url.as_deref() == Some(self.daemon_url.as_str())
+        }) {
+            let label = host.label.trim();
+            if !label.is_empty() {
+                return Some(label.to_owned());
+            }
+        }
+        if let ConnectionState::Connected(info) = &self.connection {
+            let hostname = info.hostname.trim();
+            if !hostname.is_empty() {
+                return Some(hostname.to_owned());
+            }
+        }
+        let redacted = redact_url_for_display(&self.daemon_url);
+        let without_scheme = redacted
+            .split_once("://")
+            .map_or(redacted.as_str(), |(_, rest)| rest);
+        let authority = without_scheme.split('/').next().unwrap_or("");
+        let host = if authority.starts_with('[') {
+            authority.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        (!host.is_empty()).then(|| host.to_owned())
+    }
+
+    /// Tab title for the first-class Desktop tab (`Desktop` locally, `Desktop · <host>` remotely).
+    pub(crate) fn cua_tab_title(&self) -> String {
+        match self.cua_remote_host_label() {
+            Some(host) => format!("Desktop · {host}"),
+            None => "Desktop".to_owned(),
+        }
+    }
+
+    /// Whether the Desktop tab should appear in the workspace tab rail.
+    pub fn has_cua_tab(&self) -> bool {
+        self.active_view == crate::state::ActiveView::Cua
+            || self.cua.tab_open
+            || (self.cua_available() && !self.cua.tab_dismissed)
+    }
+
+    /// Opens the first-class CUA Desktop workspace tab (`ActiveView::Cua`).
+    pub fn open_cua_tab(&mut self) {
+        self.focus_mode = false;
+        self.cua.tab_open = true;
+        self.cua.tab_dismissed = false;
+        self.active_view = crate::state::ActiveView::Cua;
+        self.sync_cua(self.show_right_explorer && !self.focus_mode);
+        self.invalidate_cua_panes(true);
+    }
+
+    /// Closes the CUA Desktop workspace tab and returns to Conversation if it was active.
+    pub fn close_cua_tab(&mut self) {
+        self.cua.tab_open = false;
+        self.cua.tab_dismissed = true;
+        self.close_cua_tailremote_tab();
+        if self.active_view == crate::state::ActiveView::Cua {
+            self.active_view = crate::state::ActiveView::Conversation;
+        }
+        self.sync_cua(self.show_right_explorer && !self.focus_mode);
+        self.invalidate_cua_panes(true);
+    }
+
+    /// Marks every retained pane that may display CUA state or chrome dirty.
+    pub(crate) fn invalidate_cua_panes(&mut self, include_chrome: bool) {
+        self.changes.pane(crate::pane::Pane::Explorer);
+        if self.is_split_showing_cua() {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+        if self.cua_page_open() {
+            self.changes.pane(crate::pane::Pane::Page);
+        }
+        if include_chrome {
+            self.changes.pane(crate::pane::Pane::Composer);
+            self.changes.pane(crate::pane::Pane::Chrome);
+            self.changes.pane(crate::pane::Pane::Tabs);
+        }
+    }
+
+    /// Returns the validated TailRemote viewer URL when connected to a remote host with TailRemote running.
+    pub(crate) fn cua_tailremote_ready_url(&self) -> Option<&str> {
+        if !self.cua_is_remote_host() {
+            return None;
+        }
+        self.cua
+            .status
+            .as_ref()
+            .and_then(|s| s.tailremote.as_ref())
+            .and_then(TailRemoteStatus::ready_url)
+    }
+
+    /// Whether embedded Chromium is healthy enough to host the TailRemote WebRTC viewer.
+    pub(crate) fn cua_embedded_browser_available(&self) -> bool {
+        if self.browser.handle.is_none() || self.browser.error.is_some() {
+            return false;
+        }
+        if let Some(tab_id) = self.cua.tailremote_tab_id.as_deref()
+            && self
+                .browser
+                .tabs
+                .iter()
+                .any(|t| t.browser_id == tab_id && t.error.is_some())
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Resolves the active desktop transport for `screen` given host locality, TailRemote status,
+    /// user preference, and embedded Chromium availability.
+    pub(crate) fn cua_resolved_transport(&self, screen: Screen) -> CuaActiveTransport {
+        if self.cua_is_remote_host() && self.cua_tailremote_ready_url().is_some() {
+            match self.cua.transport_pref {
+                CuaTransportPreference::TailRemote => return CuaActiveTransport::TailRemote,
+                CuaTransportPreference::Auto if self.cua_embedded_browser_available() => {
+                    return CuaActiveTransport::TailRemote;
+                }
+                CuaTransportPreference::Auto | CuaTransportPreference::Vnc => {}
+            }
+        }
+        if screen == Screen::OwnDesktop {
+            if self.cua.is_shm_active() {
+                CuaActiveTransport::Shm
+            } else if self.cua_stream_supported() {
+                CuaActiveTransport::Vnc
+            } else {
+                CuaActiveTransport::Preview
+            }
+        } else {
+            CuaActiveTransport::Preview
+        }
+    }
+
+    /// True when the standalone Desktop tab is actively displaying the TailRemote embedded WebRTC view.
+    pub(crate) fn cua_uses_embedded_tailremote(&self) -> bool {
+        self.active_view == crate::state::ActiveView::Cua
+            && !self.cua.tab_settings_open
+            && self.cua_resolved_transport(self.cua.tab_screen) == CuaActiveTransport::TailRemote
+            && self.cua_embedded_browser_available()
+    }
+
+    /// Ensures the dedicated embedded browser tab for TailRemote is opened and navigated to `url`.
+    pub(crate) fn sync_cua_tailremote_browser(&mut self, raw_url: &str) {
+        let Some(url) = crate::browser::normalize_browser_url(raw_url) else {
+            return;
+        };
+        let Some(handle) = self.browser.handle.clone() else {
+            return;
+        };
+        handle.send(crate::browser::BrowserCommand::EnsureStarted);
+        if let Some(tab_id) = self.cua.tailremote_tab_id.clone() {
+            let exists = self.browser.tabs.iter().any(|t| t.browser_id == tab_id);
+            if exists {
+                if self.cua.tailremote_loaded_url.as_deref() != Some(url.as_str()) {
+                    self.cua.tailremote_loaded_url = Some(url.clone());
+                    handle.send(crate::browser::BrowserCommand::Navigate {
+                        browser_id: tab_id,
+                        url,
+                    });
+                }
+                return;
+            }
+            self.cua.tailremote_tab_id = None;
+            self.cua.tailremote_loaded_url = None;
+        }
+        if self.cua.tailremote_pending_open {
+            return;
+        }
+        let ws_id = self
+            .selected_workspace_id
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
+        self.cua.tailremote_pending_open = true;
+        self.cua.tailremote_loaded_url = Some(url.clone());
+        handle.send(crate::browser::BrowserCommand::OpenTab {
+            workspace_id: ws_id,
+            url,
+            activate: false,
+        });
+    }
+
+    /// Closes the dedicated embedded TailRemote browser tab, if open.
+    pub(crate) fn close_cua_tailremote_tab(&mut self) {
+        self.cua.tailremote_pending_open = false;
+        self.cua.tailremote_loaded_url = None;
+        self.cua.tailremote_viewport_focus = None;
+        if let Some(tab_id) = self.cua.tailremote_tab_id.take() {
+            self.browser.tabs.retain(|t| t.browser_id != tab_id);
+            self.browser.textures.remove(&tab_id);
+            self.browser.closing.insert(tab_id.clone());
+            if let Some(ref handle) = self.browser.handle {
+                handle.close_tab(tab_id);
+            }
+        }
+    }
+
     pub(crate) fn cua_explorer_open(&self) -> bool {
         self.show_right_explorer
             && !self.focus_mode
@@ -1386,34 +1727,26 @@ impl AppState {
 
     pub(crate) fn receive_cua_picture(&mut self, call: u64, result: Result<Picture, String>) {
         if self.cua.picture_answered(call, result, Instant::now()) {
-            self.changes.pane(crate::pane::Pane::Explorer);
-            if self.is_split_showing_cua() || self.cua_page_open() {
-                self.changes.pane(crate::pane::Pane::Conversation);
-            }
+            self.invalidate_cua_panes(false);
         }
     }
 
-    /// Whether the main area shows the page of this app for the plugin.
+    /// Whether the main area shows the standalone Desktop tab or the compiled plugin page.
     pub(crate) fn cua_page_open(&self) -> bool {
-        self.active_view == crate::state::ActiveView::AotPlugin
-            && self.selected_aot_screen.as_ref().is_some_and(|(plugin_id, _)| plugin_id == PLUGIN)
+        self.active_view == crate::state::ActiveView::Cua
+            || (self.active_view == crate::state::ActiveView::AotPlugin
+                && self.selected_aot_screen.as_ref().is_some_and(|(plugin_id, _)| plugin_id == PLUGIN))
     }
 
     pub(crate) fn receive_cua_stream_frame(&mut self, ctx: &egui::Context, generation: u64) {
         if self.cua.apply_stream_frame(ctx, generation) {
-            self.changes.pane(crate::pane::Pane::Explorer);
-            if self.is_split_showing_cua() || self.cua_page_open() {
-                self.changes.pane(crate::pane::Pane::Conversation);
-            }
+            self.invalidate_cua_panes(false);
         }
     }
 
     pub(crate) fn poll_cua_shm(&mut self, ctx: &egui::Context) -> bool {
         if self.cua.poll_shm(ctx) {
-            self.changes.pane(crate::pane::Pane::Explorer);
-            if self.is_split_showing_cua() || self.cua_page_open() {
-                self.changes.pane(crate::pane::Pane::Conversation);
-            }
+            self.invalidate_cua_panes(false);
             return true;
         }
         false
@@ -1435,15 +1768,12 @@ impl AppState {
             if ready && let Some(cmd) = self.cua.send_input() {
                 self.send_cmd(cmd);
             }
-            self.changes.pane(crate::pane::Pane::Explorer);
-            if self.is_split_showing_cua() || self.cua_page_open() {
-                self.changes.pane(crate::pane::Pane::Conversation);
-            }
+            self.invalidate_cua_panes(false);
         }
     }
 
     pub(crate) fn cua_prefer_shm(&self) -> bool {
-        cfg!(unix) && shm::is_local_daemon_url(&self.daemon_url)
+        cfg!(unix) && self.is_local_host()
     }
 
     pub(crate) fn cua_stream_supported(&self) -> bool {
@@ -1483,12 +1813,14 @@ impl AppState {
             .status
             .as_ref()
             .is_some_and(|s| s.has_picture(Screen::OwnDesktop));
-        if (!surface_open || !desktop_running || next.is_none())
+        let streaming_paused_for_tailremote =
+            self.cua_uses_embedded_tailremote() && !in_explorer && !in_split;
+        if (!surface_open || !desktop_running || next.is_none() || streaming_paused_for_tailremote)
             && let Some(stop) = self.cua.stop_stream()
         {
             self.send_cmd(stop);
         }
-        if !surface_open {
+        if !surface_open || streaming_paused_for_tailremote {
             self.cua.control.canvas = None;
         }
         if !self.cua.refresh && self.cua.watched == next {
@@ -1879,5 +2211,152 @@ mod tests {
         assert!(preview.has_remote_cursor);
         assert_eq!(preview.cursor_hotspot, [2, 3]);
         assert!(preview.cursor_texture.is_some());
+    }
+
+    #[test]
+    fn tailremote_status_parses_optionally_and_redacts_token_urls() {
+        // Older daemons omit `tailremote` entirely.
+        let legacy: CuaStatus = serde_json::from_value(json!({
+            "resolution": { "requested": "off", "effective": "off" }
+        }))
+        .unwrap();
+        assert!(legacy.tailremote.is_none());
+
+        // Newer daemons include `tailremote` with optional fields.
+        let with_tr: CuaStatus = serde_json::from_value(json!({
+            "tailremote": {
+                "supported": true,
+                "installed": true,
+                "running": true,
+                "mode": "tailscale",
+                "url": "https://gpu-box.ts.net:7443/?token=super-secret-xyz#frag",
+                "binaryPath": "/usr/local/bin/tailremote"
+            }
+        }))
+        .unwrap();
+        let tr = with_tr.tailremote.as_ref().expect("tailremote status");
+        assert!(tr.supported && tr.installed && tr.running);
+        assert_eq!(tr.mode_label(), Some("Tailscale"));
+        assert_eq!(
+            tr.ready_url(),
+            Some("https://gpu-box.ts.net:7443/?token=super-secret-xyz#frag")
+        );
+
+        // Redaction strips query params, fragments, and userinfo.
+        let safe = redact_url_for_display(tr.ready_url().unwrap());
+        assert_eq!(safe, "https://gpu-box.ts.net:7443/");
+        assert!(!safe.contains("super-secret"));
+        assert!(!safe.contains("token"));
+        assert_eq!(
+            redact_url_for_display("https://user:pass@10.0.0.9:7443/view?token=abc"),
+            "https://10.0.0.9:7443/view"
+        );
+    }
+
+    #[test]
+    fn cua_tab_sync_shm_gating_and_remote_transport_resolution() {
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.plugin_subscriptions = true;
+        state.connection = ConnectionState::Connected(info);
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: PLUGIN.into(),
+            name: Some("Computer Use".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.selected_workspace_id = Some("ws-1".into());
+        state.selected_agent_id = Some("ag-1".into());
+
+        // Local host prefers SHM (on unix) and never chooses TailRemote.
+        assert_eq!(state.cua_prefer_shm(), cfg!(unix));
+        assert_eq!(state.cua_tab_title(), "Desktop");
+        assert!(state.has_cua_tab());
+
+        // Opening ActiveView::Cua activates WatchCua even when Explorer is closed.
+        state.show_right_explorer = false;
+        state.open_cua_tab();
+        assert_eq!(state.active_view, crate::state::ActiveView::Cua);
+        assert!(state.cua_page_open());
+        let mut saw_watch_some = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCommand::WatchCua(Some(_))) {
+                saw_watch_some = true;
+            }
+        }
+        assert!(saw_watch_some, "sync_cua must start WatchCua when ActiveView::Cua is active");
+
+        // Closing Desktop tab returns to Conversation and dismisses the tab.
+        state.close_cua_tab();
+        assert_eq!(state.active_view, crate::state::ActiveView::Conversation);
+        assert!(!state.has_cua_tab());
+
+        // Local unix socket URL stays local for SHM.
+        state.daemon_url = "tp3+unix:///tmp/paseo.sock".into();
+        assert_eq!(state.cua_prefer_shm(), cfg!(unix));
+        assert!(shm::is_local_daemon_url("tp3+unix:///tmp/paseo.sock"));
+
+        // Remote host disables SHM, labels tab with remote host, and resolves TailRemote / VNC.
+        state.daemon_url = "wss://devbox.example.com:6767/ws".into();
+        let mut remote_info = crate::protocol::ServerInfo::default();
+        remote_info.hostname = "devbox".into();
+        remote_info.features.plugin_subscriptions = true;
+        state.connection = ConnectionState::Connected(remote_info);
+        assert!(state.cua_is_remote_host());
+        assert!(!state.cua_prefer_shm(), "remote host must never attempt local SHM");
+        assert_eq!(state.cua_tab_title(), "Desktop · devbox");
+
+        // Remote host with TailRemote running: without embedded browser handle, Auto falls back to VNC.
+        state.cua.status = Some(
+            serde_json::from_value(json!({
+                "privateDesktop": { "state": "running" },
+                "tailremote": {
+                    "supported": true,
+                    "installed": true,
+                    "running": true,
+                    "mode": "tailscale",
+                    "url": "https://devbox.ts.net:7443/?token=secret"
+                }
+            }))
+            .unwrap(),
+        );
+        state.cua.transport_pref = CuaTransportPreference::Auto;
+        assert_eq!(
+            state.cua_resolved_transport(Screen::OwnDesktop),
+            CuaActiveTransport::Vnc,
+            "Auto must fall back to VNC when embedded browser is unavailable"
+        );
+
+        // With a healthy embedded browser handle, Auto selects TailRemote and VNC preference overrides it.
+        let (handle, _br_rx) = crate::browser::BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        assert_eq!(
+            state.cua_resolved_transport(Screen::OwnDesktop),
+            CuaActiveTransport::TailRemote
+        );
+        state.cua.transport_pref = CuaTransportPreference::Vnc;
+        assert_eq!(
+            state.cua_resolved_transport(Screen::OwnDesktop),
+            CuaActiveTransport::Vnc
+        );
+
+        // Embedded browser error causes Auto to fall back to VNC automatically.
+        state.cua.transport_pref = CuaTransportPreference::Auto;
+        state.browser.error = Some("chromium exited".into());
+        assert_eq!(
+            state.cua_resolved_transport(Screen::OwnDesktop),
+            CuaActiveTransport::Vnc
+        );
     }
 }

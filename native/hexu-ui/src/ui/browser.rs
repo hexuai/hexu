@@ -27,15 +27,24 @@ const MARGIN: f32 = 8.0;
 
 fn visible_tabs(state: &AppState) -> impl Iterator<Item = &BrowserTabSummary> {
     let workspace = state.selected_workspace_id.as_deref();
+    let tailremote_id = state.cua.tailremote_tab_id.as_deref();
     let matches_workspace = move |tab: &BrowserTabSummary| {
         workspace.is_none_or(|id| tab.workspace_id == id || tab.workspace_id.is_empty())
     };
-    let has_workspace_tabs = state.browser.tabs.iter().any(matches_workspace);
+    let has_workspace_tabs = state
+        .browser
+        .tabs
+        .iter()
+        .filter(|tab| Some(tab.browser_id.as_str()) != tailremote_id)
+        .any(matches_workspace);
     state
         .browser
         .tabs
         .iter()
-        .filter(move |tab| !has_workspace_tabs || matches_workspace(tab))
+        .filter(move |tab| {
+            Some(tab.browser_id.as_str()) != tailremote_id
+                && (!has_workspace_tabs || matches_workspace(tab))
+        })
 }
 
 fn active_tab(state: &AppState) -> Option<&BrowserTabSummary> {
@@ -181,6 +190,28 @@ pub fn show_browser_in_pane(
         show_page_dialog(ui, state, &p, &tab, dialog);
     }
     Some(tab.browser_id)
+}
+
+/// Renders a dedicated embedded Chromium viewport (without a URL bar) inside another view such as
+/// the Desktop tab's optional TailRemote WebRTC viewer. Returns the viewport focus widget ID.
+pub(crate) fn show_embedded_viewport(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    browser_id: &str,
+) -> Option<Id> {
+    let tab = state
+        .browser
+        .tabs
+        .iter()
+        .find(|t| t.browser_id == browser_id)
+        .cloned()?;
+    state.sync_browser_screencasts(vec![tab.browser_id.clone()]);
+    let vp_id = show_viewport_for(ui, state, p, &tab, None, true);
+    if let Some(dialog) = &tab.dialog {
+        show_page_dialog(ui, state, p, &tab, dialog);
+    }
+    Some(vp_id)
 }
 
 /// Whether the page in view waits for an answer of the user.
@@ -632,7 +663,7 @@ fn show_viewport_for(
     tab: &BrowserTabSummary,
     pane_id: Option<u64>,
     is_active: bool,
-) {
+) -> Id {
     let avail = ui.available_size();
     let vp_w = avail.x.max(1.0);
     let vp_h = avail.y.max(1.0);
@@ -685,13 +716,24 @@ fn show_viewport_for(
     {
         interact.request_focus();
     }
+    if focused && state.active_view == ActiveView::Cua {
+        ui.memory_mut(|memory| {
+            let all = egui::EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            };
+            memory.set_focus_lock_filter(vp_id, all);
+        });
+    }
 
     // Forward mouse & wheel events when pointer is over the viewport.
     let Some(ref handle) = state.browser.handle else {
-        return;
+        return vp_id;
     };
     if dragging_tab {
-        return;
+        return vp_id;
     }
     let bid = &tab.browser_id;
     let scale_x = f64::from(tab.width.max(1)) / f64::from(rect.width().max(1.0));
@@ -705,7 +747,7 @@ fn show_viewport_for(
 
     // The dialog lies above the page, and what is typed belongs to it.
     if tab.dialog.is_some() {
-        return;
+        return vp_id;
     }
     let events = ui.input(|i| i.events.clone());
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
@@ -790,7 +832,11 @@ fn show_viewport_for(
                 modifiers,
                 ..
             } if focused => {
-                if *pressed && modifiers.command && *key == Key::L {
+                if state.active_view != ActiveView::Cua
+                    && *pressed
+                    && modifiers.command
+                    && *key == Key::L
+                {
                     if let Some(pid) = pane_id {
                         state.browser.focus_url_bar_pane = Some(pid);
                     } else {
@@ -817,6 +863,7 @@ fn show_viewport_for(
             _ => {}
         }
     }
+    vp_id
 }
 
 fn show_isolated_browser_tab(ui: &mut Ui, state: &mut AppState, profile_dir: PathBuf) {

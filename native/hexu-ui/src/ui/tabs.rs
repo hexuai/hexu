@@ -341,7 +341,10 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
         .show_dock(ui, fit::DockEdge::Left, 240.0, frame, visibility, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
-            let editable = rail_drag.is_some() || state.has_spydr_tab() || state.manager_row_visible();
+            let editable = rail_drag.is_some()
+                || state.has_spydr_tab()
+                || state.has_cua_tab()
+                || state.manager_row_visible();
             let (mut source, entries, pins, raw_count) = StripSource::prepare(state, editable);
             let state = source.state();
             let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
@@ -349,11 +352,17 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_left_header(ui, state, &p, raw_count + usize::from(state.has_spydr_tab()));
+            show_left_header(
+                ui,
+                state,
+                &p,
+                raw_count + usize::from(state.has_spydr_tab()) + usize::from(state.has_cua_tab()),
+            );
             ui.add_space(density.sidebar_section_gap());
             if let StripSource::Editable(state) = &mut source {
                 let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
                 super::spydr::show_left_tab(ui, state, &p, tools_width);
+                super::cua::show_left_tab(ui, state, &p, tools_width);
                 if state.manager_row_visible() {
                     let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
                     let mut mgr_action = None;

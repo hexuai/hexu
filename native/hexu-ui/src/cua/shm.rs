@@ -60,6 +60,13 @@ pub fn is_local_daemon_url(daemon_url: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
+    if trimmed.starts_with("tp3+unix://")
+        || trimmed.starts_with("tp3+shm://")
+        || trimmed.starts_with("unix://")
+        || trimmed.starts_with('/')
+    {
+        return true;
+    }
     let without_scheme = trimmed
         .split_once("://")
         .map_or(trimmed, |(_, rest)| rest);

@@ -8,9 +8,10 @@ use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
-    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, find,
-    new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import, skills,
-    split, spydr, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets, workspace_map,
+    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, cua,
+    find, new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import,
+    skills, split, spydr, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets,
+    workspace_map,
 };
 use crate::win2k::{self, Edge};
 use crate::{flow, winxp};
@@ -299,6 +300,39 @@ fn page_key(state: &AppState) -> u64 {
     }
     state.terminal_tabs.selected.hash(&mut h);
     state.terminal_tabs.entries.len().hash(&mut h);
+    if state.active_view == ActiveView::Cua {
+        state.daemon_url.hash(&mut h);
+        state.cua_available().hash(&mut h);
+        state.cua.tab_screen.hash(&mut h);
+        state.cua.tab_settings_open.hash(&mut h);
+        state.cua.transport_pref.hash(&mut h);
+        state.cua.tailremote_hint_dismissed.hash(&mut h);
+        state.cua.tailremote_tab_id.hash(&mut h);
+        state.cua.pending_call.hash(&mut h);
+        state.cua.error.hash(&mut h);
+        state.cua.action_error.hash(&mut h);
+        state.cua.notice.hash(&mut h);
+        state.cua.control.error.hash(&mut h);
+        state.cua.is_shm_active().hash(&mut h);
+        state.cua.stream_fallback.hash(&mut h);
+        state.cua.preview_resolution(state.cua.tab_screen).hash(&mut h);
+        if let Some(status) = state.cua.status.as_ref() {
+            status.updated_at.hash(&mut h);
+            status.takeover.paused.hash(&mut h);
+            (status.resolution.requested as u8).hash(&mut h);
+            (status.resolution.effective as u8).hash(&mut h);
+            (status.private_desktop.state as u8).hash(&mut h);
+            status.local.running.hash(&mut h);
+            if let Some(tr) = status.tailremote.as_ref() {
+                tr.supported.hash(&mut h);
+                tr.installed.hash(&mut h);
+                tr.running.hash(&mut h);
+                tr.mode.hash(&mut h);
+                tr.url.is_some().hash(&mut h);
+                tr.error.hash(&mut h);
+            }
+        }
+    }
     std::mem::discriminant(&state.connection).hash(&mut h);
     state.yolo_mode.hash(&mut h);
     state.update_ready.hash(&mut h);
@@ -335,7 +369,8 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
     let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
     let page_from = motion::mark(ui);
     let keeps_browser_screencast = state.active_view == ActiveView::Browser
-        || (state.active_view == ActiveView::Conversation && state.is_split_showing_browser());
+        || (state.active_view == ActiveView::Conversation && state.is_split_showing_browser())
+        || state.cua_uses_embedded_tailremote();
     if !keeps_browser_screencast {
         state.sync_browser_screencast(false);
     }
@@ -534,6 +569,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
             toast_anchor.y = pane::show_with_key(ui, Pane::Page, key, ui.max_rect(), |ui| {
                 match view {
                     ActiveView::Browser => browser::show_browser_tab(ui, state),
+                    ActiveView::Cua => cua::show_tab(ui, state),
                     ActiveView::BetterPaseoTasks => {
                         if state.config.use_better_paseo_kanban() {
                             better_paseo::show_kanban_tasks_board(ui, state);

@@ -467,6 +467,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         }
         Some(PillAction::Sortie) => state.open_sortie_explorer(),
         Some(PillAction::Cua) => state.open_cua_explorer(),
+        Some(PillAction::OpenCuaTab) => state.open_cua_tab(),
         Some(PillAction::SplitCua(axis)) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.split_content_tab(content, axis);

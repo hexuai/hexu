@@ -337,6 +337,7 @@ const PLACES: &[(&str, Step)] = &[
     ("session import", Step::Run(Command::Open(Page::ImportSessions))),
     ("terminal|terminals", Step::Run(Command::TerminalTabs)),
     ("browser|browsers", Step::Run(Command::BrowserTabs)),
+    ("[remote|cua] desktop [tab]", Step::Run(Command::CuaDesktopTab)),
     ("files", Step::Run(Command::ExplorerTab(ExplorerTab::Files))),
     ("file tree|explorer|browser|list", Step::Run(Command::ExplorerTab(ExplorerTab::Files))),
     ("[git] changes|diff|diffs", Step::Run(Command::ExplorerTab(ExplorerTab::Changes))),
