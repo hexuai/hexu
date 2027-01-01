@@ -397,7 +397,7 @@ describe("paseo-manager Spydr awareness and control", () => {
     expect(ambig.ok).toBe(true);
     expect(ambig.workspace?.id).toBe("ws-hexu-2");
 
-    const multi = await listSpydrAction(paseo, bridge, { workspace: "turbo" });
+    const multi = await listSpydrAction(paseo, bridge, { workspace: "hex" });
     expect(multi.ok).toBe(false);
     expect(multi.ambiguousWorkspaces).toHaveLength(2);
   });

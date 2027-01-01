@@ -69,7 +69,7 @@ each tool name and its arguments against the Manager.
 | Install for Linux x64 macOS Windows x64 | Excluded. Native package installation stays with the operator. |
 | Direct downloads | Excluded. The website provides artifacts for manual installation. |
 | hexu | Excluded. Choosing and installing a distribution stays with the operator. |
-| hexu | Use `manager_system_action {"action":"hexu_status"}`, `manager_system_action {"action":"hexu_doctor"}`, `manager_system_action {"action":"hexu_update_check"}`, and `manager_system_action {"action":"hexu_migrate_preview"}`. Applying updates or migration changes stays with the operator. |
+| hexu CLI | Use `manager_system_action {"action":"hexu_status"}`, `manager_system_action {"action":"hexu_doctor"}`, `manager_system_action {"action":"hexu_update_check"}`, and `manager_system_action {"action":"hexu_migrate_preview"}`. Applying updates or migration changes stays with the operator. |
 | hexud | Excluded. Installing another daemon runtime stays with the operator. |
 | hexu-ui with the daemon you have | Use `manager_system_action {"action":"hosts"}` for saved connections. Manual registration and pairing require user-provided connection details in hexu-ui. |
 | From source | Excluded. Source builds and installation belong to the repository workflow. |
