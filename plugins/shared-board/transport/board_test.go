@@ -207,3 +207,28 @@ func TestFrameLimit(t *testing.T) {
 		t.Fatal("oversize line admitted")
 	}
 }
+
+func TestHandshakeBudgetAndAuditFailure(t *testing.T) {
+	m, b := fixture(t)
+	k := key.NewNode().Public()
+	id := k.UntypedHexString()
+	b.live.limits[id] = rate.NewLimiter(0, 1)
+	for i := 0; i < 2; i++ {
+		c, server := net.Pipe()
+		c.Close()
+		b.serve(b.live, k, server)
+		server.Close()
+	}
+	if len(b.audit) != 1 || b.audit[0].Action != "refuse" {
+		t.Fatal("invalid handshakes escaped rate limit")
+	}
+
+	c, server := net.Pipe()
+	defer c.Close()
+	defer server.Close()
+	b.live.peers[id] = &peer{key: k, Conn: server, subscribed: true, out: make(chan frame)}
+	m.dir = filepath.Join(m.dir, "missing")
+	if b.broadcast(message{Text: "one"}) || b.live != nil {
+		t.Fatal("audit failure must stop delivery")
+	}
+}

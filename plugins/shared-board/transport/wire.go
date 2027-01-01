@@ -81,20 +81,23 @@ func (b *board) broadcast(msg message) bool {
 			return p.send(frame{Op: "post", Text: msg.Text})
 		}
 		if p.subscribed && msg.Source != "[EXTERNAL PEER: "+id+"]" && !p.send(b.live.external(msg)) {
-			b.record("disconnect", id, "slow reader")
+			if !b.record("disconnect", id, "slow reader") {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-func (b *board) attach(s *session, k key.NodePublic, c net.Conn, name string) *peer {
-	id := k.UntypedHexString()
+func (s *session) allowConnection(id string) bool {
 	if s.limits[id] == nil {
 		s.limits[id] = rate.NewLimiter(rate.Every(time.Second), 12)
 	}
-	if !s.limits[id].Allow() {
-		return nil
-	}
+	return s.limits[id].Allow() && s.traffic.Allow()
+}
+
+func (b *board) attach(s *session, k key.NodePublic, c net.Conn, name string) *peer {
+	id := k.UntypedHexString()
 	if b.live != s || b.Bans[id] || s.peers[id] != nil || len(s.peers) >= maxPeers {
 		return nil
 	}
@@ -121,6 +124,13 @@ func (b *board) detach(s *session, p *peer) {
 
 func (b *board) serve(s *session, k key.NodePublic, c net.Conn) {
 	id := k.UntypedHexString()
+	// Charge the handshake before parsing or logging even a malformed hello.
+	b.store.mu.Lock()
+	allowed := b.live == s && !b.Bans[id] && s.allowConnection(id)
+	b.store.mu.Unlock()
+	if !allowed {
+		return
+	}
 	scan := stream(c)
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var hello frame
