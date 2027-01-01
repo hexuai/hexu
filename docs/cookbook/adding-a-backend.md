@@ -11,9 +11,9 @@ Connect `hexu-ui` to a new agent server by implementing the Rust `Backend` trait
 
 ## 2. Implement `Backend` in `native/hexu-ui/src/client/`
 
-1. Create a new module under `native/hexu-ui/src/client/` (use [`client/backend/tests.rs`](../../native/hexu-ui/src/client/backend/tests.rs) as a minimal reference).
+1. Create a new module under `native/hexu-ui/src/client/` (use [`client/backend/tests.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend/tests.rs) as a minimal reference).
 2. Claim a dedicated URL scheme (for example `mine://host:port`); `ws://`, `wss://`, and `relay://` belong to the Paseo backend.
-3. Register the backend in `BACKENDS` in [`client/backend.rs`](../../native/hexu-ui/src/client/backend.rs) before the catch-all Paseo entry.
+3. Register the backend in `BACKENDS` in [`client/backend.rs`](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs) before the catch-all Paseo entry.
 4. Return `Address::Secret` from `check` and override `shown` whenever addresses can carry tokens or passwords so credentials are never persisted or displayed.
 
 ## 3. Honor lifecycle and capability rules

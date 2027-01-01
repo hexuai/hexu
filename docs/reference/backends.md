@@ -19,13 +19,13 @@ flowchart LR
 ```
 
 Files in `native/hexu-ui/src`:
-- [client/backend.rs](../../native/hexu-ui/src/client/backend.rs): `Backend`, `Link`, backend registry
-- [client/commands.rs](../../native/hexu-ui/src/client/commands.rs): commands, failure answers
-- [client/events.rs](../../native/hexu-ui/src/client/events.rs): events
-- [ask.rs](../../native/hexu-ui/src/ask.rs): JSON-answered requests
-- [protocol.rs](../../native/hexu-ui/src/protocol.rs): agents, workspaces, timeline items, features
-- [client/paseo.rs](../../native/hexu-ui/src/client/paseo.rs), [client/connection.rs](../../native/hexu-ui/src/client/connection.rs): Paseo backend
-- [client/backend/tests.rs](../../native/hexu-ui/src/client/backend/tests.rs): complete minimal test backend
+- [client/backend.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs): `Backend`, `Link`, backend registry
+- [client/commands.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/commands.rs): commands, failure answers
+- [client/events.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/events.rs): events
+- [ask.rs](https://github.com/maci0/hexu-ui/blob/main/src/ask.rs): JSON-answered requests
+- [protocol.rs](https://github.com/maci0/hexu-ui/blob/main/src/protocol.rs): agents, workspaces, timeline items, features
+- [client/paseo.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/paseo.rs), [client/connection.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/connection.rs): Paseo backend
+- [client/backend/tests.rs](https://github.com/maci0/hexu-ui/blob/main/src/client/backend/tests.rs): complete minimal test backend
 
 UI never builds/parses wire messages; a test in `client/backend/tests.rs` fails if code outside `client/` builds a Paseo message.
 
@@ -73,11 +73,11 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 
 ## What still expects the Paseo backend
 
-- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, and plugin answers still use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/hexu-ui/src/answers.rs)).
+- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, and plugin answers still use Paseo JSON schemas; translate accordingly ([answers.rs](https://github.com/maci0/hexu-ui/blob/main/src/answers.rs)).
 - **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo-origin field names; populate directly.
 - **Plugins:** Manager, subscriptions, aliases, Computer Use, and Board run as daemon plugins/features (otherwise empty/off).
 - **Parquet recorder:** runs on the `hexu-paseo` / Paseo backend daemon; other backends can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
-- **Port forwarding:** [port_forward.rs](../../native/hexu-ui/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
+- **Port forwarding:** [port_forward.rs](https://github.com/maci0/hexu-ui/blob/main/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
 - **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/paseo`); unknown schemes count as remote.
 - **Setup, updates, daemon control:** manage the local `hexud` installation regardless of shown host.
-- **Mobile client:** [native/hexu-ui/mobile](../../native/hexu-ui/mobile/README.md) uses its own connection, not `Backend`.
+- **Mobile client:** [native/hexu-ui/mobile](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) uses its own connection, not `Backend`.

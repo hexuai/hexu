@@ -43,7 +43,7 @@ flowchart TB
 
 ## Multi-backend seam
 
-UI code never builds or parses wire messages directly. All server communication crosses the `UiCommand` / `DaemonEvent` channels through the `Backend` trait in [`native/hexu-ui/src/client/backend.rs`](../native/hexu-ui/src/client/backend.rs):
+UI code never builds or parses wire messages directly. All server communication crosses the `UiCommand` / `DaemonEvent` channels through the `Backend` trait in [`maci0/hexu-ui` (`src/client/backend.rs`)](https://github.com/maci0/hexu-ui/blob/main/src/client/backend.rs):
 
 - **Scheme routing:** Each backend claims its own URL schemes; `ws://`, `wss://`, and `relay://` route to the Paseo backend today.
 - **Capability gating:** Connected servers advertise features via `ServerFeatures` (`state.features()`). Unadvertised flags default to off so `hexu-ui` hides or disables unsupported controls cleanly instead of guessing by version.
@@ -64,15 +64,15 @@ UI code never builds or parses wire messages directly. All server communication 
 
 | Component | Path / repository | Responsibility |
 | --- | --- | --- |
-| `hexu` CLI | [`src/hexu/`](../src/hexu/) | Standalone Rust launcher: install, update, rollback, service management, resource limits, `hexu ssh`, `hexu term`, `hexu events`, `hexu skills`, `hexu plugin`, `hexu migrate`, `hexu doctor`. |
-| `hexu-installer` | [`src/installer/`](../src/installer/) | Standalone native Windows GUI onboarding installer (`hexu-installer.exe`) with SHA-256 verification, `PATH`, Start Menu, and URL scheme registration. |
-| `hexu-ui` desktop | [`native/hexu-ui/`](../native/hexu-ui/) | Native Rust GUI (fastframe, egui, wgpu, libghostty-vt): workspaces, chat, diffs, split panes, Desktop/CUA tab, Manager, Hive, Arena, Vibe Mode, Zen Mode, Stroll, local telemetry, AOT plugin host. |
-| `hexu-ui` mobile | [`native/hexu-ui/mobile/`](../native/hexu-ui/mobile/) | iOS (UIKit + SwiftUI) and Android (JNI Views) clients sharing `protocol.rs`. |
-| `hexu-ui` web | [`native/hexu-ui/web/`](../native/hexu-ui/web/) | Experimental WebAssembly (`wasm32-unknown-unknown`) WebGL2/WebGPU browser build. |
-| `hexu-server` build kit | [`Makefile`](../Makefile), [`patches/`](../patches/), [`native/`](../native/) | Pinned Porffor compiler patches, static musl library build, PTY/xterm/speech/transcribe/TP3 native bridges, and release packaging. |
+| `hexu` CLI | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust launcher: install, update, rollback, service management, resource limits, `hexu ssh`, `hexu term`, `hexu events`, `hexu skills`, `hexu plugin`, `hexu migrate`, `hexu doctor`. |
+| `hexu-installer` | [`maci0/hexu-cli` (`installer/`)](https://github.com/maci0/hexu-cli/tree/main/installer) | Standalone native Windows GUI onboarding installer (`hexu-installer-windows-x64.exe`) with SHA-256 verification, `PATH`, Start Menu, and URL scheme registration. |
+| `hexu-ui` desktop | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust GUI (fastframe, egui, wgpu, libghostty-vt): workspaces, chat, diffs, split panes, Desktop/CUA tab, Manager, Hive, Arena, Vibe Mode, Zen Mode, Stroll, local telemetry, AOT plugin host. |
+| `hexu-ui` mobile | [`maci0/hexu-ui` (`mobile/`)](https://github.com/maci0/hexu-ui/tree/main/mobile) | iOS (UIKit + SwiftUI) and Android (JNI Views) clients sharing `protocol.rs`. |
+| `hexu-ui` web | [`maci0/hexu-ui` (`web/`)](https://github.com/maci0/hexu-ui/tree/main/web) | Experimental WebAssembly (`wasm32-unknown-unknown`) WebGL2/WebGPU browser build. |
+| `hexu-server` | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Self-extracting launcher, pinned Porffor compiler patches, static musl library build, PTY/xterm/speech/transcribe/TP3 native bridges, and release packaging. |
 | `hexu-paseo` backend | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | Separate sibling repository (`../hexu-paseo` or `HEXU_PASEO_DIR`) containing the Paseo-compatible daemon, server packages, and upstream CLI test suite. |
 | Bundled plugins | [`plugins/`](../plugins/) | `manager`, `cua-driver`, `sortie`, `visual-ask`, `parquet`, `subscriptions`, `alias`, `cleanup`, `daybreak`, `yolo`. |
-| Skills | [`skills/`](../skills/), [`native/hexu-ui/skills/`](../native/hexu-ui/skills/) | Offline-bundled agent skills (`hexu`, `hexu-ui`, `hexu-ui-plugin`, `hexu-ui-tabbar`, `hexu-tidy`, bug triage/fix) installed via `hexu skills` or Settings. |
+| Skills | [`skills/`](../skills/), [`maci0/hexu-ui` (`skills/`)](https://github.com/maci0/hexu-ui/tree/main/skills) | Offline-bundled agent skills (`hexu`, `hexu-ui`, `hexu-ui-plugin`, `hexu-ui-tabbar`, `hexu-tidy`, bug triage/fix) installed via `hexu skills` or Settings. |
 
 ## Related docs
 

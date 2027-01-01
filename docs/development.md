@@ -20,14 +20,17 @@ Wrap Cargo and Zig invocations with `gust` to saturate remote Sortie workers and
 # Check enrolled workers
 gust workers list
 
-# Run hexu CLI tests (src/hexu)
-cd src/hexu && HOME=/home/maci gust cargo test --locked -j 64
+# Run hexu CLI tests (maci0/hexu-cli)
+cd ../hexu-cli && HOME=/home/maci gust cargo test --locked -j 64
 
-# Run Windows installer crate tests (src/installer)
-cd src/installer && HOME=/home/maci gust cargo test --locked -j 64
+# Run Windows installer crate tests (maci0/hexu-cli/installer)
+cd ../hexu-cli/installer && HOME=/home/maci gust cargo test --locked -j 64
 
-# Run desktop UI tests (native/hexu-ui)
-cd native/hexu-ui && HOME=/home/maci gust cargo test --locked -j 64
+# Run desktop UI tests (maci0/hexu-ui)
+cd ../hexu-ui && HOME=/home/maci gust cargo test --locked -j 64
+
+# Run native server launcher tests (maci0/hexu-server)
+cd ../hexu-server && HOME=/home/maci gust cargo test --locked -j 64
 ```
 
 Pass `gust --local` when keeping source strictly local. For multi-run benchmarks or full Porffor daemon builds, offload to a disposable Sortie VM (`sortie run -d --keep --no-hold shell`, `sortie sync`, `sortie exec`, `sortie rm`). Note that `sortie sync` preserves old mtimes and does not delete removed files; sync into a fresh directory or `touch` edited files and verify Cargo logs `Compiling`.
@@ -72,10 +75,10 @@ Pass `gust --local` when keeping source strictly local. For multi-run benchmarks
 
 hexu publishes three independent release tracks (detailed in [Releases](releases/releases.md) and [Releasing and CI](cookbook/releasing-and-ci.md)):
 
-| Track | Tag pattern | Workflow | Highlights |
+| Track | Tag pattern | Repository workflow | Highlights |
 | --- | --- | --- | --- |
-| CLI and Windows installer | `hexu-v*` | [`hexu-release.yml`](../.github/workflows/hexu-release.yml) | Builds `hexu` (Linux/Windows/macOS) and `hexu-installer.exe` (`src/installer/`). |
-| Desktop app | `hexu-ui-v*` | [`hexu-ui-release.yml`](../.github/workflows/hexu-ui-release.yml) | Builds Linux (PGO + AppImage on `sortie`, Flatpak on `ubuntu-24.04`), Windows x64, and optional universal macOS DMG. |
-| Native daemon bundle | `v*-hexu-*` | [`porffor-release.yml`](../.github/workflows/porffor-release.yml) | Builds `hexud` (`hexu-paseo`), bundled plugins, and `hexu-ui`; updates GitHub `/releases/latest`. |
+| CLI and Windows installer | `hexu-v*` | [`maci0/hexu-cli` `release.yml`](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) | Builds `hexu` (Linux/Windows/macOS) and `hexu-installer-windows-x64.exe` (`installer/`). |
+| Desktop app | `hexu-ui-v*` | [`maci0/hexu-ui` `release.yml`](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) | Builds Linux (PGO + AppImage on `sortie`, Flatpak on `ubuntu-24.04`), Windows x64, and optional universal macOS DMG. |
+| Native background service | `hexu-server-v*` / `v*-hexu-*` | [`maci0/hexu-server` `release.yml`](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) | Builds `hexu-server` (`hexu-paseo` backend + bundled plugins) for Linux x64, Windows x64, and optional macOS. |
 
 All GitHub Actions use commit-SHA pins. Linux and Windows x64 gate merges and releases; macOS jobs set `continue-on-error: true` and attach assets independently once complete.

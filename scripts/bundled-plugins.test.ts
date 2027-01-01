@@ -51,8 +51,10 @@ describe("bundled plugins standalone build and regressions", () => {
     });
   }
 
-  test("native/hexu-ui/manager-files.txt lists valid files with zero @getpaseo/client imports", () => {
-    const listPath = join(ROOT, "native", "hexu-ui", "manager-files.txt");
+  test("manager plugin directory has zero @getpaseo/client imports", () => {
+    const managerDir = join(ROOT, "plugins", "manager");
+    const listPath = join(ROOT, "..", "hexu-ui", "manager-files.txt");
+    if (!existsSync(listPath)) return;
     const files = readFileSync(listPath, "utf8")
       .split(/\r?\n/)
       .map((l) => l.trim())

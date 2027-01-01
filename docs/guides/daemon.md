@@ -306,4 +306,4 @@ Keep mounted while active; Git reflinks require same XFS mount (benchmark stock 
 
 Output defaults text in TTY, JSON elsewhere; flags `--output`/`-o auto|text|json`, `--json`, `--quiet`/`-q` (suppress progress). Results → stdout; progress/recovery hints/errors → stderr. `hexu --help` (`-h`) and `hexu --version` return plain text; `hexu schema` gives machine-readable info ([clispec](https://clispec.dev) 0.2; text errors follow 0.3 draft). Non-interactive/JSON skip [migration prompts](#migration-options). Distinct exit codes.
 
-Build [Rust CLI](../../src/hexu) via `make hexu`; test via `make hexu-check` (redirects, checksums, install/update/remove/output vs mock release server). Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).
+Build [Rust CLI](https://github.com/maci0/hexu-cli) via `make hexu`; test via `make hexu-check` (redirects, checksums, install/update/remove/output vs mock release server). Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).

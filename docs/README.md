@@ -22,7 +22,7 @@ Deep reference guides (stable links used by `hexu.ai`):
 - [Full daemon and CLI reference](guides/daemon.md): installation layout, shared home, switching/migrating from Paseo or TurboPaseo, limits, XFS worktrees, and scripting schema
 - [Repository plugin installation](guides/external-plugins.md): source URL syntax, discovery rules, manifests, and Manager actions
 - [Model and reasoning usage](guides/model-usage.md): pricing table, effort hints, and refreshing rate tables
-- [Mobile client](../native/hexu-ui/mobile/README.md) · [Web client (experimental)](../native/hexu-ui/web/README.md)
+- [Mobile client](https://github.com/maci0/hexu-ui/blob/main/mobile/README.md) · [Web client (experimental)](https://github.com/maci0/hexu-ui/blob/main/web/README.md)
 
 ## Architecture and subsystems
 
@@ -57,10 +57,10 @@ Deep reference guides (stable links used by `hexu.ai`):
 
 Maintainer deep dives:
 
-- [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
-- [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source): building native `hexud`, replay checks, upstream test suite, Node-less server plugins, static Linux builds
+- [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](https://github.com/maci0/hexu-ui/blob/main/skills/hexu-ui-plugin/SKILL.md)
+- [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source): building native `hexu-server`, replay checks, upstream test suite, Node-less server plugins, static Linux builds
 - [Porffor patches](guides/porffor-patches.md): active compiler and dependency patches, reproducers, and upstream PR rules
-- [Release tracks and checklist](releases/releases.md) · [Linux packaging](../native/hexu-ui/linux/README.md) · [macOS builds](../native/hexu-ui/macos/README.md)
+- [Release tracks and checklist](releases/releases.md) · [Linux packaging](https://github.com/maci0/hexu-ui/blob/main/linux/README.md) · [macOS builds](https://github.com/maci0/hexu-ui/blob/main/macos/README.md)
 
 ## Roadmap and reference
 

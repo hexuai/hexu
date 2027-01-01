@@ -6,15 +6,15 @@ Publish hexu across its three independent release tracks and run CI verification
 
 | Track | Tag format | Version file | Workflow | Updates `/releases/latest` |
 | --- | --- | --- | --- | --- |
-| CLI + Windows installer | `hexu-v<M.m.p>[-N]` | [`hexu/VERSION`](../../hexu/VERSION) | [`hexu-release.yml`](../../.github/workflows/hexu-release.yml) | No |
-| Desktop app (`hexu-ui`) | `hexu-ui-v<M.m.p>[-N]` | [`native/hexu-ui/Cargo.toml`](../../native/hexu-ui/Cargo.toml) | [`hexu-ui-release.yml`](../../.github/workflows/hexu-ui-release.yml) | No |
-| Full / `hexud` bundle | `v<backend-ver>[-hexu][-N]` | `hexu-paseo/packages/server/package.json` | [`porffor-release.yml`](../../.github/workflows/porffor-release.yml) | Yes |
+| CLI + Windows installer | `hexu-v<M.m.p>[-N]` | [`hexu/VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION) | [`hexu-release.yml`](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) | No |
+| Desktop app (`hexu-ui`) | `hexu-ui-v<M.m.p>[-N]` | [`native/hexu-ui/Cargo.toml`](https://github.com/maci0/hexu-ui/blob/main/Cargo.toml) | [`hexu-ui-release.yml`](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) | No |
+| Full / `hexud` bundle | `v<backend-ver>[-hexu][-N]` | `hexu-paseo/packages/server/package.json` | [`porffor-release.yml`](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) | Yes |
 
 ## 1. Cut a release
 
 ### CLI and Windows `hexu-installer.exe`
 
-1. Update [`hexu/VERSION`](../../hexu/VERSION) to the 3-part semver.
+1. Update [`hexu/VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION) to the 3-part semver.
 2. Push an annotated tag matching `hexu-v<version>` (append `-N` for rebuilds, e.g. `hexu-v1.1.8-1`).
 3. Verify `hexu --version`, Linux/Windows `hexu` binaries, `hexu-installer.exe` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`), and `SHA256SUMS`.
 

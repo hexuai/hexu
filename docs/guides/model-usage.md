@@ -26,11 +26,11 @@ ACP catalog (Auggie, Autohand, Cline, CodeBuddy, CodeWhale, Cortex Code, Corust,
 
 ## Refresh the API table
 
-2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](../../native/hexu-ui/assets/prices/LICENSE)).
+2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](https://github.com/maci0/hexu-ui/blob/main/assets/prices/LICENSE)).
 
 1. `bun scripts/hexu-ui-mode-rates.ts /path/to/api.json` (repo root)
-2. Review [catalog.rs](../../native/hexu-ui/src/ui/mode_rates/catalog.rs).
+2. Review [catalog.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/mode_rates/catalog.rs).
 3. Update date, hash, counts above.
-4. Check rules/dated offers in [mode_rates.rs](../../native/hexu-ui/src/ui/mode_rates.rs).
+4. Check rules/dated offers in [mode_rates.rs](https://github.com/maci0/hexu-ui/blob/main/src/ui/mode_rates.rs).
 
 [Statistics refresh](hexu-ui.md#statistics) = reporting only.
