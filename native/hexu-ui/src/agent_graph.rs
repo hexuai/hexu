@@ -181,7 +181,7 @@ impl HistoryRead {
     }
 
     /// Reads a decoded hexu `FetchTimelineResponse` without building a JSON DOM.
-    pub fn from_hexu_page(
+    pub fn from_tp_page(
         entries: &[crate::protocol::TimelineEntryPayload],
         continues: bool,
         end: Option<TimelineCursor>,

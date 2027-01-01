@@ -2008,8 +2008,8 @@ mod tests {
         };
         assert_eq!(offers("hexu", "hexu-v2"), (false, true, true));
         assert_eq!(offers("hexud", "v2"), (true, false, true));
-        assert_eq!(offers("hexu-ui", "hexu-ui-v2"), (true, true, false));
-        assert_eq!(offers("hexu-ui", "hexu-ui-v1"), (true, true, true), "a later release");
+        assert_eq!(offers("hexu_ui", "hexu-ui-v2"), (true, true, false));
+        assert_eq!(offers("hexu_ui", "hexu-ui-v1"), (true, true, true), "a later release");
         let old = parse_update_check(r#"{"tag":"v2","update_available":true}"#).expect("a check of an older hexu");
         assert!(old.update_available && old.skipped.is_none());
     }
@@ -2215,7 +2215,7 @@ mod tests {
                 "path": "/home/me/.local/opt/hexu/paseo-0.23.0",
                 "link": "/home/me/.local/bin/hexud",
                 "link_target": "/home/me/.local/opt/hexu/current/hexud",
-                "hexu-ui": null,
+                "hexu_ui": null,
                 "future_field": true,
                 "daemon": {
                     "running": true,
@@ -2267,7 +2267,7 @@ mod tests {
                 "path": "/home/me/.local/opt/hexu/paseo-0.23.0",
                 "link": "/home/me/.local/bin/hexud",
                 "link_target": "/home/me/.local/opt/hexu/current/hexud",
-                "hexu-ui": null,
+                "hexu_ui": null,
                 "home": "/home/me/.paseo",
                 "configured_endpoint": "127.0.0.1:6767",
                 "daemon": {

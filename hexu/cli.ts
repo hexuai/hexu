@@ -369,7 +369,7 @@ export const COMMANDS: Command[] = [
         { name: "link", type: "string", description: "command that hexu manages" },
         { name: "link_target", type: "string", nullable: true },
         { name: "hexu_ui_tag", type: "string", nullable: true, description: "installed hexu-ui release" },
-        { name: "hexu-ui", type: "string", nullable: true, description: "installed desktop client" },
+        { name: "hexu_ui", type: "string", nullable: true, description: "installed desktop client" },
         { name: "home", type: "string", description: "selected Paseo home directory" },
         { name: "configured_endpoint", type: "string", description: "configured daemon listen address" },
         { name: "service", type: "object", nullable: true, fields: SERVICE, description: "detected user service status" },

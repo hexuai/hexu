@@ -1010,7 +1010,7 @@ fn check(c: &Cli, p: &Paths, t: &Tags, net: Net, only: Option<&str>, image: bool
         "skipped": {
             "hexu": versions::skipped(p, versions::HEXU),
             "hexud": versions::skipped(p, versions::DAEMON),
-            "hexu-ui": versions::skipped(p, versions::UI),
+            "hexu_ui": versions::skipped(p, versions::UI),
         },
     });
     let mut lines = vec![match only {

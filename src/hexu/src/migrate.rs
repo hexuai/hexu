@@ -2,6 +2,7 @@ use super::*;
 use files::list;
 mod audit;
 mod services;
+mod turbopaseo;
 
 enum Fix {
     Link(Option<PathBuf>),
@@ -12,10 +13,16 @@ enum Fix {
     #[cfg(unix)]
     Permissions,
     Plugins,
+    AdoptPlugins,
+    Copy(PathBuf),
     #[cfg(unix)]
     Write(String),
     #[cfg(target_os = "linux")]
     Install,
+    #[cfg(target_os = "linux")]
+    TakeOver(services::Takeover),
+    #[cfg(target_os = "macos")]
+    Relabel(PathBuf, String),
     #[cfg(target_os = "linux")]
     Systemd(String, String),
     Switch(u32),
@@ -145,7 +152,10 @@ impl Action {
         let verify = match self.fix {
             #[cfg(target_os = "linux")]
             Fix::Systemd(..) => false,
-            Fix::Plugins | Fix::Switch(_) => false,
+            Fix::Plugins | Fix::AdoptPlugins | Fix::Switch(_) => false,
+            // Earlier fixes and a running daemon write in the folder this changes the mode of.
+            #[cfg(unix)]
+            Fix::Permissions => false,
             _ => true,
         };
         if verify
@@ -181,7 +191,7 @@ impl Action {
                             .ok_or_else(|| error("conflict", "managed hexu-ui is missing"))?;
                         install::launcher(&target, path)?;
                     }
-                    p.link_ui_replacing_desktop(self.backup.is_some() && path == &p.desktop(false))
+                    p.link_ui_replacing_desktop(self.backup.is_some() && path == &p.desktop())
                         .map(drop)
                 }
                 Fix::Remove => Ok(fs::remove_file(path)?),
@@ -200,6 +210,8 @@ impl Action {
                 }
                 #[cfg(unix)]
                 Fix::Permissions => Ok(files::mode(path, 0o700)?),
+                Fix::AdoptPlugins => plugins::adopt_turbopaseo(&p.home),
+                Fix::Copy(from) => private(path, fs::read(from)?),
                 Fix::Plugins => {
                     let result =
                         plugins::sync(p, &p.tag().or_else(|| p.current()).unwrap_or_default())?;
@@ -242,8 +254,22 @@ impl Action {
                 #[cfg(target_os = "linux")]
                 Fix::Install => service::install_unit(p, path),
                 #[cfg(target_os = "linux")]
+                Fix::TakeOver(takeover) => takeover.apply(path),
+                #[cfg(target_os = "macos")]
+                Fix::Relabel(new, body) => {
+                    private(new, body)?;
+                    Ok(fs::remove_file(path)?)
+                }
+                #[cfg(target_os = "linux")]
                 Fix::Systemd(action, name) => {
-                    if action == "restart" && !services::running_unit(p, name) {
+                    let inside = || {
+                        ws::lock(&p.home)
+                            .and_then(|j| daemon::pid(&j))
+                            .is_some_and(daemon::ancestor)
+                    };
+                    if action == "restart" && !services::running_unit(p, name)
+                        || action == "start" && inside()
+                    {
                         return Err(error("conflict", "daemon changed or cannot be interrupted"));
                     }
                     service::systemctl(action, name)
@@ -428,8 +454,7 @@ impl Plan {
             }
             return;
         }
-        let entry = p.desktop(false);
-        let legacy = p.desktop(true);
+        let entry = p.desktop();
         let template = install::template(&p.active()).is_some();
         let old = read(&entry);
         let stale = template
@@ -463,14 +488,6 @@ impl Plan {
                 format!(
                     "Desktop menu entry {} points outside {display}",
                     entry.display()
-                ),
-            )
-        } else if template && read(&legacy).is_some_and(|s| s.contains(install::UI_MARK)) {
-            (
-                &legacy,
-                format!(
-                    "Legacy managed desktop menu entry still present: {}",
-                    legacy.display()
                 ),
             )
         } else {
@@ -736,12 +753,14 @@ fn confirm(question: &str) -> Result<bool> {
 pub fn run(c: &Cli, p: &Paths) -> Result {
     let mut plan = Plan::default();
     plan.environment(p);
+    plan.adopt_turbopaseo(p);
     plan.links(p);
     plan.desktop(p);
     plan.daemon(c, p);
     plan.services(c, p);
     plan.data(p);
     plan.cleanup(p);
+    plan.remove_turbopaseo(p);
     plan.findings.sort_by_key(|f| match f.s("severity") {
         "blocker" => 0,
         "warning" => 1,

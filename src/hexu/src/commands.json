@@ -400,7 +400,7 @@
           "description": "installed hexu-ui release"
         },
         {
-          "name": "hexu-ui",
+          "name": "hexu_ui",
           "type": "string",
           "nullable": true,
           "description": "installed desktop client"

@@ -15,6 +15,8 @@ mod term;
 mod updates;
 mod versions;
 mod ws;
+#[path = "../../../native/hexu-ui/install/paseo_home.rs"]
+mod paseo_home;
 
 use cli::Cli;
 use files::{Lock, private, read};
@@ -170,9 +172,10 @@ impl Paths {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home().join(".local")),
         );
-        let dir = resolve(expand(
-            arg.or(var("PASEO_HOME").as_deref()).unwrap_or("~/.paseo"),
-        ));
+        let dir = match arg.map(str::to_owned).or_else(|| var("PASEO_HOME")) {
+            Some(dir) => resolve(expand(&dir)),
+            None => paseo_home::linked(&home()),
+        };
         Self {
             opt: prefix.join("opt").join("hexu"),
             bin: prefix.join("bin"),
@@ -195,10 +198,37 @@ impl Paths {
             .ok_or_else(|| error("not_found", "Paseo is not installed").hint("run: hexu install"))
     }
 }
+/// Links `~/.hexu/paseo` to the Paseo home, unless the command or `PASEO_HOME` names one.
+fn share_home(c: &Cli) -> Result {
+    if c.get("home").is_some() || var("PASEO_HOME").is_some() {
+        return Ok(());
+    }
+    let link = paseo_home::bridge(&home());
+    match paseo_home::link(&home()) {
+        Ok(true) => c.note(format!(
+            "linked {} to ~/.paseo, shared with upstream Paseo",
+            link.display()
+        )),
+        Ok(false) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(error("not_found", e)
+                .hint("connect the drive, or delete the link to use ~/.paseo again"));
+        }
+        // `~/.paseo` is used without the link too.
+        Err(e) => warn(format!("cannot create {}: {e}", link.display())),
+    }
+    Ok(())
+}
 fn warn(s: impl std::fmt::Display) {
     eprintln!("hexu: {s}")
 }
 fn run(c: &Cli) -> Result<i32> {
+    if matches!(c.command.as_str(), "install" | "start" | "restart")
+        || c.command == "service" && c.get("action") == Some("install")
+        || c.command == "migrate" && (c.has("fix") || c.has("apply")) && !c.has("dry-run")
+    {
+        share_home(c)?
+    }
     let p = Paths::new(c.get("home"));
     match c.command.as_str() {
         "version" => cli::write_description(VERSION)?,
@@ -214,6 +244,7 @@ fn run(c: &Cli) -> Result<i32> {
         "pair" => {
             let mut child = Command::new(p.binary().unwrap_or_else(|| "hexud".into()));
             child.arg("pair");
+            child.env("PASEO_HOME", &p.home);
             for name in ["home", "host"] {
                 if let Some(v) = c.get(name) {
                     child.arg(format!("--{name}")).arg(v);

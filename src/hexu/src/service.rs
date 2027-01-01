@@ -1,7 +1,14 @@
 use super::*;
 #[cfg(target_os = "linux")]
+pub const UNIT: &str = "hexu.service";
+/// The unit of upstream Paseo. hexu reports and controls it while there is no `hexu.service`.
+#[cfg(target_os = "linux")]
+pub const PASEO_UNIT: &str = "paseo.service";
+#[cfg(target_os = "macos")]
+pub const LABEL: &str = "ai.hexu.service";
+#[cfg(target_os = "linux")]
 pub fn unit_path() -> PathBuf {
-    config_root().join("systemd/user/paseo.service")
+    config_root().join("systemd/user").join(UNIT)
 }
 pub fn query(program: &str, args: &[&str]) -> Option<String> {
     files::run(Command::new(program).args(args), 2)
@@ -68,11 +75,15 @@ pub fn systemd_state(action: &str, name: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn systemd_status() -> Json {
-    let name = "paseo.service";
-    let paths = unit_files(&unit_dirs(), name);
-    let Some(path) = paths.first() else {
+    let dirs = unit_dirs();
+    let Some((name, paths)) = [UNIT, PASEO_UNIT]
+        .map(|name| (name, unit_files(&dirs, name)))
+        .into_iter()
+        .find(|(_, paths)| !paths.is_empty())
+    else {
         return Json::Null;
     };
+    let path = &paths[0];
     let mut commands = Vec::new();
     for body in paths.iter().filter_map(read) {
         for line in body.lines() {
@@ -133,14 +144,17 @@ pub fn status(_daemon_running: impl FnOnce() -> Option<bool>) -> Json {
     }
     #[cfg(target_os = "macos")]
     {
-        files::list(home().join("Library/LaunchAgents"))
-            .iter()
-            .find_map(|p| {
+        let agents = files::list(home().join("Library/LaunchAgents"));
+        let find = |matches: &dyn Fn(&str) -> bool| {
+            agents.iter().find_map(|p| {
                 let n = p.file_name()?.to_str()?;
-                (n.to_lowercase().contains("paseo") && n.ends_with(".plist")).then(
+                matches(n).then(
                     || json!({"manager":"launchd","unit":n,"path":p,"enabled":"unknown","active":"unknown"}),
                 )
             })
+        };
+        find(&|n| n == format!("{LABEL}.plist"))
+            .or_else(|| find(&|n| n.to_lowercase().contains("paseo") && n.ends_with(".plist")))
             .unwrap_or_default()
     }
     #[cfg(windows)]
@@ -192,6 +206,8 @@ pub fn quote(s: &str) -> String {
     }
 }
 #[cfg(target_os = "linux")]
+pub const UNIT_MARK: &str = "# Created by hexu";
+#[cfg(target_os = "linux")]
 pub fn unit(p: &Paths) -> String {
     let manager = query("systemctl", &["--user", "show-environment"]).unwrap_or_default();
     let mut dirs = vec![p.bin.display().to_string()];
@@ -217,8 +233,9 @@ pub fn unit(p: &Paths) -> String {
     } else {
         quote(&p.home.display().to_string())
     };
+    // Both daemons use one home and one port, so starting either unit ends the other first.
     format!(
-        "# Created by hexu migrate --install-service\n[Unit]\nDescription=Paseo Daemon\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nKillMode=process\nEnvironment=\"PATH={path}\"\nExecStart={exe} daemon run --home {dir}\nExecReload={exe} daemon restart --home {dir}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
+        "{UNIT_MARK}\n[Unit]\nDescription=hexu daemon\nConflicts={PASEO_UNIT}\nAfter={PASEO_UNIT} network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nKillMode=process\nEnvironment=\"PATH={path}\"\nExecStart={exe} daemon run --home {dir}\nExecReload={exe} daemon restart --home {dir}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
     )
 }
 fn execute(name: &str, args: &[&str]) -> Result {
@@ -253,14 +270,14 @@ fn write_unit(p: &Paths, path: &Path, force: bool) -> Result {
     let body = unit(p);
     let backup = match path.symlink_metadata() {
         Ok(_) if !force => {
-            return Err(error("conflict", "Paseo user service already exists"));
+            return Err(error("conflict", format!("{UNIT} already exists")));
         }
         Ok(_) => {
             let folder = tempfile::Builder::new()
-                .prefix("paseo.service.backup-")
+                .prefix(&format!("{UNIT}.backup-"))
                 .tempdir_in(path.parent().unwrap())?;
             files::mode(folder.path(), 0o700)?;
-            fs::hard_link(path, folder.path().join("paseo.service"))?;
+            fs::hard_link(path, folder.path().join(UNIT))?;
             Some(folder)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -268,11 +285,11 @@ fn write_unit(p: &Paths, path: &Path, force: bool) -> Result {
     };
     private(path, &body)?;
     if let Err(failure) =
-        systemctl("daemon-reload", "").and_then(|_| systemctl("enable", "paseo.service"))
+        systemctl("daemon-reload", "").and_then(|_| systemctl("enable", UNIT))
     {
         if read(path).as_deref() == Some(body.as_str()) {
             if let Some(folder) = backup {
-                if let Err(e) = fs::rename(folder.path().join("paseo.service"), path) {
+                if let Err(e) = fs::rename(folder.path().join(UNIT), path) {
                     return Err(error(
                         "io",
                         format!(
@@ -299,16 +316,20 @@ fn write_unit(p: &Paths, path: &Path, force: bool) -> Result {
 #[cfg(target_os = "linux")]
 fn manage(p: &Paths, action: &str, force: bool) -> Result {
     let path = unit_path();
-    let unit_name = "paseo.service";
+    let existing = status(|| None);
     match action {
         "install" => {
-            let existing = status(|| None);
-            if !existing.is_null() {
+            // A disabled Paseo unit does not start, so it can stay for switching back.
+            if existing["unit"] == UNIT
+                || existing["unit"] == PASEO_UNIT
+                    && (existing["enabled"] != "disabled" || existing["active"] == "active")
+            {
                 let local = existing["path"] == json!(path);
-                let dropins = unit_files(&unit_dirs(), unit_name).len() > 1;
+                let dropins = unit_files(&unit_dirs(), UNIT).len() > 1;
                 if !force || !local || dropins {
                     let mut message = format!(
-                        "Paseo user service already exists at {}",
+                        "{} already exists at {}",
+                        existing.s("unit"),
                         existing.s("path")
                     );
                     if let Some(exec) = existing["exec"].as_str() {
@@ -325,16 +346,14 @@ fn manage(p: &Paths, action: &str, force: bool) -> Result {
             write_unit(p, &path, force)
         }
         "remove" | "uninstall" => {
-            if !read(&path)
-                .is_some_and(|s| s.starts_with("# Created by hexu migrate --install-service\n"))
-            {
+            if !read(&path).is_some_and(|s| s.starts_with(UNIT_MARK)) {
                 return Err(error("conflict", "service belongs to another installation"));
             }
-            systemctl("disable", unit_name)?;
+            systemctl("disable", UNIT)?;
             fs::remove_file(path)?;
             systemctl("daemon-reload", "")
         }
-        _ => systemctl(action, unit_name),
+        _ => systemctl(action, existing["unit"].as_str().unwrap_or(UNIT)),
     }
 }
 #[cfg(any(target_os = "macos", test))]
@@ -348,9 +367,8 @@ pub fn xml(s: &str) -> String {
 #[cfg(target_os = "macos")]
 fn manage(p: &Paths, action: &str) -> Result {
     let domain = format!("gui/{}", unsafe { libc::getuid() });
-    let label = "ai.hexu.service";
-    let name = format!("{domain}/{label}");
-    let path = home().join(format!("Library/LaunchAgents/{label}.plist"));
+    let name = format!("{domain}/{LABEL}");
+    let path = home().join(format!("Library/LaunchAgents/{LABEL}.plist"));
     let file = path.to_string_lossy();
     match action {
         "install" => {
@@ -362,7 +380,7 @@ fn manage(p: &Paths, action: &str) -> Result {
                 &path,
                 format!(
                     r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{}</string><string>daemon</string><string>run</string><string>--home</string><string>{}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
+<plist version="1.0"><dict><key>Label</key><string>{LABEL}</string><key>ProgramArguments</key><array><string>{}</string><string>daemon</string><string>run</string><string>--home</string><string>{}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
 "#,
                     xml(&p.link("hexud").display().to_string()),
                     xml(&p.home.display().to_string())

@@ -29,6 +29,7 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("HEXUD_DIR", self.path("unpacked"))
             .env("HEXU_GITHUB", "http://127.0.0.1:9")
+            .env_remove("HEXU_HOME")
             .env_remove("PASEO_HOST")
             .env_remove("PASEO_PASSWORD")
             .env_remove("HEXU_SSH_CONFIG")
@@ -253,7 +254,7 @@ fn invalid_unicode_arguments_fail_without_a_panic() {
             .contains("argument 4 contains invalid Unicode")
     );
     assert!(e["hint"].as_str().unwrap().contains("hexu --help"));
-    assert!(!f.path("state/hexu-ui/crashes").exists());
+    assert!(!f.path(".hexu/ui/crashes").exists());
 }
 
 #[test]
@@ -268,10 +269,10 @@ fn corrupt_config_and_lock_report_recovery_without_overwriting() {
     }
     assert_eq!(read(config), "{");
     assert_eq!(read(log), "old log");
-    let launcher = f.put("cfg/hexu/config.json", "");
+    let launcher = f.put(".hexu/config.json", "");
     fs::write(&launcher, [0xff]).unwrap();
     let e = command_error(f.run(&["config", "list"]), 8);
-    assert!(e["message"].as_str().unwrap().contains("hexu"));
+    assert!(e["message"].as_str().unwrap().contains(".hexu"));
     assert!(e["hint"].as_str().unwrap().contains("hexu config list"));
     assert_eq!(fs::read(launcher).unwrap(), [0xff]);
     let lock = f.put("prefix/opt/.hexu.lock", "");
@@ -326,7 +327,7 @@ fn config_round_trip_preserves_other_values() {
     assert_eq!(first["items"].as_array().unwrap().len(), 17);
     assert_eq!(
         first["path"],
-        json!(f.path("cfg").join("hexu/config.json"))
+        json!(f.path(".hexu/config.json"))
     );
     for (k, v) in [
         ("memory", "2G"),
@@ -341,7 +342,7 @@ fn config_round_trip_preserves_other_values() {
     }
     f.fails(&["config", "set", "workspace-cpu", "0"], 2, "usage");
     f.fails(&["config", "set", "cache-mount", "bad"], 2, "usage");
-    let file = f.path("cfg/hexu/config.json");
+    let file = f.path(".hexu/config.json");
     #[cfg(unix)]
     private(&file);
     assert_eq!(f.data(&["config", "unset", "memory"])["value"], "80%");
@@ -514,19 +515,14 @@ fn migration_preserves_home_and_custom_desktop() {
     f.put("prefix/bin/paseo.pre-hexu-migrate.bak", "earlier");
     fs::write(r.join("hexu-ui"), "ui").unwrap();
     fs::write(
-        r.join("hexu-ui.desktop"),
+        r.join("hexu.desktop"),
         "[Desktop Entry]\nExec=old\nIcon=old\n",
     )
     .unwrap();
-    let legacy = f.put(
-        "prefix/share/applications/hexu-ui.desktop",
-        "X-hexu-Managed=true\n",
-    );
     let dry = f.data(&["migrate", "--apply", "--dry-run"]);
     assert_eq!(dry["changed"], false);
     assert!(!dry["skipped"].as_array().unwrap().is_empty());
     assert_eq!(read(&config), original);
-    assert!(legacy.exists());
     let j = f.data(&["migrate", "--fix", "--yes"]);
     assert_eq!(j["changed"], true);
     assert_eq!(
@@ -537,7 +533,6 @@ fn migration_preserves_home_and_custom_desktop() {
         read(f.path("prefix/bin/paseo.pre-hexu-migrate.bak")),
         "earlier"
     );
-    assert!(!legacy.exists());
     let entry = f.path("prefix/share/applications/hexu.desktop");
     assert!(read(&entry).contains("X-hexu-Managed=true"));
     assert_eq!(read(db), "existing db");
@@ -546,7 +541,6 @@ fn migration_preserves_home_and_custom_desktop() {
         "user"
     );
     assert!(f.path("test home/plugins/demo/main.js").exists());
-    fs::write(&legacy, "custom").unwrap();
     let stale = "[Desktop Entry]\nExec=/old/hexu-ui\n";
     fs::write(&entry, stale).unwrap();
     let fixed = f.data(&["migrate", "--fix"]);
@@ -564,7 +558,6 @@ fn migration_preserves_home_and_custom_desktop() {
     );
     fs::write(&entry, &custom).unwrap();
     assert_eq!(f.data(&["migrate", "--fix"])["changed"], false);
-    assert_eq!(read(legacy), "custom");
     assert_eq!(read(entry), custom)
 }
 #[cfg(target_os = "linux")]
@@ -690,7 +683,7 @@ fn foreign_systemd_status_and_migration() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == "service.stale_systemd_user")
+        .find(|row| row["id"] == "service.paseo_unit")
         .unwrap();
     assert_eq!(finding["path"], json!(unit));
     let detail = finding["detail"].as_str().unwrap();
@@ -704,12 +697,27 @@ fn foreign_systemd_status_and_migration() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == "service.update_systemd_paseo_service")
+        .find(|row| row["id"] == "service.take_over_paseo_service")
         .unwrap();
-    assert_eq!(read(action["backup_path"].as_str().unwrap()), original);
-    assert!(read(&unit).contains("/bin/hexud daemon run"));
+    assert!(action["backup_path"].is_null());
+    assert_eq!(read(&unit), original, "upstream Paseo keeps its unit");
+    let own = read(f.path("cfg/systemd/user/hexu.service"));
+    assert!(own.contains("/bin/hexud daemon run"), "{own}");
+    assert!(own.contains("Conflicts=paseo.service\nAfter=paseo.service\n"));
     assert_eq!(read(f.path("calls")), "reload\n");
-    assert_eq!(f.data(&["service"])["service"]["managed"], true);
+    let service = &f.data(&["service"])["service"];
+    assert_eq!(service["unit"], "hexu.service");
+    assert_eq!(service["managed"], true);
+    let again = f.data(&["migrate", "--apply"]);
+    assert!(
+        again["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != "service.paseo_unit")
+    );
+    f.data(&["service", "remove"]);
+    assert_eq!(f.data(&["service"])["service"]["unit"], "paseo.service");
 }
 
 #[cfg(target_os = "linux")]
@@ -718,7 +726,7 @@ fn force_service_install_preserves_foreign_unit_and_rolls_back_on_failure() {
     let f = Fixture::new();
     f.release("echo '{}'");
     let original = "[Service]\nExecStart=/usr/bin/paseo daemon run\n";
-    let unit = f.put("cfg/systemd/user/paseo.service", original);
+    let upstream = f.put("cfg/systemd/user/paseo.service", original);
     f.exe(
         "prefix/bin/systemctl",
         r#"echo "$*" >> "$HOME/calls"
@@ -732,14 +740,19 @@ fn force_service_install_preserves_foreign_unit_and_rolls_back_on_failure() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     for expected in [
+        "paseo.service already exists",
         "ExecStart=/usr/bin/paseo daemon run",
-        "hexu service install --force",
         "hexu migrate --apply",
     ] {
         assert!(stderr.contains(expected), "{stderr}");
     }
-    assert_eq!(read(&unit), original);
+    f.fails(&["service", "install", "--force"], 4, "conflict");
+    assert_eq!(read(&upstream), original);
+    fs::remove_file(&upstream).unwrap();
 
+    let unit = f.put("cfg/systemd/user/hexu.service", original);
+    let output = f.run(&["service", "install", "-o", "text"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hexu service install --force"));
     fs::write(f.path("fail"), "").unwrap();
     f.fails(&["service", "install", "--force"], 11, "daemon");
     assert_eq!(read(&unit), original);
@@ -756,12 +769,12 @@ fn force_service_install_preserves_foreign_unit_and_rolls_back_on_failure() {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("paseo.service.backup-")
-                    && read(entry.path().join("paseo.service")) == original
+                    .starts_with("hexu.service.backup-")
+                    && read(entry.path().join("hexu.service")) == original
             })
     );
     f.put(
-        "cfg/systemd/user/paseo.service.d/override.conf",
+        "cfg/systemd/user/hexu.service.d/override.conf",
         "[Service]\nExecStart=\nExecStart=/usr/bin/paseo-bun daemon run\n",
     );
     let status = f.data(&["service", "status"]);
@@ -783,7 +796,7 @@ fn service_lifecycle_in_fake_user_manager() {
         "echo \"$*\" >> \"$HOME/commands\"; echo active",
     );
     f.data(&["service", "install"]);
-    let unit = f.path("cfg/systemd/user/paseo.service");
+    let unit = f.path("cfg/systemd/user/hexu.service");
     let s = read(&unit);
     assert!(s.contains("KillMode=process"));
     assert!(s.contains("ExecReload="));
@@ -794,8 +807,8 @@ fn service_lifecycle_in_fake_user_manager() {
     f.data(&["service", "uninstall"]);
     assert!(!unit.exists());
     let calls = read(f.path("commands"));
-    assert!(calls.contains("--user enable paseo.service"));
-    assert!(calls.contains("--user disable paseo.service"));
+    assert!(calls.contains("--user enable hexu.service"));
+    assert!(calls.contains("--user disable hexu.service"));
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -950,7 +963,7 @@ fn failed_service_enable_rolls_back_the_unit() {
     );
     let o = f.run(&["service", "install"]);
     assert_eq!(o.status.code(), Some(11));
-    assert!(!f.path("cfg/systemd/user/paseo.service").exists());
+    assert!(!f.path("cfg/systemd/user/hexu.service").exists());
 }
 #[cfg(unix)]
 #[test]
@@ -1018,5 +1031,167 @@ fn ordinary_errors_do_not_write_crash_reports() {
         let out = f.cmd(&args).stdout(writer).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
-    assert!(!f.path("state/hexu-ui/crashes").exists());
+    assert!(!f.path(".hexu/ui/crashes").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hexu_shares_the_paseo_home_through_one_link() {
+    let f = Fixture::new();
+    f.release(r#"echo "$*" >> "$HOME/calls"; echo '{"pid":null}'"#);
+    f.exe("prefix/bin/systemctl", "echo disabled");
+    let plain = |argv: &[&str]| f.cmd(argv).env_remove("PASEO_HOME").output().unwrap();
+    let link = f.path(".hexu/paseo");
+    let root = f.0.path().canonicalize().unwrap();
+
+    // Reading creates nothing, and another home needs no link.
+    data(plain(&["status"]));
+    f.data(&["start"]);
+    plain(&["start", "--home", "other"]);
+    assert!(link.symlink_metadata().is_err());
+
+    // Sessions of upstream Paseo are there after the link, and its home stays one folder.
+    let db = f.put(".paseo/paseo.db", "sessions");
+    plain(&["start"]);
+    assert_eq!(fs::read_link(&link).unwrap(), f.path(".paseo"));
+    assert_eq!(read(link.join("paseo.db")), "sessions");
+    assert!(read(f.path("calls")).ends_with(&format!(
+        "daemon start --home {} --json\n",
+        f.path(".paseo").display()
+    )));
+    fs::write(link.join("next"), "from hexu").unwrap();
+    fs::rename(link.join("next"), link.join("paseo.db")).unwrap();
+    assert_eq!(read(db), "from hexu");
+    let home = |j: Value| PathBuf::from(j["home"].as_str().unwrap());
+    assert_eq!(home(data(plain(&["status"]))), f.path(".paseo"));
+
+    // The link decides, below `--home` and PASEO_HOME.
+    fs::create_dir(f.path("elsewhere")).unwrap();
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(f.path("elsewhere"), &link).unwrap();
+    assert_eq!(home(data(plain(&["status"]))), f.path("elsewhere"));
+    assert!(f.data(&["status"])["home"].as_str().unwrap().ends_with("test home"));
+    let j = data(
+        f.cmd(&["status"])
+            .env_remove("PASEO_HOME")
+            .env("HEXU_HOME", f.path("state of hexu"))
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(home(j), f.path(".paseo"), "another HEXU_HOME has its own link");
+
+    // A missing drive does not start an empty home.
+    fs::remove_dir(f.path("elsewhere")).unwrap();
+    let calls = read(f.path("calls"));
+    for argv in [&["start"][..], &["restart"], &["service", "install"], &["migrate", "--fix"]] {
+        let e = command_error(plain(argv), 3);
+        assert_eq!(e["kind"], "not_found", "{argv:?}");
+        assert!(e["message"].as_str().unwrap().contains("elsewhere"));
+    }
+    assert_eq!(read(f.path("calls")), calls);
+    assert!(!root.join("elsewhere").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn migration_moves_turbopaseo_to_hexu() {
+    let f = Fixture::new();
+    f.release("echo '{\"pid\":null}'");
+    f.exe(
+        "prefix/bin/systemctl",
+        r#"echo "$*" >> "$HOME/calls"
+        case "$2" in
+            is-active) echo active;;
+            is-enabled) test "$3" = paseo.service && echo enabled || echo disabled;;
+        esac"#,
+    );
+    let plain = |argv: &[&str]| data(f.cmd(argv).env_remove("PASEO_HOME").output().unwrap());
+    // An installation as `tp` left it, which also ran upstream Paseo's home.
+    let old = f.exe("prefix/opt/turbopaseo/paseo-0.23.2/paseo-tp", "exit 0");
+    for (name, target) in [
+        ("prefix/opt/turbopaseo/current", "paseo-0.23.2".into()),
+        ("prefix/bin/paseo-tp", f.path("prefix/opt/turbopaseo/current/paseo-tp")),
+        ("prefix/bin/paseo", f.path("prefix/opt/turbopaseo/current/paseo-tp")),
+        ("prefix/bin/tpui", f.path("prefix/opt/turbopaseo/current/tpui")),
+    ] {
+        std::os::unix::fs::symlink(target, f.path(name)).unwrap();
+    }
+    f.exe("prefix/bin/tp", "exit 0");
+    f.put(
+        "prefix/share/applications/turbopaseo.desktop",
+        "[Desktop Entry]\nX-Turbopaseo-Managed=true\n",
+    );
+    f.put("cfg/turbopaseo/config.json", r#"{"memory":"2G"}"#);
+    let unit = f.put(
+        "cfg/systemd/user/paseo.service",
+        "# Created by tp migrate --install-service\n[Unit]\nDescription=Paseo Daemon\n\n[Service]\nKillMode=process\nExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo\nExecReload=%h/.local/bin/paseo-tp daemon restart --home %h/.paseo\n",
+    );
+    f.put(
+        "cfg/systemd/user/paseo.service.d/limits.conf",
+        "[Service]\nMemoryMax=8G\n",
+    );
+    f.put(".paseo/paseo.db", "sessions");
+    f.put(
+        ".paseo/config.json",
+        &json!({"plugins": {
+            "demo": {"source": "directory", "path": f.path(".paseo/plugins/demo"), "enabled": true},
+            "paseo-manager": {"source": "directory", "path": f.path(".paseo/plugins/.tpui/paseo-manager"), "enabled": true},
+        }})
+        .to_string(),
+    );
+    f.put(".paseo/plugins/demo/.turbopaseo-bundled", r#"{"version":1,"id":"demo"}"#);
+    f.put(".paseo/plugins/.turbopaseo-seeded.json", r#"{"version":1,"seeded":["demo"]}"#);
+    f.put(
+        ".paseo/plugins/.tpui/paseo-manager/.turbopaseo-bundled",
+        r#"{"owner":"tpui","id":"paseo-manager","version":1}"#,
+    );
+
+    let done = plain(&["migrate", "--fix"]);
+    assert_eq!(done["skipped"], json!([]));
+    assert_eq!(plain(&["config", "get", "memory"])["value"], "2G");
+    assert_eq!(read(f.path(".paseo/paseo.db")), "sessions");
+    assert_eq!(fs::read_link(f.path(".hexu/paseo")).unwrap(), f.path(".paseo"));
+
+    // The service runs hexud with the limits of before, and starts on login in place of the old one.
+    let own = read(f.path("cfg/systemd/user/hexu.service"));
+    assert!(own.contains("bin/hexud daemon run --home %h/.paseo"), "{own}");
+    assert!(own.contains("bin/hexud daemon restart --home %h/.paseo"), "{own}");
+    assert!(!own.contains("paseo-tp"), "{own}");
+    assert_eq!(
+        read(f.path("cfg/systemd/user/hexu.service.d/limits.conf")),
+        "[Service]\nMemoryMax=8G\n"
+    );
+    assert!(!unit.exists() && !f.path("cfg/systemd/user/paseo.service.d").exists());
+    assert!(f.path("cfg/systemd/user/paseo.service.pre-hexu-migrate.bak").exists());
+    let calls = read(f.path("calls"));
+    assert!(calls.contains("--user disable paseo.service\n--user enable hexu.service\n"));
+    assert!(!calls.contains("--user start") && !calls.contains("--user stop"));
+    assert!(
+        done["manual_steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("systemctl --user start hexu.service"))
+    );
+
+    let plugins = f.path(".paseo/plugins");
+    assert!(plugins.join("demo/.hexu-bundled").exists());
+    assert!(plugins.join(".hexu-seeded.json").exists());
+    let config: Value = serde_json::from_str(&read(f.path(".paseo/config.json"))).unwrap();
+    let manager = plugins.join(".hexu-ui/paseo-manager");
+    assert_eq!(config["plugins"]["paseo-manager"]["path"], json!(manager));
+    let marker: Value = serde_json::from_str(&read(manager.join(".hexu-bundled"))).unwrap();
+    assert_eq!(marker["owner"], "hexu-ui");
+
+    assert!(!old.exists());
+    for name in ["tp", "paseo-tp", "tpui"] {
+        assert!(f.path("prefix/bin").join(name).symlink_metadata().is_err(), "{name}");
+    }
+    assert!(f.path("prefix/bin/tp.pre-hexu-migrate.bak").exists());
+    assert!(!f.path("prefix/share/applications/turbopaseo.desktop").exists());
+    assert_eq!(
+        fs::read_link(f.path("prefix/bin/paseo")).unwrap(),
+        f.path("prefix/opt/hexu/current/hexud")
+    );
+    let again = plain(&["migrate", "--fix"]);
+    assert_eq!(again["changed"], false, "{}", again["applied"]);
 }

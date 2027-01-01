@@ -4,7 +4,7 @@ fn paseo(s: &str) -> bool {
     let name = s.rsplit('/').next().unwrap_or("");
     matches!(
         name,
-        "paseo" | "hexud" | "paseo-bun" | "paseo.js" | "paseo.mjs"
+        "paseo" | "hexud" | "paseo-tp" | "paseo-bun" | "paseo.js" | "paseo.mjs"
     ) || s.contains("@getpaseo/cli")
 }
 #[cfg(any(unix, test))]
@@ -238,6 +238,88 @@ fn systemd_content(body: &str, target: &str, kill: bool) -> String {
     }
     result
 }
+/// What `hexu.service` needs to replace the unit of another Paseo.
+#[cfg(target_os = "linux")]
+pub(super) struct Takeover {
+    from: String,
+    /// Whether the unit starts on login. Its replacement does the same.
+    enabled: bool,
+    /// The unit ran TurboPaseo, whose programs are gone after the migration.
+    obsolete: bool,
+    files: Vec<(PathBuf, String)>,
+}
+#[cfg(target_os = "linux")]
+impl Takeover {
+    fn new(from: &str, paths: &[PathBuf], target: &str, enabled: bool, kill: bool) -> Self {
+        let dest = service::unit_path();
+        let text = |path: &PathBuf| read(path).unwrap_or_default();
+        let order = format!("Conflicts={from}\nAfter={from}\n");
+        let mut body = systemd_content(&text(&paths[0]), target, !kill);
+        body = match body.split_once("[Unit]\n") {
+            Some((head, tail)) => format!("{head}[Unit]\n{order}{tail}"),
+            None => format!("[Unit]\n{order}\n{body}"),
+        };
+        let mut files = vec![(
+            dest.clone(),
+            format!("{} from {from}\n{body}", service::UNIT_MARK),
+        )];
+        for path in &paths[1..] {
+            files.push((
+                dest.with_extension("service.d")
+                    .join(path.file_name().unwrap()),
+                systemd_content(&text(path), target, !kill),
+            ));
+        }
+        Self {
+            from: from.into(),
+            enabled,
+            obsolete: paths.iter().any(|path| {
+                text(path)
+                    .lines()
+                    .filter_map(|line| field(line, "ExecStart"))
+                    .any(|exec| exec.contains("/paseo-tp"))
+            }),
+            files,
+        }
+    }
+    pub(super) fn apply(&self, unit: &Path) -> Result {
+        let dest = service::unit_path();
+        if dest.symlink_metadata().is_ok() {
+            return Err(error("conflict", format!("{} exists now", dest.display())));
+        }
+        let moved = (|| -> Result {
+            for (path, body) in &self.files {
+                private(path, body)?
+            }
+            service::systemctl("daemon-reload", "")?;
+            if self.enabled {
+                service::systemctl("disable", &self.from)?;
+                service::systemctl("enable", service::UNIT)?
+            }
+            Ok(())
+        })();
+        if let Err(e) = moved {
+            let _ = service::systemctl("disable", service::UNIT);
+            for (path, _) in &self.files {
+                let _ = fs::remove_file(path);
+            }
+            let _ = service::systemctl("daemon-reload", "");
+            if self.enabled {
+                let _ = service::systemctl("enable", &self.from);
+            }
+            return Err(e);
+        }
+        if self.obsolete {
+            fs::remove_file(unit)?;
+            let dropins = unit.with_extension("service.d");
+            if dropins.is_dir() {
+                fs::rename(&dropins, backup_path(&dropins))?
+            }
+            service::systemctl("daemon-reload", "")?
+        }
+        Ok(())
+    }
+}
 #[cfg(target_os = "linux")]
 pub(super) fn running_unit(p: &Paths, name: &str) -> bool {
     let Some(id) = ws::lock(&p.home).and_then(|j| daemon::pid(&j)) else {
@@ -266,9 +348,31 @@ impl Plan {
             })
             .filter(|n| n.to_lowercase().contains("paseo") && n.ends_with(".service"))
             .collect::<std::collections::BTreeSet<_>>();
-        if service::unit_path().symlink_metadata().is_ok() {
-            units.insert("paseo.service".into());
+        let installed = !service::unit_files(&dirs, service::UNIT).is_empty();
+        if installed {
+            units.insert(service::UNIT.into());
         }
+        // Another unit that runs Paseo is replaced only while there is no `hexu.service`.
+        let runs_paseo = |name: &&String| {
+            let paths = service::unit_files(&dirs, name);
+            paths.iter().filter_map(read).any(|body| {
+                body.lines()
+                    .filter_map(|line| field(line, "ExecStart"))
+                    .any(|exec| exec.to_lowercase().contains("paseo"))
+            })
+        };
+        let source = (!installed)
+            .then(|| {
+                units.iter().filter(runs_paseo).max_by_key(|name| {
+                    (
+                        service::systemd_state("is-enabled", name) == "enabled",
+                        service::systemd_state("is-active", name) == "active",
+                        *name == service::PASEO_UNIT,
+                    )
+                })
+            })
+            .flatten()
+            .cloned();
         let target = service::target(p);
         let mut enabled = 0;
         let systemd = Path::new("/run/systemd/system").exists();
@@ -280,14 +384,14 @@ impl Plan {
             if unit.canonicalize().ok().as_deref() == Some(Path::new("/dev/null")) {
                 continue;
             }
-            let mut source = unit.clone();
+            let mut source_path = unit.clone();
             let mut exec = String::new();
             let mut kill = false;
             let mut reload = None;
             for path in &paths {
                 for line in read(path).unwrap_or_default().lines() {
                     if let Some(v) = field(line, "ExecStart") {
-                        source = path.to_owned();
+                        source_path = path.to_owned();
                         exec = v.into()
                     }
                     if let Some(v) = field(line, "ExecReload") {
@@ -328,16 +432,58 @@ impl Plan {
             let setting = service::systemd_state("is-enabled", name);
             enabled += usize::from(setting == "enabled");
             let rewritten = rewrite(&exec, &target);
+            let own = name == service::UNIT;
+            if source.as_ref() == Some(name) {
+                let can_fix = rewritten.is_some() && p.binary().is_some();
+                let by_hand = format!("systemctl --user disable {name} && hexu service install");
+                self.finding(
+                    "service.paseo_unit",
+                    "warning",
+                    &source_path,
+                    "systemd-user",
+                    format!("{name} runs Paseo, and hexu uses {}", service::UNIT),
+                    format!("{active}, {setting}. Current ExecStart={exec}. {} takes over its settings. Starting either unit ends the other, so upstream Paseo can be started again.", service::UNIT),
+                    if rewritten.is_some() { "" } else { &by_hand },
+                );
+                if can_fix {
+                    let takeover =
+                        Takeover::new(name, &paths, &target, setting == "enabled", kill);
+                    let local = takeover.obsolete && unit.starts_with(root) && !unit.is_symlink();
+                    self.fix(
+                        &format!("service.take_over_{}", key(name)),
+                        "take_over_systemd",
+                        unit,
+                        format!("Create {} from {name}", service::UNIT),
+                        local,
+                        Fix::TakeOver(Takeover { obsolete: local, ..takeover }),
+                    );
+                    if active == "active" && !c.has("include-daemon") {
+                        self.manual(&format!("systemctl --user start {}", service::UNIT));
+                    } else if active == "active" {
+                        self.fix(
+                            "service.start_hexu_service",
+                            "start_systemd_user",
+                            unit,
+                            format!(
+                                "Start {} in place of {name} (interrupts active agents)",
+                                service::UNIT
+                            ),
+                            false,
+                            Fix::Systemd("start".into(), service::UNIT.into()),
+                        )
+                    }
+                }
+            }
             let stale = rewritten.as_ref().is_some_and(|v| v != &exec)
                 || (!exec.contains(&target) && !exec.is_empty());
-            let vendor = !source.starts_with(root);
+            let vendor = !source_path.starts_with(root);
             let dest = if vendor {
                 root.join(format!("{name}.d/zz-hexu.conf"))
             } else {
-                source.clone()
+                source_path.clone()
             };
             let suffix = key(name);
-            if stale || !kill {
+            if own && (stale || !kill) {
                 let (id, action) = if !stale {
                     ("systemd_kill_mode", "killmode_systemd")
                 } else if vendor {
@@ -348,7 +494,7 @@ impl Plan {
                 self.finding(
                     &format!("service.{id}"),
                     "warning",
-                    &source,
+                    &source_path,
                     "systemd-user",
                     format!("{name} needs migration"),
                     format!("{active}, {setting}. Current ExecStart={exec}. Expected ExecStart={target} and KillMode=process."),
@@ -455,7 +601,7 @@ impl Plan {
                     &format!("journalctl --user -u {name}"),
                 )
             }
-            if setting == "disabled" {
+            if own && setting == "disabled" {
                 self.finding(
                     "service.systemd_unit_disabled",
                     "warning",
@@ -466,7 +612,7 @@ impl Plan {
                     &format!("systemctl --user enable {name}"),
                 )
             }
-            if settings::path().exists() {
+            if own && settings::path().exists() {
                 self.finding(
                     "service.systemd_vs_hexu_config",
                     "info",
@@ -485,8 +631,8 @@ impl Plan {
                 root,
                 "systemd-user",
                 "Multiple user services enabled",
-                "Choose a single Paseo service.",
-                "",
+                "They start two daemons for one home and port. Keep one of them enabled.",
+                &format!("systemctl --user disable {}", service::PASEO_UNIT),
             )
         }
         if enabled > 0
@@ -510,7 +656,7 @@ impl Plan {
                 "info",
                 &path,
                 "systemd-user",
-                "No Paseo systemd user service (paseo.service) is installed",
+                "No systemd user service (hexu.service) is installed",
                 "Use --install-service to install a user unit.",
                 "",
             );
@@ -519,7 +665,7 @@ impl Plan {
                     "service.install_systemd_user",
                     "install_systemd_user",
                     &path,
-                    "Create and enable paseo.service",
+                    "Create and enable hexu.service",
                     false,
                     Fix::Install,
                 );
@@ -529,7 +675,7 @@ impl Plan {
                         "info",
                         &path,
                         "systemd-user",
-                        "Start newly installed paseo.service user unit",
+                        "Start newly installed hexu.service user unit",
                         "Starts the service.",
                         "",
                     );
@@ -537,9 +683,9 @@ impl Plan {
                         "service.start_new_systemd_user",
                         "start_systemd_user",
                         &path,
-                        "Start paseo.service",
+                        "Start hexu.service",
                         false,
-                        Fix::Systemd("start".into(), "paseo.service".into()),
+                        Fix::Systemd("start".into(), service::UNIT.into()),
                     )
                 }
             }
@@ -564,7 +710,6 @@ impl Plan {
             let lower = n.to_lowercase();
             if !lower.ends_with(".desktop")
                 || !lower.contains("paseo")
-                || lower.contains("hexu-ui")
                 || lower.contains("hexu")
             {
                 continue;
@@ -682,6 +827,38 @@ impl Plan {
                     continue;
                 }
                 let raw = read(&path).unwrap_or_default();
+                let own = user.join(format!("{}.plist", service::LABEL));
+                if name == "sh.paseo.turbopaseo.plist" && !own.exists() {
+                    self.finding(
+                        "service.turbopaseo_launchd_agent",
+                        "warning",
+                        &path,
+                        "launchd-user",
+                        "The LaunchAgent has the name of TurboPaseo",
+                        "It starts the daemon at login.",
+                        "",
+                    );
+                    if let Some(new) = launchd(&raw, &p.link("hexud").display().to_string())
+                        .filter(|_| p.binary().is_some() && !path.is_symlink())
+                    {
+                        self.fix(
+                            "service.rename_launchd_agent",
+                            "rename_launchd_agent",
+                            &path,
+                            format!("Replace {name} with {}", own.display()),
+                            true,
+                            Fix::Relabel(
+                                own.clone(),
+                                new.replace("sh.paseo.turbopaseo", service::LABEL),
+                            ),
+                        );
+                        self.manual(&format!(
+                            "launchctl bootout gui/$(id -u)/sh.paseo.turbopaseo; launchctl bootstrap gui/$(id -u) \"{}\"",
+                            own.display()
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(new) =
                     launchd(&raw, &p.link("hexud").display().to_string()).filter(|s| s != &raw)
                 {

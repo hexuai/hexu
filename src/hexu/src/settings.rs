@@ -5,7 +5,7 @@ pub fn definition(key: &str) -> Option<&'static Json> {
     SETTINGS.iter().find(|j| j["name"] == key)
 }
 pub fn path() -> PathBuf {
-    config_root().join("hexu/config.json")
+    paseo_home::hexu_home(&home()).join("config.json")
 }
 pub struct DaemonConfig {
     pub data: Json,

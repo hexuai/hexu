@@ -441,6 +441,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexu-ui-mobile"
+version = "0.23.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "futures-util",
+ "jiff",
+ "jni",
+ "percent-encoding",
+ "rustls",
+ "serde",
+ "serde_json",
+ "snow",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1276,26 +1296,6 @@ dependencies = [
  "tokio-rustls",
  "tungstenite",
  "webpki-roots 0.26.11",
-]
-
-[[package]]
-name = "hexu-ui-mobile"
-version = "0.23.0"
-dependencies = [
- "base64",
- "flate2",
- "futures-util",
- "jiff",
- "jni",
- "percent-encoding",
- "rustls",
- "serde",
- "serde_json",
- "snow",
- "tokio",
- "tokio-tungstenite",
- "url",
- "uuid",
 ]
 
 [[package]]

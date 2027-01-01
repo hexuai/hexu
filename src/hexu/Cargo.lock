@@ -330,6 +330,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "hexu"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "crossterm",
+ "ctrlc",
+ "flate2",
+ "libc",
+ "rand",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tungstenite",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -843,26 +863,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "pin-project-lite",
-]
-
-[[package]]
-name = "hexu"
-version = "0.0.0"
-dependencies = [
- "base64",
- "chrono",
- "crossterm",
- "ctrlc",
- "flate2",
- "libc",
- "rand",
- "rustls",
- "serde_json",
- "sha2",
- "tempfile",
- "tungstenite",
- "ureq",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

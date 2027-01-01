@@ -4,6 +4,11 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 const MARK: &str = ".hexu-bundled";
 const STATE: &str = ".hexu-seeded.json";
+/// The bundled plugins of hexu-ui, below `plugins`.
+const UI_ROOT: &str = ".hexu-ui";
+const OLD_MARK: &str = ".turbopaseo-bundled";
+const OLD_STATE: &str = ".turbopaseo-seeded.json";
+const OLD_UI_ROOT: &str = ".tpui";
 fn dir(p: &Path) -> bool {
     p.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
@@ -38,6 +43,57 @@ pub fn preserve(home: &Path) -> bool {
         ]
         .iter()
         .any(|f| home.join(f).symlink_metadata().is_ok())
+}
+/// Whether the plugins still have the records of TurboPaseo.
+pub fn from_turbopaseo(home: &Path) -> bool {
+    let root = home.join("plugins");
+    root.join(OLD_STATE).is_file()
+        || root.join(OLD_UI_ROOT).is_dir()
+        || files::list(&root).iter().any(|p| p.join(OLD_MARK).is_file())
+}
+/// Renames the records of TurboPaseo, so that `sync` and hexu-ui know their plugins again.
+pub fn adopt_turbopaseo(home: &Path) -> Result {
+    let root = home.join("plugins");
+    let config = home.join("config.json");
+    let _lock = Lock::acquire(&home.join(".hexu-config.lock"), &config)?;
+    let rename = |from: &Path, to: &Path| -> Result {
+        if from.exists() && to.symlink_metadata().is_err() {
+            fs::rename(from, to)?
+        }
+        Ok(())
+    };
+    for plugin in files::list(&root) {
+        rename(&plugin.join(OLD_MARK), &plugin.join(MARK))?
+    }
+    let (old, new) = (root.join(OLD_UI_ROOT), root.join(UI_ROOT));
+    if old.is_dir() && new.symlink_metadata().is_err() {
+        let ids = files::list(&old)
+            .iter()
+            .filter(|p| dir(p))
+            .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+            .collect::<Vec<_>>();
+        for id in &ids {
+            let marker = old.join(id).join(OLD_MARK);
+            let mut data = json_file(&marker);
+            if data["owner"] == "tpui" {
+                data["owner"] = json!("hexu-ui");
+                files::save(&old.join(id).join(MARK), &data)?;
+                fs::remove_file(marker)?
+            }
+        }
+        fs::rename(&old, &new)?;
+        let moves = ids
+            .into_iter()
+            .map(|id| (id.clone(), old.join(&id), new.join(&id)))
+            .collect::<Vec<_>>();
+        if config.exists()
+            && let Err(e) = merge_plugin_config(&config, &[], &moves, false, || {})
+        {
+            fs::rename(&new, &old)?;
+            return Err(e);
+        }
+    }
+    rename(&root.join(OLD_STATE), &root.join(STATE))
 }
 fn valid(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -343,7 +399,7 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
     }
     let mut entries = Vec::new();
     let mut path_migrations: Vec<(String, PathBuf, PathBuf)> = Vec::new();
-    let hexu_ui_root = root.join(".hexu-ui");
+    let hexu_ui_root = root.join(UI_ROOT);
     for (id, src) in sources {
         recover(&root, &id)?;
         let target = root.join(&id);

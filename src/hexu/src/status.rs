@@ -954,7 +954,17 @@ fn format_status(
             out.push(cont(&s.dim(&short_path(Path::new(service.s("path"))))));
         }
     }
-    out.push(kv(s, "Home", &short_path(&p.home)));
+    let bridge = paseo_home::bridge(&home());
+    let shared = if bridge.is_symlink() && paseo_home::linked(&home()) == p.home {
+        format!(" {}", s.dim(&format!("(linked as {})", short_path(&bridge))))
+    } else {
+        String::new()
+    };
+    out.push(kv(
+        s,
+        "Home",
+        &format!("{}{shared}", short_path(&p.home)),
+    ));
     let log_path = d
         .and_then(|j| j["log_path"].as_str())
         .map(PathBuf::from)
@@ -1050,11 +1060,11 @@ fn doctor(c: &Cli, p: &Paths, cfg: settings::DaemonConfig) -> Result {
             }
             if !cfg!(windows)
                 && install::template(ui.parent().unwrap()).is_some()
-                && !p.desktop(false).exists()
+                && !p.desktop().exists()
             {
                 issues.push(format!(
                     "desktop menu entry missing: {}",
-                    p.desktop(false).display()
+                    p.desktop().display()
                 ))
             }
         }
@@ -1322,7 +1332,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
             "path": path,
             "link": link,
             "link_target": target,
-            "hexu-ui": ui.as_ref().map(|u|&u.path),
+            "hexu_ui": ui.as_ref().map(|u|&u.path),
             "hexu_ui_tag": ui.as_ref().and_then(|u|u.tag.as_ref()),
             "home": p.home,
             "configured_endpoint": cfg.endpoint,
@@ -1496,8 +1506,8 @@ mod tests {
         assert!(out.contains("Service     paseo.service (systemd · enabled · inactive)"));
         assert!(out.contains("Log         /home/tester/.paseo/daemon.log (4.0 MB)"));
         assert!(out.contains("Installation ────"));
-        assert!(out.contains("hexud    v0.23.2-hexu-11 · /opt/hexu/paseo-0.23.2"));
-        assert!(out.contains("hexu-ui        hexu-ui-v1.1.14 · /opt/hexu/paseo-0.23.2/hexu-ui"));
+        assert!(out.contains("hexud       v0.23.2-hexu-11 · /opt/hexu/paseo-0.23.2"));
+        assert!(out.contains("hexu-ui     hexu-ui-v1.1.14 · /opt/hexu/paseo-0.23.2/hexu-ui"));
         assert!(!out.contains("\x1b["));
     }
     #[test]
@@ -1539,6 +1549,6 @@ mod tests {
             None,
         );
         assert!(out.starts_with("○ hexu  not installed\n"));
-        assert!(out.contains("hexud    not installed · /opt"));
+        assert!(out.contains("hexud       not installed · /opt"));
     }
 }

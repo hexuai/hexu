@@ -3,19 +3,9 @@
 use super::*;
 use std::{backtrace::Backtrace, panic};
 
-fn directory(
-    xdg: Option<PathBuf>,
-    local: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    let base = xdg
-        .filter(|p| p.is_absolute())
-        .or_else(|| local.filter(|p| p.is_absolute()))
-        .or_else(|| {
-            home.filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/state"))
-        })?;
-    Some(base.join("hexu-ui/crashes"))
+fn directory(home: &Path) -> Option<PathBuf> {
+    let dir = paseo_home::hexu_home(home).join("ui/crashes");
+    dir.is_absolute().then_some(dir)
 }
 
 // Panic payloads can contain arbitrary input, including unlabelled secrets. Only
@@ -141,16 +131,7 @@ pub fn install() {
     if cfg!(test) {
         return;
     }
-    let dir = directory(
-        env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-        if cfg!(windows) {
-            env::var_os("LOCALAPPDATA").map(PathBuf::from)
-        } else {
-            None
-        },
-        env::home_dir(),
-    );
-    install_hook(dir);
+    install_hook(directory(&home()));
 }
 
 fn install_hook(dir: Option<PathBuf>) {
@@ -234,27 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn hexu_ui_state_path_rejects_relative_roots() {
+    fn records_need_a_known_home() {
         let d = tempfile::tempdir().unwrap();
-        let local = d.path().join("local");
-        let fallback = d.path().to_owned();
         assert_eq!(
-            directory(
-                Some("relative".into()),
-                Some(local.clone()),
-                Some(fallback.clone())
-            ),
-            Some(local.join("hexu-ui/crashes"))
+            directory(d.path()),
+            Some(d.path().join(".hexu/ui/crashes"))
         );
-        assert_eq!(
-            directory(Some(fallback.clone()), Some(local), None),
-            Some(fallback.join("hexu-ui/crashes"))
-        );
-        assert_eq!(
-            directory(None, None, Some(fallback.clone())),
-            Some(fallback.join(".local/state/hexu-ui/crashes"))
-        );
-        assert_eq!(directory(None, None, None), None);
+        assert_eq!(directory(Path::new("")), None);
     }
 
     #[test]
@@ -280,7 +247,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
         let path = &paths[0];
         assert!(fs::read(path.with_extension("lock")).unwrap().is_empty());
-        assert_eq!(path.file_name().unwrap(), "hexu-ui-2be6ff8eea3a23ea.json");
+        assert_eq!(path.file_name().unwrap(), "hexu-ui-1e29e9a465b0cd0a.json");
         let raw = read(path).unwrap();
         for secret in ["hunter2", "password", "ghp_", "alice", "example.org"] {
             assert!(!raw.contains(secret));

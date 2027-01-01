@@ -24,10 +24,8 @@ pub fn ui_bin(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 pub fn template(dir: &Path) -> Option<PathBuf> {
-    ["hexu.desktop", "hexu-ui.desktop"]
-        .map(|n| dir.join(n))
-        .into_iter()
-        .find(|p| p.is_file())
+    let path = dir.join("hexu.desktop");
+    path.is_file().then_some(path)
 }
 pub fn desktop_exec(link: &Path) -> String {
     let mut escaped = String::new();
@@ -87,12 +85,8 @@ impl Paths {
             .and_then(|_| ui_bin(&self.active()))
             .or_else(|| ui_bin(&self.opt.join("hexu-ui")))
     }
-    pub fn desktop(&self, legacy: bool) -> PathBuf {
-        self.prefix.join("share/applications").join(if legacy {
-            "hexu-ui.desktop"
-        } else {
-            "hexu.desktop"
-        })
+    pub fn desktop(&self) -> PathBuf {
+        self.prefix.join("share/applications/hexu.desktop")
     }
     // Missing launchers can be created. An empty target belongs to someone else.
     pub fn target(&self, name: &str) -> Option<PathBuf> {
@@ -172,13 +166,10 @@ impl Paths {
             fs::remove_file(self.link("hexu-ui"))?;
             changed = true
         }
-        if !cfg!(windows) {
-            for path in [self.desktop(false), self.desktop(true)] {
-                if read(&path).is_some_and(|s| s.contains(UI_MARK)) {
-                    fs::remove_file(path)?;
-                    changed = true
-                }
-            }
+        let entry = self.desktop();
+        if !cfg!(windows) && read(&entry).is_some_and(|s| s.contains(UI_MARK)) {
+            fs::remove_file(entry)?;
+            changed = true
         }
         Ok(changed)
     }
@@ -225,18 +216,13 @@ impl Paths {
                 .collect::<Vec<_>>()
                 .join("\n");
             body = format!("{}\n{UI_MARK}\n", body.trim_end_matches('\n'));
-            let dest = self.desktop(false);
+            let dest = self.desktop();
             let old = read(&dest);
             if replace_desktop || old
                 .as_ref()
                 .is_none_or(|v| v.contains(UI_MARK) && v != &body)
             {
                 files::atomic(&dest, 0o644, |f| f.write_all(body.as_bytes()))?;
-                changed = true
-            }
-            let legacy = self.desktop(true);
-            if read(&legacy).is_some_and(|s| s.contains(UI_MARK)) {
-                fs::remove_file(legacy)?;
                 changed = true
             }
             #[cfg(target_os = "linux")]
@@ -388,7 +374,6 @@ pub fn carry_ui(from: &Path, to: &Path) -> Result {
     files::replace(&staged, &to.join(name), false)?;
     for file in [
         ".hexu-ui-tag",
-        "hexu-ui.desktop",
         "hexu.desktop",
         "hexu.png",
         "hexu-ui-licenses.txt",
@@ -502,11 +487,7 @@ pub fn used_paths() -> Result<Vec<PathBuf>> {
                 {
                     let cmd = fs::read(e.path().join("cmdline")).unwrap_or_default();
                     let text = String::from_utf8_lossy(&cmd);
-                    if !cmd.is_empty()
-                        && !text.contains("hexu")
-                        && !text.contains("paseo")
-                        && !text.contains("hexu-ui")
-                    {
+                    if !cmd.is_empty() && !text.contains("hexu") && !text.contains("paseo") {
                         continue;
                     }
                 }
@@ -547,7 +528,7 @@ pub fn manage(c: &Cli, p: &Paths) -> Result {
         return c.emit(
             json!({"path":p.opt,"changed":installed}),
             if installed {
-                format!("removed {}; ~/.paseo and hexu stay", p.opt.display())
+                format!("removed {}; ~/.paseo, ~/.hexu and hexu stay", p.opt.display())
             } else {
                 format!("nothing to remove in {}", p.opt.display())
             },
