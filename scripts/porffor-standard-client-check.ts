@@ -23,25 +23,34 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import type { SecurityMode, Transport } from "../paseo/packages/relay/dist/e2ee.js";
-import type { RawData, WebSocket as WsSocket } from "../paseo/node_modules/@types/ws/index.js";
+import type { SecurityMode, Transport } from "../../hexu-paseo/packages/relay/dist/e2ee.js";
+import type { RawData, WebSocket as WsSocket } from "../../hexu-paseo/node_modules/@types/ws/index.js";
 
 const IS_WIN = process.platform === "win32";
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function resolvePaseoDir(): string {
+  if (existsSync(path.resolve("packages/client/dist/index.js"))) {
+    return process.cwd();
+  }
+  return path.resolve(process.env.HEXU_PASEO_DIR || path.join(REPO_ROOT, "../hexu-paseo"));
+}
 
 interface LoadedDeps {
-  createPaseoApi: typeof import("../paseo/packages/client/dist/index.js").createPaseoApi;
-  DaemonClient: typeof import("../paseo/packages/client/dist/daemon-client.js").DaemonClient;
-  createHostClient: typeof import("../paseo/packages/client/dist/node/index.js").createHostClient;
-  buildRelayWebSocketUrl: typeof import("../paseo/packages/protocol/dist/daemon-endpoints.js").buildRelayWebSocketUrl;
-  createClientChannel: typeof import("../paseo/packages/relay/dist/e2ee.js").createClientChannel;
-  openClientSecureChannel: typeof import("../paseo/packages/relay/dist/e2ee.js").openClientSecureChannel;
+  createPaseoApi: typeof import("../../hexu-paseo/packages/client/dist/index.js").createPaseoApi;
+  DaemonClient: typeof import("../../hexu-paseo/packages/client/dist/daemon-client.js").DaemonClient;
+  createHostClient: typeof import("../../hexu-paseo/packages/client/dist/node/index.js").createHostClient;
+  buildRelayWebSocketUrl: typeof import("../../hexu-paseo/packages/protocol/dist/daemon-endpoints.js").buildRelayWebSocketUrl;
+  createClientChannel: typeof import("../../hexu-paseo/packages/relay/dist/e2ee.js").createClientChannel;
+  openClientSecureChannel: typeof import("../../hexu-paseo/packages/relay/dist/e2ee.js").openClientSecureChannel;
   PROTECTED_MODE_REQUIRED_CLOSE_CODE: number;
-  WebSocket: typeof import("../paseo/node_modules/@types/ws/index.js").WebSocket;
-  WebSocketServer: typeof import("../paseo/node_modules/@types/ws/index.js").WebSocketServer;
+  WebSocket: typeof import("../../hexu-paseo/node_modules/@types/ws/index.js").WebSocket;
+  WebSocketServer: typeof import("../../hexu-paseo/node_modules/@types/ws/index.js").WebSocketServer;
 }
 
 async function loadPaseoDeps(): Promise<LoadedDeps> {
-  const fromPaseo = (rel: string) => import(pathToFileURL(path.resolve(rel)).href);
+  const paseoDir = resolvePaseoDir();
+  const fromPaseo = (rel: string) => import(pathToFileURL(path.join(paseoDir, rel)).href);
   const [clientMod, daemonClientMod, clientNodeMod, endpointsMod, e2eeMod] = await Promise.all([
     fromPaseo("packages/client/dist/index.js"),
     fromPaseo("packages/client/dist/daemon-client.js"),
@@ -49,7 +58,7 @@ async function loadPaseoDeps(): Promise<LoadedDeps> {
     fromPaseo("packages/protocol/dist/daemon-endpoints.js"),
     fromPaseo("packages/relay/dist/e2ee.js"),
   ]);
-  const paseoRequire = createRequire(path.resolve("package.json"));
+  const paseoRequire = createRequire(path.join(paseoDir, "package.json"));
   const wsMod = paseoRequire("ws") as {
     WebSocket: LoadedDeps["WebSocket"];
     WebSocketServer: LoadedDeps["WebSocketServer"];
@@ -651,7 +660,7 @@ async function checkLegacyE2eeWhenAllowed(
   }
 }
 
-type Pairing = import("../paseo/packages/protocol/dist/connection-offer.js").ConnectionOffer;
+type Pairing = import("../../hexu-paseo/packages/protocol/dist/connection-offer.js").ConnectionOffer;
 
 async function checkMobileWorkspaces(
   deps: LoadedDeps,
@@ -708,10 +717,11 @@ async function checkMobileWorkspaces(
 // Keep the first pairing throughout the round trip. Re-pairing on a later start
 // would hide changes to the daemon identity that strand existing phones.
 async function checkSwitch(deps: LoadedDeps, first: string, second: string): Promise<void> {
-  const protocol: typeof import("../paseo/packages/protocol/dist/connection-offer.js") = await import(
-    pathToFileURL(path.resolve("packages/protocol/dist/connection-offer.js")).href
+  const paseoDir = resolvePaseoDir();
+  const protocol: typeof import("../../hexu-paseo/packages/protocol/dist/connection-offer.js") = await import(
+    pathToFileURL(path.join(paseoDir, "packages/protocol/dist/connection-offer.js")).href
   );
-  const stock = path.resolve("packages/cli/bin/paseo");
+  const stock = path.join(paseoDir, "packages/cli/bin/paseo");
   const relay = await startLocalRelayBridge(deps);
   const home = mkdtempSync(path.join(tmpdir(), "paseo-switch-"));
   const endpoint = `127.0.0.1:${relay.port}`;

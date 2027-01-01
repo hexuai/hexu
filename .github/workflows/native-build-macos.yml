@@ -52,7 +52,6 @@ on:
       - 'scripts/zig-cc.sh'
       - 'hexu/VERSION'
       - 'src/hexu/**'
-      - 'paseo'
 
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "paths": {
-      "@modelcontextprotocol/sdk/*": ["../../paseo/node_modules/@modelcontextprotocol/sdk/dist/esm/*"]
+      "@modelcontextprotocol/sdk/*": ["../../../hexu-paseo/node_modules/@modelcontextprotocol/sdk/dist/esm/*"]
     }
   }
 }

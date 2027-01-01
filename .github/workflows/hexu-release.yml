@@ -5,6 +5,11 @@ on:
     tags:
       - 'hexu-v*'
   workflow_dispatch:
+    inputs:
+      hexu_paseo_ref:
+        description: Branch, tag, or commit of maci0/hexu-paseo for bundled skills
+        type: string
+        default: '0.23.2-tp'
 
 permissions:
   contents: read
@@ -32,7 +37,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Check out bundled Paseo skills
-        run: git submodule update --init --depth 1 paseo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
@@ -74,6 +85,7 @@ jobs:
         shell: bash
         env:
           HOST_NAME: ${{ matrix.host }}
+          HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
           HEXU_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           if [[ "$HOST_NAME" == windows-x64 ]]; then
@@ -124,13 +136,20 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      HEXU_PASEO_DIR: ${{ github.workspace }}/.deps/hexu-paseo
       HEXU_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
       - name: Check out bundled Paseo skills
-        run: git submodule update --init --depth 1 paseo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
+          fetch-depth: 1
+          persist-credentials: false
       - *check_hexu_tag
       - uses: ./.github/actions/macos-cross
         with:

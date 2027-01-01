@@ -90,6 +90,15 @@ test("parseCliArgs parses flags and rejects conflicting inputs", () => {
   expect(parsed.cli).toBe("/tmp/hexud");
   expect(parsed.concurrency).toBe(2);
   expect(parsed.allowFailures).toBe(true);
+  expect(parsed.paseoDir).toBe(join(import.meta.dir, "../../hexu-paseo"));
+
+  const fromEnv = parseCliArgs([], { HEXU_PASEO_DIR: "/tmp/custom-hexu-paseo" });
+  expect(fromEnv.paseoDir).toBe("/tmp/custom-hexu-paseo");
+
+  const fromFlag = parseCliArgs(["--paseo-dir", "/tmp/flag-hexu-paseo"], {
+    HEXU_PASEO_DIR: "/tmp/custom-hexu-paseo",
+  });
+  expect(fromFlag.paseoDir).toBe("/tmp/flag-hexu-paseo");
 
   expect(() => parseCliArgs(["--from-json", "a.json", "--from-log", "b.log"], {})).toThrow(
     "at most one",
