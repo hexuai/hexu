@@ -6,13 +6,10 @@
 
 mod common;
 
-use common::{MockGitHub, add_asset};
+use common::{MockGitHub, compile_program};
 use hexu_installer::net::{CLI_REPO, SERVER_REPO, UI_REPO};
-use serde_json::json;
 use std::{
-    collections::HashMap,
     env, fs,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -40,41 +37,17 @@ fn main() {
 }
 "##;
 
-fn fake_program(dir: &Path) -> Vec<u8> {
-    let source = dir.join("fake.rs");
-    let program = dir.join("fake.exe");
-    fs::write(&source, FAKE).unwrap();
-    let status = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .args(["--edition", "2024", "-o"])
-        .arg(&program)
-        .arg(&source)
-        .status()
-        .unwrap();
-    assert!(status.success(), "could not build the fake program");
-    fs::read(program).unwrap()
-}
-
 fn github(program: &[u8]) -> MockGitHub {
-    let mut files = HashMap::new();
-    let mut releases = HashMap::new();
-    let mut latest = HashMap::new();
-    for (repo, tag, asset) in [
-        (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe"),
-        (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe"),
+    MockGitHub::serving(&[
+        (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe", program),
+        (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe", program),
         (
             SERVER_REPO,
             "hexu-server-v0.24.0-1",
             "hexu-server-windows-x64.exe",
+            program,
         ),
-    ] {
-        add_asset(&mut files, repo, tag, asset, program.to_vec());
-        releases.insert(
-            repo.to_owned(),
-            json!([{"tag_name": tag, "draft": false, "prerelease": false, "assets": [{"name": asset}]}]),
-        );
-        latest.insert(repo.to_owned(), tag.to_owned());
-    }
-    MockGitHub::start(releases, latest, files)
+    ])
 }
 
 fn output(command: &mut Command) -> String {
@@ -143,7 +116,7 @@ fn installs_and_reinstalls_on_windows() {
     // A `paseo` of another installation stays as it is.
     fs::write(bin.join("paseo.cmd"), "@echo upstream\r\n").unwrap();
 
-    let server = github(&fake_program(tmp.path()));
+    let server = github(&compile_program(tmp.path(), FAKE));
     let install = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hexu-installer"));
         command
