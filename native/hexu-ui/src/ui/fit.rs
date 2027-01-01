@@ -68,11 +68,10 @@ impl FitPanel<'_> {
         frame: egui::Frame,
         visibility: f32,
         content: impl FnOnce(&mut Ui) -> R,
-    ) {
+    ) -> egui::Rect {
         if visibility == 1.0 {
             self.widths.min = self.widths.min.min(ui.available_width());
-            self.show(ui, content);
-            return;
+            return self.show(ui, content).response.rect;
         }
 
         let available = ui.available_rect_before_wrap();
@@ -114,6 +113,7 @@ impl FitPanel<'_> {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |_| {});
+        clip
     }
 
     pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {

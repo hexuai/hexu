@@ -102,6 +102,97 @@ pub(super) fn show_goal_clear_confirm_modal(ctx: &egui::Context, state: &mut App
     }
 }
 
+/// Confirms creating a new workspace from a folder dropped onto the workspaces sidebar.
+pub(super) fn show_drop_workspace_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    let Some(path) = state.drop_workspace_confirm.front().cloned() else {
+        return;
+    };
+    let p = state.palette;
+    let dir = crate::state::attachments::normalize_dropped_dir_path(&path);
+    let folder_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(dir.as_str());
+    let display_path = crate::display::home_relative(std::path::Path::new(&dir));
+    let existing_count = state
+        .workspaces
+        .values()
+        .filter(|ws| {
+            ws.archiving_at.is_none()
+                && crate::state::attachments::normalize_dir_str(ws.directory()) == dir
+        })
+        .count();
+    let remaining = state.drop_workspace_confirm.len().saturating_sub(1);
+    let answer = confirm_dialog(
+        ctx,
+        &p,
+        "drop_workspace_confirm",
+        420.0,
+        "Create new workspace?",
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(egui::Label::new(muted(&p, "Create a new workspace in this folder?")).wrap());
+            egui::Frame::new()
+                .fill(p.surface0)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                        widgets::paint_icon(
+                            ui,
+                            Icon::FolderOpen,
+                            icon_rect.center(),
+                            18.0,
+                            p.accent_bright,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(folder_name)
+                                        .font(ui_font(Weight::Medium, 13.0))
+                                        .color(p.foreground),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(egui::Label::new(muted(&p, &display_path)).wrap());
+                        });
+                    });
+                });
+            if existing_count > 0 {
+                let note = if existing_count == 1 {
+                    "A workspace already exists for this folder."
+                } else {
+                    "Workspaces already exist for this folder."
+                };
+                widgets::icon_line(ui, &p, Icon::Info, p.foreground_muted, note);
+            }
+            if remaining > 0 {
+                let more = if remaining == 1 {
+                    "1 more folder queued.".to_owned()
+                } else {
+                    format!("{remaining} more folders queued.")
+                };
+                ui.add(egui::Label::new(muted(&p, more)).wrap());
+            }
+        },
+        TextButton::new(ButtonKind::Primary, "Create workspace"),
+    );
+    if let Some(confirmed) = answer {
+        state.drop_workspace_confirm.pop_front();
+        state.changes.everything();
+        if confirmed {
+            state.create_workspace_from_dropped_folder(path);
+        }
+    }
+}
+
 /// Asks before something that stops work or deletes files.
 pub(super) fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     /// Delay dialog so fast checks don't flash.

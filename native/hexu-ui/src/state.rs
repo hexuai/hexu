@@ -4,7 +4,7 @@
 mod agents;
 mod appearance;
 mod archive;
-mod attachments;
+pub(crate) mod attachments;
 mod browser;
 mod cleanup;
 mod composer;
@@ -552,6 +552,10 @@ pub struct AppState {
     pub toast_undo: Option<String>,
     pub detach_confirm_agent: Option<String>,
     pub goal_clear_confirm: Option<String>,
+    /// Folders dropped onto the workspaces sidebar waiting for creation confirmation.
+    pub drop_workspace_confirm: VecDeque<std::path::PathBuf>,
+    /// Number of sidebar-drop workspace creations currently in flight.
+    pub pending_drop_workspace_creates: usize,
     pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
     /// Last archived item, timestamp, and streak count.
@@ -686,9 +690,12 @@ pub struct AppState {
     /// When this build was made.
     pub build_time: Option<String>,
 
-    // Native Wayland drag-and-drop bridge
+    // Native Wayland drag-and-drop bridge and sidebar drop target state
     pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
     pub wayland_dnd_hovering: bool,
+    pub wayland_dnd_pos: Option<egui::Pos2>,
+    /// Visible screen rect of the workspaces left sidebar when shown, for folder drag-and-drop.
+    pub sidebar_drop_rect: Option<egui::Rect>,
     /// Embedded Paseo Browser pane + MCP browser host state.
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
@@ -933,6 +940,8 @@ impl AppState {
             toast_undo: None,
             detach_confirm_agent: None,
             goal_clear_confirm: None,
+            drop_workspace_confirm: VecDeque::new(),
+            pending_drop_workspace_creates: 0,
             loss_question: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
@@ -1028,6 +1037,8 @@ impl AppState {
             build_time: None,
             wayland_dnd_rx: None,
             wayland_dnd_hovering: false,
+            wayland_dnd_pos: None,
+            sidebar_drop_rect: None,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,
             last_window_title: crate::ui::APP_TITLE.to_owned(),
@@ -1571,6 +1582,8 @@ impl AppState {
         self.optimistic_goals.clear();
         self.pending_goal_requests.clear();
         self.goal_clear_confirm = None;
+        self.drop_workspace_confirm.clear();
+        self.pending_drop_workspace_creates = 0;
         self.pending_control_requests.clear();
         self.provider_controls_cache.clear();
         self.provider_controls_order.clear();
