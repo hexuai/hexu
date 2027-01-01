@@ -54,6 +54,13 @@ See [Interchangeable agent daemons](research/daemon-adapters.md) for additional 
 - Managed cloud accounts, billing, and remote host provisioning outside the session API.
 - Direct authenticated TLS from `hexu-ui` and `hexu` CLI to tenant-isolated `hexu-server` instances.
 
+## Next-wave feature program (20 parallel workstreams)
+
+See [Next-wave feature roadmap and parallel workstream design](research/next-wave-workstreams.md) for the full architectural placement, exclusive file ownership, interfaces, acceptance criteria, and explicit skips across `hexu-ui`, `hexu-cli`, `hexu-server`, `hexu-paseo`, and `plugins/`:
+
+- **P1 core tracks (W01-W13):** Full-transcript search + fuzzy multilingual picker, ack-safe editable/deletable steer queue, async non-blocking questions, 1-click turn fork + lazy turn jump + compaction inspector, agent terminal takeover/hand-back + background job promotion, MCP config import/OAuth/diagnostics + lazy MCP tool loading, masked pasted secrets + per-capability scopes, unified session activity summary + runtime inspector, per-turn file-change cards + commit worktree picker, versioned plugin UI slots + upgrade repair, and gateway v1.1 snapshot/event projection seam + device revoke UI.
+- **P2 tracks (W14-W20):** Markdown transcript export + prompt recall + quote-reply, structured file delivery cards + chunked binary transfers, bulk archive impact preview + undo + path disambiguation, first-party `forge` PR/MR inbox plugin, CLI headless NDJSON resume + update channels, CUA approval auto-pause + dictation mic/level meter, and optional `approval-advisor` + Daybreak weekly review templates.
+
 ## Paused and exploratory research
 
 - [Secrets Vault](research/secrets-vault.md): Narrowed local proxy pickup slice for zero-exposure LLM API key usage.
