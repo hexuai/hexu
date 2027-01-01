@@ -3,12 +3,14 @@ name: WASM server examples
 on:
   pull_request:
     paths:
+      - 'plugins/alias'
       - 'examples/plugins/wasm-server-*/**'
       - 'examples/plugins/wasm-server-bench.ts'
       - '.github/workflows/wasm-server-examples.yml'
   push:
     branches: [main]
     paths:
+      - 'plugins/alias'
       - 'examples/plugins/wasm-server-*/**'
       - 'examples/plugins/wasm-server-bench.ts'
       - '.github/workflows/wasm-server-examples.yml'
@@ -28,15 +30,20 @@ jobs:
       NPM_CONFIG_FUND: 'false'
       PASEO_HOME: ${{ github.workspace }}/.test-paseo
       HEXU_HOME: ${{ github.workspace }}/.test-hexu
+      HEXU_WASM_ALIAS: ${{ github.workspace }}/plugins/alias
       HEXU_WASM_EXAMPLES: ${{ github.workspace }}/examples/plugins
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
+      - name: Load the pinned Alias module
+        run: |
+          git submodule update --init plugins/alias
+          test -s plugins/alias/alias.wasm
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           repository: maci0/hexu-paseo
-          ref: 250785042c284bcfedc96808a034a414c0c2d280
+          ref: 56fbd14b0911a70f887bb772ec6223ac1fda4228
           path: host
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
