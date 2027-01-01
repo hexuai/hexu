@@ -18,6 +18,9 @@ export default function contribute(server: PluginServerContext) {
     if (account.service || origin.agentId || origin.scheduleId || origin.transport === "plugin") {
       throw new Error("Use the Shared Board panel.");
     }
+    if (input.action === "invite" && input.enabled && account.id !== "owner") {
+      throw new Error("Only the host owner can reveal invites to agents.");
+    }
     const placement = await scope(paseo, input.workspace);
     const reply = await bridge.call({ ...input, ...placement });
     return { ...reply, safety };

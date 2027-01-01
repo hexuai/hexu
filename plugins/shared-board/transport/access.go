@@ -243,12 +243,17 @@ func (b *board) configure(r request) error {
 			reason = "off"
 		}
 	}
+	previous := b.Guard
 	b.Guard = g
 	if g.AgentAccess == "off" {
 		b.pending = nil
 		b.Subs = map[string]bool{}
 	}
 	if !b.record(r.Action, auditPeer, reason) || b.store.save() != nil {
+		// A failed grant must not expose even the paused board's history.
+		b.Guard = previous
+		b.Guard.AgentAccess = "off"
+		b.Guard.ShareInvite = false
 		b.pause()
 		return storageError
 	}

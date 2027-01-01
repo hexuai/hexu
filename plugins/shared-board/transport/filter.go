@@ -62,6 +62,9 @@ func inspect(raw string, redact bool) (text, reason string, changed bool) {
 	}
 	if redact {
 		text = homePath.ReplaceAllString(text, "[home]")
+		if len(text) > maxText {
+			return "", "over 4096 bytes after redaction", true
+		}
 	}
 	return text, "", text != raw
 }

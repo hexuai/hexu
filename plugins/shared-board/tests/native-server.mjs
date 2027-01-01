@@ -62,6 +62,11 @@ child.on("message", raw => {
       requestId: "4", origin: { transport: "local_ipc" },
       account: { id: "owner", label: "owner", metadata: {}, service: false, permissions: ["daemon.manage"] } });
   } else if (m.type === "result" && m.requestId === "4") {
+    send({ type: "invoke", method: "board.control", input: { action: "invite", enabled: true, workspace: "w", id },
+      requestId: "delegate", origin: { transport: "local_ipc" },
+      account: { id: "manager", label: "manager", metadata: {}, service: false, permissions: ["daemon.manage"] } });
+  } else if (m.type === "error" && m.requestId === "delegate") {
+    assert.match(JSON.stringify(m.error), /Only the host owner/);
     send({ type: "tool.call", requestId: "5", name: "shared_board", agent, input: { action: "inspect", id } });
   } else if (m.type === "result" && m.requestId === "5") {
     assert.equal(m.output.structuredContent.agentAccess, "read-only");

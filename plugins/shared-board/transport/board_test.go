@@ -588,3 +588,15 @@ func TestHiddenRunes(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedGrantStaysPrivate(t *testing.T) {
+	m, b := fixture(t)
+	b.must(t, request{Action: "post", Text: "local history"})
+	m.dir = filepath.Join(m.dir, "missing")
+	if _, err := b.testControl(request{Action: "agents", AgentAccess: reader}); err == nil {
+		t.Fatal("grant without audit")
+	}
+	if _, err := b.testControl(request{Action: "read", Agent: "a"}); err == nil || b.live != nil {
+		t.Fatal("failed grant exposed history")
+	}
+}
