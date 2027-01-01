@@ -44,7 +44,7 @@ jobs:
     outputs:
       hexu-ui: ${{ steps.inputs.outputs.build_hexu_ui == 'true' && !(steps.hexu-ui-linux-x64.outputs.cache-hit == 'true' && steps.hexu-ui-windows-x64.outputs.cache-hit == 'true') }}
       porffor: ${{ steps.inputs.outputs.build_porffor == 'true' && !(steps.porffor-linux-x64.outputs.cache-hit == 'true' && steps.porffor-windows-x64.outputs.cache-hit == 'true') }}
-      hexu_ui_inputs: ${{ steps.inputs.outputs.hexu-ui }}
+      hexu_ui_inputs: ${{ steps.inputs.outputs.hexu_ui }}
       porffor_inputs: ${{ steps.inputs.outputs.porffor }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -60,7 +60,7 @@ jobs:
         run: |
           common=(.github/workflows/native-build.yml .github/workflows/native-build-macos.yml
             .github/workflows/porffor-release.yml .github/actions/zig-cache .github/actions/cargo-cache Makefile scripts/zig-cc.sh)
-          hexu-ui=(native/hexu-ui native/ghostty scripts/ci-source-times.sh
+          hexu_ui=(native/hexu-ui native/ghostty scripts/ci-source-times.sh
             scripts/hexu-ui-licenses.py scripts/hexu-ui-link.ts scripts/hexu-ui-pgo.ts scripts/hexu-ui-session.ts
             scripts/hexu-ui-session-daemon.ts scripts/hexu-ui-update-check.ts)
           porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision hexu/VERSION src/hexu
@@ -88,7 +88,7 @@ jobs:
             fi
           }
           {
-            record hexu-ui "${common[@]}" "${hexu-ui[@]}"
+            record hexu_ui "${common[@]}" "${hexu_ui[@]}"
             record porffor "${common[@]}" "${porffor[@]}"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -96,7 +96,7 @@ jobs:
         if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_hexu_ui == 'true'
         with:
           path: passed.txt
-          key: passed-hexu-ui-linux-x64-${{ steps.inputs.outputs.hexu-ui }}
+          key: passed-hexu-ui-linux-x64-${{ steps.inputs.outputs.hexu_ui }}
           enableCrossOsArchive: true
           lookup-only: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -104,7 +104,7 @@ jobs:
         if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_hexu_ui == 'true'
         with:
           path: passed.txt
-          key: passed-hexu-ui-windows-x64-${{ steps.inputs.outputs.hexu-ui }}
+          key: passed-hexu-ui-windows-x64-${{ steps.inputs.outputs.hexu_ui }}
           enableCrossOsArchive: true
           lookup-only: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
