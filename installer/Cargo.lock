@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "hexu-installer"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "rcgen",
  "rustls",
