@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -159,6 +159,7 @@ function reset(enableApi = false): void {
 
 type InstallFixture = {
   existing?: "home" | "system" | "none";
+  installedGateway?: string;
   writableSystemApps?: boolean;
   linux?: boolean;
   env?: Record<string, string>;
@@ -179,6 +180,14 @@ async function install(opts: InstallFixture = {}) {
   };
   if (existing === "home") seed(join(home, "Applications"));
   if (existing === "system") seed(systemApps);
+  if (opts.installedGateway) {
+    const opt = join(home, "prefix", "opt", "hexu");
+    const installed = join(opt, "paseo-installed");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, ".hexu-tag"), `${opts.installedGateway}\n`);
+    program(join(installed, "hexu-server"), "exit 0");
+    symlinkSync("paseo-installed", join(opt, "current"));
+  }
 
   const targetFolder =
     existing === "system" || (existing === "none" && opts.writableSystemApps)
@@ -481,6 +490,22 @@ test("takes older macOS files via Atom when latest lacks them and prefers hexu-s
   assert.equal(fallback.status, 0, fallback.output);
   assert.equal(fallback.calls, `hexu-v1.1.2 install ${LEGACY_PASEO}\n`);
   assert.equal(fallback.version, "legacy-ok");
+});
+
+test("keeps a newer installed gateway when macOS falls back to an older release", async () => {
+  reset();
+  releaseIn(CLI_REPO, "hexu-v1.1.16", { [HEXU]: hexu("hexu-v1.1.16") });
+  releaseIn(UI_REPO, "hexu-ui-v1.1.19", { [DMG]: image("latest") });
+  releaseIn(SERVER_REPO, "hexu-server-v1.0.0", { [SERVER]: "old" });
+  releaseIn(SERVER_REPO, "hexu-server-v1.0.5", { "hexu-server-linux-x64": "latest" });
+
+  const tag = "hexu-server-v1.0.4";
+  const done = await install({ installedGateway: tag });
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, undefined);
+  assert.match(done.output, /Keeping installed gateway hexu-server-v1\.0\.4/);
+  assert.doesNotMatch(done.output, /Downloading hexu-server/);
+  assert.equal(readlinkSync(join(done.prefix, "opt", "hexu", "current")), "paseo-installed");
 });
 
 test("installs the daemon and fails if no release has hexu-ui", async () => {
