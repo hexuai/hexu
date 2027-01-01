@@ -660,6 +660,75 @@ describe("store persistence and driver safety gates", () => {
     expect(calls.some((c) => c[1] === "stop" && c.includes("--expected-pid"))).toBe(true);
     expect(readPngDimensions(samplePngBytes(1280, 720))).toEqual({ width: 1280, height: 720 });
   });
+
+  test("stopLocal waits for async SIGTERM exit and escalates to SIGKILL when ignored", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-cua-stop-wait-"));
+    tempDirs.push(dir);
+    const fakeBin = path.join(dir, "cua-driver");
+    writeFileSync(fakeBin, "#!/bin/sh\n");
+
+    const signals: string[] = [];
+    const listeners = new Map<string, Array<() => void>>();
+    const fakeChild = {
+      pid: 55123,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      killed: false,
+      unref() {},
+      once(event: string, fn: () => void) {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      removeListener(event: string, fn: () => void) {
+        const list = listeners.get(event);
+        if (list) listeners.set(event, list.filter((entry) => entry !== fn));
+      },
+    } as unknown as ChildProcess;
+
+    const manager = new CuaDriverManager(path.join(dir, "data"), {
+      platform: "linux",
+      env: { PATH: dir },
+      homeDir: dir,
+      tempDir: dir,
+      isExecutable: (p) => p === fakeBin,
+      exec: async (_cmd, args) => {
+        if (args[0] === "manifest") {
+          return { exitCode: 0, stderr: "", stdout: JSON.stringify({ name: "cua-driver", version: "0.73.0", capabilities: [] }) };
+        }
+        if (args[0] === "doctor" || args[0] === "permissions") {
+          return { exitCode: 0, stderr: "", stdout: "{}" };
+        }
+        if (args[0] === "status") {
+          return { exitCode: 1, stderr: "", stdout: "not running" };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: ((_cmd: string, args: string[]) => {
+        const sockIdx = args.indexOf("--socket");
+        if (sockIdx >= 0 && args[sockIdx + 1]) writeFileSync(args[sockIdx + 1], "");
+        return fakeChild;
+      }) as never,
+      terminate: async (_child, signal) => {
+        const sig = signal ?? "SIGKILL";
+        signals.push(sig);
+        if (sig === "SIGTERM") {
+          // Simulate asynchronous Unix process exit shortly after SIGTERM returns.
+          setTimeout(() => {
+            (fakeChild as { signalCode: NodeJS.Signals | null }).signalCode = "SIGTERM";
+            for (const fn of listeners.get("exit") ?? []) fn();
+          }, 40);
+        }
+      },
+      now: () => 1_700_000_000_000,
+    });
+
+    const cfg = { ...defaultConfig(), localControlEnabled: true };
+    expect((await manager.startLocal(cfg)).ok).toBe(true);
+    const stopped = await manager.stopLocal(cfg);
+    expect(stopped.ok).toBe(true);
+    expect(signals).toEqual(["SIGTERM"]);
+  });
 });
 
 describe("private desktop container builder and status mapping", () => {
