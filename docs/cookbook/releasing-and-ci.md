@@ -1,44 +1,26 @@
 # Recipe: Releasing and CI
 
-Publish hexu across its three independent release tracks and run CI verification builds. For complete workflow details and update resolution rules, see [Releases](../releases/releases.md).
+Use each component's own repository and release workflow. See [release tracks](../releases/releases.md#release-tracks) for tag families and assets.
 
-## Release tracks at a glance
+## 1. Prepare the release
 
-| Track | Tag format | Version file | Workflow | Updates `/releases/latest` |
-| --- | --- | --- | --- | --- |
-| CLI + Windows installer | `hexu-v<M.m.p>[-N]` | [`hexu/VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION) | [`hexu-release.yml`](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) | No |
-| Desktop app (`hexu-ui`) | `hexu-ui-v<M.m.p>[-N]` | [`native/hexu-ui/Cargo.toml`](https://github.com/maci0/hexu-ui/blob/main/Cargo.toml) | [`hexu-ui-release.yml`](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) | No |
-| Full / `hexud` bundle | `v<backend-ver>[-hexu][-N]` | `hexu-paseo/packages/server/package.json` | [`porffor-release.yml`](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) | Yes |
+| Track | Preparation | Workflow |
+| --- | --- | --- |
+| CLI and Windows installer | Set the three-part version in [`VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION). Verify the CLI and standalone `installer/` crate. | [`hexu-cli` release](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) |
+| Desktop app | Bump `hexu-ui` in the root [`Cargo.toml`](https://github.com/maci0/hexu-ui/blob/main/Cargo.toml) and `Cargo.lock`. Keep other locked dependencies unchanged. | [`hexu-ui` release](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) |
+| Gateway bundle | Select the server release version and verify the independent backend and plugin revisions. For the 1.0 gateway use `hexu-server-v1.0.0` with the `0.23.2-tp` backend line. | [`hexu-server` release](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) |
 
-## 1. Cut a release
+## 2. Verify and publish
 
-### CLI and Windows `hexu-installer.exe`
+1. Run the repository's build and test checks. Where supported, dispatch the release workflow to verify platform packaging before tagging. The server workflow accepts explicit `paseo_ref` and `plugins_ref` inputs for trial builds.
+2. Push a tag from the component's [release track](../releases/releases.md#release-tracks). Linux and Windows x64 gate publication. The desktop workflow also verifies Flatpak packaging.
+3. Verify the published assets against `SHA256SUMS`. Check CLI identity with `hexu --version`. For the gateway, verify a clean install, startup on an isolated port, and a client connection through the gateway. Verify the paired backend version read from the installed bundle.
 
-1. Update [`hexu/VERSION`](https://github.com/maci0/hexu-cli/blob/main/VERSION) to the 3-part semver.
-2. Push an annotated tag matching `hexu-v<version>` (append `-N` for rebuilds, e.g. `hexu-v1.1.8-1`).
-3. Verify `hexu --version`, Linux/Windows `hexu` binaries, `hexu-installer.exe` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`), and `SHA256SUMS`.
+## 3. Recover optional macOS assets
 
-### Desktop app (`hexu-ui`)
-
-1. Bump `version` in `native/hexu-ui/Cargo.toml` and update `hexu-ui` in `native/hexu-ui/Cargo.lock` (keep dependencies unchanged for `--locked`).
-2. Push `hexu-ui-v<version>` (optional `-N`).
-3. Heavy Linux compilation (Ghostty + Rust + PGO + AppImage) runs on `sortie`; Flatpak packaging and runtime verification run in `hexu-ui-flatpak` on `ubuntu-24.04`. Once Linux and Windows pass, `publish` verifies sums and publishes the release.
-
-### Full / daemon bundle (`hexud`)
-
-1. Check the version in `hexu-paseo/packages/server/package.json`.
-2. Push `v<backend-version>-hexu-<N>` (e.g. `v0.23.2-hexu-4`).
-3. Wait for Linux and Windows build, installed-daemon, and parity checks to pass before `publish` updates `/releases/latest`.
-
-## 2. Recover optional macOS assets
-
-Linux and Windows x64 gate publishing; macOS jobs set `continue-on-error: true` and attach `hexu-ui-macos.dmg` / macOS CLI binaries via `publish-macos` once a runner completes. If a macOS job is skipped or stalls:
+The optional macOS jobs can attach assets after the Linux and Windows release. If a macOS job stalls or skips, get its `databaseId` and rerun it.
 
 ```sh
 gh run view <run-id> --json jobs
 gh run rerun --job <databaseId>
 ```
-
-## 3. Manual verification without publishing
-
-Trigger `workflow_dispatch` on `hexu-ui release` (checks packaging and self-update) or `Porffor release` (supports `quick`, `hexu_ui_only`, and `compare_performance` inputs). Only tag pushes publish releases.

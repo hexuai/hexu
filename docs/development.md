@@ -1,84 +1,39 @@
 # Development
 
-Build, test, and verify hexu components locally or on distributed `gust` and `sortie` workers. Contributor invariants live in [AGENTS.md](../AGENTS.md).
+Use this repository for documentation, plugins, skills, and examples. Build and test executables from their owning repositories. See [component ownership](architecture.md#repositories-and-release-ownership) and [contributor rules](../AGENTS.md).
 
-## Prerequisites
+## Work in this repository
 
-| Requirement | Needed for | Notes |
-| --- | --- | --- |
-| Rust 1.98+ (`rustup`) | `hexu`, `hexu-ui`, `hexu-installer`, `parquet` writer | Always build with `--locked`. Only `Cargo.lock` pins `fastframe-*`. |
-| Zig 0.17+ | `hexu-ui` (libghostty-vt + glibc 2.28 linking), static Linux `hexud` | Required by `make hexu-ui` and `make dist`. |
-| Bun | Scripts, doc checks, plugin tests, `hexu-ui-web` | Prefer `bun` over `npm` everywhere in this repository. |
-| `gust` + `sortie` | Fast parallel Rust/Zig builds and heavy benches | Wraps `cargo` / `zig` across enrolled Sortie workers with verified caching. |
-| Node.js 24+, C/C++ toolchain, libuv/OpenSSL headers | Building `hexu-server` / `hexud` via Porffor | Requires a sibling checkout of [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) at `../hexu-paseo` (or `HEXU_PASEO_DIR`). |
-
-## Fast builds and tests with `gust` and `sortie`
-
-Wrap Cargo and Zig invocations with `gust` to saturate remote Sortie workers and reuse cached build artifacts:
+Use Bun for docs and plugin checks. Run these commands from the umbrella repository root.
 
 ```sh
-# Check enrolled workers
-gust workers list
-
-# Run hexu CLI tests (maci0/hexu-cli)
-cd ../hexu-cli && gust cargo test --locked -j 64
-
-# Run Windows installer crate tests (maci0/hexu-cli/installer)
-cd ../hexu-cli/installer && gust cargo test --locked -j 64
-
-# Run desktop UI tests (maci0/hexu-ui)
-cd ../hexu-ui && gust cargo test --locked -j 64
-
-# Run native server launcher tests (maci0/hexu-server)
-cd ../hexu-server && gust cargo test --locked -j 64
+bun scripts/check-doc-links.ts README.md docs/architecture.md
+bun test plugins/cua-driver scripts/bundled-plugins.test.ts
+gust cargo test --locked -j 64 --manifest-path plugins/parquet/writer/Cargo.toml
 ```
 
-Pass `gust --local` when keeping source strictly local. For multi-run benchmarks or full Porffor daemon builds, offload to a disposable Sortie VM (`sortie run -d --keep --no-hold shell`, `sortie sync`, `sortie exec`, `sortie rm`). Note that `sortie sync` preserves old mtimes and does not delete removed files; sync into a fresh directory or `touch` edited files and verify Cargo logs `Compiling`.
+Pass the Markdown paths you edited to the link checker. Use `bun scripts/perf-charts.ts` to regenerate benchmark charts from recorded JSON.
 
-## Command reference
+See [adding a plugin](cookbook/adding-a-plugin.md) for development and packaging, and [adding a backend](cookbook/adding-a-backend.md) for gateway or client integration.
 
-### Make targets
+## Build and test component repositories
 
-| Command | Purpose |
+Open each checkout beside this repository. Run `gust cargo test --locked -j 64` from the relevant crate root. Use `gust workers list` to inspect enrolled builders or pass `gust --local` to keep source local.
+
+| Component | Build and test entry point |
 | --- | --- |
-| `make hexu` | Build the standalone Rust `hexu` CLI into `builds/hexu-<host>`. |
-| `make hexu-check` | Run the CLI integration suite (`scripts/hexu-check.py`) against a mock release server. |
-| `make hexu-ui` | Build `hexu-ui` (fetches and builds pinned `libghostty-vt` via Zig). Set `HEXU_UI_PGO=1` for two-pass PGO. |
-| `make hexu-ui-check` | Run `cargo test --locked` in `native/hexu-ui` and `native/hexu-ui/mobile`. |
-| `make hexu-ui-wire-check` | Verify TP1/TP3 wire fixtures in both directions against `HEXU_PASEO_DIR`. |
-| `make hexu-ui-web` / `make hexu-ui-web-check` | Build or run host unit tests for the experimental WebAssembly client. |
-| `make hexu-ui-appimage` / `hexu-ui-flatpak` / `hexu-ui-dmg` / `hexu-ui-exe` | Package platform installers into `dist/`. |
-| `make porffor-compiler` / `make porffor-smoke` | Fetch and patch pinned Porffor and run native compiler smoke tests. |
-| `make porffor-deps` / `make porffor-cli` / `make daemon` | Build the Porffor-compiled `hexud` (`hexu-paseo`) CLI, supervisor, worker, terminal, and speech workers. |
-| `make dist` | Package release artifacts (`hexu`, `hexud`, and platform `hexu-ui`) into `dist/` with `.sha256` files. |
+| CLI and installer | [`maci0/hexu-cli` development](https://github.com/maci0/hexu-cli/blob/main/docs/development.md). The `installer/` crate has a separate lockfile and test run. |
+| Desktop, mobile, and web | [`maci0/hexu-ui` development](https://github.com/maci0/hexu-ui/blob/main/docs/development.md). The UI checkout owns Ghostty, platform packaging, and the TP wire fixtures. |
+| Gateway and native backend bundle | [`maci0/hexu-server` development](https://github.com/maci0/hexu-server/blob/main/docs/development.md). Use a sibling `hexu-paseo` checkout at the pinned backend revision or set `HEXU_PASEO_DIR`. |
+| Paseo backend | [`maci0/hexu-paseo` branch `0.23.2-tp`](https://github.com/maci0/hexu-paseo/tree/0.23.2-tp). Run its Node.js tests from that checkout. See [Porffor port](guides/porffor-port.md) for the native build and parity loop. |
 
-### Cargo and Bun checks
-
-| Command | Scope |
-| --- | --- |
-| `bun scripts/check-doc-links.ts README.md docs/**/*.md` | Validate every relative Markdown link and heading anchor. |
-| `bun test plugins/cua-driver scripts/bundled-plugins.test.ts` | Run CUA driver and bundled plugin staging tests. |
-| `bun scripts/tp-wire-fixture.ts write native/hexu-ui/testdata` | Regenerate TP1/TP3 wire fixtures when changing wire formats. |
-| `bun scripts/perf-charts.ts` | Redraw benchmark SVG charts under `docs/images/charts/` from JSON data. |
-| `cargo test --locked --manifest-path plugins/parquet/writer/Cargo.toml` | Test the standalone Parquet writer binary. |
-| `cargo test --locked --manifest-path native/hexu-ui/mobile/Cargo.toml` | Test the shared mobile Rust client (required after `protocol.rs` or `turbopaseo.rs` edits). |
+Use a disposable Sortie VM for expensive benchmarks or Porffor builds. Sync into a fresh directory or touch changed sources before building because `sortie sync` preserves existing mtimes and leaves removed files on the destination.
 
 ## Testing invariants
 
-- **Never stop or restart a port-6767 daemon** without permission. Always run live daemon tests against an isolated `PASEO_HOME`, `HEXU_HOME`, and port (`XDG_*` does not relocate `~/.hexu`).
-- **Maintain wire compatibility:** Gate new daemon features behind `state.features()`, make new reply fields optional with defaults, and add `#[serde(other)]` on new tagged enums.
-- **Respect the UI frame budget:** `hexu-ui` targets a 1 ms p50/p95 whole-frame UI-thread budget with zero file, socket, or process I/O between input and frame presentation. See [AGENTS.md](../AGENTS.md#frame-hot-path-and-cache-rules-nativehexu-ui) and [performance log](performance/performance.md).
-- **Keep `cfg!(test)` isolated:** Unit tests MUST disable real audio and write only to temp paths.
-- **Report platform coverage honestly:** Linux runs the full test suite locally and in CI; report Windows and macOS as untested locally unless actually run on those platforms.
+- Preserve the running daemon on port 6767 unless authorized to restart it. Use isolated `PASEO_HOME`, `HEXU_HOME`, and a spare port for live daemon tests. XDG settings alone do not relocate `~/.hexu`.
+- Gate features on advertised capabilities, keep new reply fields optional with defaults, and include `#[serde(other)]` for new tagged wire enums.
+- Keep the UI thread within its 1 ms p50/p95 frame budget and free from file, socket, and process I/O between input and frame presentation. See [performance](performance/performance.md).
+- Under `cfg!(test)`, disable real audio and route writes to temporary paths. Report platform coverage based on the checks that ran.
 
-## CI and release pipeline
-
-hexu publishes three independent release tracks (detailed in [Releases](releases/releases.md) and [Releasing and CI](cookbook/releasing-and-ci.md)):
-
-| Track | Tag pattern | Repository workflow | Highlights |
-| --- | --- | --- | --- |
-| CLI and Windows installer | `hexu-v*` | [`maci0/hexu-cli` `release.yml`](https://github.com/maci0/hexu-cli/blob/main/.github/workflows/release.yml) | Builds `hexu` (Linux/Windows/macOS) and `hexu-installer-windows-x64.exe` (`installer/`). |
-| Desktop app | `hexu-ui-v*` | [`maci0/hexu-ui` `release.yml`](https://github.com/maci0/hexu-ui/blob/main/.github/workflows/release.yml) | Builds Linux (PGO + AppImage on `sortie`, Flatpak on `ubuntu-24.04`), Windows x64, and optional universal macOS DMG. |
-| Native background service | `hexu-server-v*` / `v*-hexu-*` | [`maci0/hexu-server` `release.yml`](https://github.com/maci0/hexu-server/blob/main/.github/workflows/release.yml) | Builds `hexu-server` (`hexu-paseo` backend + bundled plugins) for Linux x64, Windows x64, and optional macOS. |
-
-All GitHub Actions use commit-SHA pins. Linux and Windows x64 gate merges and releases; macOS jobs set `continue-on-error: true` and attach assets independently once complete.
+See [release tracks](releases/releases.md) and the [publishing recipe](cookbook/releasing-and-ci.md) for CI and release verification.

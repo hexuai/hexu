@@ -1,6 +1,6 @@
 # Native Porffor Runtime, Compiler Patches, and Subsystems Performance
 
-Node.js vs native `hexud` (`hexu-paseo` backend) CLI/daemon/workers, terminals, speech, storage.
+Point-in-time comparisons of Node.js and the native `hexu-paseo` backend across the CLI, daemon workers, terminals, speech, and storage. See [Architecture](../architecture.md) for the 1.0 gateway that runs the backend.
 
 [Docs](../README.md) · [Measurement log](performance.md#measurement-log) · [Patches](#2-porffor-compiler-patches-and-differential-daemon-flamegraph) · [Terminals](#3-native-pty-sqlite-statement-cache-and-native-xterm) · [Speech/storage](#4-subsystem-lab-studies-speech-recognition-and-embedded-storage) · [Reproduction](#reproduction)
 

@@ -1,6 +1,6 @@
 # Native daemon and `hexu`
 
-`hexud` is hexu's background service (optional and experimental). It currently ships the `hexu-paseo` backend compiled with Porffor (no Node.js), managed with `hexu` on Linux x64, macOS, and Windows x64. Future releases add backend selection via `hexu start --backend <name>` with per-backend data under `~/.hexu/<backend>`. **Already running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
+`hexu-server` is the managed background service for hexu. The [1.0 gateway](../architecture.md#managed-host) supervises the bundled native `hexu-paseo` backend. Use `hexu` to install and manage it on Linux x64, macOS, and Windows x64. **Already running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first.** Both use `~/.paseo` and port `6767` by default. See [switch between installations](#switch-between-hexu-and-paseo).
 
 [All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Existing daemon](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
@@ -8,19 +8,19 @@
 
 Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
 - **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
-- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
+- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
 ### Installed files
 
 Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if changed):
-- Daemon: `<prefix>/opt/hexu/paseo-<version>-porffor-<host>/`
-- CLI: `<prefix>/bin/hexud`; fresh/migrated homes add `bin/paseo` (`.cmd` Windows)
+- Server bundle: `<prefix>/opt/hexu/paseo-<backend-version>-porffor-<host>/` contains `hexu-server` and the `hexu-paseo` executable and helpers.
+- Commands: `<prefix>/bin/hexu` manages the bundle. The installer retains the compatibility alias `<prefix>/bin/hexud` and can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
 - macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
 
-Static Linux resolves `/etc/hosts`+DNS only (no Avahi `.local`). Install Git, coding tools, `clang` ([external plugins](porffor-port.md#external-plugins-without-nodejs)) separately; see [desktop reqs](hexu-ui.md#install-or-build). Standalone `./hexud-linux-x64 daemon start` unpacks beside old versions in `~/.local/share/hexud` or `HEXUD_DIR` (delete old dirs only after stop).
+Static Linux resolves `/etc/hosts`+DNS only (no Avahi `.local`). Install Git, coding tools, and `clang` separately. See the [external plugin requirements](porffor-port.md#external-plugins-without-nodejs) and [desktop requirements](hexu-ui.md#install-or-build). The standalone `./hexu-server-linux-x64` launcher unpacks to an installation cache. Set `HEXU_SERVER_DIR` to select the cache directory. Use `hexu start` for a managed installation.
 
 ### Side-by-side trial
 
@@ -77,7 +77,7 @@ The daemon home is the first of these: `--home <path>`, `PASEO_HOME`, the folder
 - **Home of its own:** put a real folder at `~/.hexu/paseo`. hexu then shares nothing with Paseo.
 - **Missing folder:** if the link leads to a folder that is gone, such as one on a drive that is not connected, `hexu start` fails with exit code 3 and starts no empty home.
 
-`hexud` and `paseo` do not read the link when you run them yourself: they use `--home`, `PASEO_HOME` or `~/.paseo`.
+The standalone server and upstream `paseo` commands use `--home`, `PASEO_HOME`, or `~/.paseo` for the backend home.
 
 ### Switch between hexu and Paseo
 
@@ -90,7 +90,7 @@ hexu stop && paseo daemon start     # to Paseo
 paseo daemon stop && hexu start     # back to hexu
 ```
 
-After a fresh install or `hexu migrate`, `<prefix>/bin/paseo` starts `hexud`. Check with `readlink -f "$(command -v paseo)"`, and call upstream Paseo by its own path if so.
+After a fresh install or `hexu migrate`, `<prefix>/bin/paseo` can point to the managed server. Check with `readlink -f "$(command -v paseo)"`, and call upstream Paseo by its own path if so.
 
 With systemd user services, starting one unit stops the other:
 
@@ -106,7 +106,7 @@ Versions limit the way back:
 - **Paseo 0.23 and later** keep sessions in `paseo.db`. Added tables and columns do not disturb the other daemon. After a breaking schema change the older daemon refuses to start with `DatabaseSchemaTooNewError` and leaves the data alone: update it.
 - **Paseo before 0.23** does not read `paseo.db`, so sessions that a newer daemon moved there are missing in it.
 
-Compare `hexud --version` with the version of your Paseo before you switch.
+Compare the bundled backend version in the installed `package.json` with the version of your upstream Paseo before switching.
 
 ## Migrate from Paseo or Paseo Bun
 
@@ -115,7 +115,7 @@ Use [setup wizard](hexu-ui.md#setup-wizard) locally or `hexu migrate` on origina
 1. `hexu migrate --dry-run`: inspect home, paths, service, backups (no edits).
 2. `hexu migrate`: confirm fixes (backups `.pre-hexu-migrate.bak`; prints manual package-manager/admin steps). A systemd user service becomes `hexu.service`, enabled if the earlier one was; `paseo.service` stays, disabled.
 3. Switch via owning method: manual (`paseo daemon stop` / `paseo-bun daemon stop`, then `hexu start`); systemd user unit (`systemctl --user start hexu.service`, which stops `paseo.service`); desktop-managed (stop in owning app; auto-shutdown skipped).
-4. Run `hexu doctor`, `hexu status`, `hexud --version`; confirm executable/home, check workspaces/agents in `hexu-ui`.
+4. Run `hexu doctor` and `hexu status` to confirm the executable and backend home. Verify your workspaces and agents in `hexu-ui`.
 
 Rollback: [switch back](#switch-between-hexu-and-paseo); restore other files from their backups.
 
@@ -179,11 +179,11 @@ hexu term attach review
 
 ### Updates and rollback
 
-`hexu update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4 s timeout each): launcher (`hexu-v*`), UI (`hexu-ui-v*`), daemon (`v*-hexu-*`; only daemon sets GitHub `/releases/latest`). Check `hexu help update` for installed flags. Disk files update while running daemon keeps old release.
+`hexu update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4 s timeout each): launcher (`hexu-v*`), UI (`hexu-ui-v*`), server bundle (`hexu-server-v*`). Check `hexu help update` for installed flags. Disk files update while running daemon keeps old release.
 
-- `hexu install [local-build]`: latest or local build (e.g. `dist/hexud-linux-x64` + adjacent `.sha256`).
+- `hexu install [local-build]`: latest or local build (e.g. `dist/hexu-server-linux-x64` + adjacent `.sha256`).
 - `hexu update`/`upgrade`: launcher, daemon, UI. `--apply` switches running local daemon from this install on daemon/plugin change ([may interrupt turns](#memory-and-cpu-limits)).
-- `--only-ui` (`--only ui`/`hexu-ui`, macOS `hexu-ui-macos.dmg`), `--only-daemon` (`--only daemon`/`hexud`, + eligible bundled plugins), `--only-hexu` (`--only hexu`, verifies SHA-256 + `--version` first).
+- Use `--only-ui`, `--only-daemon`, or `--only-hexu` to update one component. Updating the daemon also updates eligible bundled plugins. `--only daemon` and the compatibility form `--only hexud` also select the daemon. On macOS the UI update uses `hexu-ui-macos.dmg`. The CLI update verifies SHA-256 and `--version` before activation.
 - `hexu releases`: retained, active, rollback releases.
 - `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
 - `hexu prune [--dry-run] [--keep <N>]`: preview/delete older releases (default keep 3, min 1).
@@ -195,14 +195,14 @@ Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu s
 
 Keeps current + 3 prior versions; `hexu install`/`update` prune older after verified install (never current, rollback target, or in-use). Under `<prefix>/opt/hexu/`:
 - `hexu` (`versions/hexu/<tag>/`): must report tag + read command table before/after swap; else restores old, `hexu update` fails.
-- `hexud` (`paseo-<version>-porffor-<host>[-N]/`): must answer within 120 s of `hexu start`/`restart`/`reload`/`update --apply` (`HEXU_START_WINDOW=<sec>`) and stay up; else `current` reverts to last answering release, starts it, command fails naming cause.
+- `hexu-server` (`paseo-<backend-version>-porffor-<host>[-N]/`): must answer within 120 s of `hexu start`/`restart`/`reload`/`update --apply` (`HEXU_START_WINDOW=<sec>`) and stay up. If it fails, `current` reverts to the last answering release and starts it. The command reports the cause.
 - `hexu-ui` (`versions/hexu-ui/<tag>/`): must show window + keep event loop up 1 s ([`hexu-ui` rollback](hexu-ui.md#when-a-new-version-does-not-start)).
 
-`hexu update` skips rolled-back/abandoned versions until newer release (`hexu update --only hexu|hexud|hexu-ui` forces; `hexu update --check --json` lists under `skipped`). No auto-rollback for daemons without a prior answering release on this host or non-`hexu` starters (e.g. systemd): use `hexu rollback && hexu restart`. Foreign `bin/paseo` warns/untouched (use `hexud`); foreign `bin/hexud` refused; both survive rollback.
+`hexu update` skips rolled-back/abandoned versions until newer release unless forced with `--only hexu`, `--only daemon`, or `--only hexu-ui`. `hexu update --check --json` reports skipped releases under `skipped`. No auto-rollback for daemons without a prior answering release on this host or non-`hexu` starters (e.g. systemd): use `hexu rollback && hexu restart`. The installer preserves an external `bin/paseo`. A foreign `bin/hexud` conflicts with the installed compatibility alias. Both external files survive rollback.
 
 ## Pair another device
 
-**Anyone with QR/link can access daemon.** Keep private. Run `hexu pair` on host (`--home <path>` for another local home, or `--host <endpoint>` for a running daemon; `--relay` only for relay pairing); scan the QR code in the mobile app (hexu mobile or Paseo, widen terminal or copy link). Forwards to `hexud pair`; redirected output defaults JSON; offline offer activates on start.
+**Anyone with the pairing QR code or link can access the daemon.** Keep it private. Run `hexu pair` on the host to invoke the managed backend's pairing command. Use `--home <path>` for a different local home, `--host <endpoint>` for a running daemon, and `--relay` for relay pairing. Scan the QR code in the hexu or Paseo mobile app, or copy the link. Redirected output defaults to JSON. An offline offer activates on start.
 
 ## Connect over SSH (`hexu ssh`)
 
@@ -223,7 +223,7 @@ Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `he
 - `tasks` (default `none`, unlimited): count >=100, `none`
 - `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps per-process memory only. `hexu-ui` **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
 
-`hexu restart` keeps state, history, queues, terminals (old terminals keep old limits); clients reconnect. Linux/macOS `--keep-agents` preserves agent processes; Windows/older may interrupt turns (`agents.resumeOnStartup` resumes eligible). `hexud daemon start` has no limits (`daemon restart` keeps `hexu start`'s). Without `loginctl enable-linger`, systemd stops at logout; `hexu start` does not autostart at boot.
+`hexu restart` keeps state, history, queues, and terminals. Existing terminals keep their old limits and clients reconnect. On Linux and macOS, `--keep-agents` preserves agent processes. Windows or older versions can interrupt turns. `agents.resumeOnStartup` resumes eligible work. The legacy direct `hexud daemon start` command bypasses CLI-applied limits. Use `hexu start` to apply them. Without `loginctl enable-linger`, systemd stops the service at logout. To start at boot, register the service separately.
 
 ## Per-workspace containment
 
@@ -295,7 +295,7 @@ Daemon uses Git by default. Opt in to experimental ugit: **Settings → Git → 
 ## Worktrees on XFS
 
 `worktrees.root` parents **New worktree** (existing/direct `git worktree add` unchanged). Fixed-size XFS on Btrfs caps space and isolates metadata churn:
-1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before starting `hexud` ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before starting `hexu-server` ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
 2. `hexu config set worktrees-root /mnt/paseo-xfs/worktrees` ([workspace folders](#workspace-folders)).
 3. Opt. `/tmp`+`~/.cache`: copy caches first, add disk drop-in above (`tmp`/`cache` only; keep `AssertPathIsMountPoint=/mnt/paseo-xfs` even for worktrees alone; keep memory limits).
 4. `systemctl --user restart hexu.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.

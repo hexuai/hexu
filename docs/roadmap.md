@@ -1,6 +1,6 @@
 # Roadmap
 
-Active and planned milestones across `hexu-ui`, Computer Use, multi-backend support, and repository architecture. Shipped features are documented in [User guides](README.md#user-guides).
+Planned milestones across `hexu-ui`, Computer Use, and the managed gateway. See [Architecture](architecture.md) for the 1.0 design.
 
 ## Desktop UI (`hexu-ui`)
 
@@ -20,27 +20,34 @@ Active and planned milestones across `hexu-ui`, Computer Use, multi-backend supp
 - **Low-latency P2P with automatic fallback:** Negotiate direct P2P WebRTC media (ICE/DTLS/SRTP) over LAN, Tailscale, or WireGuard when UDP is reachable, falling back transparently to binary VNC over the daemon WebSocket on SSH, relay, or TCP-only links.
 - **Virtual displays and lock-screen control:** Support headless virtual display creation, dynamic resolution matching to the Desktop tab viewport, and optional remote unlock workflows without third-party host installers.
 
+## hexu 1.1+ gateway evolution
+
+In [1.0](architecture.md#managed-host), `hexu-server` transparently forwards traffic and supervises `hexu-paseo`. Starting in 1.1, the plan moves protocol handling, admission, event routing, and built-in services to the Rust gateway in stages.
+
+```mermaid
+flowchart LR
+    UI["hexu-ui and upstream Paseo UI"] <-->|Existing protected protocol| Gateway["hexu-server (Rust E2E endpoint)"]
+    Identity["Existing daemon keypair and server ID"] --> Gateway
+    Relay["relay.paseo.sh"] <-->|Paired relay| Gateway
+    Gateway <-->|Private local plaintext transport| Backends["Backend routing (Paseo and future backends)"]
+    Backends --> Bus["Unified event bus"]
+    Bus --> Recorder["Built-in Parquet sink (opt-in)"]
+    Bus --> Services["Native Rust plugins and Hexu services"]
+```
+
+- **Identity and admission.** Terminate existing end-to-end sessions and enforce device admission in `hexu-server`. Reuse the existing `~/.paseo/daemon-keypair.json` and `server-id` so paired clients keep the same identity without re-pairing. Preserve existing client handshake and relay compatibility through the transition.
+- **Private transport.** Carry plaintext between mutually trusted local processes on a Unix socket with `0600` permissions, a protected Windows named pipe, or a shared-memory ring. These are candidate transports. The local hop avoids a second layer of encryption while the public client connection retains its end-to-end protection.
+- **Backend routing and events.** Route to multiple backends behind `Backend` and publish normalized, backend-agnostic events on a unified event bus. Keep a stable origin on resources, replies, and subscriptions.
+- **Built-in recording.** Reuse the Rust [`hexu-parquet` writer](../plugins/parquet/writer/) as an opt-in sink. Package it with the gateway so operators can enable recording without a manual Cargo install or TypeScript plugin compilation.
+- **Native services.** Move built-in plugins and Hexu services from the Paseo fork into Rust implementations behind the shared host boundary. Stage each move so existing clients and stored data keep working.
+
 ## Multi-backend control plane
 
-See [Interchangeable agent daemons](research/daemon-adapters.md) for the full design.
+See [Interchangeable agent daemons](research/daemon-adapters.md) for additional research on shared host operations and adapters.
 
-- **Symmetric `hexu switch`:** Offer one reversible, preflight-checked backend switch workflow in both `hexu` CLI and `hexu-ui` (read-only schema check, active agent/terminal confirmation, journaled service handoff, and automatic rollback on health-check failure).
-- **Standalone `hexu-server` host core:** Separate host lifecycle, grants, schedules, Manager state, and normalized event recording from backend worker lifetimes so core restarts never interrupt running agents or terminals.
-- **Backend selection (`hexu start --backend <name>`):** Manage first-party (`hexu-paseo`) and external (`paseo`, Ghostex, OpenMausBot, custom RPC) backends through one CLI with isolated state under `~/.hexu/<backend>`.
-- **Typed domain layer and concurrent hosts:** Migrate remaining JSON replies in `answers.rs` into backend-independent domain types and allow one `hexu-ui` window to subscribe to multiple hosts simultaneously.
-
-## Multi-repo split
-
-Split the monorepo into focused repositories with preserved git history, independent release tracks, and standalone offline `cargo test --locked`:
-
-| Repository | Scope |
-| --- | --- |
-| `maci0/hexu-cli` | `hexu` launcher CLI (`src/hexu/`) and `hexu-installer` (`src/installer/`). |
-| `maci0/hexu-ui` | Native desktop, mobile, and web UI (`native/hexu-ui/`) plus pinned Ghostty dep (`deps/ghostty/`). |
-| `maci0/hexu-server` | Porffor compiler patches, server native deps (`xterm`, `sherpa`, `transcribe`, `pty`, `static`, `tp3-napi`), and server packaging. |
-| `maci0/hexu-paseo` | Paseo-compatible agent backend (already a separate repository). |
-| `maci0/hexu-brand` | Brand tokens, logos, and style guide (already a separate repository). |
-| `maci0/hexu.ai` | Product website (already a separate repository). |
+- **Symmetric `hexu switch`.** Offer a reversible switch in both `hexu` and `hexu-ui` with schema preflight, active work confirmation, journaled service handoff, and rollback on health-check failure.
+- **Backend selection.** Use one CLI to select a supported managed backend and keep separate backend homes. External clients can continue to connect directly to their daemons.
+- **Typed domain layer and concurrent hosts.** Migrate remaining protocol-specific replies to typed operations and let one window subscribe to multiple hosts concurrently.
 
 ## Hosted service (`hexu-cloud`)
 

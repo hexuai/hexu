@@ -1,6 +1,6 @@
 # CLI and remote hosts
 
-Use the standalone `hexu` CLI (`src/hexu/`) to install, supervise, diagnose, and script local and remote daemons. Run `hexu help <command>` or `hexu schema <command>` for machine-readable flags and output fields. For full reference details, see the [daemon guide](../guides/daemon.md).
+Use the standalone [`hexu` CLI](https://github.com/maci0/hexu-cli) to install, supervise, diagnose, and script local and remote daemons. Run `hexu help <command>` or `hexu schema <command>` for machine-readable flags and output fields. For full reference details, see the [daemon guide](../guides/daemon.md).
 
 ## Daily lifecycle commands
 
@@ -22,7 +22,7 @@ Connect to a remote daemon over OpenSSH (`~/.ssh/config` aliases, `User`, `Port`
 ```sh
 hexu ssh --list              # list concrete Host aliases from ~/.ssh/config
 hexu ssh devbox              # check remote daemon, open persistent loopback tunnel, launch hexu-ui
-hexu ssh devbox --bootstrap  # install or start remote hexud if missing/stopped
+hexu ssh devbox --bootstrap  # install or start remote hexu-server if missing/stopped
 ```
 
 `hexu ssh` allocates a stable local port (`16767..17766`), registers the endpoint in `<home>/hosts.json`, and supports `--no-open`, `--port`, `--remote-port`, and `--json`. See [SSH details](../guides/daemon.md#connect-over-ssh-hexu-ssh).
