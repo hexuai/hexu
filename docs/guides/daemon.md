@@ -24,17 +24,20 @@ Static Linux resolves `/etc/hosts` and DNS only (no Avahi `.local`). Install Git
 
 ### Side-by-side trial
 
-Launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no hexu markers), skips `paseo`, leaves existing commands/daemons/units untouched ([plugins](#bundled-plugins)). **Released installers may pull older launchers that write plugins to existing homes.** Use an unused prefix, home, and port in a separate shell (keep trial `bin` off `PATH`, Linux x64/macOS):
+On Linux x64 or macOS, open a separate terminal with the `hexu` CLI on your PATH. Install the server into a temporary prefix with its own state and daemon home. Use an unused port, such as 6770.
 
 ```sh
-unset HEXU_HOME
-export HEXU_PREFIX="$HOME/.local/hexu-trial" PASEO_HOME="$HOME/.paseo-trial" PASEO_LISTEN=127.0.0.1:6770
-curl -fsSL https://hexu.ai/install.sh | sh
-"$HEXU_PREFIX/bin/hexu" start
-"$HEXU_PREFIX/bin/hexu" status
+trial="$(mktemp -d)" || exit
+export HEXU_PREFIX="$trial/install" HEXU_HOME="$trial/state" PASEO_HOME="$trial/daemon"
+unset PASEO_LISTEN
+mkdir -p "$PASEO_HOME"
+printf '%s\n' '{"daemon":{"listen":"127.0.0.1:6770","relay":{"enabled":false}}}' > "$PASEO_HOME/config.json"
+hexu update --only-daemon
+hexu start
+hexu status
 ```
 
-Verify port 6770; [connect the app](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths apply). Cleanup: `"$HEXU_PREFIX/bin/hexu" stop`, close shell.
+Verify that `hexu status` reports port 6770. Open your existing desktop app and [connect](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws`. To end the trial, run `hexu stop` in the trial terminal before closing it. The temporary directory holds the trial data.
 
 ## Bundled plugins
 
