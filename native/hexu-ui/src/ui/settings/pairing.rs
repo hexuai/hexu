@@ -84,7 +84,7 @@ impl Pairing {
             ui,
             p,
             "Pair another device",
-            "Scan the code in Paseo or copy the pairing link to your other device.",
+            "Scan the code in the mobile app or copy the pairing link to your other device.",
         );
         let mut action = None;
         card(ui, p, |ui| {

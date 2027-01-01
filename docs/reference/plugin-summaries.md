@@ -1,10 +1,10 @@
 # Plugin read-only summary contract
 
-Defines how Paseo plugins expose read-only summaries to Manager via `manager_plugin_summaries` (`manager.plugins.summaries`).
+Defines how daemon plugins expose read-only summaries to Manager via `manager_plugin_summaries` (`manager.plugins.summaries`).
 
 ## Declaring a summary
 
-Add optional `managerSummary` in `paseo-plugin.json`:
+Add optional `managerSummary` in `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility):
 
 ```json
 {

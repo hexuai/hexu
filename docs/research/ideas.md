@@ -8,4 +8,4 @@ These proposals have no scheduled release.
 - **Reboot-surviving agents:** Suspend a KVM VM holding daemon/agents before kernel updates (test libvirt, then smolvm); for host agents, add `hexu reboot` listing losses and stopping cleanly ([research & test plan](agent-suspend-research.md)).
 - **WASM plugin support:** Add a sandboxed WebAssembly plugin host behind the [hexu-ui plugin interface](../reference/plugin-interface.md) (for example via `wasmi` or `wasmtime` and the component model) so plugins can be written in Rust, Go, Zig, C, or AssemblyScript alongside Porffor-compiled TypeScript/TSX plugins, run with capability-scoped host calls and memory/fuel limits, and ship as single cross-platform `.wasm` modules.
 
-[Research and roadmaps](../README.md#architecture-and-research)
+[Roadmap and reference](../README.md#roadmap-and-reference)

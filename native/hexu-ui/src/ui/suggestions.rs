@@ -310,7 +310,7 @@ Please inspect large build artifacts, caches, old `.scratch` files, and stale li
 
 fn archived_worktrees_cleanup_prompt(paths: &[String]) -> String {
     let mut lines = vec![format!(
-        "These {} belong to archived Paseo workspaces or agents:",
+        "These {} belong to archived workspaces or agents:",
         plural(paths.len(), "git worktree")
     )];
     for path in paths.iter().take(MAX_PROMPT_PATHS) {

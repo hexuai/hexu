@@ -1,107 +1,91 @@
 # hexu documentation
 
-[Interactive tour](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart)
+[Website](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart)
 
-[Getting started](#getting-started) · [Desktop app](#using-hexu) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
+[User guides](#user-guides) · [Architecture and subsystems](#architecture-and-subsystems) · [Development and cookbooks](#development-and-cookbooks) · [Roadmap and reference](#roadmap-and-reference)
 
-## Getting started
+## User guides
 
-Choose the path matching what you already run.
+Task-oriented guides for installing, running, and customizing hexu.
 
-| Starting point | Next step |
+| Guide | What it covers |
 | --- | --- |
-| Existing Paseo | [Install hexu](guides/hexu-ui.md#install-or-build), [connect](guides/hexu-ui.md#connect-to-a-daemon), [compare runtimes](guides/hexu-ui.md#daemon-compatibility) |
-| Fresh start | [Setup wizard](guides/hexu-ui.md#setup-wizard) (local daemon + tool) or [shell install](guides/daemon.md#installation) |
-| Try native daemon | [Separate trial](guides/daemon.md#side-by-side-trial), then [migrate from Paseo or Paseo Bun](guides/daemon.md#migrate-from-paseo-or-paseo-bun) |
-| Updating | [Release tracks](releases/releases.md#release-tracks), [independent updates](guides/daemon.md#updates-and-rollback) |
-| iOS or Android | [Pair, direct connect or build mobile client](../native/hexu-ui/mobile/README.md) |
+| [Getting started](user/getting-started.md) | Linux/macOS `install.sh`, Windows `hexu-installer.exe`, setup wizard, connecting existing backends, and side-by-side trials. |
+| [Desktop app (`hexu-ui`)](user/desktop-app.md) | Workspaces, split panes, Desktop/CUA tab (local SHM/DMA-BUF, remote TailRemote, binary VNC), Manager, Hive, Arena, themes, mobile and web clients. |
+| [CLI and remote hosts](user/cli-and-hosts.md) | `hexu` lifecycle, `hexu service`, `hexu ssh`, `hexu pair`, `hexu term` / `hexu events`, resource limits, and Linux mount containment. |
+| [Plugins](user/plugins.md) | Discovering and installing repository plugins in Settings or CLI, plus the bundled plugins table. |
+| [Skills](user/skills.md) | Installing, updating, and removing local `SKILL.md` directories via `hexu skills` and **Settings → Skills**. |
 
-## Using hexu
+Deep reference guides (stable links used by `hexu.ai`):
 
-Use the [desktop guide](guides/hexu-ui.md) for setup and shortcuts, or [search Settings](guides/hexu-ui.md#find-a-setting).
+- [Full desktop app reference](guides/hexu-ui.md): every screen, shortcut, setting, ambient view, and troubleshooting step
+- [Full daemon and CLI reference](guides/daemon.md): installation layout, shared home, switching/migrating from Paseo or TurboPaseo, limits, XFS worktrees, and scripting schema
+- [Repository plugin installation](guides/external-plugins.md): source URL syntax, discovery rules, manifests, and Manager actions
+- [Model and reasoning usage](guides/model-usage.md): pricing table, effort hints, and refreshing rate tables
+- [Mobile client](../native/hexu-ui/mobile/README.md) · [Web client (experimental)](../native/hexu-ui/web/README.md)
 
-- [Launch profiles](guides/hexu-ui.md#agent-profiles), [accounts](guides/hexu-ui.md#subscriptions), [import sessions](guides/hexu-ui.md#importing-sessions)
-- [Find workspaces](guides/hexu-ui.md#finding-a-workspace), [review turns](guides/hexu-ui.md#agents-and-changes), [Sweep](guides/hexu-ui.md#sweep)
-- [Split/maximize panes](guides/hexu-ui.md#terminals-and-browser-tabs), [terminal search](guides/hexu-ui.md#terminal-controls), [ports and uploads](guides/hexu-ui.md#remote-terminals)
-- [Manager](guides/hexu-ui.md#manager), [schedules](guides/hexu-ui.md#schedules), [workspace board](guides/hexu-ui.md#workspace-board)
-- [Agent Arena](guides/hexu-ui.md#agent-arena), [Hive](guides/hexu-ui.md#hive)
-- [Model/reasoning usage](guides/model-usage.md): prices, effort hints, [recorded usage](guides/hexu-ui.md#statistics), [budgets](guides/hexu-ui.md#budgets-and-voice)
-- [Processes/cleanup](guides/hexu-ui.md#resources-and-cleanup), [crash reports](guides/hexu-ui.md#bug-reports)
-- [Dictation](guides/hexu-ui.md#budgets-and-voice), [notifications/shortcuts](guides/hexu-ui.md#find-a-setting), [themes/Zen](guides/hexu-ui.md#appearance-and-motion), [ambient/Vibe Mode](guides/hexu-ui.md#ambient-views)
+## Architecture and subsystems
 
-## Native daemon and CLI
+| Document | Scope |
+| --- | --- |
+| [Architecture](architecture.md) | System overview, process/host model, multi-backend seam, transport/TLS/relay rules, and core component ownership table. |
+| [`hexu-ui` backend contract](reference/backends.md) | Rust `Backend` trait requirements, omittable features, and remaining Paseo-coupled UI areas. |
+| [Paseo backend compatibility](reference/paseo-compatibility.md) | Wire negotiation (v1 JSON / TP3), daemon capabilities, upstream Paseo / mobile interop, and shared `~/.hexu/paseo` storage. |
+| [Plugin interface](reference/plugin-interface.md) | Client adapters (`hexu/plugin`, Paseo React Native, DSH), synchronous UI runs, and Manager action safety limits. |
+| [Plugin summary contract](reference/plugin-summaries.md) | Read-only sanitized `manager_plugin_summaries` contract and fallback table. |
+| [Manager website parity](reference/manager-website-parity.md) | Action coverage and exclusions for Manager tools. |
+| [Interchangeable agent daemons](research/daemon-adapters.md) | Multi-backend target architecture (`hexu-server`, `hexu-paseo`, Ghostex, OpenMausBot, custom adapters). |
 
-Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from [the app](guides/hexu-ui.md#local-daemon-control).
+### Bundled plugins and integrations
 
-[hexu and Paseo compatibility](reference/paseo-compatibility.md) compares desktop, web, and mobile connections, plugin support, and storage.
-
-- [Commands](guides/daemon.md#commands) (start, reload, restart) · [diagnostics](guides/daemon.md#diagnostics)
-- [SSH hosts](guides/daemon.md#connect-over-ssh-hexu-ssh) · [persistent terminals/events](guides/daemon.md#scriptable-terminals-and-events)
-- [Memory/CPU limits](guides/daemon.md#memory-and-cpu-limits), [workspace containment](guides/daemon.md#per-workspace-containment), [Linux disk I/O](guides/daemon.md#automatic-disk-io-limits-on-linux)
-- [Temp/cache storage](guides/daemon.md#temporary-filesystem) · [XFS worktrees](guides/daemon.md#worktrees-on-xfs)
-- [Scripts/agents](guides/daemon.md#scripts-and-agents): output formats, schema
-
-## Plugins and integrations
-
-Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/hexu-ui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/hexu-ui.md#plugin-controls) in hexu.
-
-- [Write and ship a plugin](guides/writing-plugins.md): first install, adapter selection, Manager actions, and tests
-- [Install from a repository or folder](guides/external-plugins.md) with Settings, the CLI or Manager
-- [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
-- [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
+- [Computer Use (`cua-driver`)](../plugins/cua-driver/README.md): host/container desktop control, local DMA-BUF/SHM, optional external TailRemote, and binary VNC
+- [Manager](../plugins/manager/README.md): pinned assistant, voice commands, Memory, resource history, MicroVMs, and layout actions
+- [Sortie](../plugins/sortie/README.md): remote VM sessions, live resource stats, saved logs, and workspace sync/shell
 - [Visual Ask](../plugins/visual-ask/README.md): interactive native visual widgets for coding agents
-- [Parquet recorder](../plugins/parquet/README.md): agent and workspace events in local files (bundled, disabled by default)
-- [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
-- [Skills](guides/hexu-ui.md#skills) · [plugin UI guide](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
-- [Plugin interface](reference/plugin-interface.md): what hexu runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
-- [Node-less server plugins](guides/porffor-port.md#external-plugins-without-nodejs): compiler, cache
+- [Parquet recorder](../plugins/parquet/README.md): local Parquet event recorder for DuckDB/Polars/Spark (disabled by default)
+- [On-demand MCP proxy](../scripts/mcp-on-demand/README.md): Linux Blender/SolidCraft proxy
 
-## Performance and benchmarks
+## Development and cookbooks
 
-Use the [performance log](performance/performance.md) for measurements, rejected changes, and [benchmarks](performance/benchmarks/).
+| Document | Scope |
+| --- | --- |
+| [Development](development.md) | Prerequisites, fast builds/tests with `gust` + `sortie`, Makefile/Cargo/Bun commands, testing invariants, and CI summary. |
+| [Repository rules](../AGENTS.md) | Normative rules for docs, Rust UI hot paths (1 ms frame budget), wire format evolution, and tests. |
+| [Recipe: Adding a plugin](cookbook/adding-a-plugin.md) | Scaffold, link, compile, and test a native or dual-client plugin. |
+| [Recipe: Adding a backend](cookbook/adding-a-backend.md) | Implement and register a Rust `Backend` in `native/hexu-ui/src/client/`. |
+| [Recipe: Releasing and CI](cookbook/releasing-and-ci.md) | Tagging `hexu-v*`, `hexu-ui-v*`, and `v*-hexu-*`, Flatpak split, and macOS asset recovery. |
 
-- [Desktop](performance/performance-hexu-ui.md): Electron vs hexu, latency, flamegraphs
-- [Daemon](performance/performance-runtime.md): Porffor vs Node.js
-- [Network and wire protocol](performance/performance-network.md)
-- [Picker/web timing](research/picker-performance.md): split/mention benchmarks, profiles
-- [Transcription](research/transcription-benchmark.md): latency, noise, accuracy
-- [SQLite/libSQL/Turso](research/turso-vs-sqlite.md): queries, contention, scaling
+Maintainer deep dives:
 
-## Architecture and research
+- [Write and ship a plugin](guides/writing-plugins.md) · [Plugin examples gallery](../examples/plugins/README.md) · [Plugin UI skill](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
+- [Porting `hexu-paseo` to Porffor](guides/porffor-port.md#build-from-source): building native `hexud`, replay checks, upstream test suite, Node-less server plugins, static Linux builds
+- [Porffor patches](guides/porffor-patches.md): active compiler and dependency patches, reproducers, and upstream PR rules
+- [Release tracks and checklist](releases/releases.md) · [Linux packaging](../native/hexu-ui/linux/README.md) · [macOS builds](../native/hexu-ui/macos/README.md)
 
-- [Daemon adapters and plugin boundaries](research/daemon-adapters.md)
+## Roadmap and reference
 
-[`hexu-ui` backends](reference/backends.md) describes how the app connects to an agent server and how to add another kind.
+| Document | Scope |
+| --- | --- |
+| [Glossary](glossary.md) | Authoritative naming (`hexu`, `hexu-ui`, `hexu-server`, `hexu-paseo`, `hexu-installer`, `hexu-cloud`) and paths. |
+| [Roadmap](roadmap.md) | Spellcheck/autocorrect, clean-room native WebRTC CUA streamer, symmetric `hexu switch`, multi-backend, multi-repo split, and `hexu-cloud`. |
 
-Findings/proposals for specific revisions; see guides above for current behavior.
+### Performance and benchmarks
 
-- [Atomicity audit](research/atomicity-audit.md): failures, recovery, fixes
-- [Agent microVMs](research/agent-microvms.md): isolation, one-shot, RAM preservation
-- [Agent suspension](research/agent-suspend-research.md): restart vs reboot preservation
-- [Dictation context biasing](research/dictation-context-biasing.md): zero-I/O context extraction, phonetic rescoring, before/after benchmark
-- [Dictation research](research/dictation-research.md): delay, errors
-- [Dictation roadmap](research/dictation-roadmap.md): recording-to-prediction experiments
-- [Porffor research](research/porffor-research.md): compilation, tradeoffs, early data
-- [Porffor roadmap](research/porffor-roadmap.md): priorities, acceptance criteria
-- [Port history](research/porffor-history.md): patches, rebases, past tests
-- [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
-- [Secrets Vault](research/secrets-vault.md): paused proposal for zero-exposure secret use and local proxy pickup scope
-- [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
-- [`hexu-ui` roadmap](research/hexu-ui-roadmap.md): planned desktop UI features, including text input spellcheck and autocorrect
-- [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md): GPU/CPU micro-probes, checkpoint results, continuation plan
-- [`hexu-ui` user interaction catalog](research/hexu-ui-interaction-catalog.md): exhaustive inventory of `hexu-ui` screens, shortcuts, overlays, and widgets
+Use the [performance log](performance/performance.md) for measurements, rejected changes, and [raw benchmarks](performance/benchmarks/).
+
+- [Desktop (`hexu-ui`)](performance/performance-hexu-ui.md): Electron vs `hexu-ui`, frame latency, scaling, flamegraphs
+- [Native Porffor runtime](performance/performance-runtime.md): `hexud` (`hexu-paseo`) vs Node.js, PTY, SQLite, speech
+- [Network and wire protocol](performance/performance-network.md): JSON vs TP3 payloads, Zstd/Dict-Zstd, local SHM
+- [Picker and web timing](research/picker-performance.md) · [Transcription](research/transcription-benchmark.md) · [SQLite vs Turso](research/turso-vs-sqlite.md)
+
+### Research notes
+
+Point-in-time investigations and proposals (see User guides and Architecture above for current behavior):
+
+- [Atomicity audit](research/atomicity-audit.md) · [Agent microVMs](research/agent-microvms.md) · [Agent suspension](research/agent-suspend-research.md)
+- [Dictation context biasing](research/dictation-context-biasing.md) · [Dictation research](research/dictation-research.md) · [Dictation roadmap](research/dictation-roadmap.md)
+- [Porffor research](research/porffor-research.md) · [Porffor roadmap](research/porffor-roadmap.md) · [Port history](research/porffor-history.md) · [Porffor upstream](research/porffor-upstream.md)
+- [Secrets Vault](research/secrets-vault.md) · [SpacetimeDB research](research/spacetimedb.md) · [Upstream issues](research/upstream.md) · [Ideas](research/ideas.md)
+- [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md) · [`hexu-ui` interaction catalog](research/hexu-ui-interaction-catalog.md) · [`hexu-ui` roadmap pointer](research/hexu-ui-roadmap.md)
 - [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))
-- [Upstream projects](research/upstream.md): reported/verified issues, fixes
-- [Ideas](research/ideas.md): unscheduled proposals
-
-## Releases and maintainer guides
-
-Download [published releases](https://github.com/maci0/hexu/releases) or use these references to build and verify.
-
-- [Porffor port](guides/porffor-port.md#build-from-source): build, replay CLI, upstream tests
-- [Porffor patches](guides/porffor-patches.md): active patches, rationale, PR rules
-- [Release checklist](releases/releases.md): verify, tag, recover macOS assets
-- [Linux packaging](../native/hexu-ui/linux/README.md) · [macOS builds](../native/hexu-ui/macos/README.md)
-- [Rate table refresh](guides/model-usage.md#refresh-the-api-table): picker prices
-- [Images](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)
+- [Images and badges](images/): [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/), [test badge](badges/upstream-paseo-tests.json)

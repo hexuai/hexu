@@ -1,6 +1,6 @@
-# Porting Paseo to Porffor
+# Porting `hexu-paseo` to Porffor
 
-Build native CLI/daemon from pinned sources and compare with Node.js (repo root).
+Build the native `hexud` (`hexu-paseo` backend) CLI and daemon from pinned sources and compare with Node.js (repo root).
 
 [Docs](../README.md) · [Patches](porffor-patches.md) · [Replay](#record-and-replay) · [Upstream tests](#upstream-paseo-test-suite) · [Targets](#verification-targets) · [Plugins](#external-plugins-without-nodejs) · [Static](#static-linux-builds) · [History](../research/porffor-history.md)
 

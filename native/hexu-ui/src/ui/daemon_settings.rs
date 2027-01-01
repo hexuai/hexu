@@ -568,9 +568,9 @@ fn terminal_hooks(rows: &mut Rows<'_>, on: &mut bool, pending: &mut Option<bool>
         return;
     }
     let (question, detail, button) = if next {
-        ("Install terminal agent hooks?", "Paseo will edit agent configuration files on the daemon host to report terminal activity.", "Install hooks")
+        ("Install terminal agent hooks?", "The daemon will edit agent configuration files on the host to report terminal activity.", "Install hooks")
     } else {
-        ("Remove terminal agent hooks?", "Paseo will remove its hooks from agent configuration files on the daemon host.", "Remove hooks")
+        ("Remove terminal agent hooks?", "The daemon will remove its hooks from agent configuration files on the host.", "Remove hooks")
     };
     if let Some(accepted) = confirm_dialog(
         rows.ui.ctx(), rows.p, "terminal_hooks", 420.0, question,

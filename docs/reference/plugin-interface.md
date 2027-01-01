@@ -31,11 +31,11 @@ Files in `scripts/plugin-host`:
 
 With no client entry, hexu-ui can compile a Manager bridge for a server-only plugin that opts in through its manifest.
 
-The Paseo daemon reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts a hexu manifest.
+The `hexu-paseo` backend daemon reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts `hexu-plugin.json` and generates the compatibility manifest.
 
 ### DSH plugins
 
-Only the browser half runs (no DSH host); the plugin's Paseo server MUST answer:
+Only the browser half runs (no DSH host); the plugin's daemon server MUST answer:
 - `dsh.fetch` (`url`, `method`, `body` → `status`, `json`) from `fetch`
 - `dsh.settings.read` (`id` → `value`, `revision`) from `ctx.configForms.get(id)`
 - `dsh.settings.mutate` (`id`, `ops` → same as `read`) on setting change

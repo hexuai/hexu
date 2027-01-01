@@ -1,6 +1,6 @@
 # Secrets Vault: experimental plugin design
 
-**Status:** Paused proposal; **ID:** `paseo-secrets`; **Display:** Secrets Vault; **Default:** Disabled. Paused plugin + native hexu-ui vault broker design and Maci's narrowed pickup scope.
+**Status:** Paused proposal; **ID:** `secrets`; **Display:** Secrets Vault; **Default:** Disabled. Paused plugin + native `hexu-ui` vault broker design and Maci's narrowed pickup scope.
 
 ## Next pickup scope (decided by Maci)
 
@@ -10,23 +10,23 @@ Narrower first slice instead of full encrypted vault below:
 
 ## 1. Original proposal architecture
 
-**Keep plaintext inside trusted native vault broker.** `paseo-secrets` (TS server plugin) coordinates requests/returns permitted results without seeing secrets:
-`Agent/LLM(handle+op)` → `paseo-secrets`(metadata-only sub/RPC) → `Native hexu-ui Rust broker`(masked dialogs, OS keychain+encrypted vault, policy/audit, authenticated HTTPS) → `Approved service`.
+**Keep plaintext inside trusted native vault broker.** `secrets` (TS server plugin) coordinates requests/returns permitted results without seeing secrets:
+`Agent/LLM(handle+op)` → `secrets` (metadata-only sub/RPC) → `Native hexu-ui Rust broker` (masked dialogs, OS keychain+encrypted vault, policy/audit, authenticated HTTPS) → `Approved service`.
 
 Longer term: dedicated native helper launched by hexu-ui over private IPC, no compiled plugins, no general crash recorder; owns secret entry, decryption, network execution.
 
 ### Repository integration
 
-- **`plugins/paseo-secrets/`:** `paseo-plugin.json`, `index.server.ts`, `shared/contracts.ts`, `server/`. Server-only (omit `index.client.tsx` so no compiled UI handles credentials; OS integration in Rust).
+- **`plugins/secrets/`:** `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility), `index.server.ts`, `shared/contracts.ts`, `server/`. Server-only (omit `index.client.tsx` so no compiled UI handles credentials; OS integration in Rust).
 - **Tools/UI:** Manager's `agent.open.before`+`defineAgentTool` (respects provider capabilities/disabled tools); Manager's live sub/reply w/ stronger session binding; Rust integration like Computer Use (Porffor-independent).
 - **Deps/packaging:** Node built-ins, local modules, `@getpaseo/plugin`, `@getpaseo/plugin/server`, `zod`; auto staging + `scripts/bundled-plugins.test.ts`.
-- **Installer finding:** `hexu/plugins.ts` & `src/hexu/src/plugins.rs` default most newly seeded plugins enabled; add explicit disabled defaults for `paseo-secrets` in both, preserving user choices.
+- **Installer finding:** `hexu/plugins.ts` & `src/hexu/src/plugins.rs` default most newly seeded plugins enabled; add explicit disabled defaults for `secrets` in both, preserving user choices.
 
 ## 2. Zero-exposure workflows
 
 ### Adding and rotating secrets
 
-Direct (**Settings→Plugins→Secrets Vault→Add secret**) & agent-assisted (`secrets_request`: suggested name/purpose/service) share 1 native dialog (agent, workspace, destination, proposed permissions; masked input+confirm). Agent gets only handle (e.g. `secret://stripe-test`), scope, availability—handles are IDs, never auth tokens. Updates require explicit confirmation, never reveal/prefill values; rotation invalidates approvals. **No `secrets_get`, reveal, export-to-chat, or arbitrary plaintext RPC.**
+Direct (**Settings→Plugins→Secrets Vault→Add secret**) & agent-assisted (`secrets_request`: suggested name/purpose/service) share 1 native dialog (agent, workspace, destination, proposed permissions; masked input+confirm). Agent gets only handle (e.g. `secret://stripe-test`), scope, availability; handles are IDs, never auth tokens. Updates require explicit confirmation, never reveal/prefill values; rotation invalidates approvals. **No `secrets_get`, reveal, export-to-chat, or arbitrary plaintext RPC.**
 
 ### Importing `.env`
 
@@ -57,7 +57,7 @@ Workspace-scoped default (daemon ID+workspace ID); global needs explicit per-wor
 
 ### Audit
 
-Record timestamp, actor, workspace, opaque secret ID, op, destination, approval, outcome—never values, payloads, bodies, command output. Keyed hash chain+independent checkpoint (tamper/truncation detection); persist auth before dispatch; fail closed on audit failure.
+Record timestamp, actor, workspace, opaque secret ID, op, destination, approval, outcome (never values, payloads, bodies, or command output). Keyed hash chain+independent checkpoint (tamper/truncation detection); persist auth before dispatch; fail closed on audit failure.
 
 ## 4. Experimental gating and native safety
 
@@ -65,7 +65,7 @@ Add `experimental_secrets_vault: bool` (default `false`) to `AppConfig`; registe
 
 ### Approval protocol
 
-Extend `plugins/paseo-manager/server/ui-request.ts`: 1 authorized local hexu-ui subscriber bound to account/session (match local `server-id` per `native/hexu-ui/src/manager/bundle.rs`; loopback URL insufficient); fresh single-use request ID, op digest, policy revision, short deadline; native human approval only (Manager/YOLO/generic permission replies cannot approve); cancel on disconnect/timeout/unload/agent cancel; never replay.
+Extend `plugins/manager/server/ui-request.ts`: 1 authorized local hexu-ui subscriber bound to account/session (match local `server-id` per `native/hexu-ui/src/manager/bundle.rs`; loopback URL insufficient); fresh single-use request ID, op digest, policy revision, short deadline; native human approval only (Manager/YOLO/generic permission replies cannot approve); cancel on disconnect/timeout/unload/agent cancel; never replay.
 
 ### Preventing accidental disclosure
 

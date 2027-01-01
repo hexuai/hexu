@@ -1,6 +1,6 @@
 # hexu desktop guide
 
-Native Rust desktop (fastframe, egui, wgpu) for Paseo daemons: run agents and review work beside terminals or browsers. Screenshots show demo data.
+Native Rust desktop app (fastframe, egui, wgpu) for coding agents across pluggable [backends](../reference/backends.md): run agents and review work beside terminals or browsers. Screenshots show demo data.
 
 [All docs](../README.md) · [Daemon](daemon.md) · [Mobile](../../native/hexu-ui/mobile/)
 
@@ -72,7 +72,7 @@ Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
 
 Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
 
-**Review switch**: check [compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the [same Paseo home](daemon.md#shared-paseo-home).
+**Review switch**: check [compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the [same backend home](daemon.md#shared-paseo-home).
 
 - Systemd user service: `hexu migrate` creates `hexu.service` from it and starts that; the earlier service runs again on failure or 45 s timeout. **Go back** returns to it.
 - No service: `hexu restart --force`.
@@ -118,9 +118,9 @@ Daemon-wide (when supported):
 
 ## Connect to a daemon
 
-Leave running daemons alone. To start: `hexu start` ([hexu](daemon.md#installation)), `paseo daemon start` ([Paseo](https://github.com/getpaseo/paseo)), or `paseo-bun daemon start` (archived [Paseo Bun](https://github.com/maci0/paseo-bun)).
+Leave running daemons alone. To start locally, run `hexu start` ([hexu](daemon.md#installation)). `hexu-ui` also connects to custom [backends](../reference/backends.md) or existing Paseo daemons (`paseo daemon start` or archived `paseo-bun daemon start`).
 
-Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when local hexu supports it.
+Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when local `hexud` supports it.
 
 hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
 
@@ -128,7 +128,7 @@ hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows
 
 ### Daemon compatibility
 
-See [hexu and Paseo compatibility](../reference/paseo-compatibility.md) for the connection paths, daemon capabilities, and shared storage.
+See [Paseo backend compatibility](../reference/paseo-compatibility.md) for connection paths, daemon capabilities, and shared storage with the `hexu-paseo` backend and upstream Paseo, or [`hexu-ui` backends](../reference/backends.md) for custom servers.
 
 ### Local daemon control
 
@@ -146,7 +146,7 @@ hexu **Start**, **Reload** (worker only; update launcher or Restart if missing),
 
 ## Terminals and browser tabs
 
-**+** opens libghostty-vt terminal or browser; all daemon clients (incl. mobile, Standard Paseo 0.23.0) share terminals (size/colors follow last active).
+**+** opens libghostty-vt terminal or browser; all connected clients (desktop, mobile, and compatible Paseo clients) share terminals (size/colors follow last active).
 
 Drag agent, terminal, browser, or Computer Use tab to pane edge to split; drop header on pane center to swap. Right-click: split, **Show in place of**, close. Drag the boundary to resize panes. In **Settings → Text and layout**, set **Split pane gap** from 0 to 12 px (reset restores 2 px).
 
@@ -190,7 +190,7 @@ For offline installation and scripted updates, see [manage local skills](daemon.
 - [hexu](../../skills/hexu/SKILL.md), [hexu-advisor](../../skills/hexu-advisor/SKILL.md), [hexu-committee](../../skills/hexu-committee/SKILL.md), [hexu-handoff](../../skills/hexu-handoff/SKILL.md), [hexu-help](../../skills/hexu-help/SKILL.md), [hexu-plugin](../../skills/hexu-plugin/SKILL.md): core Hexu orchestration, help, and plugin skills (with `paseo` / `paseo-*` backwards compatibility).
 - [hexu-ui](../../native/hexu-ui/skills/hexu-ui/SKILL.md): desktop guide covering Manager actions, Visual Ask, Computer Use, split panes, embedded browser, Arena, Hive, Kanban, themes, and shortcuts.
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
-- [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt Paseo plugin UIs (Bun, Node.js, repo checkout).
+- [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt plugin UIs for `hexu-ui` (Bun, Node.js, repo checkout).
 - [hexu-tidy](../../native/hexu-ui/skills/hexu-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun; keeps existing `paseo-tidy` installs updatable).
 - [hexu-ui-bug-triage](../../native/hexu-ui/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](../../native/hexu-ui/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu bugs (used by **Bug reports** agents).
 
@@ -245,7 +245,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board with a pinned shipping question, a reply and a New divider](../images/screenshots/hexu-ui-board.png)
 
@@ -304,7 +304,7 @@ Use **Run now**, pause, or resume.
 
 Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leaves past chats untouched). Windows: run `hexu start` where tools work (MSYS needs executables or npm `.cmd`).
 
-1. Search unimported host sessions by text, agent, or workspace (newest first). **Temporary folders** adds `/tmp`, `.cache`, etc. (choice remembered; excludes Paseo-created sessions).
+1. Search unimported host sessions by text, agent, or workspace (newest first). **Temporary folders** adds `/tmp`, `.cache`, etc. (choice remembered; excludes daemon-created sessions).
 2. **Import** opens in its folder's workspace (creating if needed). Batch: arrows, `Space` selects, `Enter` imports in order (**Stop** keeps selection).
 
 ![Session importer with two conversations selected](../images/screenshots/hexu-ui-import.png)
@@ -380,9 +380,9 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 ## Statistics
 
-**Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
+**Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.hexu/ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `HEXU_HOME`, no hexu window required), querying only `usage`, `contexts`, `agents`, and `projects`.
+First scan reads all transcripts and daemon history (minutes); refreshes every 5 min while open. Stored in `~/.hexu/ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `HEXU_HOME`, no hexu window required), querying only `usage`, `contexts`, `agents`, and `projects`.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/hexu-ui-statistics.png)
 

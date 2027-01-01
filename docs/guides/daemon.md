@@ -1,13 +1,13 @@
 # Native daemon and `hexu`
 
-`hexud` is hexu's background service. It is experimental and currently runs Paseo, compiled with Porffor (no Node.js). Manage it with `hexu` on Linux x64, macOS, and Windows x64. **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
+`hexud` is hexu's background service (optional and experimental). It currently ships the `hexu-paseo` backend compiled with Porffor (no Node.js), managed with `hexu` on Linux x64, macOS, and Windows x64. Future releases add backend selection via `hexu start --backend <name>` with per-backend data under `~/.hexu/<backend>`. **Already running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
 
-[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Existing daemon](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
-Existing Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
-- **Linux x64 / macOS:** run [quickstart installer](../../README.md#try-the-experimental-native-daemon); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
+Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
+- **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
 - **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
@@ -49,11 +49,11 @@ If Manager is missing on a compatible local daemon, `hexu-ui` installs/enables `
 Use `hexu skills` to manage local `SKILL.md` directories. The launcher embeds the [desktop skills](hexu-ui.md#skills) and core `hexu` skills (`hexu`, `hexu-advisor`, `hexu-committee`, `hexu-handoff`, `hexu-help`, `hexu-plugin`) for offline installation, while keeping backwards compatibility with `paseo` and `paseo-*` skills.
 
 - `hexu skills list --json` reports each installed copy and each available bundled skill with its source, path, and status. Status is `installed`, `update-available`, `modified`, or `available`. Listing checks bundled and local sources offline. Use `update --check` to check a Git source.
-- `hexu skills install hexu` or `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. Hexu takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. Hexu remembers custom directories across commands.
+- `hexu skills install hexu` or `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. `hexu` takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. `hexu` remembers custom directories across commands.
 - `hexu skills update --check` reports pending updates without changing installed copies. Drop `--check` to apply updates. Pass a name to select one skill across the supported agent directories and registered custom directories. Use `--all` or omit the name to select all installed skills.
 - `hexu skills remove <name>` removes the named skill from those directories. Review the paths with `list` first.
 
-Hexu records installed file hashes in `.hexu-managed-files.json` and retains backwards compatibility with existing `.paseo-managed-files.json` installs (including `paseo`, `paseo-*`, and `paseo-tidy`). Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. Hexu rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
+`hexu` records installed file hashes in `.hexu-managed-files.json` and retains backwards compatibility with existing `.paseo-managed-files.json` installs (including `paseo`, `paseo-*`, and `paseo-tidy`). Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. `hexu` rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
 
 ## Use `hexu-ui` with an existing Paseo or Paseo Bun daemon
 
@@ -61,7 +61,7 @@ Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; 
 
 ## Shared Paseo home
 
-hexu keeps its own state in `~/.hexu` (`HEXU_HOME`) and reads and writes agents, sessions and workspaces in the home of upstream Paseo, through a link:
+hexu keeps its own state in `~/.hexu` (`HEXU_HOME`) and stores per-backend data under `~/.hexu/<backend>`. For the `hexu-paseo` backend, `~/.hexu/paseo` links to `~/.paseo` so sessions and workspaces interoperate with upstream Paseo:
 
 | Path | Holds |
 | --- | --- |
@@ -202,7 +202,7 @@ Keeps current + 3 prior versions; `hexu install`/`update` prune older after veri
 
 ## Pair another device
 
-**Anyone with QR/link can access daemon.** Keep private. Run `hexu pair` on host (`--home <path>` for another local home, or `--host <endpoint>` for a running daemon; `--relay` only for relay pairing); scan QR in Paseo (widen terminal or copy link). Forwards to `hexud pair`; redirected output defaults JSON; offline offer activates on start.
+**Anyone with QR/link can access daemon.** Keep private. Run `hexu pair` on host (`--home <path>` for another local home, or `--host <endpoint>` for a running daemon; `--relay` only for relay pairing); scan the QR code in the mobile app (hexu mobile or Paseo, widen terminal or copy link). Forwards to `hexud pair`; redirected output defaults JSON; offline offer activates on start.
 
 ## Connect over SSH (`hexu ssh`)
 
@@ -295,7 +295,7 @@ Daemon uses Git by default. Opt in to experimental ugit: **Settings → Git → 
 ## Worktrees on XFS
 
 `worktrees.root` parents **New worktree** (existing/direct `git worktree add` unchanged). Fixed-size XFS on Btrfs caps space and isolates metadata churn:
-1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before Paseo ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before starting `hexud` ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
 2. `hexu config set worktrees-root /mnt/paseo-xfs/worktrees` ([workspace folders](#workspace-folders)).
 3. Opt. `/tmp`+`~/.cache`: copy caches first, add disk drop-in above (`tmp`/`cache` only; keep `AssertPathIsMountPoint=/mnt/paseo-xfs` even for worktrees alone; keep memory limits).
 4. `systemctl --user restart hexu.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.

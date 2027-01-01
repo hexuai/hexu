@@ -4,18 +4,18 @@ Start with a working server RPC and a small native page, then choose a client ad
 
 ## Install your first plugin in five minutes
 
-Use a running local test daemon and the Paseo CLI. For the native preview, use hexu on Linux with the checkout's Porffor compiler, Node.js, a C compiler, and esbuild available. Prepare the toolchain once using the commands under [Verify both halves](#verify-both-halves).
+Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targeting an upstream Paseo daemon). For the native preview, use hexu on Linux with the checkout's Porffor compiler, Node.js, a C compiler, and esbuild available. Prepare the toolchain once using the commands under [Verify both halves](#verify-both-halves).
 
 1. From the checkout root, copy the [external tool starter](../../examples/plugins/external-repo-starter/hexu-plugin/) to a development folder and install it.
 
    ```bash
    plugin_dir="$(mktemp -d)/hexu-plugin"
    cp -R examples/plugins/external-repo-starter/hexu-plugin "$plugin_dir"
-   paseo --host localhost:6778 plugin install "$plugin_dir"
-   paseo --host localhost:6778 plugin ls
+   hexu plugin add "$plugin_dir" --enable
+   hexu plugin list
    ```
 
-   Use your test daemon's address in place of `localhost:6778`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
+   For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
 
 2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
 3. Open **Tools → Tool Status** and choose **Check again**. The card calls the daemon and displays its Git version or explains that Git is unavailable. Change the heading in [the client entry](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx), then choose **Recompile** to see it change.
@@ -27,16 +27,16 @@ Pick the entry files based on where users need to see your plugin. The client ha
 | Target | Entry to copy | Pattern |
 | --- | --- | --- |
 | hexu native | `index.hexu.tsx` using `hexu/plugin` | [Workspace Checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) registers one **Tools** row, its page, and a slash command. |
-| Paseo desktop, web, and mobile | `index.client.tsx` using the Paseo SDK and React Native | [Focus Timer](../../examples/plugins/focus-timer/index.client.tsx) uses a composer dock pill and a settings page. Its entry also compiles for hexu. |
+| Paseo backend clients (web and mobile) | `index.client.tsx` using the Paseo SDK and React Native | [Focus Timer](../../examples/plugins/focus-timer/index.client.tsx) uses a composer dock pill and a settings page. Its entry also compiles for hexu. |
 | Existing DeepSeek Harness browser half | `package.json` with `dsh.client` and an `exports["./client"]` entry | [DSH Notes](../../examples/plugins/dsh-notes/) implements the matching daemon RPCs. See the [DSH adapter contract](../reference/plugin-interface.md#dsh-plugins). |
 | Headless with Manager actions | `index.server.ts` and `managerActions` in the manifest | [Snippet Vault](../../examples/plugins/snippet-vault/) declares RPC-backed actions without shipping a client entry. |
-| Dedicated hexu UI and Paseo fallback | Both client entries, one `index.server.ts` | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) shares RPC definitions and validation. hexu prefers `index.hexu.tsx` and Paseo loads `index.client.tsx`. |
+| Dual client (`hexu` native + Paseo client fallback) | Both client entries, one `index.server.ts` | [Shared Bookmarks](../../examples/plugins/dual-client-bookmarks/) shares RPC definitions and validation. hexu prefers `index.hexu.tsx`; Paseo clients load `index.client.tsx`. |
 
 ## Define the manifest, RPC, and UI
 
-1. Put `paseo-plugin.json` next to the entry files. Set `id` to a unique, stable install ID. Supply `name`, `description`, and `requirements.paseo` for the oldest compatible daemon and app. Copy the [checklist manifest](../../examples/plugins/workspace-checklist/paseo-plugin.json) and set your own values.
-2. Use `defineRpc` and Zod schemas to name and validate each operation. Register handlers with `server.handle` in the default export of `index.server.ts`. Read and write through the calling account's `context.paseo` when accessing daemon resources. Without an explicit permission declaration, RPCs require the Owner's `daemon.manage` permission. See the [bookmark contracts](../../examples/plugins/dual-client-bookmarks/shared/contracts.ts) and [server handlers](../../examples/plugins/dual-client-bookmarks/index.server.ts).
-3. Register UI in the client entry's default export. The [checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) uses `page` for the Tools navigation and `action` with `slash` for the command. The [build monitor](../../examples/plugins/build-monitor/index.hexu.tsx) uses semantic palette colors from `useTheme()` and visible status text. In Paseo, use React Native controls, `theme.colors`, and a compact layout that fits a phone. Read the [native SDK types](../../scripts/plugin-host/hexu.d.ts) and [slot compatibility guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows) before choosing a slot.
+1. Put `hexu-plugin.json` (or `paseo-plugin.json` for Paseo backend compatibility) next to the entry files. Set `id` to a unique, stable install ID. Supply `name`, `description`, and version requirements for the oldest compatible daemon and app. Copy the [checklist manifest](../../examples/plugins/workspace-checklist/paseo-plugin.json) and set your own values.
+2. Use `defineRpc` and Zod schemas to name and validate each operation. Register handlers with `server.handle` in the default export of `index.server.ts`. Read and write through the calling account's `context.paseo` on the `hexu-paseo` backend when accessing daemon resources. Without an explicit permission declaration, RPCs require the Owner's `daemon.manage` permission. See the [bookmark contracts](../../examples/plugins/dual-client-bookmarks/shared/contracts.ts) and [server handlers](../../examples/plugins/dual-client-bookmarks/index.server.ts).
+3. Register UI in the client entry's default export. The [checklist](../../examples/plugins/workspace-checklist/index.hexu.tsx) uses `page` for the Tools navigation and `action` with `slash` for the command. The [build monitor](../../examples/plugins/build-monitor/index.hexu.tsx) uses semantic palette colors from `useTheme()` and visible status text. When also targeting Paseo React Native clients, use React Native controls, `theme.colors`, and a compact layout that fits a phone. Read the [native SDK types](../../scripts/plugin-host/hexu.d.ts) and [slot compatibility guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md#what-hexu-ui-shows) before choosing a slot.
 
 Use `shared/` for contracts and plain data imported by both sides. Keep UI and daemon dependencies in their respective entries or in `client/` and `server/`. Release timers and subscriptions in cleanup. If your plugin needs to retain state beyond a reload, store it in settings or in the plugin's daemon-side `dataDir`.
 
@@ -60,7 +60,7 @@ Treat action inputs as untrusted and validate them in the server handler. Return
 
 Put an independent plugin root inside your existing tool checkout. For example, `gust/hexu-plugin/` can sit alongside the tool's source, with its own manifest, server entry, native entry, and README. Copy the [external repo starter](../../examples/plugins/external-repo-starter/hexu-plugin/README.md) and point your server probe at your tool. Keep tool commands fixed or validate allowed arguments before running them. Set a short timeout and return only the fields the UI or Manager needs.
 
-Install the subfolder by absolute path during development. For a managed Git install, use `paseo plugin install github:owner/tool:hexu-plugin --ref v1.0.0` with your repository and ref. The daemon loads the manifest in the selected subfolder. For discovery and installation through hexu, see [Install a plugin from a repository](external-plugins.md).
+Install the subfolder by absolute path during development (`hexu plugin add "$PWD/hexu-plugin" --link --enable`). For a managed Git install, use `hexu plugin add 'owner/tool?path=hexu-plugin#v1.0.0'` (or `hexud plugin install github:owner/tool:hexu-plugin --ref v1.0.0` on a running daemon). The daemon loads the manifest in the selected subfolder. For discovery and installation through hexu, see [Install a plugin from a repository](external-plugins.md).
 
 ## Verify both halves
 
@@ -77,7 +77,7 @@ make porffor-plugin-error-check
 
 The gallery check compiles each client entry, including both bookmark entries and the headless bridge, loads each shared library, and exchanges UI events and RPC answers with its server handlers. Add a scenario there when expanding the gallery. For your own plugin, verify valid and invalid requests against the actual daemon, inspect the schemas with Manager's `describe`, and exercise the read and confirmed change paths. Try empty data, a failed request, and recovery, as the [build dashboard scenario](../../scripts/porffor-plugin-examples-check.ts) does.
 
-After editing server code, run `paseo plugin reload <id>` on the test daemon. Run `paseo plugin logs <id>` if startup or an RPC fails. For native client changes, recompile in hexu. For a Paseo client change, reload the plugin and test in a narrow window and a dark theme.
+After editing server code, run `hexud plugin reload <id>` on the test daemon. Run `hexud plugin logs <id>` if startup or an RPC fails. For native client changes, recompile in hexu. For a React Native (`index.client.tsx`) client change, reload the plugin and test in a narrow window and a dark theme.
 
 | Symptom | Check |
 | --- | --- |

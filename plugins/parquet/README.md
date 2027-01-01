@@ -7,10 +7,10 @@ Records daemon events to local Parquet (DuckDB/Polars/pandas/Spark). Bundled dis
 
 ## Install
 
-Needs Paseo 0.23.2+, Linux/macOS, Rust. Daemon host, repo root:
+Bundled with hexu (disabled by default). Requires Linux/macOS, Rust, and a compatible daemon (0.23.2+). On the daemon host from the repo root:
 ```sh
 cargo install --locked --path plugins/parquet/writer --root ~/.local
-paseo plugin install "$PWD/plugins/parquet"
+hexu plugin add "$PWD/plugins/parquet" --enable
 ```
 Runs `~/.local/bin/hexu-parquet` (fallback: `~/.local/bin/paseo-parquet`; override: daemon env `HEXU_PARQUET_WRITER` or `PASEO_PARQUET_WRITER`). Disable/remove stops recording; files stay.
 
@@ -30,7 +30,7 @@ Columns: `event_id`(UUID), `observed_at`(recorder receipt time, UTC ms), `host_i
 - `session`: permission requests, attention, checkout/script/setup status, subagents, background work, provider lists, plugin notifications, usage, activity.
 - `agents`/`workspaces`: every change. `timeline`: live messages/reasoning/tool calls/turns. `history`: latest message page for agents appearing mid-recording (may overlap `timeline`). `recorder`: `gap`(subscription failed)/`dropped`(count of lost events when writer is down/slow).
 
-Defined in [index.server.ts](index.server.ts) (add new Paseo events there). Excluded: clipboard sync (passwords), changed daemon/plugin setting values (keys; only change logged), terminal output/file contents (not events), blocking/mutating hooks like `agent.create.before` (never delays agents), anything before install or while off.
+Defined in [index.server.ts](index.server.ts) (add new backend events there). Excluded: clipboard sync (passwords), changed daemon/plugin setting values (keys; only change logged), terminal output/file contents (not events), blocking/mutating hooks like `agent.create.before` (never delays agents), anything before install or while off.
 
 ## Failures
 
