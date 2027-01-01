@@ -65,7 +65,9 @@ A [two-sidecar Windows experiment](https://github.com/hexuai/hexu-server/actions
 
 ### Portable plugins
 
-The [WASM v1 server examples](wasm-server-plugin-poc.md) each compile once for all targets. Fresh C and Rust builds on the disposable Linux VM took 0.16s and 0.24s. Repeats took 0.07s and 0.01s. The 1,997-byte and 3,207-byte modules were byte-identical across repeats and exposed the required v1 exports. The native-only daemon still needs an engine for this path.
+The [WASM v1 server examples](wasm-server-plugin-poc.md) each compile once for all targets. Fresh C and Rust builds on the disposable Linux VM took 0.16s and 0.24s. Repeats took 0.07s and 0.01s. The 1,997-byte and 3,207-byte modules were byte-identical across repeats and exposed the required v1 exports. [Server packaging](https://github.com/hexuai/hexu-server/pull/22) now stages declared modules without either plugin compiler and ships a shared Wasmi helper for import-free guests. Check that the target daemon actually includes the helper.
+
+The [Alias migration](https://github.com/hexuai/paseo-alias/pull/3) reports 18.161s for the old Linux UI library plus 166.665s for the server. Its shared 40,115-byte guest built in a median 0.349s over 11 clean builds, a saving of 184.477s of serial work. The helper added 44.81s once on a cold build, shared across guests. The release can stage an already checked guest directly. This is the first real migration, with a bounded settings map and a separate runtime compatibility test.
 
 If a complete replacement really cost the proposed 0.07-0.15s in total, the 3,300s Windows plugin budget would shrink by 3,299.85-3,299.93s and the 1,553s Linux budget by 1,552.85-1,552.93s. These are upper bounds. Port one real plugin at a time and measure total guest compilation, host startup, memory, tools, permissions, storage, IPC and UI behavior before removing its native fallback. An example counter cannot establish the cost of porting the full suite.
 
@@ -101,12 +103,13 @@ A separate point-release simulation changed 1.1.14 to 1.1.15 with the earlier Fa
 | Linux-hosted operation | Elapsed | Output |
 | --- | ---: | ---: |
 | Windows x64, Fat LTO, 1 unit | 1,046.35s | 91,983,360 B |
+| Windows x64, Thin LTO, 1 unit | 600.91s | 89,770,496 B |
 | [Windows x64, Thin LTO, 16 units](https://github.com/hexuai/hexu-ui/pull/62) | 423.24s | 94,447,104 B |
 | Windows x64, Thin LTO, 16 units, warm point release | 243.98s | 94,447,616 B |
 | Darwin arm64, Thin LTO, 1 unit | 938.93s | 117,242,992 B |
 | Darwin arm64, Thin LTO, 16 units | 857.10s | 131,167,264 B |
 
-The Windows builds start after SDK setup. The Darwin jobs include terminal library setup. Both Darwin binaries passed signature checks with 551 imports from 20 libraries. Size grew 2.68% on Windows and 11.88% on Darwin. Windows resource and import checks passed. Native desktop latency still needs target hardware. The release workflow already builds Windows with xwin and both Darwin slices with Zig and Rust LLD, then packages the universal DMG on Linux.
+The Windows builds start after SDK setup. The Darwin jobs include terminal library setup. Both Darwin binaries passed signature checks with 551 imports from 20 libraries. At 16 units, size grew 2.68% on Windows against Fat/1 and 11.88% on Darwin against Thin/1. Windows resource and import checks passed. Native desktop latency still needs target hardware. The release workflow already builds Windows with xwin and both Darwin slices with Zig and Rust LLD, then packages the universal DMG on Linux.
 
 [Seed empty targets](https://github.com/hexuai/hexu-ui/pull/64) from a trusted manual main build. Preserve runner-local directories on hits. The dependency snapshots exclude the UI crate and final outputs. Touching the checkout after restoring the dependencies rebuilt 17 crates on both targets. Windows took 262.11s plus 1.99s local extraction of 614,787,550 bytes. Darwin arm64 took 379.08s plus 2.04s extraction of 502,660,814 bytes. Ghostty was already available on the Darwin restore. Verify imports, resources, signatures and versions on every build. The Darwin binary hashes differed after rebuilding. Treat these as functional checks. Log network time separately and bypass restoration when it costs more than the work saved.
 
