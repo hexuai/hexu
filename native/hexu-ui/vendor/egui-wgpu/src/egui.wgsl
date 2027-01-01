@@ -234,7 +234,7 @@ fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
 /// and color (non-greyscale) are active.
 @fragment
 fn fs_main_gamma_fast(in: VertexOutput) -> @location(0) vec4<f32> {
-    let tex_gamma = textureSample(r_tex_color, r_tex_sampler, in.tex_coord);
+    let tex_gamma = textureSampleLevel(r_tex_color, r_tex_sampler, in.tex_coord, 0.0);
     var out_color_gamma = in.color * tex_gamma;
     if r_locals.dithering == 1 {
         let out_color_gamma_rgb = dither_interleaved(out_color_gamma.rgb, 256.0, in.position);

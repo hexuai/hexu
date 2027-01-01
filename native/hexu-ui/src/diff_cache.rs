@@ -1074,16 +1074,29 @@ impl FilePreviewCache {
     }
 
     /// Colours further lines for about `budget`. Returns whether some are left.
+    pub const fn highlighted_count(&self) -> usize {
+        self.highlighted
+    }
+
     pub fn highlight_more(&mut self, budget: Duration) -> bool {
+        self.highlight_up_to(self.lines.len(), budget)
+    }
+
+    /// Highlights uncoloured lines up to `target_lines` within `budget`. Returns `true` while
+    /// more lines remain to be highlighted on a later frame.
+    pub fn highlight_up_to(&mut self, target_lines: usize, budget: Duration) -> bool {
         let Some(highlighter) = &mut self.highlighter else {
             return false;
         };
-        let start = Instant::now();
-        for line in &mut self.lines[self.highlighted..] {
-            line.spans = highlighter.next_line(&line.text);
-            self.highlighted += 1;
-            if start.elapsed() >= budget {
-                break;
+        let end = target_lines.min(self.lines.len());
+        if self.highlighted < end {
+            let start = Instant::now();
+            for line in &mut self.lines[self.highlighted..end] {
+                line.spans = highlighter.next_line(&line.text);
+                self.highlighted += 1;
+                if start.elapsed() >= budget {
+                    break;
+                }
             }
         }
         if self.highlighted == self.lines.len() {
