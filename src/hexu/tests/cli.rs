@@ -989,13 +989,23 @@ fn doctor_checks_bundled_skills_without_modifying_them() {
         "prefix/opt/hexu/paseo-test/skills/paseo/SKILL.md",
         "new",
     );
+    f.put(
+        "prefix/opt/hexu/paseo-test/skills/hexu-advisor/SKILL.md",
+        "new",
+    );
     let old = f.put(".agents/skills/paseo/SKILL.md", "old");
+    f.put(".agents/skills/hexu-advisor/SKILL.md", "old");
     std::os::unix::fs::symlink(f.path(".agents"), f.path(".claude")).unwrap();
     f.put(".cursor/skills/hexu-ui-plugin/SKILL.md", "new");
+    f.put(".cursor/skills/paseo-tidy/SKILL.md", "old");
     let sum = format!("{:x}", Sha256::digest("new"));
     fs::write(
         r.join("hexu-ui-skills.sha256"),
-        format!("{sum}  hexu-ui-plugin/SKILL.md\n{sum}  hexu-ui-plugin/scripts/preview.ts\n"),
+        format!(
+            "{sum}  hexu-ui-plugin/SKILL.md\n\
+             {sum}  hexu-ui-plugin/scripts/preview.ts\n\
+             {sum}  hexu-tidy/SKILL.md\n"
+        ),
     )
     .unwrap();
     let count = || {
@@ -1006,9 +1016,9 @@ fn doctor_checks_bundled_skills_without_modifying_them() {
             .filter(|s| s.as_str().unwrap().starts_with("Outdated local skill:"))
             .count()
     };
-    assert_eq!(count(), 2);
+    assert_eq!(count(), 4);
     fs::write(r.join(".hexu-ui-tag"), "hexu-ui-v2").unwrap();
-    assert_eq!(count(), 1);
+    assert_eq!(count(), 2);
     assert_eq!(read(old), "old");
 }
 
@@ -1247,7 +1257,7 @@ fn skills_install_single_and_all_from_binary() {
         read(&script),
         include_str!("../../../native/hexu-ui/skills/hexu-ui-plugin/scripts/preview.ts")
     );
-    let manifest = skill.join(".paseo-managed-files.json");
+    let manifest = skill.join(".hexu-managed-files.json");
     let before = fs::metadata(&manifest).unwrap().modified().unwrap();
     assert_eq!(f.data(&args)["unchanged"].as_array().unwrap().len(), 1);
     assert_eq!(fs::metadata(manifest).unwrap().modified().unwrap(), before);
@@ -1332,7 +1342,7 @@ fn skills_update_check_and_force_guard_user_changes() {
     let original = f.put("source/example/SKILL.md", "# Upstream v1");
     f.data(&["skills", "install", "example", "--from", "source"]);
     let path = f.path(".agents/skills/example/SKILL.md");
-    let marker = f.path(".agents/skills/example/.paseo-managed-files.json");
+    let marker = f.path(".agents/skills/example/.hexu-managed-files.json");
     let original_marker = read(&marker);
     fs::write(&original, "# Upstream v2").unwrap();
     let check = f.data(&["skills", "update", "example", "--check"]);
@@ -1478,6 +1488,163 @@ fn skills_update_uses_active_release_and_legacy_hashes() {
         1
     );
     assert_eq!(read(descriptor), "latest");
+    assert!(f.path(".claude/skills/paseo/.hexu-managed-files.json").is_file());
+    assert!(!f.path(".claude/skills/paseo/.paseo-managed-files.json").exists());
+}
+
+#[test]
+fn skills_hexu_embedded_catalog_install_update_and_remove() {
+    let f = Fixture::new();
+    let listed = f.data(&["skills", "list", "--json"]);
+    for name in [
+        "hexu",
+        "hexu-advisor",
+        "hexu-committee",
+        "hexu-handoff",
+        "hexu-help",
+        "hexu-plugin",
+        "hexu-tidy",
+    ] {
+        let row = skill_status(&listed, name)
+            .unwrap_or_else(|| panic!("expected bundled skill {name}"));
+        assert_eq!(row["status"], "available");
+        assert_eq!(row["source"], "bundled");
+    }
+
+    assert_eq!(
+        f.data(&["skills", "install", "hexu", "--json"])["installed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        read(f.path(".agents/skills/hexu/SKILL.md")),
+        include_str!("../../../skills/hexu/SKILL.md")
+    );
+    assert!(f.path(".agents/skills/hexu/.hexu-managed-files.json").is_file());
+
+    assert_eq!(
+        f.data(&["skills", "install", "hexu-tidy", "--json"])["installed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        read(f.path(".agents/skills/hexu-tidy/SKILL.md")),
+        include_str!("../../../native/hexu-ui/skills/hexu-tidy/SKILL.md")
+    );
+    assert_eq!(
+        read(f.path(".agents/skills/hexu-tidy/scripts/tidy.ts")),
+        include_str!("../../../native/hexu-ui/skills/hexu-tidy/scripts/tidy.ts")
+    );
+
+    assert_eq!(
+        f.data(&["skills", "remove", "hexu", "--json"])["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!f.path(".agents/skills/hexu").exists());
+}
+
+#[test]
+fn skills_paseo_legacy_manifests_and_paseo_tidy_remain_compatible() {
+    use sha2::{Digest, Sha256};
+
+    let f = Fixture::new();
+    let legacy_tidy_body = "---\nname: paseo-tidy\n---\nold tidy";
+    f.put(".claude/skills/paseo-tidy/SKILL.md", legacy_tidy_body);
+    f.put(
+        ".claude/skills/paseo-tidy/.paseo-managed-files.json",
+        &json!({
+            "version": 1,
+            "files": {"SKILL.md": format!("{:x}", Sha256::digest(legacy_tidy_body))}
+        })
+        .to_string(),
+    );
+
+    let legacy_paseo_body = "---\nname: paseo-legacy-compat\n---\nclean";
+    f.put(".agents/skills/paseo-legacy-compat/SKILL.md", legacy_paseo_body);
+    f.put(
+        ".agents/skills/paseo-legacy-compat/.paseo-managed-files.json",
+        &json!({
+            "version": 1,
+            "files": {"SKILL.md": format!("{:x}", Sha256::digest(legacy_paseo_body))}
+        })
+        .to_string(),
+    );
+
+    let edited_body = "---\nname: paseo-edited\n---\nlocally modified";
+    f.put(".agents/skills/paseo-edited/SKILL.md", edited_body);
+    f.put(
+        ".agents/skills/paseo-edited/.paseo-managed-files.json",
+        &json!({
+            "version": 1,
+            "files": {"SKILL.md": format!("{:x}", Sha256::digest("original"))}
+        })
+        .to_string(),
+    );
+
+    let listed = f.data(&["skills", "list", "--json"]);
+    assert_eq!(
+        skill_status(&listed, "paseo-tidy").unwrap()["status"],
+        "update-available"
+    );
+    assert_eq!(
+        skill_status(&listed, "paseo-legacy-compat").unwrap()["status"],
+        "installed"
+    );
+    assert_eq!(
+        skill_status(&listed, "paseo-edited").unwrap()["status"],
+        "modified"
+    );
+
+    let updated = f.data(&["skills", "update", "--all", "--json"]);
+    assert_eq!(updated["updated"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["unchanged"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["skipped_user"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        read(f.path(".claude/skills/paseo-tidy/SKILL.md")),
+        include_str!("../../../native/hexu-ui/skills/hexu-tidy/SKILL.md")
+    );
+    assert!(f.path(".claude/skills/paseo-tidy/scripts/tidy.ts").is_file());
+    assert!(f.path(".claude/skills/paseo-tidy/.hexu-managed-files.json").is_file());
+    assert!(!f.path(".claude/skills/paseo-tidy/.paseo-managed-files.json").exists());
+    assert_eq!(
+        read(f.path(".agents/skills/paseo-edited/SKILL.md")),
+        edited_body
+    );
+
+    assert_eq!(
+        f.data(&["skills", "remove", "paseo-legacy-compat", "--json"])["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!f.path(".agents/skills/paseo-legacy-compat").exists());
+
+    f.fails(&["skills", "remove", "paseo-edited", "--json"], 4, "conflict");
+    assert_eq!(
+        f.data(&["skills", "remove", "paseo-edited", "--force", "--json"])["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!f.path(".agents/skills/paseo-edited").exists());
+
+    assert_eq!(
+        f.data(&["skills", "remove", "paseo-tidy", "--json"])["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!f.path(".claude/skills/paseo-tidy").exists());
 }
 
 #[cfg(unix)]

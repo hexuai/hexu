@@ -2,7 +2,8 @@ use super::{store, *};
 use crate::skill_catalog::{SKILL_FILES, is_release_skill, parse_frontmatter};
 use sha2::{Digest, Sha256};
 
-const PASEO_FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/paseo-skill-files.rs"));
+const BUNDLED_FILES: &[(&str, &[u8])] =
+    include!(concat!(env!("OUT_DIR"), "/bundled-skill-files.rs"));
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Source {
@@ -158,7 +159,7 @@ fn embedded(entries: &[(&str, &[u8])]) -> Catalog {
 }
 
 fn bundled(release: &Path) -> Result<Catalog> {
-    let mut catalog = embedded(PASEO_FILES);
+    let mut catalog = embedded(BUNDLED_FILES);
     let desktop = embedded(&SKILL_FILES);
     let entries = match fs::symlink_metadata(release) {
         Ok(meta) if store::is_dir(&meta) => Some(fs::read_dir(release)?),

@@ -473,11 +473,11 @@ mod tests {
         assert_eq!(fs::read_dir(root.join("hexu-ui-tabbar")).unwrap().count(), 1, "no draft stays");
 
         fs::write(root.join("hexu-ui-tabbar/SKILL.md"), "mine").unwrap();
-        fs::remove_dir_all(root.join("paseo-tidy")).unwrap();
+        fs::remove_dir_all(root.join("hexu-tidy")).unwrap();
         let error = install_skills(&root).unwrap_err();
-        assert!(error.contains("hexu-ui-tabbar/SKILL.md") && !error.contains("paseo-tidy"));
+        assert!(error.contains("hexu-ui-tabbar/SKILL.md") && !error.contains("hexu-tidy"));
         assert_eq!(fs::read(root.join("hexu-ui-tabbar/SKILL.md")).unwrap(), b"mine");
-        assert!(root.join("paseo-tidy/scripts/tidy.ts").is_file());
+        assert!(root.join("hexu-tidy/scripts/tidy.ts").is_file());
         fs::remove_dir_all(&root).unwrap();
     }
 

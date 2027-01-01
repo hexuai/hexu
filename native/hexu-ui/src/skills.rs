@@ -3770,6 +3770,111 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn is_release_skill_accepts_hexu_and_paseo_and_rejects_unrelated() {
+        for accepted in [
+            "hexu",
+            "hexu-advisor",
+            "hexu-committee",
+            "hexu-handoff",
+            "hexu-help",
+            "hexu-plugin",
+            "hexu-tidy",
+            "hexu-ui-plugin",
+            "paseo",
+            "paseo-advisor",
+            "paseo-tidy",
+            "paseo-board",
+        ] {
+            assert!(catalog::is_release_skill(accepted), "should accept {accepted}");
+        }
+        for rejected in [
+            "",
+            "other",
+            "hexu2",
+            "paseo2",
+            "my-hexu",
+            "my-paseo",
+            "hexu_plugin",
+            "paseo_plugin",
+        ] {
+            assert!(!catalog::is_release_skill(rejected), "should reject {rejected}");
+        }
+    }
+
+    #[test]
+    fn bundled_skills_update_hexu_manifest_and_legacy_paseo_tidy() {
+        let home = std::env::temp_dir().join(format!(
+            "hexu-ui-bundled-compat-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        let hexu = home.join(".agents/skills/hexu");
+        let legacy_tidy = home.join(".claude/skills/paseo-tidy");
+        let unrelated = home.join(".agents/skills/custom-third-party");
+        for dir in [&hexu, &legacy_tidy, &unrelated] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(hexu.join("SKILL.md"), "old hexu").unwrap();
+        fs::write(
+            hexu.join(".hexu-managed-files.json"),
+            r#"{"version":1,"files":{"SKILL.md":"old"}}"#,
+        )
+        .unwrap();
+        fs::write(legacy_tidy.join("SKILL.md"), "old paseo-tidy").unwrap();
+        fs::write(legacy_tidy.join("notes.txt"), "keep").unwrap();
+        fs::write(
+            legacy_tidy.join(".paseo-managed-files.json"),
+            r#"{"version":1,"files":{"SKILL.md":"old"}}"#,
+        )
+        .unwrap();
+        fs::write(unrelated.join("SKILL.md"), "third party").unwrap();
+
+        let check = bundled::Check::scan(&home, &home.join("no-release"));
+        assert_eq!(check.installed, 2);
+        assert_eq!(check.outdated_count(), 2);
+        let after = check.update();
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
+        assert_eq!(after.updated, 2);
+        assert!(after.outdated.is_empty());
+
+        assert_eq!(
+            fs::read(hexu.join("SKILL.md")).unwrap(),
+            include_bytes!("../../../skills/hexu/SKILL.md")
+        );
+        let hexu_manifest: Value =
+            serde_json::from_slice(&fs::read(hexu.join(".hexu-managed-files.json")).unwrap())
+                .unwrap();
+        assert_eq!(hexu_manifest["files"]["SKILL.md"].as_str().unwrap().len(), 64);
+
+        assert_eq!(
+            fs::read(legacy_tidy.join("SKILL.md")).unwrap(),
+            include_bytes!("../skills/hexu-tidy/SKILL.md")
+        );
+        assert_eq!(
+            fs::read(legacy_tidy.join("scripts/tidy.ts")).unwrap(),
+            include_bytes!("../skills/hexu-tidy/scripts/tidy.ts")
+        );
+        assert_eq!(fs::read(legacy_tidy.join("notes.txt")).unwrap(), b"keep");
+        let legacy_manifest: Value = serde_json::from_slice(
+            &fs::read(legacy_tidy.join(".paseo-managed-files.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_manifest["files"]["SKILL.md"].as_str().unwrap().len(),
+            64
+        );
+        assert_eq!(
+            legacy_manifest["files"]["scripts/tidy.ts"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(fs::read(unrelated.join("SKILL.md")).unwrap(), b"third party");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn bundled_skills_compare_contents_and_update_whole_directories() {
         let home = std::env::temp_dir().join(format!("hexu-ui-bundled-{}", std::process::id()));
         let bundle = home.join("release/skills");

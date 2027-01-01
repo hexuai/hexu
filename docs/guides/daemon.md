@@ -46,14 +46,14 @@ If Manager is missing on a compatible local daemon, `hexu-ui` installs/enables `
 
 ## Manage local skills
 
-Use `hexu skills` to manage local `SKILL.md` directories. The launcher includes the [desktop skills](hexu-ui.md#skills) and the built-in Paseo skills for offline installation.
+Use `hexu skills` to manage local `SKILL.md` directories. The launcher embeds the [desktop skills](hexu-ui.md#skills) and core `hexu` skills (`hexu`, `hexu-advisor`, `hexu-committee`, `hexu-handoff`, `hexu-help`, `hexu-plugin`) for offline installation, while keeping backwards compatibility with `paseo` and `paseo-*` skills.
 
 - `hexu skills list --json` reports each installed copy and each available bundled skill with its source, path, and status. Status is `installed`, `update-available`, `modified`, or `available`. Listing checks bundled and local sources offline. Use `update --check` to check a Git source.
-- `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. Hexu takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. Hexu remembers custom directories across commands.
+- `hexu skills install hexu` or `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. Hexu takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. Hexu remembers custom directories across commands.
 - `hexu skills update --check` reports pending updates without changing installed copies. Drop `--check` to apply updates. Pass a name to select one skill across the supported agent directories and registered custom directories. Use `--all` or omit the name to select all installed skills.
 - `hexu skills remove <name>` removes the named skill from those directories. Review the paths with `list` first.
 
-Hexu records installed file hashes in `.paseo-managed-files.json`. Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. Hexu rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
+Hexu records installed file hashes in `.hexu-managed-files.json` and retains backwards compatibility with existing `.paseo-managed-files.json` installs (including `paseo`, `paseo-*`, and `paseo-tidy`). Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. Hexu rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
 
 ## Use `hexu-ui` with an existing Paseo or Paseo Bun daemon
 

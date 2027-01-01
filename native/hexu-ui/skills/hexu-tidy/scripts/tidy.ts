@@ -1,4 +1,4 @@
-// Lists and changes the names and project icons of one Paseo host.
+// Lists and changes the names and project icons of one Hexu or Paseo host.
 // It connects to the local daemon, which forwards to the host given by --server.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -68,7 +68,7 @@ const USAGE = `Usage: bun tidy.ts <command> [--server SERVER_ID]
   set-icon PROJECT_ID PNG_FILE
   apply-staged-icons MANIFEST_JSON   (the manifest names the server)
 
-PASEO_HOME selects the local daemon (default ~/.paseo).
+PASEO_HOME selects the local daemon (default ~/.hexu/paseo if present, else ~/.paseo).
 PASEO_CLIENT_DIR is the folder of @getpaseo/client, if it is not found beside the paseo command.`;
 
 const MAX_TITLE = 46;
@@ -83,6 +83,18 @@ function titleProblem(title: string | null, generic: RegExp): string | null {
   if (text.length > MAX_TITLE) return "too long";
   if (/\p{Ll}/u.test(text) && !/\p{Lu}/u.test(text)) return "not title case";
   return null;
+}
+
+function daemonHome(): string {
+  if (process.env.PASEO_HOME) {
+    return process.env.PASEO_HOME;
+  }
+  const hexuHome = process.env.HEXU_HOME ?? path.join(homedir(), ".hexu");
+  const hexuPaseo = path.join(hexuHome, "paseo");
+  if (existsSync(path.join(hexuPaseo, "paseo.pid"))) {
+    return hexuPaseo;
+  }
+  return path.join(homedir(), ".paseo");
 }
 
 function clientDir(): string {
@@ -116,12 +128,12 @@ async function withClient(
 ): Promise<void> {
   const dist = path.join(clientDir(), "dist");
   const load = (file: string) => import(pathToFileURL(path.join(dist, file)).href);
-  const home = process.env.PASEO_HOME ?? path.join(homedir(), ".paseo");
+  const home = daemonHome();
   const daemon = JSON.parse(readFileSync(path.join(home, "paseo.pid"), "utf8"));
   const endpoint: string | undefined = daemon.ownerEndpoint ?? daemon.listen;
   if (!endpoint) throw new Error(`${home}/paseo.pid names no endpoint. Is the daemon running?`);
 
-  const clientId = `paseo-tidy-${crypto.randomUUID()}`;
+  const clientId = `hexu-tidy-${crypto.randomUUID()}`;
   const settings = { clientId, connectTimeoutMs: 15_000, reconnect: { enabled: false } };
   const { createLeanHostClient } = await load("node/lean.js");
   const local: Client = createLeanHostClient(endpoint, { ...settings, clientType: "cli" });

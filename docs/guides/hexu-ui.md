@@ -187,9 +187,10 @@ For offline installation and scripted updates, see [manage local skills](daemon.
 
 **Settings → Skills**: **Install hexu skills** (local Linux/macOS) and **Install built-in skills** (daemon).
 
+- [hexu](../../skills/hexu/SKILL.md), [hexu-advisor](../../skills/hexu-advisor/SKILL.md), [hexu-committee](../../skills/hexu-committee/SKILL.md), [hexu-handoff](../../skills/hexu-handoff/SKILL.md), [hexu-help](../../skills/hexu-help/SKILL.md), [hexu-plugin](../../skills/hexu-plugin/SKILL.md): core Hexu orchestration, help, and plugin skills (with `paseo` / `paseo-*` backwards compatibility).
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
 - [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt Paseo plugin UIs (Bun, Node.js, repo checkout).
-- [paseo-tidy](../../native/hexu-ui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun).
+- [hexu-tidy](../../native/hexu-ui/skills/hexu-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun; keeps existing `paseo-tidy` installs updatable).
 - [hexu-ui-bug-triage](../../native/hexu-ui/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](../../native/hexu-ui/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu bugs (used by **Bug reports** agents).
 
 **Doctor** and **Skills** flag modified/outdated copies (**Open Skills** shows their folders). **Update** overwrites bundled files (incl. local edits), backs up to `.hexu-ui-backup-<name>-<timestamp>/original`, and rechecks. Reload agent skills afterward.
