@@ -414,22 +414,44 @@ impl AppState {
                     let closing = &mut self.browser.closing;
                     closing.retain(|id| tabs.iter().any(|tab| tab.browser_id == *id));
                     tabs.retain(|tab| !closing.contains(&tab.browser_id));
+                    if self.cua.tailremote_pending_open
+                        && let Some(new_tab) =
+                            tabs.iter().rev().find(|t| !prev_ids.contains(&t.browser_id))
+                    {
+                        self.cua.tailremote_pending_open = false;
+                        self.cua.tailremote_tab_id = Some(new_tab.browser_id.clone());
+                    }
+                    if let Some(tr_id) = self.cua.tailremote_tab_id.as_deref()
+                        && !tabs.iter().any(|t| t.browser_id == tr_id)
+                    {
+                        self.cua.tailremote_tab_id = None;
+                        self.cua.tailremote_loaded_url = None;
+                    }
+                    let tr_id = self.cua.tailremote_tab_id.as_deref();
                     let existing_selected = self
                         .browser
                         .selected_tab_id
                         .as_ref()
-                        .filter(|id| tabs.iter().any(|t| &t.browser_id == *id))
+                        .filter(|id| {
+                            Some(id.as_str()) != tr_id && tabs.iter().any(|t| &t.browser_id == *id)
+                        })
                         .cloned();
-                    self.browser.selected_tab_id = existing_selected
-                        .or_else(|| tabs.last().map(|t| t.browser_id.clone()));
+                    self.browser.selected_tab_id = existing_selected.or_else(|| {
+                        tabs.iter()
+                            .rev()
+                            .find(|t| Some(t.browser_id.as_str()) != tr_id)
+                            .map(|t| t.browser_id.clone())
+                    });
                     let live: HashSet<&str> = tabs.iter().map(|t| t.browser_id.as_str()).collect();
                     self.browser.textures.retain(|k, _| live.contains(k.as_str()));
                     self.browser
                         .last_viewport_sizes
                         .retain(|(_, id), _| live.contains(id.as_str()));
                     if let Some(pane_id) = self.browser.pending_split_pane {
-                        if let Some(new_tab) =
-                            tabs.iter().rev().find(|t| !prev_ids.contains(&t.browser_id))
+                        if let Some(new_tab) = tabs
+                            .iter()
+                            .rev()
+                            .find(|t| Some(t.browser_id.as_str()) != tr_id && !prev_ids.contains(&t.browser_id))
                         {
                             self.browser.pending_split_pane = None;
                             let bid = new_tab.browser_id.clone();
@@ -448,7 +470,9 @@ impl AppState {
                     }
                 }
                 crate::browser::BrowserEvent::TabActivated(id) => {
-                    if self.browser.tabs.iter().any(|tab| tab.browser_id == id) {
+                    if self.cua.tailremote_tab_id.as_deref() != Some(id.as_str())
+                        && self.browser.tabs.iter().any(|tab| tab.browser_id == id)
+                    {
                         self.browser.selected_tab_id = Some(id);
                     }
                 }

@@ -25,6 +25,7 @@ pub(super) enum PillAction {
     Changes,
     Sortie,
     Cua,
+    OpenCuaTab,
     SplitCua(SplitAxis),
     MoveCuaToPane(u64),
     ShowOnlyCua,
@@ -286,6 +287,9 @@ pub(super) fn show_status_pills(
                 )
                 .clicked()
             };
+            if row(ui, Icon::ExternalLink, "Open in desktop tab") {
+                action = Some(PillAction::OpenCuaTab);
+            }
             if row(ui, Icon::Columns2, "Split right") {
                 action = Some(PillAction::SplitCua(SplitAxis::Horizontal));
             }

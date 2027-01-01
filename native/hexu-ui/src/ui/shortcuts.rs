@@ -66,7 +66,7 @@ pub(super) fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     }
     if !state.command_center.open && ctx.memory(|m| m.top_modal_layer().is_none()) {
         for (button, by) in [(egui::PointerButton::Extra1, -1), (egui::PointerButton::Extra2, 1)] {
-            if state.active_view != ActiveView::Browser
+            if !matches!(state.active_view, ActiveView::Browser | ActiveView::Cua)
                 && !state.active_split_is_browser()
                 && ctx.input(|i| i.pointer.button_pressed(button))
             {
@@ -207,6 +207,8 @@ fn execute_shortcut_action(
         ShortcutAction::CloseTab => {
             if state.active_view == ActiveView::Browser {
                 browser::close_active_tab(state);
+            } else if state.active_view == ActiveView::Cua {
+                state.close_cua_tab();
             } else if state.active_view == ActiveView::Spydr {
                 state.close_spydr_tab();
             } else if let Some(cur) = state.selected_agent_id.clone() {
@@ -646,7 +648,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             if i.consume_key(Modifiers::ALT, Key::Escape) {
                 state.switcher = None;
             }
-        } else if state.active_view != ActiveView::Browser
+        } else if !matches!(state.active_view, ActiveView::Browser | ActiveView::Cua)
             && !state.active_split_is_browser()
             && !state.command_center.open
             && (editing || !asks_questions)

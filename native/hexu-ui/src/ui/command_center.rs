@@ -87,6 +87,7 @@ enum Command {
     TerminalTabs,
     ToggleQuickTerminal,
     BrowserTabs,
+    CuaDesktopTab,
     NextAttention,
     StepWorkspace { back: bool },
     NextFocusSet,
@@ -312,7 +313,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 88] = [
+    const ALL: [Self; 89] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -372,6 +373,7 @@ impl Command {
         Self::TerminalTabs,
         Self::ToggleQuickTerminal,
         Self::BrowserTabs,
+        Self::CuaDesktopTab,
         Self::NextAttention,
         Self::NextTab,
         Self::PrevTab,
@@ -456,7 +458,10 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
-            Self::CloseTab => state.active_view == ActiveView::Spydr || state.selected_agent_id.is_some(),
+            Self::CloseTab => {
+                matches!(state.active_view, ActiveView::Spydr | ActiveView::Cua)
+                    || state.selected_agent_id.is_some()
+            }
             Self::ArchiveAgent | Self::NewTabGroup => {
                 state.selected_agent_id.is_some()
             }
@@ -468,6 +473,10 @@ impl Command {
                 state.selected_agent_id.is_some()
                     || state.is_split()
                     || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser)
+                    || (state.active_view == ActiveView::Cua && state.cua_available())
+            }
+            Self::CuaDesktopTab => {
+                matches!(state.connection, crate::state::ConnectionState::Connected(_))
             }
             Self::SplitWithTerminal => {
                 cfg!(hexu_ui_ghostty)
@@ -585,6 +594,7 @@ impl Command {
             Self::TerminalTabs => "Workspace terminals",
             Self::ToggleQuickTerminal => "Quick terminal",
             Self::BrowserTabs => "Workspace browsers",
+            Self::CuaDesktopTab => "Desktop tab",
             Self::NextAttention => "Next agent needing attention",
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
@@ -695,6 +705,7 @@ impl Command {
             Self::TerminalTabs => "shell console bash",
             Self::ToggleQuickTerminal => "shell console bash quake drop down slide",
             Self::BrowserTabs => "web browser tab preview url page",
+            Self::CuaDesktopTab => "cua computer use desktop tab remote screen vnc tailremote webrtc",
             Self::NextAttention => "inbox unread failed waiting question approval",
             Self::NextTab => "switch forward",
             Self::PrevTab => "switch back",
@@ -792,6 +803,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Memory) => Icon::Brain,
             Self::TerminalTabs | Self::ToggleQuickTerminal => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
+            Self::CuaDesktopTab => Icon::Monitor,
             Self::NextAttention => Icon::Bell,
             Self::NextTab => Icon::ArrowRight,
             Self::PrevTab => Icon::ArrowLeft,
@@ -4035,6 +4047,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             super::quick_terminal::toggle(ctx, state);
         }
         Command::BrowserTabs => state.open_browser_view(),
+        Command::CuaDesktopTab => state.open_cua_tab(),
         Command::ExplorerTab(ExplorerTab::Sortie) => {
             state.open_view(ActiveView::Conversation);
             state.open_sortie_explorer();

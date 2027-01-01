@@ -8,7 +8,8 @@ use crate::theme::{Palette, ui_row};
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
 use crate::ui::{
-    CARD_MARGIN, across, arena, browser, overview, palette_keys, spydr, tabs, terminal, vibe, widgets,
+    CARD_MARGIN, across, arena, browser, cua, overview, palette_keys, spydr, tabs, terminal, vibe,
+    widgets,
 };
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -71,6 +72,12 @@ pub(super) fn chrome_rail_key(
         .is_pinned_for_active(state.selected_workspace_id.as_deref())
         .hash(&mut h);
     state.has_spydr_tab().hash(&mut h);
+    state.has_cua_tab().hash(&mut h);
+    state.cua_available().hash(&mut h);
+    state.cua.tab_open.hash(&mut h);
+    state.cua.tab_dismissed.hash(&mut h);
+    state.cua_tab_title().hash(&mut h);
+    state.daemon_url.hash(&mut h);
     matches!(state.connection, ConnectionState::Connected(_)).hash(&mut h);
     state.selected_directory().hash(&mut h);
     state.open_tabs.len().hash(&mut h);
@@ -282,7 +289,8 @@ pub(super) fn show_tab_rail(
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     let can_split = (state.active_view == ActiveView::Conversation
         && (state.selected_agent_id.is_some() || state.is_split()))
-        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
+        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser)
+        || (state.active_view == ActiveView::Cua && state.cua_available());
     // A narrow bar has room for these or for the tabs of terminals.
     if can_split && bar.width() >= ui_row(470.0) {
         right -= 30.0;
@@ -395,9 +403,21 @@ pub(super) fn show_tab_rail(
     let tools_width = arenas.width + spydrs.width;
     let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
     let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
-    let browsers = browser::rail(ui, state, room - tools_width, agents_and_terminals);
-    let terminals = terminal::rail(ui, state, room - tools_width - browsers.width, agents);
-    let reserve = terminals.width + browsers.width;
+    let cuas = if tabs_on_left {
+        Default::default()
+    } else {
+        cua::rail(ui, state, room - tools_width, || {
+            agents_and_terminals() + browser::rail(ui, state, f32::INFINITY, || 0.0).width
+        })
+    };
+    let browsers = browser::rail(ui, state, room - tools_width - cuas.width, agents_and_terminals);
+    let terminals = terminal::rail(
+        ui,
+        state,
+        room - tools_width - cuas.width - browsers.width,
+        agents,
+    );
+    let reserve = terminals.width + browsers.width + cuas.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
     spydr::show_rail(ui, state, p, arena_right, &spydrs, cy);
     let tools_right = arena_right + spydrs.width;
@@ -413,7 +433,8 @@ pub(super) fn show_tab_rail(
         }
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
-    let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
+    let browser_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
+    let tabs_right = cua::show_rail(ui, state, p, browser_right, &cuas, cy);
     let (agent_icon, agent_label, agent_action) = if state.selected_workspace_id.is_some() {
         (Icon::Bot, "New agent", ShortcutAction::NewAgent)
     } else {
@@ -435,6 +456,12 @@ pub(super) fn show_tab_rail(
         && matches!(state.connection, ConnectionState::Connected(_))
         && state.selected_directory().is_some()
         && !state.terminal_tabs.creating;
+    let can_open_desktop = matches!(state.connection, ConnectionState::Connected(_));
+    let desktop_label = if state.cua_is_remote_host() {
+        "Remote desktop"
+    } else {
+        "Desktop"
+    };
     egui::Popup::menu(&menu)
         .id(menu_id)
         .gap(4.0)
@@ -473,6 +500,17 @@ pub(super) fn show_tab_rail(
                     },
                 )
             });
+            let desktop = ui.add_enabled_ui(can_open_desktop, |ui| {
+                widgets::menu_row(
+                    ui,
+                    p,
+                    widgets::MenuRow {
+                        icon: Some(Icon::Monitor),
+                        label: desktop_label,
+                        ..Default::default()
+                    },
+                )
+            });
             if agent.clicked() {
                 ui.close();
                 let ws = state.selected_workspace_id.clone();
@@ -483,6 +521,9 @@ pub(super) fn show_tab_rail(
             } else if terminal.inner.clicked() {
                 ui.close();
                 state.create_terminal_tab();
+            } else if desktop.inner.clicked() {
+                ui.close();
+                state.open_cua_tab();
             }
         });
     if chrome < 1.0 {

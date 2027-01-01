@@ -18,6 +18,7 @@ pub(crate) fn view_label(state: &AppState) -> Option<&str> {
         }),
         ActiveView::Terminal => Some("Terminal"),
         ActiveView::Browser => Some("Browser"),
+        ActiveView::Cua => Some("Desktop"),
         ActiveView::AotPlugin => state
             .selected_aot_screen
             .as_ref()
@@ -222,6 +223,18 @@ pub fn write_window_title(state: &AppState, out: &mut String) {
                 out.push_str(label);
             }
             if let Some(ws) = active_workspace(state) {
+                out.push_str(" · ");
+                write_workspace_short_label(state, ws, out);
+            }
+        }
+        ActiveView::Cua => {
+            if let Some(label) = view_label(state) {
+                out.push_str(label);
+            }
+            if let Some(host) = state.cua_remote_host_label() {
+                out.push_str(" · ");
+                out.push_str(&host);
+            } else if let Some(ws) = active_workspace(state) {
                 out.push_str(" · ");
                 write_workspace_short_label(state, ws, out);
             }

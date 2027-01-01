@@ -176,6 +176,7 @@ pub enum ActiveView {
     Spydr,
     Terminal,
     Browser,
+    Cua,
     Statistics,
     Map,
     Sweep,
@@ -186,7 +187,7 @@ pub enum ActiveView {
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::BetterPaseoTasks,
@@ -204,6 +205,7 @@ impl ActiveView {
         Self::Spydr,
         Self::Terminal,
         Self::Browser,
+        Self::Cua,
         Self::Statistics,
         Self::Map,
         Self::Sweep,

@@ -96,6 +96,7 @@ enum Action {
     ClearGoal,
     Explorer(ExplorerTab),
     Browser,
+    Desktop,
     Link(Link),
 }
 
@@ -184,7 +185,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
             ui.ctx().request_discard("overview card resized");
         }
     });
-    if floating && matches!(action, Some(Action::Explorer(_) | Action::Browser | Action::Link(Link::Open(_)))) {
+    if floating && matches!(action, Some(Action::Explorer(_) | Action::Browser | Action::Desktop | Action::Link(Link::Open(_)))) {
         // What it leads to would stay covered.
         state.overview_over = false;
     }
@@ -202,6 +203,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
             state.sync_explorer_for_selected();
         }
         Some(Action::Browser) => state.open_browser_view(),
+        Some(Action::Desktop) => state.open_cua_tab(),
         Some(Action::Link(Link::Open(id))) => state.select_agent(id),
         Some(Action::Link(Link::Detach(id))) => state.detach_confirm_agent = Some(id),
         Some(Action::Link(Link::Archive(id))) => state.ask_to_archive_agent(id),
@@ -243,6 +245,12 @@ fn show_sections(
 
     if link_row(ui, p, Icon::Globe, "Browser", (0, 0)) {
         *action = Some(Action::Browser);
+    }
+    if state.cua_available() || state.cua_is_remote_host() {
+        let label = state.cua_tab_title();
+        if link_row(ui, p, Icon::Monitor, &label, (0, 0)) {
+            *action = Some(Action::Desktop);
+        }
     }
 
     if let Some(goal) = state.agent_goal(agent_id) {

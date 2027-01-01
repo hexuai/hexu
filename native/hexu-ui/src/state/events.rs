@@ -281,6 +281,9 @@ impl AppState {
                     self.command_center.conversation_search.reset_connection();
                     let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
                     if host_changed {
+                        self.cua.tab_dismissed = false;
+                        self.cua.tailremote_hint_dismissed = false;
+                        self.close_cua_tailremote_tab();
                         self.remote_resources = RemoteResourcesState {
                             hostname: Some(info.hostname.clone()),
                             ..Default::default()
@@ -483,11 +486,7 @@ impl AppState {
                 }
                 DaemonEvent::CuaStatus { watch, result } => {
                     self.cua.receive(watch, result);
-                    self.changes.pane(crate::pane::Pane::Explorer);
-                    self.changes.pane(crate::pane::Pane::Composer);
-                    if self.is_split_showing_cua() {
-                        self.changes.pane(crate::pane::Pane::Conversation);
-                    }
+                    self.invalidate_cua_panes(true);
                 }
                 DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
                 DaemonEvent::CuaStreamFrame { generation } => {
@@ -502,10 +501,7 @@ impl AppState {
                         self.send_cmd(command);
                     }
                     if self.cua.control.error != prev_error {
-                        self.changes.pane(crate::pane::Pane::Explorer);
-                        if self.is_split_showing_cua() || self.cua_page_open() {
-                            self.changes.pane(crate::pane::Pane::Conversation);
-                        }
+                        self.invalidate_cua_panes(false);
                     }
                 }
                 DaemonEvent::ManagerEvent { watch, result } => {
@@ -546,16 +542,11 @@ impl AppState {
                             self.send_cmd(command);
                         }
                         if self.cua.control.error != error {
-                            self.changes.pane(crate::pane::Pane::Explorer);
-                            self.changes.pane(crate::pane::Pane::Conversation);
+                            self.invalidate_cua_panes(false);
                         }
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
-                        self.changes.pane(crate::pane::Pane::Explorer);
-                        self.changes.pane(crate::pane::Pane::Composer);
-                        if self.is_split_showing_cua() {
-                            self.changes.pane(crate::pane::Pane::Conversation);
-                        }
+                        self.invalidate_cua_panes(true);
                     } else if plugin_id == crate::manager::PLUGIN {
                         self.handle_manager_call_answered(ctx, &method, call, output);
                     } else if plugin_id == crate::ui::visual_ask::model::PLUGIN_ID {

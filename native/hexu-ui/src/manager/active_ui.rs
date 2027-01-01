@@ -203,6 +203,11 @@ impl ActiveUiContext {
                 ActiveView::Browser => {
                     Some(browser_tab(state, state.browser.selected_tab_id.as_deref()))
                 }
+                ActiveView::Cua => {
+                    let mut tab = Tab::new("cua", "cua", &state.cua_tab_title());
+                    tab.workspace_id = workspace.map(str::to_owned);
+                    Some(tab)
+                }
                 ActiveView::Spydr => Some(spydr_tab(workspace)),
                 other => {
                     let title = match other {
@@ -250,7 +255,17 @@ impl ActiveUiContext {
         {
             add("hive", &format!("hive:{ws}"), &mut || spydr_tab(Some(ws)));
         }
+        if state.has_cua_tab() {
+            add("cua", "cua", &mut || {
+                let mut tab = Tab::new("cua", "cua", &state.cua_tab_title());
+                tab.workspace_id = workspace.map(str::to_owned);
+                tab
+            });
+        }
         for browser in &state.browser.tabs {
+            if state.cua.tailremote_tab_id.as_deref() == Some(browser.browser_id.as_str()) {
+                continue;
+            }
             let id = &browser.browser_id;
             add("browser", id, &mut || browser_tab(state, Some(id)));
         }

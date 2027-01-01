@@ -496,9 +496,17 @@ impl AppState {
 
     /// Whether keys go to a terminal, or to the desktop of an agent.
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
-        (self.focused_terminal_slot(ctx).is_some()
-            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id))))
-            && !egui::Popup::is_any_open(ctx)
+        let cua_focus = self
+            .cua
+            .control
+            .focus
+            .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+            || (self.active_view == ActiveView::Cua
+                && self
+                    .cua
+                    .tailremote_viewport_focus
+                    .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id))));
+        (self.focused_terminal_slot(ctx).is_some() || cua_focus) && !egui::Popup::is_any_open(ctx)
     }
 
     /// Opens a workspace-local file in the right Explorer Files viewer, optionally scrolling to a

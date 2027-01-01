@@ -83,11 +83,28 @@ fn window_title_formats_workspaces_worktrees_agents_and_views() {
     assert!(long_title.contains('…'));
     assert!(long_title.ends_with(" · hexu/fix-inbox - hexu"));
 
-    // Workspace-scoped Terminal & Browser views include active worktree.
+    // Workspace-scoped Terminal, Browser & Desktop views include active worktree (or remote host).
     state.active_view = ActiveView::Terminal;
     assert_eq!(window_title(&state), "Terminal · hexu/fix-inbox - hexu");
     state.active_view = ActiveView::Browser;
     assert_eq!(window_title(&state), "Browser · hexu/fix-inbox - hexu");
+    state.active_view = ActiveView::Cua;
+    assert_eq!(window_title(&state), "Desktop · hexu/fix-inbox - hexu");
+
+    // Remote Desktop tab includes the remote host name, never any query token.
+    let prev_url = state.daemon_url.clone();
+    let prev_conn = std::mem::replace(
+        &mut state.connection,
+        crate::state::ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: "gpu-remote".into(),
+            ..Default::default()
+        }),
+    );
+    state.daemon_url = "wss://gpu-remote.example.com:6767/ws?token=secret123".into();
+    assert_eq!(window_title(&state), "Desktop · gpu-remote - hexu");
+    assert!(!window_title(&state).contains("secret123"));
+    state.daemon_url = prev_url;
+    state.connection = prev_conn;
 
     // Non-workspace views show view name.
     state.active_view = ActiveView::Settings;

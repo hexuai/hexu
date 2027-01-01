@@ -160,6 +160,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             ui.ctx().request_repaint();
         }
         TabAction::Refresh => state.refresh_explorer_for_selected(),
+        TabAction::OpenCuaInTab => state.open_cua_tab(),
         TabAction::SplitCua(axis) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.split_content_tab(content, axis);
@@ -279,6 +280,7 @@ enum TabAction {
     None,
     Switch,
     Refresh,
+    OpenCuaInTab,
     SplitCua(SplitAxis),
     OpenCuaInSplit,
     MoveCuaToPane(u64),
@@ -439,6 +441,9 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                         )
                         .clicked()
                     };
+                    if row(ui, Icon::ExternalLink, "Open in desktop tab") {
+                        action = TabAction::OpenCuaInTab;
+                    }
                     if row(ui, Icon::Columns2, "Split right") {
                         action = TabAction::SplitCua(SplitAxis::Horizontal);
                     }

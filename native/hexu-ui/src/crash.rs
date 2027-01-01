@@ -28,7 +28,7 @@ const MOST_TIMES: usize = 200;
 const MOST_MESSAGE: usize = 4000;
 
 /// The pages by the number of their [`crate::state::ActiveView`].
-const PAGES: [&str; 24] = [
+const PAGES: [&str; 25] = [
     "Conversation",
     "NewWorkspace",
     "BetterPaseoTasks",
@@ -46,6 +46,7 @@ const PAGES: [&str; 24] = [
     "Spydr",
     "Terminal",
     "Browser",
+    "Cua",
     "Statistics",
     "Map",
     "Sweep",

@@ -1041,6 +1041,7 @@ pub fn compute_frame_key(
         ActiveView::Skills => 13,
         ActiveView::Terminal => 14,
         ActiveView::Browser => 15,
+        ActiveView::Cua => 24,
         ActiveView::Arena => 16,
         ActiveView::Spydr => 17,
         ActiveView::Statistics => 18,
@@ -1511,6 +1512,7 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::Terminal
         || state.quick_terminal.is_visible()
         || state.active_view == ActiveView::Browser
+        || state.active_view == ActiveView::Cua
         || (state.active_view == ActiveView::Conversation && state.is_split_showing_non_agent())
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph

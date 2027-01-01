@@ -14,6 +14,9 @@ impl AppState {
             ActiveView::Browser => Some(PaneContent::browser(
                 self.browser.selected_tab_id.clone(),
             )),
+            ActiveView::Cua => Some(PaneContent::cua(
+                self.selected_workspace_id.clone(),
+            )),
             ActiveView::Conversation => self
                 .selected_agent_id
                 .clone()
@@ -76,8 +79,7 @@ impl AppState {
                 }
             }
             PaneContent::Cua { .. } => {
-                self.active_view = ActiveView::Conversation;
-                self.open_cua_explorer();
+                self.open_cua_tab();
             }
             PaneContent::Unknown => {}
         }

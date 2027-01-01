@@ -92,6 +92,9 @@ impl DragSnapshot {
                 }
                 state.active_view = ActiveView::Browser;
             }
+            ActiveView::Cua => {
+                state.active_view = ActiveView::Cua;
+            }
             ActiveView::Conversation => {
                 let shown = self.selected.clone().filter(|id| state.agents.contains_key(id));
                 if let Some(id) = shown.filter(|id| state.selected_agent_id.as_ref() != Some(id)) {
