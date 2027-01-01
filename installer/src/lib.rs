@@ -148,14 +148,7 @@ pub fn done_summary_rows(outcome: &InstallOutcome) -> Vec<(&'static str, String)
     if let Some(tag) = &outcome.daemon_tag {
         rows.push(("hexu-server", tag.clone()));
     }
-    rows.push((
-        "User PATH",
-        if outcome.path_updated {
-            "Added (open a new terminal to use hexu)".into()
-        } else {
-            "Already configured".into()
-        },
-    ));
+    rows.push(("User PATH", outcome.user_path.description().into()));
     if outcome.shortcut_path.is_some() {
         rows.push(("Start Menu", "Shortcut created".into()));
     }
@@ -222,6 +215,25 @@ impl InstallConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserPathStatus {
+    Added,
+    AlreadyPresent,
+    Skipped,
+    Failed,
+}
+
+impl UserPathStatus {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Added => "Added. Open a new terminal to use hexu.",
+            Self::AlreadyPresent => "Already configured",
+            Self::Skipped => "Skipped",
+            Self::Failed => "Could not update PATH",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct InstallOutcome {
     pub prefix: PathBuf,
@@ -232,7 +244,7 @@ pub struct InstallOutcome {
     pub ui_tag: Option<String>,
     pub daemon_exe: Option<PathBuf>,
     pub daemon_tag: Option<String>,
-    pub path_updated: bool,
+    pub user_path: UserPathStatus,
     pub shortcut_path: Option<PathBuf>,
     pub url_handlers_registered: bool,
     pub warnings: Vec<String>,
@@ -847,11 +859,20 @@ pub fn run_install(
     // The link may be new, and hexu uses its own name for the home.
     let home = layout.rebase(&config.paseo_home);
 
-    let path_updated = match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
-        Ok(changed) => changed,
-        Err(err) => {
-            warnings.push(err.message);
-            false
+    let user_path = if config.skip_system_integration || !cfg!(windows) {
+        UserPathStatus::Skipped
+    } else {
+        match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
+            Ok(true) => UserPathStatus::Added,
+            Ok(false) => UserPathStatus::AlreadyPresent,
+            Err(err) => {
+                warnings.push(format!(
+                    "Could not add {} to your PATH. Add it manually or rerun the installer. {}",
+                    bin_dir.display(),
+                    err.message
+                ));
+                UserPathStatus::Failed
+            }
         }
     };
 
@@ -872,16 +893,14 @@ pub fn run_install(
     drop(lock);
     seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
 
-    let summary = if path_updated {
-        "PATH and shortcuts updated".into()
-    } else if config.skip_system_integration || !cfg!(windows) {
-        "Configured".into()
+    let summary = if warnings.is_empty() {
+        "Setup complete"
     } else {
-        "Already on PATH".into()
+        "Completed with warnings"
     };
     on_event(ProgressEvent::Step {
         component: Component::Integration,
-        status: StepStatus::Done(summary),
+        status: StepStatus::Done(summary.into()),
     });
     on_event(ProgressEvent::Headline("hexu is installed".into()));
     on_event(ProgressEvent::OverallPercent(1.0));
@@ -895,7 +914,7 @@ pub fn run_install(
         ui_tag,
         daemon_exe,
         daemon_tag,
-        path_updated,
+        user_path,
         shortcut_path,
         url_handlers_registered,
         warnings,
@@ -982,6 +1001,7 @@ pub fn run_headless(args: &Args) -> i32 {
             if let Some(daemon_tag) = &outcome.daemon_tag {
                 println!("  hexu-server: {daemon_tag}");
             }
+            println!("  User PATH:   {}", outcome.user_path.description());
             for warning in &outcome.warnings {
                 eprintln!("warning: {warning}");
             }
@@ -1082,12 +1102,21 @@ mod tests {
             ui_tag: Some("hexu-ui-v1.2.0".into()),
             daemon_exe: Some(PathBuf::from(r"C:\Users\Alex\.local\opt\hexu\hexu-server.exe")),
             daemon_tag: Some("hexu-server-v0.24.0".into()),
-            path_updated: true,
+            user_path: UserPathStatus::Added,
             shortcut_path: Some(PathBuf::from(r"C:\Users\Alex\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\hexu.lnk")),
             url_handlers_registered: true,
             warnings: Vec::new(),
         };
         let rows = done_summary_rows(&outcome);
+        for (status, expected) in [
+            (UserPathStatus::Added, "Added. Open a new terminal to use hexu."),
+            (UserPathStatus::AlreadyPresent, "Already configured"),
+            (UserPathStatus::Skipped, "Skipped"),
+            (UserPathStatus::Failed, "Could not update PATH"),
+        ] {
+            let outcome = InstallOutcome { user_path: status, ..outcome.clone() };
+            assert!(done_summary_rows(&outcome).contains(&("User PATH", expected.into())));
+        }
         assert!(
             rows.iter()
                 .any(|(k, v)| *k == "hexu-server" && v == "hexu-server-v0.24.0"),
