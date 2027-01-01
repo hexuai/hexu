@@ -9,7 +9,7 @@ hexu-ui compiles `index.client.tsx` via Porffor into a native lib using hexu-ui 
 
 - **Linux only.** `hexu`-installed Linux x64 releases ship precompiled client libs; hexu-ui verifies files/ABI/platform/checksum on load, falling back to cached/fresh local build if missing/incompatible.
 - Plugin installed on daemon with locally readable plugin dir (usually local).
-- Local builds need hexu checkout (`make porffor-compiler` once, `paseo/node_modules` for `esbuild`, `node`, C compiler). hexu-ui locates `scripts/build-porffor-plugin-so.mjs` in binary ancestors/build tree/cwd; installed releases omit it (set `HEXU_UI_PLUGIN_COMPILER` to the script path in the checkout).
+- Local builds need hexu checkout (`make porffor-compiler` once, `HEXU_PASEO_DIR` / `../hexu-paseo` `node_modules` for `esbuild`, `node`, C compiler). hexu-ui locates `scripts/build-porffor-plugin-so.mjs` in binary ancestors/build tree/cwd; installed releases omit it (set `HEXU_UI_PLUGIN_COMPILER` to the script path in the checkout).
 
 `build-porffor-plugin-so.mjs` is authoritative: search `export function NAME`/`export const NAME`, `createPluginContext`(`client`), `__createPaseoApi`(`usePaseo()`).
 

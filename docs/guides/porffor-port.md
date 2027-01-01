@@ -6,9 +6,10 @@ Build native CLI/daemon from pinned sources and compare with Node.js (repo root)
 
 ## Build from source
 
-Requires C/C++ toolchain, `pkg-config`, Node.js >=24, libuv/OpenSSL headers; packaging adds Zig+zstd; `hexu-ui` adds [desktop prereqs](hexu-ui.md#install-or-build).
+Requires C/C++ toolchain, `pkg-config`, Node.js >=24, libuv/OpenSSL headers, and a sibling checkout of [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo) (default `../hexu-paseo`, override with `HEXU_PASEO_DIR`); packaging adds Zig+zstd; `hexu-ui` adds [desktop prereqs](hexu-ui.md#install-or-build).
 
 ```sh
+git clone -b 0.23.2-tp https://github.com/maci0/hexu-paseo.git ../hexu-paseo
 git submodule sync
 git submodule update --init
 make porffor-deps
@@ -27,9 +28,9 @@ Follows [Rust Anything](https://github.com/erkamyaman/rust-anything/tree/9dde0cb
 set -e
 make porffor-deps
 make porffor-cli
-(cd paseo && npm run build --workspace=@getpaseo/cli)
+(cd "${HEXU_PASEO_DIR:-../hexu-paseo}" && npm run build --workspace=@getpaseo/cli)
 recording=$(mktemp); trap 'rm -f "$recording"' EXIT
-python3 scripts/porffor-replay.py record "$recording" paseo/packages/cli/bin/paseo
+python3 scripts/porffor-replay.py record "$recording" "${HEXU_PASEO_DIR:-../hexu-paseo}/packages/cli/bin/paseo"
 python3 scripts/porffor-replay.py replay "$recording" builds/porffor/hexud
 ```
 
@@ -37,7 +38,7 @@ Fails on any exit code, stdout/stderr, or `config.json` diff (only home path nor
 
 ## Upstream Paseo test suite
 
-[upstream-paseo-tests.ts](../../scripts/upstream-paseo-tests.ts) runs `paseo/packages/cli/tests/run-all.ts` against `hexud`. Compare [badge](../badges/upstream-paseo-tests.json) vs [recorded failures](../research/porffor-history.md#paseo-v0230-upstream-tests); [CI](../../.github/workflows/paseo-upstream-tests.yml) uploads badge+summary.
+[upstream-paseo-tests.ts](../../scripts/upstream-paseo-tests.ts) runs `packages/cli/tests/run-all.ts` from `HEXU_PASEO_DIR` (default `../hexu-paseo`) against `hexud`. Compare [badge](../badges/upstream-paseo-tests.json) vs [recorded failures](../research/porffor-history.md#paseo-v0230-upstream-tests); standalone CI/release workflows live in [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo).
 
 Linux x64 needs `clang`, libuv/OpenSSL/Brotli/zstd/zlib headers, and `@anthropic-ai/claude-code`, `@openai/codex@0.105.0`, `opencode-ai` on `PATH`. Installs to temp prefix (**overwrites repo badge**):
 
@@ -55,10 +56,10 @@ Failures/skips: `$prefix/summary.json`.
 
 [Makefile](../../Makefile):
 - `make porffor-parity-check`: replay, daemon lifecycle, standard client, focused CLI (`PORFFOR_TEST_CLI` override).
-- `make porffor-cli-suite`: upstream suite with `PORFFOR_TEST_CLI` as `PASEO_TEST_CLI` (Node baseline: `npm run test:local --workspace=@getpaseo/cli` in `paseo/` without `PASEO_TEST_CLI`).
+- `make porffor-cli-suite`: upstream suite with `PORFFOR_TEST_CLI` as `PASEO_TEST_CLI` (Node baseline: `npm run test:local --workspace=@getpaseo/cli` in `HEXU_PASEO_DIR` / `../hexu-paseo` without `PASEO_TEST_CLI`).
 - `make porffor-speech-check`: Silero IPC (`PORFFOR_SPEECH_MODELS` adds Piper Alba to Whisper Tiny EN).
 - `make porffor-sqlite-check`: SQLite bindings, transactions, reopen.
-- `make porffor-web-ui`: builds UI, verifies `index.html` (standalone: `npm run build:daemon-web-ui` in `paseo/`; default `PORFFOR_WEB_UI_DIR`: `paseo/packages/server/dist/server/web-ui`).
+- `make porffor-web-ui`: builds UI, verifies `index.html` (standalone: `npm run build:daemon-web-ui` in `HEXU_PASEO_DIR` / `../hexu-paseo`; default `PORFFOR_WEB_UI_DIR`: `$(PASEO)/packages/server/dist/server/web-ui`).
 
 Daemon check: `python3 scripts/porffor-daemon-check.py /path/to/installed/hexud` (`--terminal-restart` checks survival).
 

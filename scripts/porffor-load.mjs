@@ -3,14 +3,18 @@
 //   node scripts/porffor-load.mjs <paseo> <web-ui-dir> [--agents 2000] [--scale 1] [--perf out.data]
 // Prints one JSON object: per workload the daemon tree's CPU ms, its worker's user instructions
 // (null without perf events) and request latency. --perf records the whole load with perf.
-// Needs the built paseo submodule's daemon client. Exits 1 on any wrong reply.
+// Needs a built hexu-paseo checkout for its daemon client. Exits 1 on any wrong reply.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { DaemonClient } from "../paseo/packages/client/dist/daemon-client.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(root, "../hexu-paseo"));
+const { DaemonClient } = await import(pathToFileURL(path.join(paseoDir, "packages/client/dist/daemon-client.js")).href);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

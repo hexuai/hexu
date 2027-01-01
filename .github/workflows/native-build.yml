@@ -23,6 +23,10 @@ on:
         description: Optional release tag to bake into HEXU_UI_RELEASE on manual rehearsals
         type: string
         default: ''
+      hexu_paseo_ref:
+        description: Branch, tag, or commit of maci0/hexu-paseo to build against
+        type: string
+        default: '0.23.2-tp'
 
 permissions:
   contents: read
@@ -57,13 +61,14 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
           QUICK: ${{ inputs.quick }}
+          HEXU_PASEO_REF: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
         run: |
           common=(.github/workflows/native-build.yml .github/workflows/native-build-macos.yml
             .github/workflows/porffor-release.yml .github/actions/zig-cache .github/actions/cargo-cache Makefile scripts/zig-cc.sh)
           hexu_ui=(native/hexu-ui native/ghostty scripts/ci-source-times.sh
             scripts/hexu-ui-licenses.py scripts/hexu-ui-link.ts scripts/hexu-ui-pgo.ts scripts/hexu-ui-session.ts
             scripts/hexu-ui-session-daemon.ts scripts/hexu-ui-update-check.ts)
-          porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision hexu/VERSION src/hexu
+          porffor=(.gitmodules examples/plugins install.sh patches plugins porffor-revision hexu/VERSION src/hexu
             native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
             native/transcribe native/xterm native/hexu-ui/src/protocol.rs native/hexu-ui/src/turbopaseo.rs
             native/hexu-ui/standard-paseo.ts native/hexu-ui/skills native/hexu-ui/src/skills/catalog.rs native/hexu-ui/testdata
@@ -80,8 +85,10 @@ jobs:
           record() {
             local component=$1
             shift
-            printf '%s=%s\n' "$component" "$(git ls-files -s -- "$@" | git hash-object --stdin)"
-            if [ "$QUICK" = true ] && [ -n "$BASE" ] && git diff --quiet "$BASE" HEAD -- "$@"; then
+            local extra=""
+            if [ "$component" = porffor ]; then extra="$HEXU_PASEO_REF"; fi
+            printf '%s=%s\n' "$component" "$({ git ls-files -s -- "$@"; printf '%s\n' "$extra"; } | git hash-object --stdin)"
+            if [ "$QUICK" = true ] && [ -n "$BASE" ] && [ "$component" != porffor -o "$HEXU_PASEO_REF" = '0.23.2-tp' ] && git diff --quiet "$BASE" HEAD -- "$@"; then
               printf 'build_%s=false\n' "$component"
             else
               printf 'build_%s=true\n' "$component"
@@ -562,6 +569,20 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - name: Check out hexu-paseo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: ${{ inputs.hexu_paseo_ref || '0.23.2-tp' }}
+          path: .deps/hexu-paseo
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set hexu-paseo path
+        shell: bash
+        run: |
+          paseo_dir="$(pwd)/.deps/hexu-paseo"
+          if [ "$RUNNER_OS" = Windows ]; then paseo_dir=$(cygpath -m "$paseo_dir"); fi
+          printf 'HEXU_PASEO_DIR=%s\n' "$paseo_dir" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
@@ -604,7 +625,7 @@ jobs:
         if: github.ref_type == 'tag'
         shell: bash
         run: |
-          version=$(node -p 'require("./paseo/packages/server/package.json").version')
+          version=$(node -p 'require(process.env.HEXU_PASEO_DIR + "/packages/server/package.json").version')
           # Optional -hexu and -N suffixes mark hexu builds of the same Paseo version.
           [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-hexu)?(-[1-9][0-9]*)?$ ]]
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -673,7 +694,7 @@ jobs:
         id: key
         shell: bash
         run: |
-          printf 'paseo=%s\n' "$(git rev-parse HEAD:paseo)" >> "$GITHUB_OUTPUT"
+          printf 'paseo=%s\n' "$(git -C "$HEXU_PASEO_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           # On Windows the units are in archives, as the cache action takes minutes for thousands of files.
           units=$HOME/.cache/porffor
           if [ "$RUNNER_OS" = Windows ]; then units=$(cygpath -m "$RUNNER_TEMP/units"); fi
@@ -768,14 +789,14 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then side_by_side=(); fi
           make "${side_by_side[@]}" porffor-smoke porffor-pty-check porffor-deps
           if [ -f builds/paseo-packages.tar ]; then
-            tar -xf builds/paseo-packages.tar -C paseo
-            (cd paseo && npm run postinstall)
+            tar -xf builds/paseo-packages.tar -C "$HEXU_PASEO_DIR"
+            (cd "$HEXU_PASEO_DIR" && npm run postinstall)
           else
             make porffor-build
             # Git ignores all that the build writes. The web UI has its own cache.
-            git -C paseo ls-files -z --others --ignored --exclude-standard -- packages \
+            git -C "$HEXU_PASEO_DIR" ls-files -z --others --ignored --exclude-standard -- packages \
               ':(exclude,glob)**/node_modules/**' ':(exclude)packages/server/dist/server/web-ui' |
-              tar -cf builds/paseo-packages.tar -C paseo --null -T -
+              tar -cf builds/paseo-packages.tar -C "$HEXU_PASEO_DIR" --null -T -
           fi
           make "${side_by_side[@]}" dist UI= PASEO_IS_BUILT=1
           make hexu-check
@@ -799,7 +820,7 @@ jobs:
             exe=""
             if [[ "$HOST_NAME" == windows-* ]]; then exe=".exe"; fi
             cd dist
-            version=$(node -p 'require("../paseo/packages/server/package.json").version')
+            version=$(node -p 'require(process.env.HEXU_PASEO_DIR + "/packages/server/package.json").version')
             archive="hexud-$HOST_NAME$exe"
             sha256_check "$archive.sha256" "hexu-$HOST_NAME$exe.sha256"
             prefix="${RUNNER_TEMP//\\//}/installed"
@@ -876,8 +897,8 @@ jobs:
               done
             fi
             (
-              mv paseo paseo-build-source
-              trap 'mv paseo-build-source paseo' EXIT
+              mv "$HEXU_PASEO_DIR" "${HEXU_PASEO_DIR}-build-source"
+              trap 'mv "${HEXU_PASEO_DIR}-build-source" "$HEXU_PASEO_DIR"' EXIT
               if [[ "$HOST_NAME" == windows-* ]]; then
                 "${PYTHON:-python}" scripts/porffor-daemon-check.py "$candidate" --builtins
               else
@@ -915,7 +936,7 @@ jobs:
         run: |
           candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/hexud")
           web="$(dirname "$candidate")/web-ui"
-          version=$(node -p 'require("./paseo/packages/cli/package.json").version')
+          version=$(node -p 'require(process.env.HEXU_PASEO_DIR + "/packages/cli/package.json").version')
           baseline="$RUNNER_TEMP/paseo-node"
           npm install --prefix "$baseline" --no-audit --no-fund "@getpaseo/cli@$version"
           mkdir -p benchmark-results
@@ -963,7 +984,7 @@ jobs:
           key: ${{ steps.static.outputs.cache-primary-key }}
       - name: Take the web UI out of the build
         if: github.event_name != 'pull_request' && runner.os == 'Linux' && steps.web.outputs.cache-hit != 'true'
-        run: cp -R paseo/packages/server/dist/server/web-ui builds/web-ui
+        run: cp -R "$HEXU_PASEO_DIR/packages/server/dist/server/web-ui" builds/web-ui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'pull_request' && runner.os == 'Linux' && steps.web.outputs.cache-hit != 'true'
         with:

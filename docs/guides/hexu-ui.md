@@ -446,7 +446,7 @@ Collects crash logs from `hexu-ui`, the `hexud` daemon, and the `hexu` CLI; opti
 Checks on startup, in the background for `hexu` CLI crashes, and on local daemon reconnect.
 - Recurring crashes reuse Bug ID; skips if PR open or **Don't ask again**.
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
-- Local daemon required. Fatal `hexu-ui` crashes prompt next start (Windows: panics only). Unexpected `hexu` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- Local daemon required. Fatal `hexu-ui` crashes prompt next start (Windows: panics only). Unexpected `hexu` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `hexu-paseo` PRs. Disable in Bug reports or **Settings → Plugins**.
 - When hexu receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
 
 ![A proposed fix with its diff and draft pull request](../images/screenshots/hexu-ui-bug-reports.png)

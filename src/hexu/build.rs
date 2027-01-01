@@ -28,11 +28,15 @@ fn pack_paseo_skills() {
         }
     }
 
-    let root = Path::new("../../paseo/skills");
+    println!("cargo:rerun-if-env-changed=HEXU_PASEO_DIR");
+    let root = match env::var_os("HEXU_PASEO_DIR").filter(|value| !value.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("skills"),
+        None => PathBuf::from("../../../hexu-paseo/skills"),
+    };
     let mut files = Vec::new();
     if root.is_dir() {
         println!("cargo:rerun-if-changed={}", root.display());
-        for entry in fs::read_dir(root).expect("read Paseo skills") {
+        for entry in fs::read_dir(&root).expect("read Paseo skills") {
             let entry = entry.expect("read Paseo skill");
             let name = entry.file_name();
             let name = name.to_str().expect("UTF-8 skill name");
@@ -40,11 +44,15 @@ fn pack_paseo_skills() {
                 && entry.file_type().expect("read Paseo skill type").is_dir()
                 && entry.path().join("SKILL.md").is_file()
             {
-                collect(root, &entry.path(), &mut files);
+                collect(&root, &entry.path(), &mut files);
             }
         }
-    } else {
-        println!("cargo:rerun-if-changed=../../paseo");
+    } else if let Some(parent) = root.parent() {
+        if parent.exists() {
+            println!("cargo:rerun-if-changed={}", parent.display());
+        } else {
+            println!("cargo:rerun-if-changed={}", root.display());
+        }
     }
     files.sort();
     let mut source = String::from("&[\n");

@@ -11,7 +11,8 @@ import { promisify } from "node:util";
 const compiler = process.argv[2];
 assert.ok(compiler, "Pass the prepared Porffor checkout");
 const root = resolve(import.meta.dirname, "..");
-const modules = join(root, "paseo/node_modules");
+const paseoDir = resolve(process.env.HEXU_PASEO_DIR || join(root, "../hexu-paseo"));
+const modules = join(paseoDir, "node_modules");
 const work = mkdtempSync(join(tmpdir(), "porffor-plugin-examples-"));
 const env = {
   ...process.env,
