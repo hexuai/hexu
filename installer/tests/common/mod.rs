@@ -1,10 +1,13 @@
 //! A GitHub that serves the releases a test names.
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    env, fs,
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
+    path::Path,
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -97,6 +100,23 @@ impl MockGitHub {
         }
     }
 
+    /// Serves one release for each `(repo, tag, asset, body)`.
+    #[allow(dead_code, reason = "not every test file uses it")]
+    pub fn serving(assets: &[(&str, &str, &str, &[u8])]) -> Self {
+        let mut files = HashMap::new();
+        let mut releases = HashMap::new();
+        let mut latest = HashMap::new();
+        for &(repo, tag, asset, body) in assets {
+            add_asset(&mut files, repo, tag, asset, body.to_vec());
+            releases.insert(
+                repo.to_owned(),
+                json!([{"tag_name": tag, "draft": false, "prerelease": false, "assets": [{"name": asset}]}]),
+            );
+            latest.insert(repo.to_owned(), tag.to_owned());
+        }
+        Self::start(releases, latest, files)
+    }
+
     pub fn base_url(&self) -> String {
         format!("http://{}", self.addr)
     }
@@ -129,4 +149,20 @@ pub fn add_asset(
         format!("/{repo}/releases/download/{tag}/{name}.sha256"),
         format!("{sum}  {name}\n").into_bytes(),
     );
+}
+
+/// Compiles a stand-in program, so that one source serves Linux and Windows.
+#[allow(dead_code, reason = "not every test file uses it")]
+pub fn compile_program(dir: &Path, source: &str) -> Vec<u8> {
+    let source_file = dir.join("fake.rs");
+    let program = dir.join(format!("fake{}", env::consts::EXE_SUFFIX));
+    fs::write(&source_file, source).unwrap();
+    let status = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition", "2024", "-o"])
+        .arg(&program)
+        .arg(&source_file)
+        .status()
+        .unwrap();
+    assert!(status.success(), "could not build the fake program");
+    fs::read(program).unwrap()
 }

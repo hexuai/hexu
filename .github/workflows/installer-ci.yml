@@ -36,6 +36,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64
       - run: cargo test --locked
+      - name: Download a released hexu CLI
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o released-hexu \
+            https://github.com/hexuai/hexu-cli/releases/download/hexu-v1.1.13/hexu-linux-x64
+          echo "13ade5fc4a5b36e887fe07fd1b59d86ad9ccea386b6b75a42f3cd22789906b25  released-hexu" | sha256sum --check
+      - name: Seed plugins with the released hexu CLI
+        run: cargo test --locked --test prefix_lock -- --ignored
+        env:
+          HEXU_TEST_CLI: released-hexu
       - run: cargo check --locked --all-targets --target x86_64-pc-windows-gnu
 
   windows:
@@ -54,3 +64,13 @@ jobs:
         env:
           # The runner is thrown away, so the installer may change its `Path` and registry.
           HEXU_TEST_WINDOWS_SYSTEM: "1"
+      - name: Download a released hexu CLI
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o released-hexu \
+            https://github.com/hexuai/hexu-cli/releases/download/hexu-v1.1.13/hexu-windows-x64.exe
+          echo "134b82ebeb38ea4fc0988dbd9a598bbe5b722a5af518c9081e22a92615d47928  released-hexu" | sha256sum --check
+      - name: Seed plugins with the released hexu CLI
+        run: cargo test --locked --test prefix_lock -- --ignored
+        env:
+          HEXU_TEST_CLI: released-hexu
