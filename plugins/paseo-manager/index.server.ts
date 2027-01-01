@@ -1,9 +1,11 @@
 import { dispatchUi, forgetMemory } from "./server/guards";
+import { compressAliasEntries } from "./server/aliases";
 import { compressPrompt, scheduleActionHandler } from "./server/schedules";
 import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
 import { resources } from "./server/resources";
+import { builtin } from "./server/builtin";
 import { runPluginActions } from "./server/plugin-actions";
 import { queryStatistics } from "./server/statistics";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -22,6 +24,7 @@ import {
   agentsBulkAction,
   agentsDetach,
   agentsSearch,
+  compressAliases,
   compressSchedulePrompt,
   contextSnapshot,
   ensureAgent,
@@ -32,6 +35,7 @@ import {
   memoryList,
   memoryRecall,
   memoryRemember,
+  builtinAction,
   pluginActions,
   pluginSummaries,
   pollUiActions,
@@ -79,10 +83,34 @@ import {
   listSortieSessions,
   runSortieAction,
 } from "./server/sortie-bridge";
-import { ManagerStore } from "./server/store";
+import {
+  ManagerStore,
+  resolveMemoryBackend,
+  type MemoryBackend,
+  type MemoryBackendRegistry,
+} from "./server/store";
+import type { PluginRpcCaller } from "./server/plugin-summaries";
 
-export default function contribute(server: PluginServerContext) {
-  const store = new ManagerStore(server.dataDir);
+export interface ManagerContributeOptions {
+  memory?: MemoryBackend;
+  memoryBackend?: string;
+  memoryRegistry?: MemoryBackendRegistry;
+  rpcCaller?: PluginRpcCaller;
+}
+
+export default function contribute(
+  server: PluginServerContext,
+  options: ManagerContributeOptions = {},
+) {
+  const memory = resolveMemoryBackend({
+    dataDir: server.dataDir,
+    paseo: server.paseo,
+    memory: options.memory,
+    backend: options.memoryBackend,
+    registry: options.memoryRegistry,
+    rpcCaller: options.rpcCaller,
+  });
+  const store = new ManagerStore(server.dataDir, { memory });
   const bridge = new UiBridge();
   const stopping = new AbortController();
 
@@ -91,6 +119,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(browserAction, (input, { paseo }) => browser(paseo, bridge, input));
   server.handle(microvmAction, (input, { paseo }) => microvm(paseo, bridge, input));
   server.handle(resourceAction, (input, { paseo }) => resources(paseo, bridge, input));
+  server.handle(builtinAction, (input, { paseo }) => builtin(paseo, bridge, input));
   server.handle(pluginActions, (input, { paseo }) => runPluginActions(paseo, bridge, input));
   server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
   server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));
@@ -171,6 +200,22 @@ export default function contribute(server: PluginServerContext) {
         if (signal.aborted) return;
         const result = await compressPrompt(paseo.agents.ref(agentId), prompt);
         if (!signal.aborted) await push({ prompt: result });
+      } catch (error) {
+        if (!signal.aborted) {
+          await push({ error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    };
+    void compress().catch(() => {});
+  });
+
+  server.handle(compressAliases, ({ aliases }, { paseo, push, signal }) => {
+    const compress = async () => {
+      try {
+        const { agentId } = await ensureManagerAgent(paseo, store, bridge, {});
+        if (signal.aborted) return;
+        const result = await compressAliasEntries(paseo.agents.ref(agentId), aliases);
+        if (!signal.aborted) await push({ aliases: result });
       } catch (error) {
         if (!signal.aborted) {
           await push({ error: error instanceof Error ? error.message : String(error) });
@@ -340,5 +385,6 @@ export default function contribute(server: PluginServerContext) {
     stopping.abort();
     removeOpenHook();
     bridge.clear();
+    void store.dispose();
   };
 }

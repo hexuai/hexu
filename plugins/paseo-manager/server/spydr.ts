@@ -25,7 +25,7 @@ import {
   resolveWorkspaceFromList,
 } from "./agent-ops";
 
-const SPYDR_TITLE_PREFIX = "spydr ";
+const HIVE_TITLE_PREFIX = "hive ";
 const MAX_DERIVED_TITLE_CHARS = 120;
 
 export function emptySpydrSummary(): SpydrSummary {
@@ -108,7 +108,7 @@ export function extractFallbackSpydrAgents(
     if (!id) continue;
     if (typeof raw.archivedAt === "string" && raw.archivedAt.trim()) continue;
     const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : null;
-    if (!title || !title.toLowerCase().startsWith(SPYDR_TITLE_PREFIX)) continue;
+    if (!title || !title.toLowerCase().startsWith(HIVE_TITLE_PREFIX)) continue;
     const workspaceId =
       typeof raw.workspaceId === "string" && raw.workspaceId.trim() ? raw.workspaceId.trim() : null;
     out.push({
@@ -410,7 +410,7 @@ export async function listSpydrAction(
     workspace: input.workspace,
   });
 
-  const spydrState = bridge.getUiState()?.spydr ?? null;
+  const spydrState = bridge.getUiState()?.hive ?? null;
   const fallbackAgents = extractFallbackSpydrAgents(rawAgents, workspaceNames);
 
   if (wsRes.status === "ambiguous") {
@@ -479,16 +479,16 @@ export async function listSpydrAction(
   if (!section.uiConnected) {
     message =
       scopedFallback.length > 0
-        ? `No live TPUI Spydr snapshot received yet, but found ${scopedFallback.length} live Spydr agent${scopedFallback.length === 1 ? "" : "s"}${scope}.`
-        : "No live TPUI Spydr snapshot received yet. Open TurboPaseo or call manager_spydr_action({ action: 'open_spydr' }).";
+        ? `No live hexu Hive snapshot received yet, but found ${scopedFallback.length} live Hive agent${scopedFallback.length === 1 ? "" : "s"}${scope}.`
+        : "No live hexu Hive snapshot received yet. Open hexu or call manager_hive_action({ action: 'open_hive' }).";
   } else if (!section.enabled) {
-    message = "Spydr is currently disabled in TPUI Settings -> Plugins.";
+    message = "Hive is currently disabled in hexu Settings -> Plugins.";
   } else if (section.elsewhere) {
-    message = "Another TurboPaseo window currently runs Spydr for this daemon.";
+    message = "Another hexu window currently runs Hive for this daemon.";
   } else if (filtered.length === 0) {
-    message = `No Spydr runs matched${scope} (${summary.totalRuns} total run${summary.totalRuns === 1 ? "" : "s"}).`;
+    message = `No Hive runs matched${scope} (${summary.totalRuns} total run${summary.totalRuns === 1 ? "" : "s"}).`;
   } else {
-    message = `Found ${filtered.length} Spydr run${filtered.length === 1 ? "" : "s"}${scope} (${summary.activeRuns} active, ${summary.awaitingApprovalCount} awaiting approval, ${summary.pausedRuns} paused, ${summary.failedRuns} failed, ${summary.closedRuns} closed; ${summary.activeCallCount} agent${summary.activeCallCount === 1 ? "" : "s"} at work).`;
+    message = `Found ${filtered.length} Hive run${filtered.length === 1 ? "" : "s"}${scope} (${summary.activeRuns} active, ${summary.awaitingApprovalCount} awaiting approval, ${summary.pausedRuns} paused, ${summary.failedRuns} failed, ${summary.closedRuns} closed; ${summary.activeCallCount} agent${summary.activeCallCount === 1 ? "" : "s"} at work).`;
   }
 
   return {
@@ -542,7 +542,7 @@ export interface SpydrActionInput {
   agentId?: string;
   role?: SpydrRole;
   openBeside?: boolean;
-  mode?: "web" | "tree";
+  mode?: "hive" | "tree";
   followAgents?: boolean;
   fitView?: boolean;
   showActivity?: boolean;
@@ -594,7 +594,7 @@ export async function spydrActionHandler(
   const action = input.action;
   const dryRun = input.dryRun === true;
   const uiState = bridge.getUiState();
-  const spydrState = uiState?.spydr ?? null;
+  const spydrState = uiState?.hive ?? null;
 
   const [workspaces] = await Promise.all([listAllWorkspaces(paseo)]);
   const workspaceNames = new Map<string, string>();
@@ -629,7 +629,7 @@ export async function spydrActionHandler(
       dryRun,
       workspace: resolvedWs,
       message:
-        "Spydr is currently disabled in TPUI. Enable it in Settings -> Plugins (or via manager_ui_action) first.",
+        "Hive is currently disabled in hexu. Enable it in Settings -> Plugins (or via manager_ui_action) first.",
     });
   }
 
@@ -651,7 +651,7 @@ export async function spydrActionHandler(
       dryRun,
       workspace: resolvedWs,
       message:
-        "Another TurboPaseo window currently owns the Spydr lock for this daemon. Close that window before modifying Spydr runs.",
+        "Another hexu window currently owns the Hive lock for this daemon. Close that window before modifying Hive runs.",
     });
   }
 
@@ -662,26 +662,26 @@ export async function spydrActionHandler(
     return baseResult(action, { ok: true, dryRun, message: "Would perform " + action + "." });
   }
 
-  if (action === "open_spydr") {
-    const payload: Record<string, unknown> = { action: "open_spydr" };
+  if (action === "open_hive") {
+    const payload: Record<string, unknown> = { action: "open_hive" };
     if (resolvedWs) payload.workspaceId = resolvedWs.id;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
       dispatchedToUi: true,
       message: resolvedWs
-        ? `Opened Spydr on workspace "${resolvedWs.displayLabel}".`
-        : "Opened Spydr.",
+        ? `Opened Hive on workspace "${resolvedWs.displayLabel}".`
+        : "Opened Hive.",
     });
   }
 
   if (action === "open_settings") {
-    await bridge.enqueueAction("spydr_action", { action: "open_settings" });
+    await bridge.enqueueAction("hive_action", { action: "open_settings" });
     return baseResult(action, {
       ok: true,
       dispatchedToUi: true,
-      message: "Opened Spydr settings.",
+      message: "Opened Hive settings.",
     });
   }
 
@@ -693,14 +693,14 @@ export async function spydrActionHandler(
     if (description) payload.description = description;
     if (input.depth !== undefined) payload.depth = input.depth;
     if (input.forceSplit !== undefined) payload.forceSplit = input.forceSplit;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
       dispatchedToUi: true,
       message: resolvedWs
-        ? `Opened Spydr new-task form for workspace "${resolvedWs.displayLabel}".`
-        : "Opened Spydr new-task form.",
+        ? `Opened Hive new-task form for workspace "${resolvedWs.displayLabel}".`
+        : "Opened Hive new-task form.",
     });
   }
 
@@ -711,7 +711,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: "Provide a title or prompt to start a Spydr run.",
+        message: "Provide a title or prompt to start a Hive run.",
       });
     }
 
@@ -720,7 +720,7 @@ export async function spydrActionHandler(
       return baseResult(action, {
         ok: false,
         dryRun,
-        message: "Specify a workspace by name or workspaceId to start a Spydr run.",
+        message: "Specify a workspace by name or workspaceId to start a Hive run.",
       });
     }
     if (!targetWs.directory.trim()) {
@@ -752,7 +752,7 @@ export async function spydrActionHandler(
         workspace: targetWs,
         preview,
         dispatchedToUi: false,
-        message: `Dry run: would start Spydr run "${title}" in workspace "${targetWs.displayLabel}".`,
+        message: `Dry run: would start Hive run "${title}" in workspace "${targetWs.displayLabel}".`,
       });
     }
 
@@ -769,13 +769,13 @@ export async function spydrActionHandler(
     if (input.preset) payload.preset = input.preset;
     if (Object.keys(settingsPatch).length > 0) payload.settings = settingsPatch;
 
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: targetWs,
       preview,
       dispatchedToUi: true,
-      message: `Started Spydr run "${title}" in workspace "${targetWs.displayLabel}".`,
+      message: `Started Hive run "${title}" in workspace "${targetWs.displayLabel}".`,
     });
   }
 
@@ -793,10 +793,10 @@ export async function spydrActionHandler(
         dryRun: true,
         preview: { preset: input.preset },
         dispatchedToUi: false,
-        message: `Dry run: would apply Spydr model preset "${input.preset}".`,
+        message: `Dry run: would apply Hive model preset "${input.preset}".`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "apply_preset",
       preset: input.preset,
     });
@@ -804,7 +804,7 @@ export async function spydrActionHandler(
       ok: true,
       preview: { preset: input.preset },
       dispatchedToUi: true,
-      message: `Applied Spydr model preset "${input.preset}".`,
+      message: `Applied Hive model preset "${input.preset}".`,
     });
   }
 
@@ -814,7 +814,7 @@ export async function spydrActionHandler(
       return baseResult(action, {
         ok: false,
         message:
-          "Provide at least one Spydr setting (such as concurrency, workers, merge, maxDepth, maxSubtasks, minSubtasks, maxTasks, approveRoot, keepChats, provider, model, roleModels) or a preset.",
+          "Provide at least one Hive setting (such as concurrency, workers, merge, maxDepth, maxSubtasks, minSubtasks, maxTasks, approveRoot, keepChats, provider, model, roleModels) or a preset.",
       });
     }
     const preview: Record<string, unknown> = {
@@ -827,10 +827,10 @@ export async function spydrActionHandler(
         dryRun: true,
         preview,
         dispatchedToUi: false,
-        message: "Dry run: would update Spydr settings.",
+        message: "Dry run: would update Hive settings.",
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "update_settings",
       ...(input.preset ? { preset: input.preset } : {}),
       settings: settingsPatch,
@@ -839,7 +839,7 @@ export async function spydrActionHandler(
       ok: true,
       preview,
       dispatchedToUi: true,
-      message: "Updated Spydr settings.",
+      message: "Updated Hive settings.",
     });
   }
 
@@ -852,7 +852,7 @@ export async function spydrActionHandler(
     ) {
       return baseResult(action, {
         ok: false,
-        message: "Provide at least one of mode ('web' | 'tree'), followAgents, fitView, or showActivity.",
+        message: "Provide at least one of mode ('hive' | 'tree'), followAgents, fitView, or showActivity.",
       });
     }
     const payload: Record<string, unknown> = { action: "set_view_mode" };
@@ -860,11 +860,11 @@ export async function spydrActionHandler(
     if (input.followAgents !== undefined) payload.followAgents = input.followAgents;
     if (input.fitView !== undefined) payload.fitView = input.fitView;
     if (input.showActivity !== undefined) payload.showActivity = input.showActivity;
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       dispatchedToUi: true,
-      message: "Updated Spydr view controls.",
+      message: "Updated Hive view controls.",
     });
   }
 
@@ -876,7 +876,7 @@ export async function spydrActionHandler(
         dryRun,
         preview: { closedRunIds: [] },
         dispatchedToUi: false,
-        message: "No completed Spydr runs to clear.",
+        message: "No completed Hive runs to clear.",
       });
     }
     const preview = {
@@ -890,7 +890,7 @@ export async function spydrActionHandler(
         dryRun: true,
         preview,
         dispatchedToUi: false,
-        message: `Dry run: would clear ${closedRuns.length} completed Spydr run${closedRuns.length === 1 ? "" : "s"}.`,
+        message: `Dry run: would clear ${closedRuns.length} completed Hive run${closedRuns.length === 1 ? "" : "s"}.`,
       });
     }
     if (!input.confirm) {
@@ -899,10 +899,10 @@ export async function spydrActionHandler(
         requiresConfirmation: true,
         preview,
         dispatchedToUi: false,
-        message: `Clearing completed Spydr runs permanently deletes ${spydrState ? `${closedRuns.length} completed run${closedRuns.length === 1 ? "" : "s"}` : "all completed runs"}. Re-run with confirm: true to proceed.`,
+        message: `Clearing completed Hive runs permanently deletes ${spydrState ? `${closedRuns.length} completed run${closedRuns.length === 1 ? "" : "s"}` : "all completed runs"}. Re-run with confirm: true to proceed.`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "clear_completed",
       confirm: true,
     });
@@ -911,8 +911,8 @@ export async function spydrActionHandler(
       preview,
       dispatchedToUi: true,
       message: spydrState
-        ? `Cleared ${closedRuns.length} completed Spydr run${closedRuns.length === 1 ? "" : "s"}.`
-        : "Requested clearing completed Spydr runs.",
+        ? `Cleared ${closedRuns.length} completed Hive run${closedRuns.length === 1 ? "" : "s"}.`
+        : "Requested clearing completed Hive runs.",
     });
   }
 
@@ -925,10 +925,10 @@ export async function spydrActionHandler(
         return baseResult(action, {
           ok: false,
           workspace: resolvedWs,
-          message: `No Spydr task #${input.taskId} was found.`,
+          message: `No Hive task #${input.taskId} was found.`,
         });
       }
-      await bridge.enqueueAction("spydr_action", {
+      await bridge.enqueueAction("hive_action", {
         action: "focus_task",
         taskId: input.taskId,
         ...(found ? { runId: found.run.id } : input.runId ? { runId: input.runId } : {}),
@@ -940,8 +940,8 @@ export async function spydrActionHandler(
         task: found?.task ?? null,
         dispatchedToUi: true,
         message: found
-          ? `Focused Spydr task "${found.task.title}" (#${found.task.id}).`
-          : `Focused Spydr task #${input.taskId}.`,
+          ? `Focused Hive task "${found.task.title}" (#${found.task.id}).`
+          : `Focused Hive task #${input.taskId}.`,
       });
     }
 
@@ -950,14 +950,14 @@ export async function spydrActionHandler(
       return baseResult(action, {
         ok: false,
         workspace: resolvedWs,
-        message: "Provide taskId or query to focus a Spydr task.",
+        message: "Provide taskId or query to focus a Hive task.",
       });
     }
     if (!spydrState) {
       return baseResult(action, {
         ok: false,
         workspace: resolvedWs,
-        message: "No live TPUI Spydr snapshot available to search tasks by query. Pass an explicit taskId.",
+        message: "No live hexu Hive snapshot available to search tasks by query. Pass an explicit taskId.",
       });
     }
     const taskRes = resolveTaskQueryInRuns(scopedRuns, q, input.runId);
@@ -966,17 +966,17 @@ export async function spydrActionHandler(
         ok: false,
         workspace: resolvedWs,
         ambiguousTasks: taskRes.tasks,
-        message: `Task query "${q}" matched multiple Spydr tasks. Specify the exact taskId.`,
+        message: `Task query "${q}" matched multiple Hive tasks. Specify the exact taskId.`,
       });
     }
     if (taskRes.status === "not_found") {
       return baseResult(action, {
         ok: false,
         workspace: resolvedWs,
-        message: `No Spydr task matched "${q}".`,
+        message: `No Hive task matched "${q}".`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "focus_task",
       taskId: taskRes.task.id,
       runId: taskRes.run.id,
@@ -987,14 +987,14 @@ export async function spydrActionHandler(
       run: taskRes.run,
       task: taskRes.task,
       dispatchedToUi: true,
-      message: `Focused Spydr task "${taskRes.task.title}" (#${taskRes.task.id}).`,
+      message: `Focused Hive task "${taskRes.task.title}" (#${taskRes.task.id}).`,
     });
   }
 
   if (action === "open_agent") {
     if (input.agentId?.trim()) {
       const agentId = input.agentId.trim();
-      await bridge.enqueueAction("spydr_action", {
+      await bridge.enqueueAction("hive_action", {
         action: "open_agent",
         agentId,
         openBeside: input.openBeside === true,
@@ -1003,7 +1003,7 @@ export async function spydrActionHandler(
         ok: true,
         workspace: resolvedWs,
         dispatchedToUi: true,
-        message: `Opened Spydr agent chat ${agentId}.`,
+        message: `Opened Hive agent chat ${agentId}.`,
       });
     }
 
@@ -1016,7 +1016,7 @@ export async function spydrActionHandler(
         return baseResult(action, {
           ok: false,
           workspace: resolvedWs,
-          message: `No Spydr task #${input.taskId} was found.`,
+          message: `No Hive task #${input.taskId} was found.`,
         });
       }
       targetRun = found?.run ?? null;
@@ -1028,14 +1028,14 @@ export async function spydrActionHandler(
           ok: false,
           workspace: resolvedWs,
           ambiguousRuns: runRes.runs,
-          message: `Query "${input.query}" matched multiple Spydr runs. Specify the exact runId.`,
+          message: `Query "${input.query}" matched multiple Hive runs. Specify the exact runId.`,
         });
       }
       if (runRes.status === "not_found" && spydrState) {
         return baseResult(action, {
           ok: false,
           workspace: resolvedWs,
-          message: `No Spydr run matched "${runRes.query}".`,
+          message: `No Hive run matched "${runRes.query}".`,
         });
       }
       if (runRes.status === "resolved") targetRun = runRes.run;
@@ -1071,7 +1071,7 @@ export async function spydrActionHandler(
         workspace: resolvedWs,
         run: targetRun,
         task: targetTask,
-        message: "No active or failed Spydr agent chat was found for that target.",
+        message: "No active or failed Hive agent chat was found for that target.",
       });
     }
 
@@ -1086,7 +1086,7 @@ export async function spydrActionHandler(
     else if (typeof input.runId === "number") payload.runId = input.runId;
     if (input.role) payload.role = input.role;
 
-    await bridge.enqueueAction("spydr_action", payload);
+    await bridge.enqueueAction("hive_action", payload);
     return baseResult(action, {
       ok: true,
       workspace: resolvedWs,
@@ -1094,8 +1094,8 @@ export async function spydrActionHandler(
       task: targetTask,
       dispatchedToUi: true,
       message: resolvedAgentId
-        ? `Opened Spydr agent chat ${resolvedAgentId}.`
-        : "Requested opening the Spydr agent chat.",
+        ? `Opened Hive agent chat ${resolvedAgentId}.`
+        : "Requested opening the Hive agent chat.",
     });
   }
 
@@ -1134,7 +1134,7 @@ export async function spydrActionHandler(
           dryRun,
           workspace: resolvedWs,
           ambiguousRuns: runRes.runs,
-          message: `Query "${input.query}" matched multiple Spydr runs. Specify the exact runId.`,
+          message: `Query "${input.query}" matched multiple Hive runs. Specify the exact runId.`,
         });
       }
       if (runRes.status === "not_found") {
@@ -1142,7 +1142,7 @@ export async function spydrActionHandler(
           ok: false,
           dryRun,
           workspace: resolvedWs,
-          message: `No Spydr run matched "${runRes.query}".`,
+          message: `No Hive run matched "${runRes.query}".`,
         });
       }
       if (runRes.status === "resolved") {
@@ -1156,7 +1156,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: "No live TPUI Spydr snapshot available to resolve runs by query. Pass an explicit runId.",
+        message: "No live hexu Hive snapshot available to resolve runs by query. Pass an explicit runId.",
       });
     }
   } else {
@@ -1166,7 +1166,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: "Specify runId, taskId, or query to delete a Spydr run or task.",
+        message: "Specify runId, taskId, or query to delete a Hive run or task.",
       });
     }
     if (!spydrState) {
@@ -1174,7 +1174,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: "Specify runId (or open Spydr so live run state is available).",
+        message: "Specify runId (or open Hive so live run state is available).",
       });
     }
 
@@ -1201,7 +1201,7 @@ export async function spydrActionHandler(
         ok: false,
         dryRun,
         workspace: resolvedWs,
-        message: `No matching Spydr run found for action "${action}".`,
+        message: `No matching Hive run found for action "${action}".`,
       });
     }
     if (candidates.length > 1) {
@@ -1210,7 +1210,7 @@ export async function spydrActionHandler(
         dryRun,
         workspace: resolvedWs,
         ambiguousRuns: candidates,
-        message: `Multiple Spydr runs match action "${action}". Specify the exact runId.`,
+        message: `Multiple Hive runs match action "${action}". Specify the exact runId.`,
       });
     }
     targetRun = candidates[0];
@@ -1222,7 +1222,7 @@ export async function spydrActionHandler(
       ok: false,
       dryRun,
       workspace: resolvedWs,
-      message: `Could not resolve a Spydr target for action "${action}".`,
+      message: `Could not resolve a Hive target for action "${action}".`,
     });
   }
 
@@ -1237,7 +1237,7 @@ export async function spydrActionHandler(
       ok: false,
       workspace: resolvedWs,
       run: targetRun,
-      message: `Spydr run ${label} is "${targetRun.status}", not awaiting approval.`,
+      message: `Hive run ${label} is "${targetRun.status}", not awaiting approval.`,
     });
   }
 
@@ -1257,7 +1257,7 @@ export async function spydrActionHandler(
         task: targetTask,
         preview,
         dispatchedToUi: false,
-        message: `Dry run: would delete Spydr ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label} and stop its agents.`,
+        message: `Dry run: would delete Hive ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label} and stop its agents.`,
       });
     }
     if (!input.confirm) {
@@ -1269,10 +1269,10 @@ export async function spydrActionHandler(
         task: targetTask,
         preview,
         dispatchedToUi: false,
-        message: `Deleting Spydr ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label} stops its agents and permanently removes it. Re-run with confirm: true to proceed.`,
+        message: `Deleting Hive ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label} stops its agents and permanently removes it. Re-run with confirm: true to proceed.`,
       });
     }
-    await bridge.enqueueAction("spydr_action", {
+    await bridge.enqueueAction("hive_action", {
       action: "delete_run",
       taskId: targetTaskId,
       confirm: true,
@@ -1284,7 +1284,7 @@ export async function spydrActionHandler(
       task: targetTask,
       preview,
       dispatchedToUi: true,
-      message: `Deleted Spydr ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label}.`,
+      message: `Deleted Hive ${targetTask && targetTask.parentId !== null ? "task" : "run"} ${label}.`,
     });
   }
 
@@ -1303,7 +1303,7 @@ export async function spydrActionHandler(
       task: targetTask,
       preview,
       dispatchedToUi: false,
-      message: `Dry run: would pause Spydr run ${label} and cancel its active agents.`,
+      message: `Dry run: would pause Hive run ${label} and cancel its active agents.`,
     });
   }
 
@@ -1318,16 +1318,16 @@ export async function spydrActionHandler(
     payload.notes = input.notes.trim();
   }
 
-  await bridge.enqueueAction("spydr_action", payload);
+  await bridge.enqueueAction("hive_action", payload);
 
   const verbMap: Record<string, string> = {
-    focus_run: "Focused Spydr run",
-    pause_run: "Paused Spydr",
-    resume_run: "Resumed Spydr",
-    stop_run: "Stopped active agents and paused Spydr",
-    retry_run: "Retried failed tasks in Spydr",
-    approve_run: "Approved Spydr run",
-    reject_run: "Sent back Spydr run for rework",
+    focus_run: "Focused Hive run",
+    pause_run: "Paused Hive",
+    resume_run: "Resumed Hive",
+    stop_run: "Stopped active agents and paused Hive",
+    retry_run: "Retried failed tasks in Hive",
+    approve_run: "Approved Hive run",
+    reject_run: "Sent back Hive run for rework",
   };
   return baseResult(action, {
     ok: true,
@@ -1335,6 +1335,6 @@ export async function spydrActionHandler(
     run: targetRun,
     task: targetTask,
     dispatchedToUi: true,
-    message: `${verbMap[action] ?? "Updated Spydr"} ${label}.`,
+    message: `${verbMap[action] ?? "Updated Hive"} ${label}.`,
   });
 }

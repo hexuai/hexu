@@ -1,10 +1,10 @@
-tpui;<tpui::ui::widgets::GalleyCache>::get 2
-tpui;[libc.so.6] 3
-tpui;[unknown] 1
-tpui;[unknown];<egui::context::Context>::register_accesskit_parent 1
-tpui;[unresolved stack] 338
-tpui;realloc 2
-tpui;realloc;[libc.so.6] 1
-tpui;realloc;[libc.so.6];[libc.so.6] 5
-tpui;sincosf32 3
-tpui;sincosf32;[unknown] 1
+hexu_ui;<hexu_ui::ui::widgets::GalleyCache>::get 2
+hexu_ui;[libc.so.6] 3
+hexu_ui;[unknown] 1
+hexu_ui;[unknown];<egui::context::Context>::register_accesskit_parent 1
+hexu_ui;[unresolved stack] 338
+hexu_ui;realloc 2
+hexu_ui;realloc;[libc.so.6] 1
+hexu_ui;realloc;[libc.so.6];[libc.so.6] 5
+hexu_ui;sincosf32 3
+hexu_ui;sincosf32;[unknown] 1

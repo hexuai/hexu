@@ -4,8 +4,8 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { focusElement, markDisabled } from "./web";
 
-// TurboPaseo's native client has its own ScrollView, which cannot scroll sideways, and no refs.
-export const inTurboPaseo =
+// hexu's native client has its own ScrollView, which cannot scroll sideways, and no refs.
+export const inHexu =
   (ScrollView as { __primitive?: boolean }).__primitive === true;
 
 /** Height of buttons and fields. Phones need room for a finger. */
@@ -14,7 +14,7 @@ export const controlHeight = Platform.OS === "web" ? 36 : 44;
 export type Theme = PluginScreenProps["theme"];
 type ButtonKind = "primary" | "secondary" | "danger";
 
-/** Moves keyboard or screen reader focus. TurboPaseo's native client has no refs, so it does nothing there. */
+/** Moves keyboard or screen reader focus. hexu's native client has no refs, so it does nothing there. */
 export function focusOn(target: View | null | undefined) {
   if (!target) return;
   if (Platform.OS === "web") focusElement(target);
@@ -66,7 +66,7 @@ export function Button({
       ref={button}
       accessibilityRole="button"
       // A browser drops keyboard focus from a button that gets the `disabled` prop.
-      disabled={inTurboPaseo && disabled}
+      disabled={inHexu && disabled}
       aria-disabled={disabled}
       aria-expanded={expanded}
       aria-pressed={selected}
@@ -119,7 +119,7 @@ export function IconButton({
       ref={button}
       accessibilityRole="button"
       accessibilityLabel={label}
-      disabled={inTurboPaseo && disabled}
+      disabled={inHexu && disabled}
       aria-disabled={disabled}
       onPress={() => {
         if (!disabled) onPress();
@@ -167,7 +167,7 @@ export function Note({ theme, children }: { theme: Theme; children: ReactNode })
 
 /**
  * A bordered group of rows with a line between them. The rows are not `children`, because
- * TurboPaseo's native client passes a single child without its array.
+ * hexu's native client passes a single child without its array.
  */
 export function RowGroup({ theme, rows }: { theme: Theme; rows: ReactNode[] }) {
   return (

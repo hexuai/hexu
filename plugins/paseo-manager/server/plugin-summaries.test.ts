@@ -557,7 +557,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
     expect(JSON.stringify(res)).not.toContain("secret prompt instructions");
   });
 
-  test("Daybreak summarizes Codex agent metadata without needing TPUI or exposing raw errors", async () => {
+  test("Daybreak summarizes Codex agent metadata without needing hexu or exposing raw errors", async () => {
     const paseo = makeFakePaseo({
       agents: [
         {

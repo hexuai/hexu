@@ -1,0 +1,30 @@
+{
+  "id": "snippet-vault",
+  "name": "Snippet Vault",
+  "description": "Store short snippets and expose only their metadata to Manager.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "managerActions": {
+    "snippets.list": {
+      "rpc": true,
+      "title": "List snippet metadata",
+      "description": "List names and lengths.",
+      "effect": "read",
+      "input": { "type": "object", "additionalProperties": false }
+    },
+    "snippets.save": {
+      "rpc": true,
+      "title": "Save or replace a snippet",
+      "description": "Save text by name and return its metadata. Use only non-sensitive text.",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        },
+        "required": ["name", "text"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

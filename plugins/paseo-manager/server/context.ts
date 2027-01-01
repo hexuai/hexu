@@ -17,7 +17,7 @@ export interface ContextSnapshotOptions {
   includeSchedules?: boolean;
   includeTerminals?: boolean;
   includeProcesses?: boolean;
-  includeSpydr?: boolean;
+  includeHive?: boolean;
   memoryLimit?: number;
   sortieRunner?: CommandRunner;
   signal?: AbortSignal;
@@ -43,7 +43,7 @@ export async function buildContextSnapshot(
   const includeSchedules = options.includeSchedules !== false;
   const includeTerminals = options.includeTerminals !== false;
   const includeProcesses = options.includeProcesses !== false;
-  const includeSpydr = options.includeSpydr !== false;
+  const includeHive = options.includeHive !== false;
   const memoryLimit = Math.max(0, Math.min(30, options.memoryLimit ?? 12));
 
   const [
@@ -77,7 +77,7 @@ export async function buildContextSnapshot(
     memoryLimit > 0
       ? deps.store.listMemories({ limit: memoryLimit })
       : Promise.resolve({ entries: [], totalCount: 0 }),
-    deps.bridge.request("settings", { action: "context", includeSpydr }),
+    deps.bridge.request("settings", { action: "context", includeHive }),
   ]);
 
   const errors: Record<string, string> = {};
@@ -107,12 +107,12 @@ export async function buildContextSnapshot(
   const inboxState = buildInboxStateFromRaw(agents, workspaceNames, managerState?.agentId ?? null);
   const live = liveRes.status === "fulfilled" && liveRes.value.ok
     ? uiStateSnapshotSchema.safeParse(liveRes.value.data) : null;
-  const uiState = live?.success ? live.data : deps.bridge.getUiState(includeSpydr);
-  if (!live?.success) errors.uiState = "Live TPUI unavailable. UI state may be stale.";
-  const { spydr, tabGroups, installedPlugins, ...uiSummary } = uiState ?? {};
-  const spydrSection = includeSpydr
+  const uiState = live?.success ? live.data : deps.bridge.getUiState(includeHive);
+  if (!live?.success) errors.uiState = "Live hexu unavailable. UI state may be stale.";
+  const { hive, tabGroups, installedPlugins, ...uiSummary } = uiState ?? {};
+  const hiveSection = includeHive
     ? buildSpydrContextSection(
-        spydr ?? null,
+        hive ?? null,
         workspaceNames,
         extractFallbackSpydrAgents(agents, workspaceNames),
       )
@@ -206,6 +206,7 @@ export async function buildContextSnapshot(
       pinned: managerState?.pinned ?? true,
       provider: managerState?.provider ?? null,
       model: managerState?.model ?? null,
+      memoryBackend: deps.store.memory.id,
       ...(memoryLimit > 0 ? { memoryCount: memData.totalCount } : {}),
     },
     summary: {
@@ -227,31 +228,31 @@ export async function buildContextSnapshot(
       pluginCount: plugins.length,
       enabledPluginCount: plugins.filter((p) => p.enabled).length,
       ...(includeSortie ? { sortieSessionCount: sortieData.value?.sessions.length ?? 0 } : {}),
-      ...(spydrSection ? {
-        spydrRunCount: spydrSection.summary.totalRuns ?? 0,
-        spydrActiveRunCount: spydrSection.summary.activeRuns ?? 0,
-        spydrAwaitingApprovalCount: spydrSection.summary.awaitingApprovalCount ?? 0,
-        spydrActiveCallCount: spydrSection.summary.activeCallCount,
+      ...(hiveSection ? {
+        hiveRunCount: hiveSection.summary.totalRuns ?? 0,
+        hiveActiveRunCount: hiveSection.summary.activeRuns ?? 0,
+        hiveAwaitingApprovalCount: hiveSection.summary.awaitingApprovalCount ?? 0,
+        hiveActiveCallCount: hiveSection.summary.activeCallCount,
       } : {}),
     },
     inbox: { summary: inboxState.summary },
-    ...(spydrSection ? {
-      spydr: {
-        uiConnected: spydrSection.uiConnected,
-        enabled: spydrSection.enabled,
-        elsewhere: spydrSection.elsewhere,
-        screen: spydrSection.screen,
-        activeRunId: spydrSection.activeRunId,
-        selectedTaskId: spydrSection.selectedTaskId,
-        summary: spydrSection.summary,
-        runs: spydrSection.runs.slice(0, 8).map((run) => ({
+    ...(hiveSection ? {
+      hive: {
+        uiConnected: hiveSection.uiConnected,
+        enabled: hiveSection.enabled,
+        elsewhere: hiveSection.elsewhere,
+        screen: hiveSection.screen,
+        activeRunId: hiveSection.activeRunId,
+        selectedTaskId: hiveSection.selectedTaskId,
+        summary: hiveSection.summary,
+        runs: hiveSection.runs.slice(0, 8).map((run) => ({
           id: run.id,
           title: run.title.slice(0, 120),
           status: run.status,
           workspaceId: run.workspaceId,
           workspaceName: run.workspaceName?.slice(0, 120) ?? null,
         })),
-        fallbackAgents: spydrSection.fallbackAgents.slice(0, 8).map((agent) => ({
+        fallbackAgents: hiveSection.fallbackAgents.slice(0, 8).map((agent) => ({
           agentId: agent.agentId,
           title: agent.title?.slice(0, 120) ?? null,
           status: agent.status,

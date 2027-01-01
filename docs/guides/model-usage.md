@@ -1,15 +1,15 @@
-# Model and reasoning usage in TPUI
+# Model and reasoning usage in hexu
 
-The model picker shows prices without enabling Fast. The reasoning menu shows effort hints beside levels and prices below; hover rates for unit, baseline, and conditions.
+Model picker displays prices without enabling Fast; reasoning menu shows effort hints beside levels and prices below (hover rates for unit, baseline, conditions).
 
-[All docs](../README.md) · [Usage statistics](tpui.md#statistics) · [Budgets](tpui.md#budgets-and-voice) · [Refresh table](#refresh-the-api-table)
+[All docs](../README.md) · [Usage statistics](hexu-ui.md#statistics) · [Budgets](hexu-ui.md#budgets-and-voice) · [Refresh table](#refresh-the-api-table)
 
 ## Interpreting the numbers
 
-- **Effort:** changes token/call volume, not per-token price ("more tokens" = tendency). [Anthropic's example](https://platform.claude.com/docs/en/build-with-claude/thinking/examples/comparing-effort-levels) (3 runs, 1 prompt): Opus 5.5 Max used ~5-10× Extra High output tokens (that model only).
-- **Speed:** vs standard speed, same model (included usage, credits, API prices differ; differing input/output factors both shown).
+- **Effort:** changes token/call volume, not per-token rate ("more tokens" = tendency). [Anthropic example](https://platform.claude.com/docs/en/build-with-claude/thinking/examples/comparing-effort-levels) (3 runs, 1 prompt): Opus 5.5 Max used ~5–10× Extra High output tokens (that model only).
+- **Speed:** vs standard speed, same model (included usage/credits/API prices differ; differing input/output factors both shown).
 - **Model multipliers:** agent credit scale (`≈` = estimate/rounded); per-request context thresholds apply.
-- **No number:** no matching published rate; custom deployments, legacy plans, promotions, routing alter billing.
+- **No number:** no matching published rate; custom deployments, legacy plans, promotions, routing affect billing.
 
 ## Sources checked on 2026-12-29
 
@@ -22,15 +22,15 @@ The model picker shows prices without enabling Fast. The reasoning menu shows ef
 - **Gemini/Antigravity:** [thinking](https://ai.google.dev/gemini-api/docs/thinking), [controls](https://antigravity.google/docs/models/) ("Flash" alone has no speed multiplier).
 - **OpenCode/Pi/OMP/routed:** explicit provider+model ID (incl. nested); no cross-vendor fallback.
 
-ACP catalog (Auggie, Autohand, Cline, CodeBuddy, CodeWhale, Cortex Code, Corust, Crow, Deep Agents, Devin, DimCode, Dirac, Fast Agent, FX, GJC, GLM, Goose, Hermes, Hoplite, Kilo, Kimi, MiniMax, Minion, Nova, Poolside, Qwen Code, Sigit, Stakpak, TRAE, VT Code) and plugin agents (Muse, Mistral Vibe): recognized efforts + exact catalog matches. [GLM](https://docs.z.ai/devpack/overview) bills token types separately; [Devin](https://docs.devin.ai/desktop/accounts/usage) uses multiple billing systems (no single effort multiplier).
+ACP catalog (Auggie, Autohand, Cline, CodeBuddy, CodeWhale, Cortex Code, Corust, Crow, Deep Agents, Devin, DimCode, Dirac, Fast Agent, FX, GJC, GLM, Goose, Hermes, Hoplite, Kilo, Kimi, MiniMax, Minion, Nova, Poolside, Qwen Code, Sigit, Stakpak, TRAE, VT Code) + plugin agents (Muse, Mistral Vibe): recognized efforts + exact catalog matches. [GLM](https://docs.z.ai/devpack/overview) bills token types separately; [Devin](https://docs.devin.ai/desktop/accounts/usage) uses multiple billing systems (no single effort multiplier).
 
 ## Refresh the API table
 
-2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](../../native/tpui/assets/prices/LICENSE)).
+2026-12-29 verified [models.dev](https://models.dev/api.json) snapshot (10,883 models, 330 providers; SHA-256 `4797150656d9459436a2da0263f650471269e855cac4c4eac77ceb7f95dd3c8a`) → Rust table: 174 speed/tier prices (20 providers), 11 reasoning-token prices (no menu network/JSON; [license](../../native/hexu-ui/assets/prices/LICENSE)).
 
-1. `bun scripts/tpui-mode-rates.ts /path/to/api.json` (from repo root)
-2. Review [catalog.rs](../../native/tpui/src/ui/mode_rates/catalog.rs).
+1. `bun scripts/hexu-ui-mode-rates.ts /path/to/api.json` (repo root)
+2. Review [catalog.rs](../../native/hexu-ui/src/ui/mode_rates/catalog.rs).
 3. Update date, hash, counts above.
-4. Check rules/dated offers in [mode_rates.rs](../../native/tpui/src/ui/mode_rates.rs).
+4. Check rules/dated offers in [mode_rates.rs](../../native/hexu-ui/src/ui/mode_rates.rs).
 
-[Statistics refresh](tpui.md#statistics) = reporting only.
+[Statistics refresh](hexu-ui.md#statistics) = reporting only.

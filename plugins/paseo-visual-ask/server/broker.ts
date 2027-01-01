@@ -84,7 +84,7 @@ export class VisualAskBroker {
           requestId: entry.request.requestId,
           kind: entry.request.kind,
           status: "disconnected",
-          message: "All connected TPUI windows closed before Visual Ask completed.",
+          message: "All connected hexu windows closed before Visual Ask completed.",
         });
       }
     }
@@ -112,7 +112,7 @@ export class VisualAskBroker {
         requestId: "",
         kind: input.kind,
         status: "unavailable",
-        message: "No TPUI window is connected with Visual Ask support.",
+        message: "No hexu window is connected with Visual Ask support.",
       });
     }
     if (this.pending.size >= MAX_PENDING_REQUESTS) {

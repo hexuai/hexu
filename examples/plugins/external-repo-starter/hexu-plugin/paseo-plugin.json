@@ -1,0 +1,6 @@
+{
+  "id": "external-repo-starter",
+  "name": "Tool Status",
+  "description": "Show the tool's availability on the daemon.",
+  "requirements": { "paseo": ">=0.22.4" }
+}

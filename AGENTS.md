@@ -1,7 +1,6 @@
 # Repository editing rules
 
-Before completing a task, review every doc/comment edit (incl. this file), limited to affected content and relevant dependencies.
-Leave generated files, third-party files, and submodules alone.
+Before finishing, review every doc/comment edit (incl. this file), limited to affected content and dependencies. Leave generated files, third-party files, and submodules alone.
 - Cut filler/redundancy; prefer targeted edits. Merge overlaps (incl. cross-file) only when meaning, scope, applicability, and precedence match.
 - Preserve meaning, intent, constraints, invariants, requirements, prohibitions, exceptions, conditions, qualifiers, ordering, dependencies, normative terms (`MUST`, `SHOULD`, `MAY`), verification, paths, commands, refs, statuses, and decisions.
 - Leave functional code, machine-readable directives, annotations, and tooling comments unchanged.
@@ -11,38 +10,38 @@ Leave generated files, third-party files, and submodules alone.
 ## Documentation rules
 
 - **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1–3 lines; link deeper guides.
-- **Form and depth:** separate task guides (steps from start state to outcome) from references (behavior/flags/limits), or label each part clearly. Open substantial guides with an outcome summary, major sections with an orienting sentence, and order basic use (prerequisites, safe path, verification, recovery) to maintainer detail.
+- **Form and depth:** separate task guides (start state to outcome) from references (behavior/flags/limits), or label clearly. Open substantial guides with an outcome summary, major sections with an orienting sentence, ordered from basic use (prerequisites, safe path, verification, recovery) to maintainer detail.
 - **Current state:** present tense for shipped behavior; keep history, releases, and investigations in commits/PRs/research docs. Omit status labels and reasoning transcripts; keep contracts, constraints, and non-obvious rationale.
-- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split mixed paragraph walls. Reserve bold/alerts for behavior-changing clauses, risks before acting, and key UI labels.
-- **Verify claims and links:** check commands, flags, defaults, and paths against checkout; update docs with code. Use relative Markdown links without line numbers; use tags/PR numbers for history.
+- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split paragraph walls. Reserve bold/alerts for behavior-changing clauses, pre-action risks, and key UI labels.
+- **Verify claims and links:** check commands, flags, defaults, and paths against checkout; update docs with code. Use relative Markdown links without line numbers; tags/PR numbers for history.
 
 # Tooling
 
-- Use `bun` instead of `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`).
+- Use `bun` over `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`).
 - Write scripts in TypeScript (`bun`), not Python.
-- Run heavy builds/benchmarks (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs wherever possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
-- `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling tpui`.
+- Run heavy builds/benches (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs wherever possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
+- `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling hexu-ui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
-- Push `paseo` commits to `maci0/paseo` before committing the submodule pin.
+- Push `paseo` commits to `maci0/hexu-paseo` before committing the submodule pin.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
-- Pin workflow actions by commit, downloads by version and SHA-256.
-- CI macOS jobs are optional (runners can stall hours): merge/release once Linux and Windows pass. New macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT need them. Report macOS unchecked until passed.
-- Builds for other machines MUST NOT target host CPU (`build-tpui-pgo.ts` always does; `build-tp3-native.mjs` unless `--portable`).
+- Pin workflow actions by commit; downloads by version + SHA-256.
+- CI macOS jobs are optional (runners can stall hours): merge/release once Linux/Windows pass. New macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT need them. Report macOS unchecked until passed.
+- Builds for other machines MUST NOT target host CPU (`build-hexu-ui-pgo.ts` always does; `build-tp3-native.mjs` unless `--portable`).
 
 # Daemon, stored data and tests
 
-- Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME` and port.
-- Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted, and new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
-- TP wire format: `native/tpui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, `paseo/packages/protocol/src/turbopaseo*.ts`. Update all three together, version-negotiated. After changes, regenerate `native/tpui/testdata` via `bun scripts/tp-wire-fixture.ts write native/tpui/testdata` and run `make tpui-wire-check` (compares both directions with the current submodule).
-- UI code reaches a server only through `UiCommand`/`DaemonEvent`; build wire messages in `native/tpui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
+- Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME`, `HEXU_HOME` and port (`XDG_*` does not move `~/.hexu`).
+- Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted; new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
+- TP wire format: update `native/hexu-ui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts` together, version-negotiated. Regenerate `native/hexu-ui/testdata` via `bun scripts/tp-wire-fixture.ts write native/hexu-ui/testdata` and run `make hexu-ui-wire-check` (compares both directions with current submodule).
+- UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `native/hexu-ui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
 - After reconnect, resend only daemon-deduplicated commands (messages by ID); other waiting commands MUST error when disconnected/dropped.
 - Write state atomically via `session::write_private` (`0600`); pre-create private SQLite files `0600`. Open daemon/other-agent DBs and transcripts read-only.
 - Bump store version on layout/semantics changes; rebuild other-version caches; leave newer non-cache data untouched.
 - Open agent/plugin/page links via `browser::open_link` or `browser::open_external_url` (scheme-checked).
 - Under `cfg!(test)`, settings/state/cache writes and sound MUST be disabled or use temp paths. Tests missing required tools/files/env MUST fail or print not-run.
-- CI compiles `tpui` + tests on Linux/Windows/macOS, runs full suite on Linux only (subset Windows, GPU sampler macOS): report other platforms untested unless run. After editing `protocol.rs` or `turbopaseo.rs`, run `cargo test --locked` in `native/tpui/mobile`.
+- CI compiles `hexu-ui` + tests on Linux/Windows/macOS, runs full suite on Linux only (subset Windows, GPU sampler macOS): report other platforms untested unless run. After editing `protocol.rs` or `turbopaseo.rs`, run `cargo test --locked` in `native/hexu-ui/mobile`.
 
-# Interface rules (`native/tpui`)
+# Interface rules (`native/hexu-ui`)
 
 - Prefer `ui/widgets.rs`. Hand-painted controls MUST set role/name/state via `widget_info` and render keyboard focus + hover.
 - Use `Palette` colors, never literals (except art, brand marks, charts). Color-coded status MUST also use text, icon, or spoken name.
@@ -50,20 +49,20 @@ Leave generated files, third-party files, and submodules alone.
 - On request failure, revert optimistic UI, show error, and restore typed text.
 - Stop decorative motion when **Settings → Motion** is off (`motion::is_on()`).
 
-# Frame, hot path and cache rules (`native/tpui`)
+# Frame, hot path and cache rules (`native/hexu-ui`)
 
 - Whole-frame UI-thread budget: 1 ms p50/p95 (layout, tessellation, upload, submit). Frame counter shows layout only; its popup shows whole frame.
 - Before editing a hot path, name loop, frequency, input size, and measured cost (measure first if missing). Rank by cost.
 - Cut order: stale/wrong output, work that cannot reach the screen, per-frame values computed per item, per-frame allocs/copies, recomputed same-input results, cheaper evaluation. Prefer removing a stage over tuning.
 - List cost follows visible rows, never length.
 - Cross-frame caches MUST key every input read (theme, scale, font size, width, clip, atlas, revision). Use revisions/dirty flags only if every writer sets them; addresses only while immutable/alive. Bound size and prove hits by counter/test.
-- Panels/rows stay retained (`pane.rs`) and repaint on daemon events, clicks, keys, finished threads, and requested frames. Code in them MUST report what else changes the picture: state via `state.changes`, time via `pane::changes_in`, animation via `pane::moving`, pointer look without widget via `pane::zone`.
-- Exact cuts MUST keep `--bench-digest` unchanged on inputs that take both paths. For a kept result, also test changing each key input alone matches fresh. Pixel changes alter look (user decides).
+- Panels/rows stay retained (`pane.rs`) and repaint on daemon events, clicks, keys, finished threads, and requested frames. Code in them MUST report other picture changes: state (`state.changes`), time (`pane::changes_in`), animation (`pane::moving`), non-widget pointer look (`pane::zone`).
+- Exact cuts MUST keep `--bench-digest` unchanged on inputs taking both paths. For kept results, also test changing each key input alone matches fresh. Pixel changes alter look (user decides).
 - Report whole-frame instructions, cycles, and p50/p95/p99 from alternating optimized runs on identical input (not avg FPS, layout alone, or fewer ins with more cycles). Separate CPU prep and GPU time.
 - Keep retained sizes/offsets whole-pixel (sub-pixels repaint).
-- Digests exclude draw order, batching, atlas placement, paint callbacks, shaders; verify via `shot` in `TPUI_SCRIPT` with `TPUI_SHOTS`.
+- Digests exclude draw order, batching, atlas placement, paint callbacks, shaders; verify via `shot` in `HEXU_UI_SCRIPT` with `HEXU_UI_SHOTS`.
 - Prove once each new digest/pixel/cache test fails on a planted fault. Guard speedups with work-count tests, never time limits.
-- Spread within single-build runs is not a result. `--bench-scale` measures calling thread only: report worker threads when offloading and peak RAM when retaining/buffering more data. Confirm shipping claims with `release`, not `bench-fast`.
+- Within-build spread is not a result. `--bench-scale` measures calling thread only: report worker threads when offloading and peak RAM when retaining/buffering more data. Confirm shipping claims with `release`, not `bench-fast`.
 - Between input event and resulting frame: no file/socket/process I/O, full-doc parsing, or waiting on worker locks held for such work. Never drop/reorder/delay input to save a frame. Late replies MUST NOT replace newer input.
 - Motion uses elapsed time clamped after stalls (never per-frame constant); smooth with `1 - exp(-rate * dt)`. Keep clocks `f64`; subtract start before casting `f32`.
 - Repaint only on change (`request_repaint_after` next deadline; `request_repaint` only while moving). Nothing animates while hidden. Workers block on events, never poll.

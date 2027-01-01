@@ -10,6 +10,8 @@ import { stageSubscriptionImport } from "./stage-subscription-import.ts";
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/;
 const TOP_LEVEL_FILES = new Set([
   "paseo-plugin.json",
+  "index.hexu.ts",
+  "index.hexu.tsx",
   "index.client.ts",
   "index.client.tsx",
   "index.client.js",

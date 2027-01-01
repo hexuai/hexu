@@ -2,7 +2,7 @@
 set -euo pipefail
 
 target=$1
-tools="$RUNNER_TEMP/tp-cross-tools"
+tools="$RUNNER_TEMP/hexu-cross-tools"
 mkdir -p "$tools"
 export PATH="$tools:$PATH"
 
@@ -20,13 +20,13 @@ case "$target" in
     x86_64-pc-windows-msvc)
         download https://github.com/rust-cross/cargo-xwin/releases/download/v0.20.2/cargo-xwin-v0.20.2.x86_64-unknown-linux-musl.tar.gz \
             81eb698b63fc196ad0601167dbc4bd191fdf7543b48ff1ab6cded6eb354f92bd
-        if [[ ! -f "$RUNNER_TEMP/tp-xwin/xwin/DONE" ]]; then
+        if [[ ! -f "$RUNNER_TEMP/hexu-xwin/xwin/DONE" ]]; then
             download https://github.com/Jake-Shadle/xwin/releases/download/0.8.0/xwin-0.8.0-x86_64-unknown-linux-musl.tar.gz \
                 8a354e12475dd154d0a2d3084eefd2c105f872ec8062965baaa7e9f2f76fe611
-            cache=$(mktemp -d "$RUNNER_TEMP/tp-xwin-download.XXXXXX")
+            cache=$(mktemp -d "$RUNNER_TEMP/hexu-xwin-download.XXXXXX")
             manifest_id=f026598c793676fad0c8dfd413108f108123689687c6f04063d6d8119c11bcb4
             manifest_url="https://download.visualstudio.microsoft.com/download/pr/818333a1-5ddd-4c7f-90ab-8c5c9d9fe944/$manifest_id/VisualStudio.vsman"
-            mkdir -p "$cache/dl" "$RUNNER_TEMP/tp-xwin"
+            mkdir -p "$cache/dl" "$RUNNER_TEMP/hexu-xwin"
             manifest="$cache/dl/pkg_manifest_$manifest_id.vsman"
             curl -fsSL --retry 3 "$manifest_url" -o "$manifest"
             printf '%s  %s\n' bd78f6c7cb9edc1e9247ef071a42c47fb0a5fe5c5636a118744c8388d801dae1 "$manifest" | sha256sum --check
@@ -39,14 +39,14 @@ JSON
                 --crt-version 14.44.17.14 --sdk-version 10.0.22621 splat --output "$cache/splat"
             # cargo-xwin 0.20.2 uses this marker to reuse the splat without downloading another SDK.
             echo x86_64 > "$cache/splat/DONE"
-            mv "$cache/splat" "$RUNNER_TEMP/tp-xwin/xwin"
+            mv "$cache/splat" "$RUNNER_TEMP/hexu-xwin/xwin"
             rm -rf "$cache"
         fi
         for tool in clang lld-link llvm-lib llvm-rc llvm-readobj; do
             command -v "$tool"
         done
         {
-            echo "XWIN_CACHE_DIR=$RUNNER_TEMP/tp-xwin"
+            echo "XWIN_CACHE_DIR=$RUNNER_TEMP/hexu-xwin"
             echo 'XWIN_ARCH=x86_64'
             echo 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link'
             echo 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static'

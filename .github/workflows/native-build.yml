@@ -13,14 +13,14 @@ on:
         description: Verify with a build that is not optimized, and skip what passed before
         type: boolean
         default: false
-      tpui_only:
+      hexu_ui_only:
         type: boolean
         default: false
       compare_performance:
         type: boolean
         default: false
       release_tag:
-        description: Optional release tag to bake into TPUI_RELEASE on manual rehearsals
+        description: Optional release tag to bake into HEXU_UI_RELEASE on manual rehearsals
         type: string
         default: ''
 
@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
-  # A build with it looks for newer releases and installs them (native/tpui/src/releases.rs).
-  TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag || '' }}
+  # A build with it looks for newer releases and installs them (native/hexu-ui/src/releases.rs).
+  HEXU_UI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag || '' }}
 
 jobs:
   # A quick run leaves out the jobs that passed with the same files, here or on main.
@@ -42,9 +42,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      tpui: ${{ steps.inputs.outputs.build_tpui == 'true' && !(steps.tpui-linux-x64.outputs.cache-hit == 'true' && steps.tpui-windows-x64.outputs.cache-hit == 'true') }}
+      hexu-ui: ${{ steps.inputs.outputs.build_hexu_ui == 'true' && !(steps.hexu-ui-linux-x64.outputs.cache-hit == 'true' && steps.hexu-ui-windows-x64.outputs.cache-hit == 'true') }}
       porffor: ${{ steps.inputs.outputs.build_porffor == 'true' && !(steps.porffor-linux-x64.outputs.cache-hit == 'true' && steps.porffor-windows-x64.outputs.cache-hit == 'true') }}
-      tpui_inputs: ${{ steps.inputs.outputs.tpui }}
+      hexu_ui_inputs: ${{ steps.inputs.outputs.hexu_ui }}
       porffor_inputs: ${{ steps.inputs.outputs.porffor }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -60,17 +60,17 @@ jobs:
         run: |
           common=(.github/workflows/native-build.yml .github/workflows/native-build-macos.yml
             .github/workflows/porffor-release.yml .github/actions/zig-cache .github/actions/cargo-cache Makefile scripts/zig-cc.sh)
-          tpui=(native/tpui native/ghostty scripts/ci-source-times.sh
-            scripts/tpui-licenses.py scripts/tpui-link.ts scripts/tpui-pgo.ts scripts/tpui-session.ts
-            scripts/tpui-session-daemon.ts scripts/tpui-update-check.ts)
-          porffor=(.gitmodules install.sh patches paseo plugins porffor-revision tp/VERSION src/tp
+          hexu_ui=(native/hexu-ui native/ghostty scripts/ci-source-times.sh
+            scripts/hexu-ui-licenses.py scripts/hexu-ui-link.ts scripts/hexu-ui-pgo.ts scripts/hexu-ui-session.ts
+            scripts/hexu-ui-session-daemon.ts scripts/hexu-ui-update-check.ts)
+          porffor=(.gitmodules examples/plugins install.sh patches paseo plugins porffor-revision hexu/VERSION src/hexu
             native/porffor native/pty native/sherpa native/single native/static native/tp3-napi
-            native/transcribe native/xterm native/tpui/src/protocol.rs native/tpui/src/turbopaseo.rs
-            native/tpui/standard-paseo.ts native/tpui/skills native/tpui/testdata
+            native/transcribe native/xterm native/hexu-ui/src/protocol.rs native/hexu-ui/src/turbopaseo.rs
+            native/hexu-ui/standard-paseo.ts native/hexu-ui/skills native/hexu-ui/src/skills/catalog.rs native/hexu-ui/testdata
             scripts/build-porffor-plugin-so.mjs scripts/plugin-host scripts/build-tp3-native.mjs scripts/install.test.ts
             ':(glob)scripts/porffor-*check.*' scripts/porffor-replay.py scripts/precompile-bundled-plugins.ts
             scripts/single-licenses.ts scripts/stage-bundled-plugins.ts scripts/static-libs.sh
-            scripts/tp-check.py scripts/tp-wire-fixture.ts scripts/transcribe-release.ts)
+            scripts/hexu-check.py scripts/tp-wire-fixture.ts scripts/transcribe-release.ts)
 
           # Checkout gives PRs a merge commit whose first parent is the base.
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then BASE=$(git rev-parse HEAD^1); fi
@@ -88,23 +88,23 @@ jobs:
             fi
           }
           {
-            record tpui "${common[@]}" "${tpui[@]}"
+            record hexu_ui "${common[@]}" "${hexu_ui[@]}"
             record porffor "${common[@]}" "${porffor[@]}"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: tpui-linux-x64
-        if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_tpui == 'true'
+        id: hexu-ui-linux-x64
+        if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_hexu_ui == 'true'
         with:
           path: passed.txt
-          key: passed-tpui-linux-x64-${{ steps.inputs.outputs.tpui }}
+          key: passed-hexu-ui-linux-x64-${{ steps.inputs.outputs.hexu_ui }}
           enableCrossOsArchive: true
           lookup-only: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: tpui-windows-x64
-        if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_tpui == 'true'
+        id: hexu-ui-windows-x64
+        if: inputs.quick && !inputs.macos && steps.inputs.outputs.build_hexu_ui == 'true'
         with:
           path: passed.txt
-          key: passed-tpui-windows-x64-${{ steps.inputs.outputs.tpui }}
+          key: passed-hexu-ui-windows-x64-${{ steps.inputs.outputs.hexu_ui }}
           enableCrossOsArchive: true
           lookup-only: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -124,10 +124,10 @@ jobs:
           enableCrossOsArchive: true
           lookup-only: true
 
-  tpui:
-    name: Package tpui for ${{ matrix.label }}
+  hexu-ui:
+    name: Package hexu-ui for ${{ matrix.label }}
     needs: plan
-    if: ${{ !inputs.macos && needs.plan.outputs.tpui == 'true' }}
+    if: ${{ !inputs.macos && needs.plan.outputs.hexu-ui == 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -146,7 +146,7 @@ jobs:
             zig: x86_64-windows
             zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
             rust_targets: x86_64-pc-windows-msvc
-    steps: &tpui_steps
+    steps: &hexu_ui_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
@@ -181,11 +181,11 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
       - uses: ./.github/actions/zig-cache
         with:
-          workload: tpui
+          workload: hexu-ui
       - uses: ./.github/actions/cargo-cache
         with:
-          crate: tpui
-          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('native/hexu-ui/Cargo.lock') }}
       - name: Build faster, as nothing gets published
         if: inputs.quick
         shell: bash
@@ -200,7 +200,7 @@ jobs:
         id: key
         shell: bash
         run: |
-          printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+          printf 'ghostty=%s\n' "$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
           printf 'day=%s\n' "$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ghostty
@@ -215,30 +215,30 @@ jobs:
         if: inputs.quick
         with:
           path: &built |
-            builds/tpui-target
-            builds/tpui/tpui-licenses.txt
-          key: tpui-quick-rust1.101-${{ matrix.host }}-O0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}-${{ steps.key.outputs.day }}
+            builds/hexu-ui-target
+            builds/hexu-ui/hexu-ui-licenses.txt
+          key: hexu-ui-quick-rust1.101-${{ matrix.host }}-O0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml') }}-${{ steps.key.outputs.day }}
           restore-keys: |
-            tpui-quick-rust1.101-${{ matrix.host }}-O0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}-
-            tpui-quick-rust1.101-${{ matrix.host }}-O0-
+            hexu-ui-quick-rust1.101-${{ matrix.host }}-O0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml') }}-
+            hexu-ui-quick-rust1.101-${{ matrix.host }}-O0-
       - name: Keep what is built already
         if: inputs.quick
         shell: bash
-        run: scripts/ci-source-times.sh restore builds/tpui-target native/tpui
+        run: scripts/ci-source-times.sh restore builds/hexu-ui-target native/hexu-ui
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !inputs.quick }}
         with:
-          path: builds/tpui-target
-          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts', 'scripts/tpui-link.ts') }}
+          path: builds/hexu-ui-target
+          key: hexu-ui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml', 'Makefile', 'scripts/hexu-ui-pgo.ts', 'scripts/hexu-ui-link.ts') }}
           restore-keys: |
-            tpui-release-${{ matrix.host }}-1.101.0-
+            hexu-ui-release-${{ matrix.host }}-1.101.0-
       # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: flatpak
         if: runner.os == 'Linux'
         with:
           path: ~/.local/share/flatpak/repo
-          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('native/tpui/linux/io.github.maci0.tpui.yml') }}
+          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('native/hexu-ui/linux/ai.hexu.app.yml') }}
           restore-keys: |
             flatpak-runtime-${{ runner.arch }}-
       - name: Install packaging tools (Linux)
@@ -246,7 +246,7 @@ jobs:
         run: |
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          # The build of tpui runs meanwhile.
+          # The build of hexu-ui runs meanwhile.
           cat > "$RUNNER_TEMP/flatpak.sh" <<'EOF'
           sudo apt-get update &&
             sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers &&
@@ -256,7 +256,7 @@ jobs:
           echo $? > "$RUNNER_TEMP/flatpak.status"
           EOF
           nohup bash "$RUNNER_TEMP/flatpak.sh" > "$RUNNER_TEMP/flatpak.log" 2>&1 &
-      - name: Install what records the profile of tpui (Linux)
+      - name: Install what records the profile of hexu-ui (Linux)
         if: ${{ runner.os == 'Linux' && !inputs.quick }}
         run: |
           rustup component add llvm-tools
@@ -268,7 +268,7 @@ jobs:
       - name: Prepare the Flatpak runtime
         if: runner.os == 'Linux'
         run: |
-          if ${{ inputs.quick }}; then make -j2 tpui-dist; fi
+          if ${{ inputs.quick }}; then make -j2 hexu-ui-dist; fi
           timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/flatpak.status" ]; do sleep 1; done'
           tail -n 20 "$RUNNER_TEMP/flatpak.log"
           test "$(cat "$RUNNER_TEMP/flatpak.status")" = 0
@@ -282,33 +282,33 @@ jobs:
         run: |
           # The check of updates needs another commit of the app. Each bundle takes a core for a minute.
           cat > "$RUNNER_TEMP/new.sh" <<'EOF'
-          app=io.github.maci0.tpui
+          app=ai.hexu.app
           mkdir "$RUNNER_TEMP/new"
           until [ -e "builds/flatpak/repo/refs/heads/app/$app/x86_64/stable" ]; do sleep 1; done
           flatpak build-export --subject=new "$RUNNER_TEMP/new/repo" builds/flatpak/app stable &&
-            flatpak build-bundle "$RUNNER_TEMP/new/repo" "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" $app stable
+            flatpak build-bundle "$RUNNER_TEMP/new/repo" "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" $app stable
           echo $? > "$RUNNER_TEMP/new.status"
           EOF
           nohup bash "$RUNNER_TEMP/new.sh" > "$RUNNER_TEMP/new.log" 2>&1 &
           if ${{ inputs.quick }}; then
-            make -j2 -o tpui tpui-appimage tpui-flatpak
+            make -j2 -o hexu-ui hexu-ui-appimage hexu-ui-flatpak
           else
-            make -j2 tpui-dist tpui-appimage tpui-flatpak TPUI_PGO=1
+            make -j2 hexu-ui-dist hexu-ui-appimage hexu-ui-flatpak HEXU_UI_PGO=1
           fi
           (cd dist && sha256sum -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/hexu-ui/Cargo.toml | head -1)
           # Both run on what a distribution with the oldest supported glibc has.
-          newest=$(objdump -T builds/tpui/tpui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          newest=$(objdump -T builds/hexu-ui/hexu-ui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
-          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage --version)" = "tpui $version"
-          flatpak install --user -y --noninteractive dist/tpui-*.flatpak
-          test "$(flatpak run io.github.maci0.tpui --version)" = "tpui $version"
-          # What `tp install` asks of the program, which says so without a display.
+          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage --version)" = "hexu-ui $version"
+          flatpak install --user -y --noninteractive dist/hexu-ui-*.flatpak
+          test "$(flatpak run ai.hexu.app --version)" = "hexu-ui $version"
+          # What `hexu install` asks of the program, which says so without a display.
           mkdir "$RUNNER_TEMP/desktop"
-          dist/tpui-linux-x64 desktop-files "$RUNNER_TEMP/desktop"
-          test -s "$RUNNER_TEMP/desktop/turbopaseo.desktop"
-          (env -u DISPLAY -u WAYLAND_DISPLAY dist/tpui-linux-x64 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"
-          grep -qi display "$RUNNER_TEMP/tpui.log"
+          dist/hexu-ui-linux-x64 desktop-files "$RUNNER_TEMP/desktop"
+          test -s "$RUNNER_TEMP/desktop/hexu.desktop"
+          (env -u DISPLAY -u WAYLAND_DISPLAY dist/hexu-ui-linux-x64 2>&1 || true) | tee "$RUNNER_TEMP/hexu-ui.log"
+          grep -qi display "$RUNNER_TEMP/hexu-ui.log"
           # A program that cannot open a window ends with an error, so staying up is the check.
           stays_up() {
             local display="$1"
@@ -322,66 +322,68 @@ jobs:
             ' _ "$@" || status=$?
             test "$status" -eq 124
           }
-          stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage
-          stays_up 102 dbus-run-session flatpak run io.github.maci0.tpui
+          stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage
+          stays_up 102 dbus-run-session flatpak run ai.hexu.app
       - name: Verify that the AppImage and the Flatpak update themselves
         if: runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
-          app=io.github.maci0.tpui
-          cp dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage"
-          xvfb-run -n 103 node scripts/tpui-update-check.ts dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage" & appimage=$!
+          app=ai.hexu.app
+          cp dist/hexu-ui-linux-x64.AppImage "$RUNNER_TEMP/hexu-ui.AppImage"
+          # A home of its own, as only one hexu-ui of a home updates at a time.
+          xvfb-run -n 103 node scripts/hexu-ui-update-check.ts dist/hexu-ui-linux-x64.AppImage \
+            env HEXU_HOME="$RUNNER_TEMP/appimage-home" "$RUNNER_TEMP/hexu-ui.AppImage" & appimage=$!
           before=$(flatpak info --user --show-commit $app)
           timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/new.status" ]; do sleep 1; done'
           cat "$RUNNER_TEMP/new.log"
           test "$(cat "$RUNNER_TEMP/new.status")" = 0
           # The new version gets its variables from the session bus, so the check has to start that too,
           # and it needs the bus after the old version has ended.
-          xvfb-run -n 104 node scripts/tpui-update-check.ts \
-            "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
+          xvfb-run -n 104 node scripts/hexu-ui-update-check.ts \
+            "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
           test "$(flatpak info --user --show-commit $app)" != "$before"
           wait "$appimage"
       - name: Build and verify the disk image
         if: runner.os == 'macOS'
         run: |
-          make tpui-dmg
+          make hexu-ui-dmg
           (cd dist && shasum -a 256 -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/hexu-ui/Cargo.toml | head -1)
           mount="$RUNNER_TEMP/dmg"
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/hexu-ui-*.dmg
           test "$(readlink "$mount/Applications")" = /Applications
-          app="$mount/TurboPaseo.app"
+          app="$mount/hexu.app"
           codesign --verify --strict --deep "$app"
-          test "$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")" = "TurboPaseo"
-          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "TurboPaseo"
+          test "$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")" = "hexu"
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "hexu"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
-          lipo "$app/Contents/MacOS/TPUI" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/hexu-ui" -verify_arch arm64 x86_64
           for arch in arm64 x86_64; do
-            vtool -arch "$arch" -show-build "$app/Contents/MacOS/TPUI" | grep -E 'minos 13.0'
+            vtool -arch "$arch" -show-build "$app/Contents/MacOS/hexu-ui" | grep -E 'minos 13.0'
           done
-          if otool -L "$app/Contents/MacOS/TPUI" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
-          test "$("$app/Contents/MacOS/TPUI" --version)" = "tpui $version"
+          if otool -L "$app/Contents/MacOS/hexu-ui" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+          test "$("$app/Contents/MacOS/hexu-ui" --version)" = "hexu-ui $version"
           # It has to stay up with a window, started like a double click does.
           open -n "$app" --args --url ws://127.0.0.1:1/ws
           sleep 15
-          pgrep -f "$app/Contents/MacOS/TPUI"
-          swift native/tpui/macos/window-check.swift
-          screencapture -x "$RUNNER_TEMP/tpui.png" || true
-          pkill -f "$app/Contents/MacOS/TPUI"
-          ditto "$app" /Applications/TurboPaseo.app
+          pgrep -f "$app/Contents/MacOS/hexu-ui"
+          swift native/hexu-ui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/hexu.png" || true
+          pkill -f "$app/Contents/MacOS/hexu-ui"
+          ditto "$app" /Applications/hexu.app
           hdiutil detach -quiet "$mount"
       - name: Verify that the app updates itself
         if: runner.os == 'macOS'
         run: |
-          exe=/Applications/TurboPaseo.app/Contents/MacOS/TPUI
+          exe=/Applications/hexu.app/Contents/MacOS/hexu-ui
           before=$(stat -f %i "$exe")
-          node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
+          node scripts/hexu-ui-update-check.ts dist/hexu-ui-macos.dmg "$exe"
           test "$(stat -f %i "$exe")" != "$before"
-          codesign --verify --strict --deep /Applications/TurboPaseo.app
-          swift native/tpui/macos/window-check.swift
-          screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
-          test ! -e /Applications/.TurboPaseo.app.update
+          codesign --verify --strict --deep /Applications/hexu.app
+          swift native/hexu-ui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/hexu-ui-updated.png" || true
+          test ! -e /Applications/.hexu.app.update
           pkill -f "$exe"
       - name: Build and verify the program for Windows
         if: runner.os == 'Windows'
@@ -391,42 +393,42 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
         run: |
           lld-link --version
-          mingw32-make tpui-exe PYTHON=python
+          mingw32-make hexu-ui-exe PYTHON=python
           (cd dist && sha256sum -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
-          test "$(dist/tpui-windows-x64.exe --version)" = "tpui $version"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/hexu-ui/Cargo.toml | head -1)
+          test "$(dist/hexu-ui-windows-x64.exe --version)" = "hexu-ui $version"
           # It opens no console, and needs only libraries that every Windows has.
-          objdump -p dist/tpui-windows-x64.exe > "$RUNNER_TEMP/tpui.txt"
-          grep -E 'Subsystem.*Windows GUI' "$RUNNER_TEMP/tpui.txt"
-          grep 'DLL Name' "$RUNNER_TEMP/tpui.txt"
-          if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tpui.txt"; then exit 1; fi
+          objdump -p dist/hexu-ui-windows-x64.exe > "$RUNNER_TEMP/hexu-ui.txt"
+          grep -E 'Subsystem.*Windows GUI' "$RUNNER_TEMP/hexu-ui.txt"
+          grep 'DLL Name' "$RUNNER_TEMP/hexu-ui.txt"
+          if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/hexu-ui.txt"; then exit 1; fi
           # Embedded PE resources (.rsrc): app icon, VS_VERSION_INFO, and DPI/UAC manifest.
-          objdump -h dist/tpui-windows-x64.exe | grep -E '[[:space:]]\.rsrc[[:space:]]'
-          grep -E 'Entry 2 [0-9a-fA-F]+ [0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]* Resource Directory \[\.rsrc\]' "$RUNNER_TEMP/tpui.txt"
+          objdump -h dist/hexu-ui-windows-x64.exe | grep -E '[[:space:]]\.rsrc[[:space:]]'
+          grep -E 'Entry 2 [0-9a-fA-F]+ [0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]* Resource Directory \[\.rsrc\]' "$RUNNER_TEMP/hexu-ui.txt"
       - name: Verify that the program updates itself (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/installed"
-          exe="$RUNNER_TEMP/installed/TurboPaseo.exe"
-          cp dist/tpui-windows-x64.exe "$exe"
+          exe="$RUNNER_TEMP/installed/hexu-ui.exe"
+          cp dist/hexu-ui-windows-x64.exe "$exe"
           # Windows itself does not set HOME.
-          env -u HOME node scripts/tpui-update-check.ts dist/tpui-windows-x64.exe \
+          env -u HOME node scripts/hexu-ui-update-check.ts dist/hexu-ui-windows-x64.exe \
             "$exe" --url ws://127.0.0.1:1/ws
           # The replaced program is gone and the renamed executable stays in place.
-          test "$(ls -A "$RUNNER_TEMP/installed")" = TurboPaseo.exe
-          powershell -NoProfile -ExecutionPolicy Bypass -File native/tpui/windows/window-check.ps1 \
-            "$exe" "$RUNNER_TEMP\\tpui-updated.png"
+          test "$(ls -A "$RUNNER_TEMP/installed")" = hexu-ui.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File native/hexu-ui/windows/window-check.ps1 \
+            "$exe" "$RUNNER_TEMP\\hexu-ui-updated.png"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: porffor-tpui-${{ matrix.host }}
-          path: dist/tpui-*
+          name: porffor-hexu-ui-${{ matrix.host }}
+          path: dist/hexu-ui-*
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && runner.os != 'Linux' }}
         with:
-          name: tpui-${{ matrix.host }}-screenshot
-          path: ${{ runner.temp }}/tpui*.png
+          name: hexu-ui-${{ matrix.host }}-screenshot
+          path: ${{ runner.temp }}/hexu-ui*.png
           if-no-files-found: ignore
       # Pull requests read the caches of main and save none, which would push those out.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -437,7 +439,7 @@ jobs:
       - name: List what was built
         if: inputs.quick && github.event_name != 'pull_request' && steps.built.outputs.cache-hit != 'true'
         shell: bash
-        run: scripts/ci-source-times.sh save builds/tpui-target native/tpui
+        run: scripts/ci-source-times.sh save builds/hexu-ui-target native/hexu-ui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: inputs.quick && github.event_name != 'pull_request' && steps.built.outputs.cache-hit != 'true'
         with:
@@ -451,13 +453,13 @@ jobs:
         if: inputs.quick
         with:
           path: passed.txt
-          key: passed-tpui-${{ matrix.host }}-${{ needs.plan.outputs.tpui_inputs }}
+          key: passed-hexu-ui-${{ matrix.host }}-${{ needs.plan.outputs.hexu_ui_inputs }}
           enableCrossOsArchive: true
 
-  tpui-macos:
-    name: Package tpui for ${{ matrix.label }}
+  hexu-ui-macos:
+    name: Package hexu-ui for ${{ matrix.label }}
     needs: plan
-    if: ${{ inputs.macos && needs.plan.outputs.tpui == 'true' }}
+    if: ${{ inputs.macos && needs.plan.outputs.hexu-ui == 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     continue-on-error: true
@@ -471,11 +473,11 @@ jobs:
             zig: aarch64-macos
             zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
             rust_targets: aarch64-apple-darwin x86_64-apple-darwin
-    steps: *tpui_steps
+    steps: *hexu_ui_steps
 
-  tpui-tests:
-    name: Test the optimized tpui
-    if: ${{ !inputs.macos && !inputs.quick && !inputs.tpui_only }}
+  hexu-ui-tests:
+    name: Test the optimized hexu-ui
+    if: ${{ !inputs.macos && !inputs.quick && !inputs.hexu_ui_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -496,14 +498,14 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
       - uses: ./.github/actions/zig-cache
         with:
-          workload: tpui
+          workload: hexu-ui
       - uses: ./.github/actions/cargo-cache
         with:
-          crate: tpui
-          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('native/hexu-ui/Cargo.lock') }}
       - name: Name the cache
         id: key
-        run: printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+        run: printf 'ghostty=%s\n' "$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: builds/ghostty-vt*
@@ -511,21 +513,21 @@ jobs:
           restore-keys: ghostty-linux-x64-0.17.1-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: native/tpui/target
-          key: tpui-release-tests-linux-x64-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}
+          path: native/hexu-ui/target
+          key: hexu-ui-release-tests-linux-x64-1.101.0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml') }}
           restore-keys: |
-            tpui-release-tests-linux-x64-1.101.0-
+            hexu-ui-release-tests-linux-x64-1.101.0-
       - name: Test
         run: |
-          make tpui-ghostty
-          cd native/tpui
-          TPUI_GHOSTTY_PREFIX="$GITHUB_WORKSPACE/builds/ghostty-vt" cargo test --release --locked
+          make hexu-ui-ghostty
+          cd native/hexu-ui
+          HEXU_UI_GHOSTTY_PREFIX="$GITHUB_WORKSPACE/builds/ghostty-vt" cargo test --release --locked
 
   build:
     needs: plan
-    if: ${{ !inputs.macos && !inputs.tpui_only && needs.plan.outputs.porffor == 'true' }}
+    if: ${{ !inputs.macos && !inputs.hexu_ui_only && needs.plan.outputs.porffor == 'true' }}
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.host == 'linux-x64' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && vars.HEXU_SORTIE_RUNNER == '1' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -563,7 +565,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
-      - name: Install Rust for tp and the release unpacker
+      - name: Install Rust for hexu and the release unpacker
         shell: bash
         run: |
           rustup toolchain install 1.101.0 --profile minimal
@@ -573,38 +575,38 @@ jobs:
               rustup target add x86_64-unknown-linux-musl
               sudo apt-get update
               sudo apt-get install -y musl-tools
-              echo TP_RUST_TARGET=x86_64-unknown-linux-musl >> "$GITHUB_ENV"
+              echo HEXU_RUST_TARGET=x86_64-unknown-linux-musl >> "$GITHUB_ENV"
               ;;
             Windows) rustup target add x86_64-pc-windows-msvc ;;
           esac
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'pull_request'
         with:
-          path: src/tp/target
-          key: tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/tp/Cargo.lock', 'native/single/Cargo.lock') }}
+          path: src/hexu/target
+          key: hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/hexu/Cargo.lock', 'native/single/Cargo.lock') }}
           restore-keys: |
-            tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
+            hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'pull_request'
         with:
-          path: src/tp/target
-          key: tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/tp/Cargo.lock', 'native/single/Cargo.lock') }}
+          path: src/hexu/target
+          key: hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/hexu/Cargo.lock', 'native/single/Cargo.lock') }}
           restore-keys: |
-            tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
+            hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
       - uses: ./.github/actions/cargo-cache
         with:
-          crate: tp
-          lock-hash: ${{ hashFiles('src/tp/Cargo.lock') }}
-      - name: Test tp
-        working-directory: src/tp
+          crate: hexu
+          lock-hash: ${{ hashFiles('src/hexu/Cargo.lock') }}
+      - name: Test hexu
+        working-directory: src/hexu
         run: cargo test --locked
       - name: Check release version
         if: github.ref_type == 'tag'
         shell: bash
         run: |
           version=$(node -p 'require("./paseo/packages/server/package.json").version')
-          # Optional -tp and -N suffixes mark TurboPaseo builds of the same Paseo version.
-          [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-tp)?(-[1-9][0-9]*)?$ ]]
+          # Optional -hexu and -N suffixes mark hexu builds of the same Paseo version.
+          [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-hexu)?(-[1-9][0-9]*)?$ ]]
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/zig-archive
@@ -776,7 +778,7 @@ jobs:
               tar -cf builds/paseo-packages.tar -C paseo --null -T -
           fi
           make "${side_by_side[@]}" dist UI= PASEO_IS_BUILT=1
-          make tp-check
+          make hexu-check
           if [ "$RUNNER_OS" = Linux ]; then make porffor-plugin-error-check; fi
           if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
       - name: Verify the installed archive
@@ -798,38 +800,38 @@ jobs:
             if [[ "$HOST_NAME" == windows-* ]]; then exe=".exe"; fi
             cd dist
             version=$(node -p 'require("../paseo/packages/server/package.json").version')
-            archive="paseo-tp-$HOST_NAME$exe"
-            sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
+            archive="hexud-$HOST_NAME$exe"
+            sha256_check "$archive.sha256" "hexu-$HOST_NAME$exe.sha256"
             prefix="${RUNNER_TEMP//\\//}/installed"
             paseo_home="$prefix/paseo-home"
             if [[ "$HOST_NAME" == windows-* ]]; then
               windows_root=$(cygpath -u "$SYSTEMROOT")
               clean_path="$windows_root/System32:$windows_root"
-              PATH="$clean_path" PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
-              candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
+              PATH="$clean_path" PASEO_HOME="$paseo_home" HEXU_PREFIX="$prefix" "./hexu-$HOST_NAME$exe" install "$archive"
+              candidate="$prefix/opt/hexu/paseo-$version-porffor-$HOST_NAME/hexud.exe"
               test "$(PATH="$clean_path" "$candidate" --version)" = "$version"
-              test "$(PATH="$clean_path" "${candidate%-tp.exe}.exe" --version)" = "$version"
+              test "$(PATH="$clean_path" "${candidate%hexud.exe}paseo.exe" --version)" = "$version"
             else
               if [ "$HOST_NAME" = linux-x64 ]; then
-                # Stands in for the program of the tpui job, which checks its side of this.
+                # Stands in for the program of the hexu-ui job, which checks its side of this.
                 # shellcheck disable=SC2016
-                printf '%s\n' '#!/bin/sh' 'if [ "$1" = desktop-files ]; then echo "[Desktop Entry]" > "$2/turbopaseo.desktop"; else echo stand-in; fi' > tpui-linux-x64
-                chmod 755 tpui-linux-x64
-                sha256sum tpui-linux-x64 > tpui-linux-x64.sha256
+                printf '%s\n' '#!/bin/sh' 'if [ "$1" = desktop-files ]; then echo "[Desktop Entry]" > "$2/hexu.desktop"; else echo stand-in; fi' > hexu-ui-linux-x64
+                chmod 755 hexu-ui-linux-x64
+                sha256sum hexu-ui-linux-x64 > hexu-ui-linux-x64.sha256
               fi
-              PATH=/usr/bin:/bin PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
-              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo-tp" --version)" = "$version"
+              PATH=/usr/bin:/bin PASEO_HOME="$paseo_home" HEXU_PREFIX="$prefix" "./hexu-$HOST_NAME" install "$archive"
+              test "$(PATH=/usr/bin:/bin "$prefix/bin/hexud" --version)" = "$version"
               test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
-              test "$(readlink "$(dirname "$(readlink -f "$prefix/bin/paseo")")/paseo")" = paseo-tp
+              test "$(readlink "$(dirname "$(readlink -f "$prefix/bin/paseo")")/paseo")" = hexud
               if [ "$HOST_NAME" = linux-x64 ]; then
-                rm -f tpui-linux-x64 tpui-linux-x64.sha256
-                test "$("$prefix/bin/tpui")" = stand-in
+                rm -f hexu-ui-linux-x64 hexu-ui-linux-x64.sha256
+                test "$("$prefix/bin/hexu-ui")" = stand-in
               fi
-              candidate=$(readlink -f "$prefix/bin/paseo-tp")
+              candidate=$(readlink -f "$prefix/bin/hexud")
             fi
             for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-manager paseo-subscriptions paseo-yolo sortie; do
               test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
-              test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
+              test -f "$paseo_home/plugins/$plugin/.hexu-bundled"
             done
             if [ "$HOST_NAME" = linux-x64 ]; then
               for dir in "${candidate%/*}"/plugins/*; do
@@ -847,14 +849,14 @@ jobs:
                 printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
               done
             fi
-            test -f "$paseo_home/plugins/.turbopaseo-seeded.json"
+            test -f "$paseo_home/plugins/.hexu-seeded.json"
             test -f "$paseo_home/config.json"
             if [ "$HOST_NAME" = linux-x64 ]; then
-              # All but tpui and paseo-transcribe, which load the graphics driver, run without the
+              # All but hexu-ui and paseo-transcribe, which load the graphics driver, run without the
               # system's libraries.
               newest=$(objdump -T "${candidate%/*}/paseo-transcribe" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
               printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
-              for bin in "tp-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
+              for bin in "hexu-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
                 if [[ "$bin" == */paseo-transcribe ]]; then continue; fi
                 if readelf -lW "$bin" | grep INTERP; then
                   echo "$bin is not static" >&2
@@ -866,7 +868,7 @@ jobs:
             if [ "$(uname -s)" = "Darwin" ]; then
               for bin in "$candidate" "$(dirname "$candidate")/paseo-daemon" \
                 "$(dirname "$candidate")/paseo-worker" "$(dirname "$candidate")/paseo-terminal-worker" \
-                "$(dirname "$candidate")/paseo-speech-worker" "$PWD/dist/tp-$HOST_NAME"; do
+                "$(dirname "$candidate")/paseo-speech-worker" "$PWD/dist/hexu-$HOST_NAME"; do
                 if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local/opt'; then
                   echo "Unexpected Homebrew dynamic library dependency in $bin" >&2
                   exit 1
@@ -903,15 +905,15 @@ jobs:
         with:
           name: porffor-${{ matrix.host }}
           path: |
-            dist/paseo-tp-${{ matrix.host }}*
-            dist/tp-${{ matrix.host }}*
+            dist/hexud-${{ matrix.host }}*
+            dist/hexu-${{ matrix.host }}*
             dist/licenses-${{ matrix.host }}.txt
           if-no-files-found: error
 
       - name: Compare with Node Paseo
         if: ${{ !cancelled() && inputs.compare_performance && steps.archive_verification.outputs.smoke_passed == 'true' }}
         run: |
-          candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/paseo-tp")
+          candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/hexud")
           web="$(dirname "$candidate")/web-ui"
           version=$(node -p 'require("./paseo/packages/cli/package.json").version')
           baseline="$RUNNER_TEMP/paseo-node"
@@ -986,7 +988,7 @@ jobs:
 
   build-macos:
     needs: plan
-    if: ${{ inputs.macos && !inputs.tpui_only && needs.plan.outputs.porffor == 'true' }}
+    if: ${{ inputs.macos && !inputs.hexu_ui_only && needs.plan.outputs.porffor == 'true' }}
     name: Build and verify ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150

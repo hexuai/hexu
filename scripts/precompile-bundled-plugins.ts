@@ -1,4 +1,4 @@
-// Run after staging so the hash covers exactly the files tp installs.
+// Run after staging so the hash covers exactly the files hexu installs.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const builder = fileURLToPath(new URL("./build-porffor-plugin-so.mjs", import.meta.url));
-const entries = ["index.client.tsx", "index.client.ts", "index.client.jsx", "index.client.js"];
+const entries = ["index.hexu.tsx", "index.hexu.ts", "index.client.tsx", "index.client.ts", "index.client.jsx", "index.client.js"];
 
 function sha256(path: string) {
   return createHash("sha256").update(readFileSync(path)).digest();
@@ -20,7 +20,7 @@ export function sourceHash(root: string): string {
     files.sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)));
     for (const file of files) {
       const path = prefix + file.name;
-      if (path === ".turbopaseo-bundled") continue;
+      if (path === ".hexu-bundled") continue;
       if (file.isDirectory()) {
         hash.update(`D:${path}\0`);
         visit(path + "/");
@@ -41,7 +41,7 @@ function compile(entry: string, output: string) {
 
 export function precompileBundledPlugins(release: string, build = compile) {
   if (process.platform !== "linux" || process.arch !== "x64") {
-    throw new Error("The portable TPUI plugin builder requires Linux x64");
+    throw new Error("The portable hexu-ui plugin builder requires Linux x64");
   }
   const plugins = join(release, "plugins");
   const out = join(release, "aot-plugins");

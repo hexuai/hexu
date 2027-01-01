@@ -129,7 +129,9 @@ export class URL {
   toString() { return this.href; }
 }
 
-export function fetch() {
+export function fetch(url, init) {
+  // Only an adapter whose plugins expect a server of their own has one.
+  if (globalThis.__hexuUiFetch) return globalThis.__hexuUiFetch(url, init);
   return Promise.reject(new Error("fetch is not available in AOT plugin sandbox"));
 }
 

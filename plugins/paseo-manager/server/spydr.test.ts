@@ -35,11 +35,11 @@ function createFakePaseo(overrides: {
 } = {}): PaseoApi {
   const workspaces = overrides.workspaces ?? [
     {
-      id: "ws-tp",
-      name: "turbopaseo",
-      projectDisplayName: "TurboPaseo",
+      id: "ws-hexu",
+      name: "hexu",
+      projectDisplayName: "hexu",
       branch: "main",
-      workspaceDirectory: "/repo/turbopaseo",
+      workspaceDirectory: "/repo/hexu",
     },
     {
       id: "ws-docs",
@@ -91,7 +91,7 @@ function sampleSpydrSnapshot(overrides: Partial<SpydrStateSnapshot> = {}): Spydr
     draft: {
       title: "",
       description: "",
-      workspaceId: "ws-tp",
+      workspaceId: "ws-hexu",
       depth: null,
       forceSplit: false,
     },
@@ -116,9 +116,9 @@ function sampleSpydrSnapshot(overrides: Partial<SpydrStateSnapshot> = {}): Spydr
         id: 1,
         title: "Refactor auth pipeline",
         description: "Split token verification and refresh paths.",
-        workspaceId: "ws-tp",
+        workspaceId: "ws-hexu",
         workspaceName: null,
-        cwd: "/repo/turbopaseo",
+        cwd: "/repo/hexu",
         status: "working",
         paused: false,
         taskCount: 3,
@@ -235,9 +235,9 @@ function sampleSpydrSnapshot(overrides: Partial<SpydrStateSnapshot> = {}): Spydr
         id: 20,
         title: "Fix flaky parser",
         description: "Resolve edge case in parser.",
-        workspaceId: "ws-tp",
+        workspaceId: "ws-hexu",
         workspaceName: null,
-        cwd: "/repo/turbopaseo",
+        cwd: "/repo/hexu",
         status: "failed",
         paused: false,
         taskCount: 1,
@@ -274,10 +274,10 @@ function sampleSpydrSnapshot(overrides: Partial<SpydrStateSnapshot> = {}): Spydr
   };
 }
 
-function seedBridge(spydr: SpydrStateSnapshot | null, selectedWorkspaceId: string | null = "ws-tp"): UiBridge {
+function seedBridge(spydr: SpydrStateSnapshot | null, selectedWorkspaceId: string | null = "ws-hexu"): UiBridge {
   const bridge = new UiBridge();
   bridge.updateUiState({
-    activeView: "spydr",
+    activeView: "hive",
     selectedWorkspaceId,
     selectedAgentId: null,
     openTabs: [],
@@ -295,7 +295,7 @@ function seedBridge(spydr: SpydrStateSnapshot | null, selectedWorkspaceId: strin
     managerPinned: true,
     managerName: "Manager",
     daemonUrl: "ws://127.0.0.1:6767",
-    spydr,
+    hive: spydr,
   });
   return bridge;
 }
@@ -339,15 +339,15 @@ describe("paseo-manager Spydr awareness and control", () => {
     );
 
     const summary = snap.summary as Record<string, number>;
-    expect(summary.spydrRunCount).toBe(3);
-    expect(summary.spydrActiveRunCount).toBe(1);
-    expect(summary.spydrAwaitingApprovalCount).toBe(1);
-    expect(summary.spydrActiveCallCount).toBe(1);
+    expect(summary.hiveRunCount).toBe(3);
+    expect(summary.hiveActiveRunCount).toBe(1);
+    expect(summary.hiveAwaitingApprovalCount).toBe(1);
+    expect(summary.hiveActiveCallCount).toBe(1);
 
-    const spydr = snap.spydr as { uiConnected: boolean; runs: Array<{ workspaceName: string | null }> };
-    expect(spydr.uiConnected).toBe(true);
-    expect(spydr.runs[0].workspaceName).toBe("turbopaseo");
-    expect(spydr.runs[1].workspaceName).toBe("Docs / docs-site");
+    const hive = snap.hive as { uiConnected: boolean; runs: Array<{ workspaceName: string | null }> };
+    expect(hive.uiConnected).toBe(true);
+    expect(hive.runs[0].workspaceName).toBe("hexu");
+    expect(hive.runs[1].workspaceName).toBe("Docs / docs-site");
   });
 
   test("listSpydrAction surfaces fallback agents when UI snapshot is missing", async () => {
@@ -356,8 +356,8 @@ describe("paseo-manager Spydr awareness and control", () => {
       agents: [
         {
           id: "a-spy-1",
-          title: "Spydr worker: Token verification",
-          workspaceId: "ws-tp",
+          title: "Hive worker: Token verification",
+          workspaceId: "ws-hexu",
           status: "running",
           provider: "codex",
         },
@@ -375,8 +375,8 @@ describe("paseo-manager Spydr awareness and control", () => {
     const bridge = seedBridge(sampleSpydrSnapshot());
     const paseo = createFakePaseo({
       workspaces: [
-        { id: "ws-tp", name: "turbopaseo", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/tp" },
-        { id: "ws-tp-2", name: "turbopaseo-ui", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/tp2" },
+        { id: "ws-hexu", name: "hexu", projectDisplayName: "hexu", workspaceDirectory: "/repo/hexu" },
+        { id: "ws-hexu-2", name: "hexu-ui", projectDisplayName: "hexu", workspaceDirectory: "/repo/tp2" },
         { id: "ws-docs", name: "docs-site", projectDisplayName: "Docs", workspaceDirectory: "/repo/docs" },
       ],
     });
@@ -393,21 +393,21 @@ describe("paseo-manager Spydr awareness and control", () => {
     expect(bySubtask.runs.map((r) => r.id)).toEqual([1]);
     expect(bySubtask.runs[0].tasks).toEqual([]);
 
-    const ambig = await listSpydrAction(paseo, bridge, { workspace: "turbopaseo-" });
+    const ambig = await listSpydrAction(paseo, bridge, { workspace: "hexu-" });
     expect(ambig.ok).toBe(true);
-    expect(ambig.workspace?.id).toBe("ws-tp-2");
+    expect(ambig.workspace?.id).toBe("ws-hexu-2");
 
-    const multi = await listSpydrAction(paseo, bridge, { workspace: "turbo" });
+    const multi = await listSpydrAction(paseo, bridge, { workspace: "hex" });
     expect(multi.ok).toBe(false);
     expect(multi.ambiguousWorkspaces).toHaveLength(2);
   });
 
-  test("spydrActionHandler open_spydr and start_run resolve fuzzy workspace, support dryRun, and dispatch payloads", async () => {
+  test("spydrActionHandler open_hive and start_run resolve fuzzy workspace, support dryRun, and dispatch payloads", async () => {
     const bridge = seedBridge(sampleSpydrSnapshot());
     const paseo = createFakePaseo();
 
     const opened = await spydrActionHandler(paseo, bridge, {
-      action: "open_spydr",
+      action: "open_hive",
       workspace: "docs",
     });
     expect(opened.ok).toBe(true);
@@ -416,7 +416,7 @@ describe("paseo-manager Spydr awareness and control", () => {
 
     const dry = await spydrActionHandler(paseo, bridge, {
       action: "start_run",
-      workspace: "turbopaseo",
+      workspace: "hexu",
       prompt: "Compare two caching approaches\nEvaluate memory and latency.",
       workers: 2,
       merge: "reconcile",
@@ -429,12 +429,12 @@ describe("paseo-manager Spydr awareness and control", () => {
     expect(dry.dryRun).toBe(true);
     expect(dry.dispatchedToUi).toBe(false);
     expect(dry.preview?.title).toBe("Compare two caching approaches");
-    expect(dry.preview?.workspaceId).toBe("ws-tp");
+    expect(dry.preview?.workspaceId).toBe("ws-hexu");
 
     const live = await spydrActionHandler(paseo, bridge, {
       action: "start_run",
       confirm: true,
-      workspace: "turbopaseo",
+      workspace: "hexu",
       prompt: "Compare two caching approaches\nEvaluate memory and latency.",
       workers: 2,
       merge: "reconcile",
@@ -447,14 +447,14 @@ describe("paseo-manager Spydr awareness and control", () => {
 
     const actions = bridge.pollActions();
     expect(actions).toHaveLength(2);
-    expect(actions[0].kind).toBe("spydr_action");
-    expect(actions[0].payload).toEqual({ action: "open_spydr", workspaceId: "ws-docs" });
-    expect(actions[1].kind).toBe("spydr_action");
+    expect(actions[0].kind).toBe("hive_action");
+    expect(actions[0].payload).toEqual({ action: "open_hive", workspaceId: "ws-docs" });
+    expect(actions[1].kind).toBe("hive_action");
     expect(actions[1].payload).toMatchObject({
       action: "start_run",
       title: "Compare two caching approaches",
-      workspaceId: "ws-tp",
-      cwd: "/repo/turbopaseo",
+      workspaceId: "ws-hexu",
+      cwd: "/repo/hexu",
       depth: 2,
       forceSplit: true,
       preset: "auto_mix",
@@ -564,11 +564,11 @@ describe("paseo-manager Spydr awareness and control", () => {
     // Disabled Spydr blocks non-settings actions.
     const disabledBridge = seedBridge(sampleSpydrSnapshot({ enabled: false }));
     const blocked = await spydrActionHandler(paseo, disabledBridge, {
-      action: "open_spydr",
+      action: "open_hive",
     });
     expect(blocked.ok).toBe(false);
 
-    // Elsewhere lock blocks mutating actions while allowing open_spydr.
+    // Elsewhere lock blocks mutating actions while allowing open_hive.
     const lockedBridge = seedBridge(sampleSpydrSnapshot({ elsewhere: true }));
     const lockedStart = await spydrActionHandler(paseo, lockedBridge, {
       action: "start_run",
@@ -576,7 +576,7 @@ describe("paseo-manager Spydr awareness and control", () => {
     });
     expect(lockedStart.ok).toBe(false);
     const lockedOpen = await spydrActionHandler(paseo, lockedBridge, {
-      action: "open_spydr",
+      action: "open_hive",
     });
     expect(lockedOpen.ok).toBe(true);
   });
@@ -620,14 +620,50 @@ describe("paseo-manager Spydr awareness and control", () => {
       bridge,
     });
     const names = tools.map((t) => t.name);
-    expect(names).toContain("manager_spydr_list");
-    expect(names).toContain("manager_spydr_action");
+    expect(names).toContain("manager_hive_list");
+    expect(names).toContain("manager_hive_action");
 
     const prompt = buildManagerSystemPrompt([], "Manager");
-    expect(prompt).toContain("manager_spydr_list");
-    expect(prompt).toContain("manager_spydr_action");
+    expect(prompt).toContain("manager_hive_list");
+    expect(prompt).toContain("manager_hive_action");
 
-    const guide = searchSettingsGuide({ query: "spydr" });
-    expect(guide.entries.some((e) => e.id === "spydr")).toBe(true);
+    const hiveGuide = searchSettingsGuide({ query: "hive" });
+    expect(hiveGuide.entries.some((e) => e.id === "hive" && e.title.startsWith("Hive"))).toBe(true);
+
+    const openedHive = await spydrActionHandler(paseo, bridge, {
+      action: "open_hive",
+      workspace: "docs",
+    });
+    expect(openedHive.ok).toBe(true);
+    expect(openedHive.workspace?.id).toBe("ws-docs");
+
+    const hiveMode = await spydrActionHandler(paseo, bridge, {
+      action: "set_view_mode",
+      mode: "hive",
+    });
+    expect(hiveMode.ok).toBe(true);
+
+    const fallbackBridge = new UiBridge();
+    const fallbackPaseo = createFakePaseo({
+      agents: [
+        {
+          id: "agent-hive-1",
+          title: "Hive worker: Build honeycomb",
+          workspaceId: "ws-hexu",
+          status: "running",
+          provider: "claude",
+        },
+        {
+          id: "agent-legacy-1",
+          title: "Spydr worker: Legacy ignored",
+          workspaceId: "ws-hexu",
+          status: "running",
+          provider: "claude",
+        },
+      ],
+    });
+    const fallbackRes = await listSpydrAction(fallbackPaseo, fallbackBridge);
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.fallbackAgents.map((a) => a.agentId)).toEqual(["agent-hive-1"]);
   });
 });

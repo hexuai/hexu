@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Experimental: precompile a real Paseo client plugin (.tsx/.ts/.js) through Porffor
- * into a Linux shared library (.so) that `native/tpui` loads via `dlopen`
+ * into a Linux shared library (.so) that `native/hexu-ui` loads via `dlopen`
  * with zero embedded JS engine.
  *
  * Usage:
- *   node scripts/build-porffor-plugin-so.mjs <plugin/index.client.tsx> <output.so> [--portable]
+ *   node scripts/build-porffor-plugin-so.mjs <plugin entry> <output.so> [--portable]
  */
 
 import { execFileSync } from "node:child_process";
@@ -67,7 +67,9 @@ try {
   // can AOT-compile it without runtime `new Function`.
   let absInput = path.resolve(inputPath);
   const rawSrc = fs.readFileSync(absInput, "utf8");
-  const wrappedMatch = rawSrc.match(
+  const headless = path.basename(absInput) === "paseo-plugin.json";
+  if (headless) absInput = path.join(hostDir, "headless-entry.js");
+  const wrappedMatch = !headless && rawSrc.match(
     /new Function\(\s*"require"\s*,\s*"module"\s*,\s*"exports"\s*,\s*("(?:[^"\\]|\\.)*")\s*\)/s,
   );
   if (wrappedMatch) {
@@ -105,9 +107,21 @@ try {
     absInput = unwrappedPath;
   }
 
-  const manifest = path.join(path.dirname(path.resolve(inputPath)), "paseo-plugin.json");
+  // The browser half of a DSH plugin is in a folder of its own, such as `lib`.
+  const entryDir = path.dirname(path.resolve(inputPath));
+  const manifest = [entryDir, path.dirname(entryDir)]
+    .map((dir) => path.join(dir, "paseo-plugin.json"))
+    .find((file) => fs.existsSync(file)) ?? path.join(entryDir, "paseo-plugin.json");
   const manifestPath = fs.existsSync(manifest) ? manifest : path.join(tmpDir, "manifest.json");
   if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
+
+  // Which SDK the plugin was written for.
+  const kind = headless || path.basename(inputPath).startsWith("index.hexu.")
+    ? "hexu"
+    : rawSrc.includes("window.__ModuleLoader__") ? "dsh" : "paseo";
+  const dsh = kind === "dsh"
+    ? [`--alias:dsh-client=${absInput}`, `--inject:${path.join(hostDir, "dsh-globals.js")}`]
+    : [];
 
   // 1. Bundle TSX -> plain JS with esbuild.
   const esbuild = findEsbuild();
@@ -120,9 +134,11 @@ try {
       "--format=esm",
       "--jsx=automatic",
       `--inject:${path.join(hostDir, "globals.js")}`,
-      `--alias:plugin-adapter=${sdkPath}`,
+      `--alias:plugin-adapter=${path.join(hostDir, kind + ".js")}`,
       `--alias:plugin-manifest=${manifestPath}`,
-      `--alias:plugin-entry=${absInput}`,
+      `--alias:plugin-entry=${kind === "dsh" ? path.join(hostDir, "dsh-entry.js") : absInput}`,
+      ...dsh,
+      `--alias:hexu/plugin=${path.join(hostDir, "hexu.js")}`,
       `--alias:react/jsx-runtime=${sdkPath}`,
       `--alias:react/jsx-dev-runtime=${sdkPath}`,
       `--alias:react=${sdkPath}`,
@@ -153,7 +169,7 @@ try {
   try {
     execFileSync(
       process.execPath,
-      ["--experimental-import-text", porfEntry, "c", bundleJs],
+      ["--experimental-import-text", porfEntry, "c", "--compress-data", bundleJs],
       { stdio: ["ignore", rawFd, "inherit"] },
     );
   } finally {
@@ -404,14 +420,28 @@ void paseo_plugin_free(char* ptr) {
 `;
   fs.writeFileSync(wrappedC, cHeader + porfC + cFooter);
 
-  // 4. Compile C -> shared library (.so). Use -O0 for very large generated C files to keep builds snappy.
+  // 4. Compile C -> shared library (.so). Optimize for size with dead-section GC and stripped symbols.
   // Porffor uses wrapping integer arithmetic. Zig checks signed overflow by default at -O0.
   const portable = process.argv[4] === "--portable";
   const cc = portable ? "zig" : process.env.CC || "cc";
-  const opt = portable ? "-O0" : process.env.PORFFOR_PLUGIN_OPT || (porfC.length > 2_000_000 ? "-O0" : "-O1");
+  const opt = process.env.PORFFOR_PLUGIN_OPT || "-Oz";
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
-  const linkArgs = ["-Wl,--gc-sections", "-Wl,--no-undefined", "-Wl,--as-needed", "-lm"];
+  const linkArgs = [
+    "-Wl,--gc-sections",
+    "-Wl,--hash-style=gnu",
+    "-Wl,--no-undefined",
+    "-Wl,--as-needed",
+    "-lm",
+  ];
+  if (!portable) {
+    try {
+      execFileSync(cc, ["-fuse-ld=lld", "-Wl,--icf=safe", "-Wl,--version", "-o", "/dev/null"], {
+        stdio: "ignore",
+      });
+      linkArgs.unshift("-fuse-ld=lld", "-Wl,--icf=safe");
+    } catch {}
+  }
   if (/\b(?:X509_|SSL_|EVP_|CRYPTO_|RAND_|BIO_)/.test(porfC)) {
     linkArgs.push("-lssl", "-lcrypto");
   }
@@ -421,7 +451,23 @@ void paseo_plugin_free(char* ptr) {
   execFileSync(
     cc,
     [
-      ...(portable ? ["cc", "-target", "x86_64-linux-gnu.2.28", "-mcpu=baseline", "-fwrapv", "-fno-sanitize=all", "-g0", "-s"] : []),
+      ...(portable
+        ? [
+            "cc",
+            "-target",
+            "x86_64-linux-gnu.2.28",
+            "-mcpu=baseline",
+            "-fno-sanitize=all",
+            ...(opt === "-Oz" ? ["-Xclang", "-Oz"] : []),
+          ]
+        : []),
+      "-fwrapv",
+      "-fno-exceptions",
+      "-fno-unwind-tables",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-ident",
+      "-g0",
+      "-s",
       "-shared",
       "-fPIC",
       "-fvisibility=hidden",
@@ -437,7 +483,7 @@ void paseo_plugin_free(char* ptr) {
     { stdio: "inherit" },
   );
 
-  // tpui compares this time with the one of this script, which can change during the build.
+  // hexu-ui compares this time with the one of this script, which can change during the build.
   fs.utimesSync(absOut, startedAt, startedAt);
   const stat = fs.statSync(absOut);
   console.log(`Built ${absOut} (${(stat.size / 1024).toFixed(1)} KB)`);

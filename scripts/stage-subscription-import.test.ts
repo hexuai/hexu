@@ -6,7 +6,7 @@ import { stageSubscriptionImport } from "./stage-subscription-import";
 import { signInTicket } from "./subscription-handoff";
 
 test("the staged service registers each isolated sign-in once", async () => {
-  const root = mkdtempSync(join(tmpdir(), "tpui-handoff-"));
+  const root = mkdtempSync(join(tmpdir(), "hexu-ui-handoff-"));
   try {
     const plugin = join(import.meta.dir, "../plugins/paseo-subscriptions");
     for (const file of ["server/service.ts", "shared/model.ts"]) {
@@ -83,7 +83,7 @@ test("the staged service registers each isolated sign-in once", async () => {
 });
 
 test("rejects arbitrary paths and non-private handoffs", async () => {
-  const root = mkdtempSync(join(tmpdir(), "tpui-private-"));
+  const root = mkdtempSync(join(tmpdir(), "hexu-ui-private-"));
   try {
     const name = "setup-grok-" + "a".repeat(32);
     expect(signInTicket(root, "../" + name)).toBeNull();

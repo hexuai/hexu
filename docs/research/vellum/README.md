@@ -1,58 +1,26 @@
 # Vellum research · shared agent history and UI state
 
-**Keep SQLite on the desktop read path.** Evaluate an optional SpacetimeDB service for decisions shared across devices and workflows that should continue when TPUI closes. Capturing history before provider cleanup requires an independent host collector with either database.
+**Keep SQLite on desktop read path.** Evaluate opt. SpacetimeDB service for cross-device decisions/workflows surviving hexu-ui close. Pre-cleanup history capture requires independent host collector with either DB.
 
 ## Experiments and measurements
 
-| Question | Evidence |
-| --- | --- |
-| What does live delivery cost, and when is a shared service worth it? | [Rust relay, reconnects and workflow ownership](sync.md) |
-| What does a local SQLite read cost compared with a new subscription? | [Matched Rust comparison](probe/native/sqlite.md) |
-| What happens at 10× the local workload? | [Calibrated timelines, catalog, graph, statistics and writes](probe/native/workload.md) |
-| How expensive is a single large snapshot? | [Native Rust snapshots up to one million rows](probe/native/README.md) and the [initial TypeScript probe](probe/README.md) |
-| How can a client limit memory? | [Bounded reads and the billion-record packed fixture](probe/native/bounded.md) |
-| Can two clients share one UI decision? | [Workspace deferral prototype](#workspace-deferral-prototype) |
+Live delivery/shared-service threshold: [sync.md](sync.md); local SQLite vs new sub: [sqlite.md](probe/native/sqlite.md); 10× calibrated workload: [workload.md](probe/native/workload.md); single large snapshot: [1M-row Rust](probe/native/README.md)/[TS probe](probe/README.md); bounded reads/1B packed: [bounded.md](probe/native/bounded.md); cross-client UI decision: [deferral prototype](#workspace-deferral-prototype).
 
 ## Proposed architecture
 
-The experiments use isolated servers and synthetic records. The following designs still need integration and recovery tests.
-
-- [Server responsibilities and upstream compatibility](../spacetimedb.md) describes the optional companion and the SQLite-only alternative.
-- [History and compaction](history.md) covers ingestion, correlations, retroactive analysis, archive recovery and UI loading.
-- [Evidence catalog](evidence.md) identifies what to retain for quotas, errors, refusal attribution and plugin events.
-- [UI feature map](ui.md) maps all desktop views and Explorer tabs to their owners and describes the Spydr coordinator.
-- [Naming research](naming.md) records the independent brand candidates and collision checks. Vellum is the working directory name.
+Isolated servers, synthetic records; need integration/recovery tests: [spacetimedb.md](../spacetimedb.md) (companion vs SQLite-only); [history.md](history.md) (ingestion, correlations, backfill, recovery, UI); [evidence.md](evidence.md) (quotas, errors, refusals, plugins); [ui.md](ui.md) (views, Explorer, Spydr); [naming.md](naming.md) (candidates, collisions; Vellum=working dir).
 
 ## Workspace deferral prototype
 
-When a user puts off cleaning up a workspace on one device, another device can hide the same suggestion. Both clients still decide which workspaces are quiet, open or pinned.
-
-The [module](module.ts) and [client check](check.ts) ran against a standalone [2.19.0 server](https://github.com/clockworklabs/SpacetimeDB/releases/tag/v2.19.0) on Linux with Bun 1.4.5. The check passed twice using synthetic IDs. No daemon changes, provider files or production credentials were involved.
-
-| Operation | Observed result |
-| --- | --- |
-| A defers a workspace for one hour | B, connected with the same identity, receives revision 1 via subscription |
-| B submits an edit based on revision 0 | The reducer rejects it as stale |
-| B retries against revision 1 for two hours | A sees revision 2 with a later deadline |
-| Another identity writes the same host and workspace | Its view contains only its own revision 1 |
-| A fresh connection uses A’s identity | The initial subscription contains only revision 2 |
-
-The server owns the clock, the write precondition and the caller-filtered view over a private table. Clients subscribe to `SELECT * FROM mine`. No custom broadcast handler or initial REST fetch is needed. The test polls the SDK’s in-memory cache for assertions. Production UI updates should use callbacks.
+Deferring workspace cleanup on 1 device hides it on another; both decide quiet/open/pinned locally. [module.ts](module.ts)+[check.ts](check.ts) passed twice on standalone [SpacetimeDB 2.19.0](https://github.com/clockworklabs/SpacetimeDB/releases/tag/v2.19.0) (Linux, Bun 1.4.5), synthetic IDs, no daemon changes/provider files/prod creds: A defers 1h→B (same identity) gets rev 1 via sub; B submits rev 0→reducer rejects stale; B retries rev 1 for 2h→A sees rev 2 (later deadline); other identity writes same host+workspace→sees own rev 1 only; fresh conn (A’s identity)→initial sub has rev 2 only. Server owns clock, write precondition, caller-filtered view over private table; clients sub `SELECT * FROM mine` (no custom broadcast/initial REST). Test polls SDK cache; prod UI should use callbacks.
 
 ## Connecting a native client
 
-The [Rust SDK](https://spacetimedb.com/docs/clients/rust/) supports generated bindings and a background connection. Rust bindings were generated and inspected. The following integration is proposed and has not been compiled into TPUI.
-
-1. On opt-in, start a separate connection worker. Register `mine()` insert, update and delete callbacks before subscribing. On initial application, send a full replacement snapshot to remove stale local rows. Tag messages with the connection generation so callbacks from an old host cannot overwrite current state.
-2. Keep a per-host map of confirmed revisions and deadlines. Feed changes through the existing UI event queue. Update [sweep_later and sweep_version](../../../native/tpui/src/navigate.rs) for the active host and invalidate the affected pane. Schedule a repaint at the nearest visible expiry. Never query the SDK from the rendering loop.
-3. On a click, preserve the confirmed row, update the visible list immediately and enqueue `defer_then(host, workspace, expected, seconds, callback)`. The generated callback distinguishes transport failure from reducer rejection. Roll back a rejected pending edit only if it is still current. After an ambiguous disconnect, reconcile the snapshot before offering a retry.
-4. Keep the existing [session state](../../../native/tpui/src/session.rs) for offline startup. Store sync revisions separately. An expired deadline stops hiding the workspace, but the server still remembers its revision. Discarding both together would cause the next edit to fail. Never propagate a deferral as an archive command.
-
-The [history design](history.md#how-the-ui-reads-history) applies this subscription pattern to a separate host collector. This experiment does not implement or validate that retention path.
+[Rust SDK](https://spacetimedb.com/docs/clients/rust/) bindings generated/inspected; proposed integration (not compiled into hexu-ui): (1) on opt-in, separate connection worker registers `mine()` insert/update/delete callbacks pre-sub, initial apply sends full replacement snapshot (drops stale local rows), tags messages with conn gen so old hosts can’t overwrite current state; (2) per-host confirmed rev/deadline map→UI event queue→update [navigate.rs](../../../native/hexu-ui/src/navigate.rs) `sweep_later`/`sweep_version` for active host, invalidate pane, schedule repaint at nearest visible expiry (never query SDK in render loop); (3) click keeps confirmed row, updates list immediately, enqueues `defer_then(host,workspace,expected,seconds,callback)`—generated callback separates transport failure vs reducer rejection; client rolls back rejected pending edit only if current, reconciles snapshot after ambiguous disconnect pre-retry; (4) keep [session.rs](../../../native/hexu-ui/src/session.rs) for offline boot, store sync revs separately (expired deadline stops hiding, server keeps rev—discarding both breaks next edit), never propagate deferral as archive command. [history.md](history.md#how-the-ui-reads-history) applies this to a host collector (not implemented/validated here).
 
 ## Reproduce locally
 
-Use an empty temporary directory and the Linux x86-64 release binaries. Run from this guide’s directory. The CLI creates a disposable server-local login under the temporary home. Losing its token loses administrative access to this test database.
+Empty temp dir, Linux x86-64 release binaries, from this dir. CLI creates disposable server-local login under temp `HOME` (losing token loses admin access).
 
 ```sh
 lab=$(mktemp -d)
@@ -71,7 +39,7 @@ bun build module.ts --target=browser --external 'spacetime:*' --outfile module.j
 server=$!
 ```
 
-Confirm that `log` shows the server listening on port 19876 before publishing. Stop if another process owns the port.
+Confirm `log` shows server listening on 19876 before publishing (stop if occupied):
 
 ```sh
 ./spacetimedb-cli publish -j module.js -s http://127.0.0.1:19876 -y vellum-lab
@@ -79,10 +47,8 @@ timeout 15 bun check.ts
 kill -TERM "$server"
 ```
 
-Expect `PASS live insert, stale rejection, update, identity isolation, fresh snapshot`. Generated bindings, credentials and database files stay in the temporary directory.
+Expect `PASS live insert, stale rejection, update, identity isolation, fresh snapshot`. Generated bindings, credentials, and DB files stay in temp dir.
 
 ## Limits before deployment
 
-The lab reuses a token in one process to model two connections. A real deployment needs separate device sign-ins mapped to the same user, verified host access and revocation. The test trusts client-supplied workspace IDs and retains every deferral. Bound the view and design expiry cleanup that cannot make stale writes valid again. Add request deduplication before automatic retries.
-
-The next useful test is a native client against an unmodified upstream daemon with Vellum disconnected mid-edit. Measure UI responsiveness and reconnect cost. This run establishes subscription behavior only. It does not establish crash durability, upstream interoperability or performance.
+Reuses 1 token in 1 process for 2 conns; prod needs per-device sign-ins→1 user, verified host access, revocation. Trusts client workspace IDs/retains all deferrals—bound view, prevent expiry cleanup revalidating stale writes, dedup pre-auto-retry. Next: native client vs unmodified upstream daemon with Vellum disconnected mid-edit (measure UI responsiveness+reconnect cost). Proves subscription behavior only (not crash durability, upstream interop, perf).

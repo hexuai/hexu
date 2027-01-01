@@ -1,0 +1,15 @@
+{
+  "id": "dsh-notes",
+  "name": "DSH Notes",
+  "description": "Example plugin written for DeepSeek Harness.",
+  "managerActions": {
+    "notes.list": { "title": "List notes", "effect": "read", "route": "GET /notes" },
+    "notes.add": {
+      "title": "Add a note",
+      "route": "POST /notes",
+      "input": { "type": "object", "properties": { "text": { "type": "string", "minLength": 1 } }, "required": ["text"] }
+    },
+    "notes.clear": { "title": "Delete all notes", "route": "DELETE /notes" }
+  },
+  "requirements": { "paseo": ">=0.22.4" }
+}

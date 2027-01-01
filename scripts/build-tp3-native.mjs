@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const src = join(root, "native", "tp3-napi", "tp3_native.c");
 const out = join(root, "native", "tp3-napi", "tp3_native.node");
-const dictPath = join(root, "native", "tpui", "src", "tp3_zstd.dict");
+const dictPath = join(root, "native", "hexu-ui", "src", "tp3_zstd.dict");
 
 const argv = new Set(process.argv.slice(2));
 const usePgo =
@@ -45,15 +45,45 @@ if (!cc) {
   }
 }
 
-function baseFlags() {
-  const flags = ["-O3", "-fPIC", "-pthread"];
+let useLld = false;
+if (process.platform === "linux") {
+  try {
+    execFileSync(cc, ["-fuse-ld=lld", "-Wl,--version", "-o", "/dev/null"], { stdio: "ignore" });
+    useLld = true;
+  } catch {}
+}
+
+function baseFlags({ strip = true } = {}) {
+  const flags = [
+    "-O3",
+    "-fPIC",
+    "-pthread",
+    "-fvisibility=hidden",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-fno-ident",
+  ];
   if (useNativeArch) {
     flags.push(process.platform === "darwin" && process.arch === "arm64" ? "-mcpu=native" : "-march=native");
   }
   if (process.platform === "darwin") {
-    flags.push("-dynamiclib", "-undefined", "dynamic_lookup");
+    flags.push("-dynamiclib", "-undefined", "dynamic_lookup", "-Wl,-dead_strip");
+    if (strip) flags.push("-Wl,-x");
   } else {
-    flags.push("-shared", "-Wall", "-Wextra");
+    flags.push(
+      "-shared",
+      "-Wall",
+      "-Wextra",
+      "-fno-unwind-tables",
+      "-fno-asynchronous-unwind-tables",
+      "-Wl,--gc-sections",
+      "-Wl,--as-needed",
+    );
+    if (useLld) {
+      flags.push("-fuse-ld=lld", "-Wl,--hash-style=gnu");
+      if (strip) flags.push("-Wl,--icf=safe");
+    }
+    if (strip) flags.push("-s");
   }
   flags.push(`-I${includeDir}`);
   return flags;
@@ -65,7 +95,7 @@ function runTrainingWorkload(addonPath) {
     const addon = require(${JSON.stringify(addonPath)});
     const dict = fs.existsSync(${JSON.stringify(dictPath)})
       ? fs.readFileSync(${JSON.stringify(dictPath)})
-      : Buffer.from("status: running workspace: turbopaseo");
+      : Buffer.from("status: running workspace: hexu");
     const staticDict = Buffer.from(
       "https://github.com/pull/main/feature/origin/worktree/workspace/project/session/" +
       "assistant_messageuser_messagereasoningtool_callrunningidlewaiting" +
@@ -74,7 +104,7 @@ function runTrainingWorkload(addonPath) {
 
     // 1. LZ4 block compress / decompress across small, medium, large, and incompressible inputs
     const samples = [
-      Buffer.from("status: running; agent: ag_01; workspace: turbopaseo; ".repeat(12)),
+      Buffer.from("status: running; agent: ag_01; workspace: hexu; ".repeat(12)),
       Buffer.from("diff --git a/src/daemon_socket.rs b/src/daemon_socket.rs\\n+pub fn decode_tp_frame() {}\\n".repeat(50)),
       Buffer.from("{" + Array.from({ length: 400 }, (_, i) => '"k' + i + '":"value_' + (i % 19) + '"').join(",") + "}"),
       Buffer.alloc(4096).map((_, i) => (i * 131 + 17) & 0xff),
@@ -176,7 +206,7 @@ try {
   const genFlags = isClang
     ? [`-fprofile-instr-generate=${join(profDir, "tp3.profraw")}`]
     : [`-fprofile-generate=${profDir}`];
-  const stage1Args = [...baseFlags(), ...genFlags, src, "-o", out];
+  const stage1Args = [...baseFlags({ strip: false }), ...genFlags, src, "-o", out];
   console.log(`[PGO 1/3] Compiling instrumented addon: ${cc} ${stage1Args.join(" ")}`);
   execFileSync(cc, stage1Args, { stdio: "inherit" });
 

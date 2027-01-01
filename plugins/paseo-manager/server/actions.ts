@@ -13,7 +13,7 @@ import {
   type UiActionKind,
   type UiStateSnapshot,
 } from "../shared/contracts";
-import { normalizeManagerName, type ManagerStore } from "./store";
+import { normalizeManagerName, type ManagerStore, type MemoryBackend } from "./store";
 
 export const MAX_ACTION_QUEUE = 64;
 
@@ -33,11 +33,11 @@ export class UiBridge {
   request(domain: string, payload: Record<string, unknown>) {
     return this.requests.request(this.subscribers, domain, payload);
   }
-  listSettings(input: { query?: string; scope?: "tpui" | "daemon" }) {
+  listSettings(input: { query?: string; scope?: "hexu-ui" | "daemon" }) {
     return this.request("settings", { ...input, action: "list" });
   }
 
-  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "hexu-ui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
     return this.request("settings", { ...input, action: "set" });
   }
 
@@ -46,12 +46,12 @@ export class UiBridge {
   private readonly actions: UiAction[] = [];
   private readonly subscribers = new Set<UiSubscriber>();
 
-  getUiState(includeSpydr = true): UiStateSnapshot | null {
+  getUiState(includeHive = true): UiStateSnapshot | null {
     return this.uiState
       ? {
           ...this.uiState,
           openTabs: [...this.uiState.openTabs],
-          spydr: includeSpydr && this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
+          hive: includeHive && this.uiState.hive ? structuredClone(this.uiState.hive) : null,
         }
       : null;
   }
@@ -163,8 +163,9 @@ export class UiBridge {
 export async function buildManagerStatus(
   store: ManagerStore,
   bridge: UiBridge,
+  memory: MemoryBackend = store.memory,
 ): Promise<ManagerStatus> {
-  const [state, memoryCount] = await Promise.all([store.loadState(), store.memoryCount()]);
+  const [state, memoryCount] = await Promise.all([store.loadState(), memory.count()]);
   return {
     name: normalizeManagerName(state.name),
     agentId: state.agentId,
@@ -173,7 +174,8 @@ export async function buildManagerStatus(
     provider: state.provider,
     model: state.model,
     memoryCount,
-    memoryRevision: store.getMemoryRevision(),
+    memoryRevision: memory.getRevision(),
+    memoryBackend: memory.id,
     uiStateUpdatedAt: bridge.getUiStateUpdatedAt(),
     pendingActionsCount: bridge.pendingCount(),
   };
@@ -205,7 +207,7 @@ export async function setManagerNameAction(
         await ref.rename(name);
       }
     } catch {
-      // TPUI also syncs the display name locally and updates agent metadata on receipt.
+      // hexu-ui also syncs the display name locally and updates agent metadata on receipt.
     }
   }
 
@@ -443,12 +445,12 @@ export async function setPluginEnabledAction(
       pluginId,
       enabled: input.enabled,
       previousEnabled,
-      requiresConfirmation: !input.enabled && input.confirm !== true,
+      requiresConfirmation: input.confirm !== true,
       message: "Would change plugin " + pluginId,
     };
   }
-  if (!input.enabled && input.confirm !== true) {
-    const reason = `Disabling ${pluginId} may stop active work.`;
+  if (input.confirm !== true) {
+    const reason = input.enabled ? `Enabling ${pluginId} starts plugin code.` : `Disabling ${pluginId} may stop active work.`;
     return {
       ok: false,
       pluginId,

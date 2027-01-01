@@ -1,5 +1,6 @@
 import type { UiActionKind } from "../shared/contracts";
 import type { UiBridge } from "./actions";
+import type { MemoryBackend } from "./memory";
 import type { ManagerStore } from "./store";
 import { buildManagerStatus } from "./actions";
 
@@ -9,17 +10,18 @@ export async function forgetMemory(
   store: ManagerStore,
   bridge: UiBridge,
   input: Guard & { key: string },
+  memory: MemoryBackend = store.memory,
 ) {
   if (input.dryRun || input.confirm !== true)
     return {
       key: input.key,
       removed: false,
-      totalCount: await store.memoryCount(),
+      totalCount: await memory.count(),
       dryRun: !!input.dryRun,
       requiresConfirmation: input.confirm !== true,
     };
-  const result = await store.forget(input.key);
-  if (result.removed) await bridge.notifyStatus(await buildManagerStatus(store, bridge));
+  const result = await memory.forget(input.key);
+  if (result.removed) await bridge.notifyStatus(await buildManagerStatus(store, bridge, memory));
   return result;
 }
 
@@ -42,12 +44,12 @@ export async function dispatchUi(
       "close_tab",
       "port_forward",
     ].includes(kind) ||
-    (kind === "set_plugin_enabled" && payload.enabled === false) ||
+    kind === "set_plugin_enabled" ||
     (kind === "cua_action" && action !== "open") ||
     (kind === "schedule_action" && ["run", "run_once", "delete"].includes(action)) ||
     (kind === "inbox_action" &&
       ["archive_finished", "respond_permission", "answer_question"].includes(action)) ||
-    (kind === "spydr_action" &&
+    (kind === "hive_action" &&
       [
         "start_run",
         "launch_run",

@@ -381,7 +381,7 @@
 <text text-anchor="" x="13.17" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::split::render_empty_pane (3,916,678 estimated instructions/op, 0.34%; -0.09%)</title><rect x="13.1" y="93" width="3.9" height="15.0" fill="rgb(209,209,255)" rx="2" ry="2" />
+<title>hexu_ui::ui::split::render_empty_pane (3,916,678 estimated instructions/op, 0.34%; -0.09%)</title><rect x="13.1" y="93" width="3.9" height="15.0" fill="rgb(209,209,255)" rx="2" ry="2" />
 <text text-anchor="" x="16.05" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -393,8 +393,8 @@
 <text text-anchor="" x="1189.95" y="87.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>core::iter::adapters::filter::filter_fold::&lt;alloc::string::String, alloc::vec::Vec&lt;alloc::string::String&gt;, tpui::ui::split::render_empty_pane::{closure#0}, tpui::ui::split::render_empty_pane::{closure#1}&gt;::{closure#0} (1,144,253,433 estimated instructions/op, 98.64%; -12.15%)</title><rect x="25.9" y="109" width="1164.0" height="15.0" fill="rgb(180,180,255)" rx="2" ry="2" />
-<text text-anchor="" x="28.94" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >core::iter::adapters::filter::filter_fold::&lt;alloc::string::String, alloc::vec::Vec&lt;alloc::string::String&gt;, tpui::ui::split::render_empty_pane::{closure#0}, tpui::..</text>
+<title>core::iter::adapters::filter::filter_fold::&lt;alloc::string::String, alloc::vec::Vec&lt;alloc::string::String&gt;, hexu_ui::ui::split::render_empty_pane::{closure#0}, hexu_ui::ui::split::render_empty_pane::{closure#1}&gt;::{closure#0} (1,144,253,433 estimated instructions/op, 98.64%; -12.15%)</title><rect x="25.9" y="109" width="1164.0" height="15.0" fill="rgb(180,180,255)" rx="2" ry="2" />
+<text text-anchor="" x="28.94" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >core::iter::adapters::filter::filter_fold::&lt;alloc::string::String, alloc::vec::Vec&lt;alloc::string::String&gt;, hexu_ui::ui::split::render_empty_pane::{closure#0}, hexu_ui::..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>[libc.so.6] (666,669 estimated instructions/op, 0.06%; -0.06%)</title><rect x="15.5" y="61" width="0.7" height="15.0" fill="rgb(209,209,255)" rx="2" ry="2" />
@@ -409,12 +409,12 @@
 <text text-anchor="" x="1192.41" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>core::ptr::drop_glue::&lt;alloc::boxed::Box&lt;tpui::tabs_layout::SplitNode&gt;&gt; (166,667 estimated instructions/op, 0.01%; 0.00%)</title><rect x="12.5" y="93" width="0.2" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
+<title>core::ptr::drop_glue::&lt;alloc::boxed::Box&lt;hexu_ui::tabs_layout::SplitNode&gt;&gt; (166,667 estimated instructions/op, 0.01%; 0.00%)</title><rect x="12.5" y="93" width="0.2" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
 <text text-anchor="" x="15.54" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui (1,160,003,480 estimated instructions/op, 100.00%; 0.00%)</title><rect x="10.0" y="125" width="1180.0" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
-<text text-anchor="" x="13.00" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui</text>
+<title>hexu_ui (1,160,003,480 estimated instructions/op, 100.00%; 0.00%)</title><rect x="10.0" y="125" width="1180.0" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >hexu_ui</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>&lt;epaint::text::galley_cache::GalleyCache&gt;::layout_internal (166,667 estimated instructions/op, 0.01%; 0.00%)</title><rect x="11.7" y="93" width="0.2" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />

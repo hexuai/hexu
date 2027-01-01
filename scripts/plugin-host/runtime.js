@@ -1,6 +1,8 @@
 // What every plugin runs on, whichever SDK it was written for: the state of a run, hooks, places,
 // requests to the server and actions. docs/reference/plugin-interface.md describes it.
 
+import manifest from "plugin-manifest";
+
 // --- Runtime input state (updated on every paseo_plugin_eval call) ---
 export let __hostInput = {};
 // What the plugin listens to, by a number that the app sends each event with.
@@ -149,12 +151,20 @@ export function __beginFrame(input) {
 
 // --- Actions: what the Manager can ask of the plugin ---
 const __actionsById = {};
+/** What the manifest says about them, by ID: `description`, `effect` and `hidden`. */
+const __declared = (manifest && manifest.managerActions) || {};
 
 /**
  * Offers something that the plugin can do. `input` returns its JSON Schema and `run` does it. An
  * action that is not known to only read counts as a change, which the Manager confirms first.
  */
-export function __offerAction(id, action) {
+export function __offerAction(id, given) {
+  const declared = __declared[id] || {};
+  if (declared.hidden) return () => {};
+  const action = Object.assign({}, given, {
+    description: declared.description || given.description,
+    effect: declared.effect || given.effect,
+  });
   __actionsById[id] = action;
   return () => {
     if (__actionsById[id] === action) delete __actionsById[id];

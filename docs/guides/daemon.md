@@ -1,264 +1,272 @@
-# Native daemon and `tp`
+# Native daemon and `hexu`
 
-Manage the experimental Porffor-compiled Paseo daemon (`paseo-tp`) with `tp` on Linux x64, macOS, or Windows x64 (no Node.js). **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both use `~/.paseo` and port `6767` by default.
+`hexud` is hexu's background service. It is experimental and currently runs Paseo, compiled with Porffor (no Node.js). Manage it with `hexu` on Linux x64, macOS, and Windows x64. **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
 
-[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [TPUI](tpui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-tp-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
-Existing Paseo users: use a [side-by-side trial](#side-by-side-trial). Fresh homes:
-- **Linux x64 / macOS:** Run the [quickstart installer](../../README.md#try-the-experimental-native-daemon); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
-- **Windows x64:** Fetch `tp-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/turbopaseo/releases) containing it. Verify via `Get-FileHash .\tp-windows-x64.exe -Algorithm SHA256` (PowerShell), rename to `tp.exe` on `PATH`, run `tp install`, add install `bin` to `PATH`.
+Existing Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
+- **Linux x64 / macOS:** run [quickstart installer](../../README.md#try-the-experimental-native-daemon); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
+- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
-Then `tp start`, check [`tp status`](#diagnostics), and [connect TPUI](tpui.md#connect-to-a-daemon).
+Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
 ### Installed files
 
-Default prefix: `~/.local` (keep `TP_PREFIX` set for later `tp` commands if changed).
-- Daemon: `<prefix>/opt/turbopaseo/paseo-<version>-porffor-<host>/`
-- CLI: `<prefix>/bin/paseo-tp`; fresh/migrated homes add `bin/paseo` (`.cmd` on Windows)
-- Linux/Windows UI: `<prefix>/bin/tpui` + `turbopaseo.desktop` (Linux), `<prefix>/bin/tpui.cmd` (Windows)
-- macOS 13+ UI: `/Applications/TurboPaseo.app` (`~/Applications/TurboPaseo.app` if unwritable)
+Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if changed):
+- Daemon: `<prefix>/opt/hexu/paseo-<version>-porffor-<host>/`
+- CLI: `<prefix>/bin/hexud`; fresh/migrated homes add `bin/paseo` (`.cmd` Windows)
+- Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
+- macOS 13+ UI: `/Applications/hexu.app` (`~/Applications/hexu.app` if unwritable); picks newest macOS release (reports missing UI without DMG; `hexu update` updates app; `hexu remove` keeps it).
 
-macOS migrates `TPUI.app` and picks the newest macOS release (reports missing UI without DMG; `tp update` updates the app; `tp remove` leaves it).
-
-Static Linux binaries resolve `/etc/hosts` + DNS only (no Avahi `.local`). See [desktop reqs](tpui.md#install-or-build) for graphics/glibc, and install Git, coding tools, and `clang` ([external plugins](porffor-port.md#external-plugins-without-nodejs)) separately.
-
-Standalone `./paseo-tp-linux-x64 daemon start` unpacks beside old versions in `~/.local/share/paseo-tp` or `PASEO_TP_DIR` (remove old dirs only after stopping).
+Static Linux resolves `/etc/hosts`+DNS only (no Avahi `.local`). Install Git, coding tools, `clang` ([external plugins](porffor-port.md#external-plugins-without-nodejs)) separately; see [desktop reqs](hexu-ui.md#install-or-build). Standalone `./hexud-linux-x64 daemon start` unpacks beside old versions in `~/.local/share/hexud` or `HEXUD_DIR` (delete old dirs only after stop).
 
 ### Side-by-side trial
 
-The launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no TurboPaseo markers), skips `paseo`, and leaves existing commands/daemons/units untouched ([plugins](#bundled-plugins)).
-
-**Released installers may pull older launchers that write plugins to existing homes.** Try safely with an unused prefix, home, and port. On Linux x64 or macOS, run these commands in a separate shell (keep trial `bin` off `PATH`):
+Launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no hexu markers), skips `paseo`, leaves existing commands/daemons/units untouched ([plugins](#bundled-plugins)). **Released installers may pull older launchers that write plugins to existing homes.** Use an unused prefix, home, and port in a separate shell (keep trial `bin` off `PATH`, Linux x64/macOS):
 
 ```sh
-export TP_PREFIX="$HOME/.local/tp-trial"
-export PASEO_HOME="$HOME/.paseo-trial"
-export PASEO_LISTEN=127.0.0.1:6770
-curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
-"$TP_PREFIX/bin/tp" start
-"$TP_PREFIX/bin/tp" status
+export HEXU_PREFIX="$HOME/.local/hexu-trial" PASEO_HOME="$HOME/.paseo-trial" PASEO_LISTEN=127.0.0.1:6770
+curl -fsSL https://raw.githubusercontent.com/maci0/hexu/main/install.sh | sh
+"$HEXU_PREFIX/bin/hexu" start
+"$HEXU_PREFIX/bin/hexu" status
 ```
 
-Verify port 6770; [connect TPUI](tpui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths still apply). Cleanup: `"$TP_PREFIX/bin/tp" stop` and close shell.
+Verify port 6770; [connect the app](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths apply). Cleanup: `"$HEXU_PREFIX/bin/hexu" stop`, close shell.
 
 ## Bundled plugins
 
-[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](tpui.md#manager), [Subscriptions](tpui.md#subscriptions), YOLO, [Sortie](../../plugins/sortie/README.md).
-- **Fresh home:** `tp install` copies to `<PASEO_HOME>/plugins/<id>/`, registers directory plugins in `config.json`, sets `pluginsEnabled` if unset. Sortie enables if CLI found; Daybreak if eligible hardware-key session exists.
-- **Existing Paseo home:** Pre-migration, current launchers skip plugin/config edits on install, update, rollback. Opt in via [`tp migrate`](#migrate-from-paseo-or-paseo-bun) or `tp plugins sync [--home <path>]`.
-- **Updates:** Refreshes `.turbopaseo-bundled` dirs, keeps enablement, tracks IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
+[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](hexu-ui.md#manager), [Subscriptions](hexu-ui.md#subscriptions), YOLO, [Sortie](../../plugins/sortie/README.md).
+- **Fresh home:** `hexu install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Sortie if CLI found, Daybreak if eligible hardware-key session exists.
+- **Existing Paseo home:** pre-migration, current launchers skip plugin/config edits on install/update/rollback; opt in via [`hexu migrate`](#migrate-from-paseo-or-paseo-bun) or `hexu plugins sync [--home <path>]`.
+- **Updates:** refreshes `.hexu-bundled` dirs, preserves enablement, tracks IDs in `<PASEO_HOME>/plugins/.hexu-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
 
-If Manager is missing on a compatible local daemon, TPUI installs/enables `<PASEO_HOME>/plugins/.tpui/paseo-manager/` live, sets `pluginsEnabled` only if unset and no other plugin would start, leaves disabled plugins off, remembers per-daemon removals, and reloads only unmodified own copies. `tp plugins sync` won't reload running daemons. Run [`tp restart`](#commands) on a TurboPaseo daemon.
+If Manager is missing on a compatible local daemon, `hexu-ui` installs/enables `<PASEO_HOME>/plugins/.hexu-ui/paseo-manager/` live, sets `pluginsEnabled` only if unset and no other plugin would start, keeps disabled plugins off, remembers per-daemon removals, reloads only unmodified own copies. `hexu plugins sync` does not reload running daemons; run [`hexu restart`](#commands) on hexu.
 
-## Use `tpui` with an existing Paseo or Paseo Bun daemon
+## Manage local skills
 
-Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install TPUI alone](tpui.md#install-or-build) and [connect](tpui.md#connect-to-a-daemon). Check [compatibility](tpui.md#daemon-compatibility) before switching.
+Use `hexu skills` to manage local `SKILL.md` directories. The launcher includes the [desktop skills](hexu-ui.md#skills) and the built-in Paseo skills for offline installation.
+
+- `hexu skills list --json` reports each installed copy and each available bundled skill with its source, path, and status. Status is `installed`, `update-available`, `modified`, or `available`. Listing checks bundled and local sources offline. Use `update --check` to check a Git source.
+- `hexu skills install hexu-ui-plugin` copies one skill to `~/.agents/skills`. Use `--all` for every skill from the selected source. Use `--from ./skills` for a local directory, or pass a Git repository URL to use its default branch. Hexu takes the name from `SKILL.md` frontmatter, falling back to the containing folder. Use `--dir <target>` to install to a different skills directory. Hexu remembers custom directories across commands.
+- `hexu skills update --check` reports pending updates without changing installed copies. Drop `--check` to apply updates. Pass a name to select one skill across the supported agent directories and registered custom directories. Use `--all` or omit the name to select all installed skills.
+- `hexu skills remove <name>` removes the named skill from those directories. Review the paths with `list` first.
+
+Hexu records installed file hashes in `.paseo-managed-files.json`. Install and update report edited copies as `skipped_user`. Removal refuses edited copies. **Pass `--force` only after reviewing local changes**. A forced update or reinstall can replace the entire skill directory, and a forced removal deletes it. Hexu rejects symlinked files and skill directories when modifying skills. Reload agent skills after changes.
+
+## Use `hexu-ui` with an existing Paseo or Paseo Bun daemon
+
+Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install `hexu-ui` alone](hexu-ui.md#install-or-build), [connect](hexu-ui.md#connect-to-a-daemon). Check [compatibility](hexu-ui.md#daemon-compatibility) before switching.
+
+## Shared Paseo home
+
+hexu keeps its own state in `~/.hexu` (`HEXU_HOME`) and reads and writes agents, sessions and workspaces in the home of upstream Paseo, through a link:
+
+| Path | Holds |
+| --- | --- |
+| `~/.hexu/paseo` | Link to `~/.paseo`: `paseo.db`, agents, sessions, workspaces, plugins, daemon settings |
+| `~/.hexu/config.json` | [Settings of the `hexu` CLI](#memory-and-cpu-limits) |
+| `~/.hexu/ui/` | Settings and state of the app |
+
+`hexu install`, `start`, `restart`, `service install` and `migrate --fix` create the link, and `~/.paseo` if it is missing. Nothing is copied or moved. On Windows the link is a directory junction if the account may not create symbolic links.
+
+The daemon home is the first of these: `--home <path>`, `PASEO_HOME`, the folder that `~/.hexu/paseo` leads to, `~/.paseo`. Commands that get one of the first two create no link.
+
+- **Other folder:** replace `~/.hexu/paseo` with a link to it. hexu never changes an existing link.
+- **Home of its own:** put a real folder at `~/.hexu/paseo`. hexu then shares nothing with Paseo.
+- **Missing folder:** if the link leads to a folder that is gone, such as one on a drive that is not connected, `hexu start` fails with exit code 3 and starts no empty home.
+
+`hexud` and `paseo` do not read the link when you run them yourself: they use `--home`, `PASEO_HOME` or `~/.paseo`.
+
+### Switch between hexu and Paseo
+
+Both daemons see the same sessions and workspaces. Only one can run on a home at a time: `paseo.pid` in the home refuses the second. **Stopping a daemon interrupts active turns.**
+
+Without a service:
+
+```sh
+hexu stop && paseo daemon start     # to Paseo
+paseo daemon stop && hexu start     # back to hexu
+```
+
+After a fresh install or `hexu migrate`, `<prefix>/bin/paseo` starts `hexud`. Check with `readlink -f "$(command -v paseo)"`, and call upstream Paseo by its own path if so.
+
+With systemd user services, starting one unit stops the other:
+
+```sh
+systemctl --user start paseo.service    # to Paseo
+systemctl --user start hexu.service     # back to hexu
+```
+
+The enabled unit starts at the next login. Keep one enabled: `systemctl --user disable hexu.service && systemctl --user enable paseo.service`, or the reverse.
+
+Versions limit the way back:
+
+- **Paseo 0.23 and later** keep sessions in `paseo.db`. Added tables and columns do not disturb the other daemon. After a breaking schema change the older daemon refuses to start with `DatabaseSchemaTooNewError` and leaves the data alone: update it.
+- **Paseo before 0.23** does not read `paseo.db`, so sessions that a newer daemon moved there are missing in it.
+
+Compare `hexud --version` with the version of your Paseo before you switch.
 
 ## Migrate from Paseo or Paseo Bun
 
-Use the [setup wizard](tpui.md#setup-wizard) locally or `tp migrate` on the original home (outside trial shells). **Switching interrupts active agents/turns.**
+Use [setup wizard](hexu-ui.md#setup-wizard) locally or `hexu migrate` on original home (outside trial shells). **Switching interrupts active agents/turns.**
 
-1. `tp migrate --dry-run`: inspect home, paths, service, backups (no edits).
-2. `tp migrate`: confirm fixes (backups: `.pre-tp-migrate.bak`; prints manual package-manager/admin steps).
-3. Switch using the method that owns the running daemon.
-   - Manual: `paseo daemon stop` or `paseo-bun daemon stop`, then `tp start`.
-   - Systemd user unit: inspect `~/.config/systemd/user/<unit>.d/zz-turbopaseo.conf`; restart (e.g. `systemctl --user restart paseo.service`).
-   - Desktop-managed: stop in owning app (auto-shutdown skipped).
-4. Run `tp doctor`, `tp status`, and `paseo-tp --version`. Confirm the expected executable and home, then check workspaces and agents in TPUI.
+1. `hexu migrate --dry-run`: inspect home, paths, service, backups (no edits).
+2. `hexu migrate`: confirm fixes (backups `.pre-hexu-migrate.bak`; prints manual package-manager/admin steps). A systemd user service becomes `hexu.service`, enabled if the earlier one was; `paseo.service` stays, disabled.
+3. Switch via owning method: manual (`paseo daemon stop` / `paseo-bun daemon stop`, then `hexu start`); systemd user unit (`systemctl --user start hexu.service`, which stops `paseo.service`); desktop-managed (stop in owning app; auto-shutdown skipped).
+4. Run `hexu doctor`, `hexu status`, `hexud --version`; confirm executable/home, check workspaces/agents in `hexu-ui`.
 
-Rollback: stop native daemon, restore service config/backups, reload systemd, restart old daemon on original home.
-
-Manual override (default paths, zsh; run `systemctl --user daemon-reload`, restart, re-verify):
-
-```ini
-[Service]
-ExecStart=
-ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
-```
+Rollback: [switch back](#switch-between-hexu-and-paseo); restore other files from their backups.
 
 ### Migration options
 
-Audits these conflict sources:
+Audits: system packages/global installs/shims (Homebrew, Nix, Flatpak, Scoop, Chocolatey); `PATH` order/symlinks/shell files/agent config/crontabs; user/vendor systemd units, lingering, mount assertions, LaunchAgents, Windows Startup/Scheduled Tasks, XDG autostart; stale sockets, orphans, home/DB ownership, worktrees, unpacked releases, prereqs, plugin conflicts.
 
-- System packages, global installs, and shims (Homebrew, Nix, Flatpak, Scoop, Chocolatey)
-- `PATH` order, symlinks, shell files, and agent config/crontab paths
-- User/vendor systemd units, lingering, mount assertions, LaunchAgents, Windows Startup/Scheduled Tasks, and XDG autostart
-- Stale sockets, orphans, home/DB ownership, worktrees, unpacked releases, prerequisites, and plugin conflicts
+Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
 
-Options:
+Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks inspect-only.
 
-- `--dry-run`: inspect only, no prompts.
-- `--fix` / `--apply`: apply user-owned fixes. In JSON or non-interactive mode this applies changes without prompting.
-- `--yes` / `-y`: skip fix confirmation.
-- `--install-service`: with fixes, create/enable `paseo.service` in `$XDG_CONFIG_HOME/systemd/user` (default `~/.config/systemd/user`) on Linux if none exists.
-- `--include-daemon`: allow switch/restart (unattended: `tp migrate --fix --include-daemon --yes`).
+### Migrate from TurboPaseo
 
-Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks are inspect-only.
+TurboPaseo is the former name of hexu. Its programs cannot update themselves to hexu:
+
+1. Run the [installer](#installation).
+2. `hexu migrate --dry-run`, then `hexu migrate`. It copies `turbopaseo/config.json` to `~/.hexu/config.json`, takes over the bundled plugins, moves a service to `hexu.service`, and, once nothing runs from them, removes `paseo-tp`, `tpui`, their releases and menu entries and moves `tp` aside.
+3. Start `hexu-ui`. On its first start it copies settings, drafts, pairings and statistics of `tpui` to `~/.hexu/ui/`. Crash records, bug reports and microVM records stay behind in the old state folder.
+
+Agents, sessions and workspaces stay in `~/.paseo`.
 
 ## Commands
 
-`tp help <command>` / `tp schema <command>`. Lifecycle, diagnostics, migration, config, update, SSH, terminal, event, plugin-sync accept `--home <path>` (default `PASEO_HOME` or `~/.paseo`).
+`hexu help <cmd>` / `hexu schema <cmd>`. Lifecycle, diagnostics, migration, config, update, SSH, terminal, event, plugin-sync accept `--home <path>` ([default](#shared-paseo-home)).
 
-- `tp start`: start with saved [limits](#memory-and-cpu-limits).
-- `tp reload`: replace worker on active release; keep supervisor, limits, active turns, terminals.
-- `tp restart`: replace supervisor+worker with saved limits ([behavior](#memory-and-cpu-limits)).
-- `tp stop`: stop daemon, agents, terminals.
-- `tp config [list|get|set|unset]`: list or edit `<name> [<value>]`.
-- [`tp migrate`](#migrate-from-paseo-or-paseo-bun): inspect/apply conflict fixes.
-- [`tp plugins sync`](#bundled-plugins): refresh bundled plugins.
-- [`tp pair`](#pair-another-device): pairing QR/link.
-- [`tp ssh <host>`](#connect-over-ssh-tp-ssh): `~/.ssh/config` tunnel without relay (`--list` aliases).
-- [`tp term`](#scriptable-terminals-and-events) / [`tp events`](#scriptable-terminals-and-events): drive terminals; stream read-only events (text/NDJSON).
-
-`tp config list --json` returns `items` + shared launcher `path` ([limits](#memory-and-cpu-limits), [mounts](#temporary-filesystem)). Home `config.json` holds [workspace containment](#per-workspace-containment), [ugit](#git-executable), [worktree dir](#workspace-folders).
+- `hexu start`: start with saved [limits](#memory-and-cpu-limits).
+- `hexu reload`: replace worker on active release; keep supervisor, limits, active turns, terminals.
+- `hexu restart`: replace supervisor+worker with saved [limits](#memory-and-cpu-limits).
+- `hexu stop`: stop daemon, agents, terminals.
+- `hexu config [list|get|set|unset]`: list/edit `<name> [<value>]`. `hexu config list --json` returns `items` + shared launcher `path` ([limits](#memory-and-cpu-limits), [mounts](#temporary-filesystem)). Home `config.json` stores [workspace containment](#per-workspace-containment), [ugit](#git-executable), [worktree dir](#workspace-folders).
+- [`hexu migrate`](#migrate-from-paseo-or-paseo-bun), [`hexu plugins sync`](#bundled-plugins), [`hexu skills`](#manage-local-skills), [`hexu pair`](#pair-another-device), [`hexu ssh <host>`](#connect-over-ssh-hexu-ssh) (`--list`), [`hexu term`](#scriptable-terminals-and-events), [`hexu events`](#scriptable-terminals-and-events) (text/NDJSON).
 
 **Verify target before `--force`** (`stop`/`reload`/`restart` across installs).
 
 ### Diagnostics
 
-- `tp status [--json]`: release, executable, home, unit, uptime, start time, RSS, swap, CPU, providers, relay (Linux adds threads, fds, cgroup v2). Read-only `/api/health` (250 ms timeout: healthy/unresponsive/not ready). **Standard Paseo** warns of [missing features](tpui.md#daemon-compatibility) (`-o text` in pipelines).
-- `tp doctor`: checks install, launchers, daemon target (foreign owner: compare executable vs prefix dir). **Switching interrupts work:** stop via owning launcher/service, `tp start` from target install on same home, re-run `tp doctor`. Reports [outdated local skills](tpui.md#skills) in `issues` (when release has files/checksums) and missing [Computer Use prereqs](../../plugins/cua-driver/README.md#set-up-the-daemon-host) (non-failing).
-- `tp logs [-n N] [-f]`: default 100 lines (`--lines`, `--follow`; e.g. `tp logs -n 50 -f`).
+- `hexu status [--json]`: release, executable, home, unit, uptime, start time, RSS, swap, CPU, providers, relay (Linux adds threads, fds, cgroup v2); read-only `/api/health` (250 ms timeout: healthy/unresponsive/not ready). **Standard Paseo** warns of [missing features](hexu-ui.md#daemon-compatibility) (`-o text` in pipelines).
+- `hexu doctor`: checks install, launchers, daemon target (foreign owner: compare executable vs prefix dir; **switching interrupts work**: stop via owning launcher/service, `hexu start` from target install on same home, re-run `hexu doctor`). Reports [outdated local skills](hexu-ui.md#skills) in `issues` (when release has files/checksums) and missing [Computer Use prereqs](../../plugins/cua-driver/README.md#set-up-the-daemon-host) (non-failing).
+- `hexu logs [-n N] [-f]`: default 100 lines (`--lines`, `--follow`; e.g. `hexu logs -n 50 -f`).
 
 ### Scriptable terminals and events
 
-Both take `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon. Set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label.
+Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. Local state: `<PASEO_HOME>/hexu-term-state.json` (`0600`).
 
 ```sh
-tp term run --label review
-tp term send review 'git status --short' Enter
-tp term capture review --lines 20
-tp term attach review
+hexu term run --label review
+hexu term send review 'git status --short' Enter
+hexu term capture review --lines 20
+hexu term attach review
 ```
 
-`Ctrl+]` detaches leaving shell running. One-shot: `tp term run --label checks -- bun test`, then `tp term wait checks`. Local state: `<PASEO_HOME>/tp-term-state.json` (`0600`).
-
-- `tp term list [--workspace <id>] [--json]`: ID, label, status, exit code, cwd, workspace.
-- `tp term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: default shell or cmd (no `--workspace`: cwd locally, `.` remotely).
-- `tp term wait <id-or-label> [--timeout <sec>]`: block; propagate exit code.
-- `tp term capture <id-or-label> [--lines <N>] [--raw]`: screen+scrollback (`-n`/`--lines`, `--raw` ANSI).
-- `tp term send <id-or-label> <text...> [--literal]`: expands `Enter`, `Tab`, `C-c`, etc. unless `--literal`.
-- `tp term attach <id-or-label>`: raw TTY, live resize, `Ctrl-]` detach, auto-reconnect across disconnects/restarts.
-- Use `tp term kill <id-or-label> [--workspace <id>]` to stop one terminal. Use `tp term kill --orphans [--dry-run] [--workspace <id>]` to reap or preview orphaned detached sessions. Orphan cleanup preserves workspace scripts and attached terminals.
-- `tp events [--type <filter>] [--agent <id>] [--workspace <id>] [--json]`: read-only WS stream until `SIGINT`/`SIGTERM`/stdout close. `--type`: comma-separated categories/names/globs (e.g. `agent,terminal --json`); narrow with `--agent` (ID/prefix) or `--workspace`.
+`Ctrl+]` detaches leaving shell running. One-shot: `hexu term run --label checks -- bun test`, then `hexu term wait checks`.
+- `hexu term list [--workspace <id>] [--json]`: ID, label, status, exit code, cwd, workspace.
+- `hexu term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: default shell or cmd (no `--workspace`: cwd locally, `.` remotely).
+- `hexu term wait <id-or-label> [--timeout <sec>]`: block, propagate exit code.
+- `hexu term capture <id-or-label> [--lines <N>] [--raw]`: screen+scrollback (`-n`/`--lines`, `--raw` ANSI).
+- `hexu term send <id-or-label> <text...> [--literal]`: expands `Enter`, `Tab`, `C-c`, etc. unless `--literal`.
+- `hexu term attach <id-or-label>`: raw TTY, live resize, `Ctrl-]` detach, auto-reconnect across disconnects/restarts.
+- `hexu term kill <id-or-label> [--workspace <id>]` stops one; `hexu term kill --orphans [--dry-run] [--workspace <id>]` reaps/previews orphaned detached sessions (preserves workspace scripts & attached terminals).
+- `hexu events [--type <filter>] [--agent <id>] [--workspace <id>] [--json]`: read-only WS stream until `SIGINT`/`SIGTERM`/stdout close. `--type`: comma-separated categories/names/globs (e.g. `agent,terminal --json`); filter by `--agent` (ID/prefix) or `--workspace`.
 
 ### Updates and rollback
 
-`tp update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4s timeout each): launcher (`tp-v*`), UI (`tpui-v*`), daemon (`v*-tp-*`; only daemon sets GitHub `/releases/latest`). Check `tp help update` for installed flags. Disk files can update while a running daemon keeps its old release.
+`hexu update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4 s timeout each): launcher (`hexu-v*`), UI (`hexu-ui-v*`), daemon (`v*-hexu-*`; only daemon sets GitHub `/releases/latest`). Check `hexu help update` for installed flags. Disk files update while running daemon keeps old release.
 
-- `tp install [local-build]`: latest release or local build (e.g. `dist/paseo-tp-linux-x64` + adjacent `.sha256`).
-- `tp update` / `tp upgrade`: launcher, daemon, UI. `--apply` switches a running local daemon from this installation on daemon/plugin change ([may interrupt turns](#memory-and-cpu-limits)).
-- `tp update --only-ui` (aliases `--only ui`/`tpui`): UI only (macOS: `tpui-macos.dmg`).
-- `tp update --only-daemon` (aliases `--only daemon`/`paseo-tp`): daemon + eligible bundled plugins.
-- `tp update --only-tp` (alias `--only tp`): launcher only (verifies SHA-256 + `--version` first).
-- `tp releases`: retained, active, rollback releases.
-- `tp rollback [tag]`: select previous/named release (`tp restart` to switch). `--only tp` or `--only tpui` goes back with that program alone.
-- `tp prune --dry-run`: preview removable releases. `tp prune` deletes them; `--keep <N>` changes how many earlier ones stay (default 3, min 1).
-- `tp remove`: remove release/links (stop daemon first; keeps launcher, settings, `~/.paseo`).
+- `hexu install [local-build]`: latest or local build (e.g. `dist/hexud-linux-x64` + adjacent `.sha256`).
+- `hexu update`/`upgrade`: launcher, daemon, UI. `--apply` switches running local daemon from this install on daemon/plugin change ([may interrupt turns](#memory-and-cpu-limits)).
+- `--only-ui` (`--only ui`/`hexu-ui`, macOS `hexu-ui-macos.dmg`), `--only-daemon` (`--only daemon`/`hexud`, + eligible bundled plugins), `--only-hexu` (`--only hexu`, verifies SHA-256 + `--version` first).
+- `hexu releases`: retained, active, rollback releases.
+- `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
+- `hexu prune [--dry-run] [--keep <N>]`: preview/delete older releases (default keep 3, min 1).
+- `hexu remove`: remove release/links (stop daemon first; keeps launcher, settings, `~/.paseo`).
 
-Without `--apply`: `tp restart` (full) or `tp reload` (worker), then `tp status`. `tp` <= v0.22.4-13: run `tp update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
+Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu status`. `hexu` <= v0.22.4-13: run `hexu update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
 
 #### Earlier versions and automatic rollback
 
-The current version and the 3 before it stay on disk. `tp install` and `tp update` delete older ones after a verified installation, never one that is current, the rollback target, or in use.
+Keeps current + 3 prior versions; `hexu install`/`update` prune older after verified install (never current, rollback target, or in-use). Under `<prefix>/opt/hexu/`:
+- `hexu` (`versions/hexu/<tag>/`): must report tag + read command table before/after swap; else restores old, `hexu update` fails.
+- `hexud` (`paseo-<version>-porffor-<host>[-N]/`): must answer within 120 s of `hexu start`/`restart`/`reload`/`update --apply` (`HEXU_START_WINDOW=<sec>`) and stay up; else `current` reverts to last answering release, starts it, command fails naming cause.
+- `hexu-ui` (`versions/hexu-ui/<tag>/`): must show window + keep event loop up 1 s ([`hexu-ui` rollback](hexu-ui.md#when-a-new-version-does-not-start)).
 
-| Program | Kept in `<prefix>/opt/turbopaseo/` | A new version has to | Otherwise |
-| --- | --- | --- | --- |
-| `tp` | `versions/tp/<tag>/` | Report its tag and read its command table, before and after it takes the place of the old one | The old one comes back, `tp update` fails |
-| `paseo-tp` | `paseo-<version>-porffor-<host>[-N]/` | Answer within 120 s of `tp start`, `restart`, `reload` or `update --apply` and keep running. `TP_START_WINDOW=<seconds>` changes the limit | `current` returns to the last release that answered and that daemon starts. The command fails and names the cause |
-| `tpui` | `versions/tpui/<tag>/` | Show its window and keep its event loop running for a second | See [TPUI](tpui.md#when-a-new-version-does-not-start) |
-
-`tp update` leaves out a version that was rolled back, or left with `tp rollback`, until there is a newer one. `tp update --only tp|paseo-tp|tpui` installs it all the same. `tp update --check --json` lists it under `skipped`.
-
-A daemon gets no automatic rollback without an earlier release that has answered on this computer, or when something other than `tp` starts it, such as a service. Use `tp rollback`, then `tp restart`.
-
-Foreign `bin/paseo`: warns, untouched (use `paseo-tp`). Foreign `bin/paseo-tp`: refused. Both survive rollback.
+`hexu update` skips rolled-back/abandoned versions until newer release (`hexu update --only hexu|hexud|hexu-ui` forces; `hexu update --check --json` lists under `skipped`). No auto-rollback for daemons without a prior answering release on this host or non-`hexu` starters (e.g. systemd): use `hexu rollback && hexu restart`. Foreign `bin/paseo` warns/untouched (use `hexud`); foreign `bin/hexud` refused; both survive rollback.
 
 ## Pair another device
 
-**Anyone with the QR/link can access the daemon.** Keep private.
+**Anyone with QR/link can access daemon.** Keep private. Run `hexu pair` on host (`--home <path>` for another local home, or `--host <endpoint>` for a running daemon; `--relay` only for relay pairing); scan QR in Paseo (widen terminal or copy link). Forwards to `hexud pair`; redirected output defaults JSON; offline offer activates on start.
 
-1. `tp pair` on host (`--home <path>` for another local home, or `--host <endpoint>` for a running daemon).
-2. `--relay` only to enable relay pairing.
-3. Scan QR in Paseo (widen terminal or use link).
+## Connect over SSH (`hexu ssh`)
 
-Forwards to `paseo-tp pair`; redirected output defaults to JSON; offline offer works once started.
+Uses SSH client (`User`, `Port`, `IdentityFile`, `ProxyJump`, agent), no relay.
+1. `hexu ssh --list`: concrete `~/.ssh/config` + include aliases (no wildcards/negations; `--config <path>` or `HEXU_SSH_CONFIG`).
+2. `hexu ssh <host>` (alias or `user@host`): inspect missing/stopped remote daemon first (**`--bootstrap` can install software and start remote daemon**).
+3. Opens/reuses persistent loopback tunnel in `<PASEO_HOME>/hosts.json`; interactive runs launch `hexu-ui` at `ws://127.0.0.1:<port>/ws` if installed (`--no-open` skips).
 
-## Connect over SSH (`tp ssh`)
-
-Uses your SSH client (`User`, `Port`, `IdentityFile`, `ProxyJump`, agent), no relay.
-
-1. `tp ssh --list`: concrete `~/.ssh/config` + include aliases (no wildcards/negations; `--config <path>` or `TP_SSH_CONFIG`).
-2. `tp ssh <host>` (alias or `user@host`). Inspect missing/stopped remote daemon first: **`--bootstrap` can install software and start a remote daemon.**
-3. Opens/reuses persistent loopback tunnel in `<PASEO_HOME>/hosts.json`; interactive runs launch TPUI at `ws://127.0.0.1:<port>/ws` if installed (`--no-open` skips).
-
-Stable local port `16767..17766`: override with `--port <port>`, or use `--remote-port <port>` to override the detected destination port. Non-interactive/`--json` uses SSH batch mode, so set up authentication first.
+Stable local port `16767..17766` (override `--port <port>`; destination `--remote-port <port>`). Non-interactive/`--json` uses SSH batch mode (configure auth first).
 
 ## Memory and CPU limits
 
-Linux `tp start` applies `$XDG_CONFIG_HOME/turbopaseo/config.json` (or `~/.config/turbopaseo/config.json`) to daemon+descendants. `tp config set/unset`, apply via `tp restart`, verify `tp status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%`–`100%` (RAM for memory/swap).
+Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `hexu config set/unset`, apply `hexu restart`, verify `hexu status`. Formats (shared with [workspace limits](#per-workspace-containment)): binary `K`/`M`/`G`/`T` (decimals OK) or whole `1%`–`100%` (RAM for memory/swap).
 
-| Setting | Default | Values |
-| --- | --- | --- |
-| `memory` | `80%` RAM | Size (`16G`) or %, min `256M`, `none` |
-| `cpu` | `95%` cores | %, cores (`2.5`, min `0.1`), `none` |
-| `swap` | `none` (unlimited) | Size, %, `0` for no swap, `none` |
-| `tasks` | `none` (unlimited) | Count >= 100, `none` |
-| `sandbox` | `auto` | `systemd`, `cgroup`, `ulimit`, `auto`, `none` |
+- `memory` (default `80%` RAM): size (`16G`), %, min `256M`, `none`
+- `cpu` (default `95%` cores): %, cores (`2.5`, min `0.1`), `none`
+- `swap` (default `none`, unlimited): size, %, `0` (no swap), `none`
+- `tasks` (default `none`, unlimited): count >=100, `none`
+- `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps per-process memory only. `hexu-ui` **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
 
-`auto`: transient systemd scope → writable cgroup v2 → `ulimit`. First two: group caps (OOM kill, CPU throttle); `ulimit`: per-process memory only; `none`: off. TPUI **Resources** edits local `tp` CPU live and persists (separate systemd units keep own).
-
-`tp restart` preserves state, history, queues, terminals (old terminals keep old limits); clients reconnect. Linux/macOS daemons with `--keep-agents` preserve agent processes; Windows/older may interrupt turns (`agents.resumeOnStartup` resumes eligible). `paseo-tp daemon start` has no limits (`daemon restart` keeps `tp start`'s). Without `loginctl enable-linger`, systemd stops at logout; `tp start` does not run at boot.
+`hexu restart` keeps state, history, queues, terminals (old terminals keep old limits); clients reconnect. Linux/macOS `--keep-agents` preserves agent processes; Windows/older may interrupt turns (`agents.resumeOnStartup` resumes eligible). `hexud daemon start` has no limits (`daemon restart` keeps `hexu start`'s). Without `loginctl enable-linger`, systemd stops at logout; `hexu start` does not autostart at boot.
 
 ## Per-workspace containment
 
-Covers agents, MCP stdio, terminals, scripts (off by default). Enable: `tp config set workspace-sandbox auto` (reloads `daemon.workspaceSandbox` from `<PASEO_HOME>/config.json`); disable: `tp config unset workspace-sandbox`. Caps default `none`:
-- `workspace-memory`: size or % RAM, min `16M`
-- `workspace-swap`: size, % RAM, or `0`
-- `workspace-cpu`: >= `0.1` cores or % cores
-- `workspace-tasks`: integer `16`–`4,294,967,295`
+Covers agents, MCP stdio, terminals, scripts (default off). Enable: `hexu config set workspace-sandbox auto` (reloads `daemon.workspaceSandbox` from `<PASEO_HOME>/config.json`); disable: `hexu config unset workspace-sandbox`. Caps (default `none`): `workspace-memory` (size/% RAM, min `16M`), `workspace-swap` (size/% RAM/`0`), `workspace-cpu` (>=`0.1` cores or % cores), `workspace-tasks` (`16`–`4,294,967,295`).
 
-Backends (`tp config set workspace-sandbox <mode>`):
-- `cgroup` (Linux cgroup v2): `workspaces/ws_*` under `tp` delegated parent (`daemon/` + `workspaces/`); global+workspace caps, `cpu.weight`, scoped OOM, atomic `cgroup.kill` on archive.
+Backends (`hexu config set workspace-sandbox <mode>`):
+- `cgroup` (Linux cgroup v2): `workspaces/ws_*` under `hexu` delegated parent (`daemon/`+`workspaces/`); global+workspace caps, `cpu.weight`, scoped OOM, atomic `cgroup.kill` on archive.
 - `systemd` (Linux): transient `paseo-<home>-ws_*.slice`, runtime limits, `systemctl stop`.
 - `job` (Windows 8+): named Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, no breakaway), memory/CPU/proc caps, `TerminateJobObject`.
 - `process-group` (macOS/POSIX): process-group + `PASEO_WORKSPACE_SANDBOX_ID` orphan cleanup; **no** aggregate RAM/CPU/task caps.
 - `auto`: Linux `cgroup`→`systemd`→`process-group`; Windows `job`; macOS `process-group`.
 
-Linux `tp start` sets `Delegate=yes` before `bwrap` (`*-mount`), under global limits, compatible with `launchWrap`. `<PASEO_HOME>/workspace-sandboxes.json` (`0600`) tracks sandboxes so post-restart archive kills old terminals and `setsid()`/double-forked orphans. `tp status` shows cgroup count/RAM; `tp doctor` flags `workspace-sandbox=cgroup` lacking delegated `workspaces/`.
+Linux `hexu start` sets `Delegate=yes` before `bwrap` (`*-mount`), under global limits, compatible with `launchWrap`. `<PASEO_HOME>/workspace-sandboxes.json` (`0600`) tracks sandboxes so post-restart archive kills old terminals and `setsid()`/double-forked orphans. `hexu status` reports cgroup count/RAM; `hexu doctor` flags `workspace-sandbox=cgroup` lacking delegated `workspaces/`.
 
 ## Automatic disk I/O limits on Linux
 
 **Resources → Disk limit → Auto** caps I/O on Btrfs commit stalls, low metadata, kernel I/O pressure, writeback, busy disks (escalates immediately; 3 calmer samples lower one step):
-- **Gentle:** unlimited read; write 150 MiB/s, 2,000 IOPS
+- **Gentle:** read unlimited; write 150 MiB/s, 2,000 IOPS
 - **Heavy:** read 150 MiB/s, 2,000 IOPS; write 40 MiB/s, 500 IOPS
 - **Strict:** read 50 MiB/s, 500 IOPS; write 10 MiB/s, 150 IOPS
 
-Needs local daemon in own systemd unit, writable cgroup v2 `io.max`, no existing caps. Targets populated `workspaces/` (else daemon+children); menu shows target/disks. **No limit** or normal TPUI exit removes session caps.
+Needs local daemon in own systemd unit, writable cgroup v2 `io.max`, no existing caps. Targets populated `workspaces/` (else daemon+children); menu shows target/disks. **No limit** or normal `hexu-ui` exit removes session caps.
 
 ## Temporary filesystem
 
-Linux mounts default `none` (host folder). Set `tmpfs` (RAM) or absolute writable dir (bind):
+Linux mounts default `none` (host). Set `tmpfs` (RAM) or absolute writable dir (bind):
 - `/tmp` (`tmp-mount`; `TMPDIR`, `TMP`, `TEMP`): temp, sockets, scratch
 - `/var/tmp` (`var-tmp-mount`; no env): persistent temp
 - `~/.scratch` (`scratch-mount`; no env): agent scratch
 - `~/.cache` (`cache-mount`; `XDG_CACHE_HOME`): `uv`, `pip`, `go-build`, `zig`, `ccache`, `sccache`, `pnpm`, `yarn`, Playwright, HuggingFace, clones
 - `~/.npm` (`npm-mount`; `npm_config_cache`): `npm`/`npx` cache/logs
 
-Keep `PASEO_HOME`/repos outside replaced folders; prefer disk binds for `~/.cache`/`~/.npm` (copy caches first; `tmpfs` clears per daemon, uses RAM). Outside processes keep host folders. **Resources → Scratch files** views daemon's `/tmp`, `/var/tmp`, `~/.scratch`, `~/.cache`.
+Keep `PASEO_HOME`/repos outside replaced dirs; prefer disk binds for `~/.cache`/`~/.npm` (copy caches first; `tmpfs` clears per daemon, uses RAM). Outside processes keep host dirs. **Resources → Scratch files** inspects daemon's `/tmp`, `/var/tmp`, `~/.scratch`, `~/.cache`.
 
-### Daemon started by `tp`
+### Daemon started by `hexu`
 
-Needs `bwrap`, unprivileged user namespaces, short writable `XDG_RUNTIME_DIR` outside replaced folders. `tmpfs` counts against daemon memory limit. Example: `tp config set tmp-mount tmpfs`, `tp config set cache-mount /mnt/paseo-xfs/cache` (`tp config unset <key>` reverts). **Stopping closes agents/terminals.** Apply: `tp stop && tp start`.
+Needs `bwrap`, unprivileged user namespaces, short writable `XDG_RUNTIME_DIR` outside replaced dirs. `tmpfs` counts against daemon memory limit. Example: `hexu config set tmp-mount tmpfs`, `hexu config set cache-mount /mnt/paseo-xfs/cache` (`hexu config unset <key>` reverts). **Stopping closes agents/terminals.** Apply: `hexu stop && hexu start`.
 
 ### Existing systemd user service
 
-Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)). Run `systemctl --user edit paseo.service`:
+Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)). Edit via `systemctl --user edit hexu.service` (`paseo.service` for upstream Paseo):
 
 RAM `tmpfs`:
-
 ```ini
 [Service]
 TemporaryFileSystem=/tmp:mode=1777 /var/tmp:mode=1777 %h/.scratch:mode=0700
@@ -266,7 +274,6 @@ Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
 ```
 
 Disk binds (writable `tmp`, `var-tmp`, `scratch`, `cache`, `npm` under `/mnt/paseo-xfs`; subset: matching paths/vars only):
-
 ```ini
 [Unit]
 AssertPathIsMountPoint=/mnt/paseo-xfs
@@ -275,32 +282,28 @@ BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/var-tmp:/var/tmp /mnt/paseo-xfs
 Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache npm_config_cache=%h/.npm XDG_RUNTIME_DIR=%t
 ```
 
-`AssertPathIsMountPoint=` blocks startup if unmounted. Apply: `systemctl --user restart paseo.service` (closes unit terminals); verify: `findmnt -T /tmp` in agent shell.
+`AssertPathIsMountPoint=` blocks startup if unmounted. Apply: `systemctl --user restart hexu.service` (closes unit terminals); verify `findmnt -T /tmp` in agent shell.
 
 ## Git executable
 
-The daemon uses Git by default. To opt in to experimental ugit, turn on **Settings → Git → Use ugit** or run `tp config set ugit true`. ugit has not been fully tested and may cause unexpected Git issues.
-
-Run `tp config set ugit false` to select Git explicitly. Run `tp config unset ugit` or `tp config set ugit auto` to clear the override and use the daemon default. The `PASEO_GIT_USE_UGIT` environment variable takes precedence over this setting.
+Daemon uses Git by default. Opt in to experimental ugit: **Settings → Git → Use ugit** or `hexu config set ugit true` (not fully tested; may cause unexpected Git issues). `hexu config set ugit false` forces Git; `hexu config unset ugit` / `hexu config set ugit auto` restores default. `PASEO_GIT_USE_UGIT` overrides config.
 
 ## Workspace folders
 
-**New worktree** = managed Git; **Project folder** = existing checkout; **No project** = managed non-Git in `<PASEO_HOME>/workspaces`. Worktree parent: **Settings → Git → Worktrees → Worktree directory** or `tp config set worktrees-root <path>` (relative to home; blank/`auto`, default = `<PASEO_HOME>/worktrees`). Restart to apply.
+**New worktree** = managed Git; **Project folder** = existing checkout; **No project** = managed non-Git in `<PASEO_HOME>/workspaces`. Worktree parent: **Settings → Git → Worktrees → Worktree directory** or `hexu config set worktrees-root <path>` (relative to home; blank/`auto` = `<PASEO_HOME>/worktrees`). Restart to apply.
 
 ## Worktrees on XFS
 
 `worktrees.root` parents **New worktree** (existing/direct `git worktree add` unchanged). Fixed-size XFS on Btrfs caps space and isolates metadata churn:
-1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: optionally `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before Paseo ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
-2. `tp config set worktrees-root /mnt/paseo-xfs/worktrees` ([workspace folders](#workspace-folders)).
-3. Optional `/tmp`+`~/.cache`: copy caches first, add disk drop-in above (`tmp`/`cache` only; `AssertPathIsMountPoint=/mnt/paseo-xfs` even for worktrees alone; keep memory limits).
-4. `systemctl --user restart paseo.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.
+1. Mount fixed-size XFS at `/mnt/paseo-xfs` (outside worktree/temp paths), writable `worktrees`, `tmp`, `cache` (`df -h /mnt/paseo-xfs`). Loopback: opt. `chattr +C` pre-alloc (no checksums/compression on disposable Btrfs scratch), preallocate full size, `mkfs.xfs -m reflink=1`, persist `loop` mount before Paseo ([mkfs.xfs](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [mount loop](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs attrs](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+2. `hexu config set worktrees-root /mnt/paseo-xfs/worktrees` ([workspace folders](#workspace-folders)).
+3. Opt. `/tmp`+`~/.cache`: copy caches first, add disk drop-in above (`tmp`/`cache` only; keep `AssertPathIsMountPoint=/mnt/paseo-xfs` even for worktrees alone; keep memory limits).
+4. `systemctl --user restart hexu.service`, create workspace, verify `findmnt -T "$PWD"` and `findmnt -T /tmp`.
 
-Keep mounted while active; Git reflinks need same XFS mount (benchmark stock Git first).
+Keep mounted while active; Git reflinks require same XFS mount (benchmark stock Git first).
 
 ## Scripts and agents
 
-Output defaults to text in a terminal and JSON elsewhere. Use `--output auto|text|json` (`-o`) to select a format, `--json` to select JSON, or `--quiet` (`-q`) to suppress progress. Results go to stdout. Progress, recovery hints and errors go to stderr. `tp --help` (`-h`) and `tp --version` return plain text. Use `tp schema` for machine-readable command information. Non-interactive and JSON runs skip [migration prompts](#migration-options).
+Output defaults text in TTY, JSON elsewhere; flags `--output`/`-o auto|text|json`, `--json`, `--quiet`/`-q` (suppress progress). Results → stdout; progress/recovery hints/errors → stderr. `hexu --help` (`-h`) and `hexu --version` return plain text; `hexu schema` gives machine-readable info ([clispec](https://clispec.dev) 0.2; text errors follow 0.3 draft). Non-interactive/JSON skip [migration prompts](#migration-options). Distinct exit codes.
 
-Build the [Rust CLI](../../src/tp) with `make tp`. Run `make tp-check` to test redirects, checksums, installation, updates, removal and output against a mock release server. The CLI uses distinct exit codes. `tp schema` follows [clispec](https://clispec.dev) 0.2 and text errors follow the 0.3 draft.
-
-For Blender and SolidCraft on Linux, see the [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).
+Build [Rust CLI](../../src/hexu) via `make hexu`; test via `make hexu-check` (redirects, checksums, install/update/remove/output vs mock release server). Linux Blender/SolidCraft: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).

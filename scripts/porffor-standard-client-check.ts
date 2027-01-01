@@ -1,8 +1,8 @@
 /**
  * End-to-end compatibility check for standard Paseo clients connecting to a native
- * Porffor `paseo-tp` daemon in an isolated PASEO_HOME:
+ * Porffor `hexud` daemon in an isolated PASEO_HOME:
  *
- * 1. Stock `@getpaseo/client` direct JSON WebSocket (without the `turbopaseo` subprotocol)
+ * 1. Stock `@getpaseo/client` direct JSON WebSocket (without the `hexu` subprotocol)
  * 2. Stock Node `paseo` CLI (`packages/cli/bin/paseo`) against the running native daemon
  * 3. Paseo mobile client (`DaemonClient`, `clientType: "mobile"`, `supportsDrain: false`)
  *    over an in-process relay using Noise_NK protected E2EE and standard JSON protocol
@@ -12,7 +12,9 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import {
+  closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -358,12 +360,15 @@ async function waitForDaemonReady(
   throw new Error(`Daemon did not report readiness within ${timeoutMs}ms`);
 }
 
+// Use the Node event interface. The ws DOM overloads accept a narrower set of event names.
+type MobileSocket = Pick<WsSocket, "readyState" | "send" | "close" | "on" | "off" | "binaryType" | "bufferedAmount">;
+
 function createMobileWebSocketFactory(deps: LoadedDeps) {
   // Mirrors React Native's nativeWebSocketFactory (`supportsDrain: false`) using Node `ws`.
   const factory = (
     url: string,
     options?: { headers?: Record<string, string>; protocols?: string[] },
-  ) => {
+  ): MobileSocket => {
     const wsOptions = options?.headers ? { headers: options.headers } : undefined;
     return options?.protocols !== undefined
       ? new deps.WebSocket(url, options.protocols, wsOptions)
@@ -379,7 +384,7 @@ async function checkDirectJsonNegotiation(deps: LoadedDeps, listen: string): Pro
     assert.equal(
       ws.protocol,
       "",
-      `Standard Paseo client should not negotiate turbopaseo subprotocol, got "${ws.protocol}"`,
+      `Standard Paseo client should not negotiate hexu subprotocol, got "${ws.protocol}"`,
     );
   } finally {
     ws.close(1000);
@@ -646,10 +651,170 @@ async function checkLegacyE2eeWhenAllowed(
   }
 }
 
+type Pairing = import("../paseo/packages/protocol/dist/connection-offer.js").ConnectionOffer;
+
+async function checkMobileWorkspaces(
+  deps: LoadedDeps,
+  pairing: Pairing,
+  ids: Set<string>,
+  create?: () => string,
+) {
+  const url = deps.buildRelayWebSocketUrl({
+    endpoint: pairing.relay.endpoint,
+    useTls: pairing.relay.useTls ?? true,
+    role: "client",
+    serverId: pairing.v === 3 ? pairing.relay.routeId : pairing.serverId,
+  });
+  let protectedMode = false;
+  const phone = new deps.DaemonClient({
+    url,
+    clientId: "switch-mobile",
+    clientType: "mobile",
+    clientInfo: { name: "Switch test", platform: "ios", appKind: "mobile" },
+    webSocketFactory: createMobileWebSocketFactory(deps),
+    reconnect: { enabled: false },
+    livenessHeartbeat: false,
+    e2ee: {
+      enabled: true,
+      minimumMode: "protected",
+      onSecurityMode(mode) {
+        protectedMode = mode === "protected";
+      },
+      daemonPublicKeyB64: pairing.daemonPublicKeyB64,
+    },
+  });
+  try {
+    await phone.connect();
+    assert.ok(protectedMode, "Mobile connection did not negotiate protected mode");
+    assert.equal(phone.getLastServerInfoMessage()?.serverId, pairing.serverId);
+    const api = deps.createPaseoApi(phone);
+    const checkIds = async () => {
+      const { entries } = await api.workspaces.list();
+      assert.equal(entries.length, ids.size);
+      assert.deepEqual(new Set(entries.map((workspace) => workspace.id)), ids);
+    };
+    await checkIds();
+    if (create) {
+      const id = create();
+      assert.ok(id && !ids.has(id), "Expected a new workspace ID");
+      ids.add(id);
+      await checkIds();
+    }
+  } finally {
+    await phone.close();
+  }
+}
+
+// Keep the first pairing throughout the round trip. Re-pairing on a later start
+// would hide changes to the daemon identity that strand existing phones.
+async function checkSwitch(deps: LoadedDeps, first: string, second: string): Promise<void> {
+  const protocol: typeof import("../paseo/packages/protocol/dist/connection-offer.js") = await import(
+    pathToFileURL(path.resolve("packages/protocol/dist/connection-offer.js")).href
+  );
+  const stock = path.resolve("packages/cli/bin/paseo");
+  const relay = await startLocalRelayBridge(deps);
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-switch-"));
+  const endpoint = `127.0.0.1:${relay.port}`;
+  const env = {
+    ...createIsolatedEnv(home),
+    HEXU_HOME: path.join(home, "hexu"),
+    XDG_RUNTIME_DIR: home,
+    PASEO_LISTEN: "127.0.0.1:0",
+    PASEO_RELAY_ENDPOINT: endpoint,
+    PASEO_RELAY_PUBLIC_ENDPOINT: endpoint,
+    PASEO_RELAY_USE_TLS: "false",
+    PASEO_RELAY_PUBLIC_USE_TLS: "false",
+  };
+  const ids = new Set<string>();
+  let pairing: Pairing | null = null;
+  let database: number | undefined;
+  try {
+    const config = {
+      daemon: {
+        listen: env.PASEO_LISTEN,
+        relay: { enabled: true, endpoint, useTls: false, requireProtectedSecurity: true },
+      },
+    };
+    writeFileSync(path.join(home, "config.json"), JSON.stringify(config), { mode: 0o600 });
+
+    for (const [index, executable] of [first, second, first].entries()) {
+      const label = executable === stock ? "upstream" : "managed";
+      const log = path.join(home, `startup-${index}.log`);
+      const fd = openSync(log, "w", 0o600);
+      const daemon = spawn(executable, ["daemon", "run", "--home", home], {
+        env,
+        cwd: home,
+        detached: true,
+        stdio: ["ignore", fd, fd],
+      });
+      closeSync(fd);
+      const exited = new Promise<number | null>((resolve, reject) => {
+        daemon.once("exit", resolve);
+        daemon.once("error", reject);
+      });
+      try {
+        await Promise.race([
+          waitForDaemonReady(daemon, log),
+          exited.then((code) => {
+            throw new Error(`${label} exited during startup (${code})`);
+          }),
+        ]);
+        await relay.waitForDaemonControl();
+        const status = JSON.parse(
+          runCli(stock, ["daemon", "status", "--home", home, "--json"], env, home),
+        );
+        assert.equal(status.connectedDaemon, "reachable");
+        assert.match(status.listen, /^127\.0\.0\.1:[1-9]\d*$/);
+        assert.notEqual(status.listen, "127.0.0.1:6767");
+        if (!pairing) {
+          const offer = JSON.parse(runCli(stock, ["pair", "--home", home, "--json"], env, home));
+          pairing = protocol.parseConnectionOfferFromUrl(offer.url);
+          assert.ok(pairing, "Missing pairing offer");
+          assert.equal(pairing.relay.endpoint, endpoint);
+          assert.equal(pairing.relay.useTls, false);
+        }
+        const create = () => {
+          const repo = path.join(home, label);
+          runCli("git", ["init", "-q", repo], env, home);
+          const identity = ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid"];
+          runCli("git", ["-C", repo, ...identity, "commit", "--allow-empty", "-qm", "seed"], env, home);
+          const target = ["--host", `ws://${status.listen}/ws`, "--isolation", "local", "--path", repo];
+          const args = ["workspace", "create", ...target, "--title", label, "--json"];
+          return JSON.parse(runCli(stock, args, env, home)).workspaceId as string;
+        };
+        await checkMobileWorkspaces(deps, pairing, ids, index < 2 ? create : undefined);
+        runCli(executable, ["daemon", "stop", "--home", home], env, home);
+        assert.equal(
+          await Promise.race([exited, delay(20_000, -1, { ref: false })]),
+          0,
+          "Unclean shutdown",
+        );
+        const db = statSync(path.join(home, "paseo.db"));
+        assert.ok(db.size > 0);
+        database ??= db.ino;
+        assert.equal(db.ino, database, "Replaced the shared database");
+        console.log(`${label} passed with the original pairing and ${ids.size} workspace(s)`);
+      } finally {
+        if (daemon.exitCode === null && daemon.signalCode === null && daemon.pid) {
+          daemon.kill("SIGTERM");
+          if ((await Promise.race([exited, delay(5000, -1, { ref: false })])) === -1) {
+            process.kill(-daemon.pid, "SIGKILL");
+            await exited;
+          }
+        }
+      }
+    }
+  } finally {
+    await relay.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
-  const binaryArg = process.argv[2];
+  const switching = process.argv[2] === "--switch";
+  const binaryArg = process.argv[switching ? 3 : 2];
   if (!binaryArg) {
-    throw new Error("Usage: porffor-standard-client-check.ts <path-to-paseo-tp>");
+    throw new Error("Usage: porffor-standard-client-check.ts [--switch] <path-to-hexud>");
   }
   const candidate = path.resolve(binaryArg);
   const stockCliBin = path.resolve("packages/cli/bin/paseo");
@@ -657,6 +822,13 @@ async function main(): Promise<void> {
   assert.ok(existsSync(stockCliBin), `Stock Paseo CLI not found: ${stockCliBin}`);
 
   const deps = await loadPaseoDeps();
+  if (switching) {
+    assert(!IS_WIN, "The switch check needs Unix process groups");
+    assert.notEqual(realpathSync(stockCliBin), realpathSync(candidate), "Expected two different builds");
+    await checkSwitch(deps, stockCliBin, candidate);
+    await checkSwitch(deps, candidate, stockCliBin);
+    return;
+  }
   const home = mkdtempSync(path.join(tmpdir(), "paseo-standard-client-"));
   const env = createIsolatedEnv(home);
   const relay = await startLocalRelayBridge(deps);

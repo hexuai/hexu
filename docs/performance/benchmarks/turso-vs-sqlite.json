@@ -28,7 +28,7 @@
   "objects": [
     {
       "object": "seen",
-      "title": "TPUI Statistics `seen` (Integer PK — Extreme Physical 1B Scale)",
+      "title": "hexu-ui Statistics `seen` (Integer PK — Extreme Physical 1B Scale)",
       "sqlite_max_measured": 1000000000,
       "libsql_max_measured": 10000000,
       "turso_max_measured": 10000000,
@@ -80663,8 +80663,8 @@
       }
     },
     {
-      "object": "tpui_stores",
-      "title": "TPUI `cached_timelines` (BLOB LRU) + `statistics.usage` (`WITHOUT ROWID`)",
+      "object": "hexu_ui_stores",
+      "title": "hexu-ui `cached_timelines` (BLOB LRU) + `statistics.usage` (`WITHOUT ROWID`)",
       "sqlite_max_measured": 100000,
       "libsql_max_measured": 10000000,
       "turso_max_measured": 100000,
@@ -80676,7 +80676,7 @@
       "est_100b_bytes": 41246720000000,
       "sqlite_steps": [
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 1,
           "inserted_delta": 1,
@@ -80803,7 +80803,7 @@
           "bytes_per_row": 81920
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 10,
           "inserted_delta": 9,
@@ -80930,7 +80930,7 @@
           "bytes_per_row": 11468.8
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 100,
           "inserted_delta": 90,
@@ -81057,7 +81057,7 @@
           "bytes_per_row": 1638.4
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 1000,
           "inserted_delta": 900,
@@ -81184,7 +81184,7 @@
           "bytes_per_row": 540.672
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 10000,
           "inserted_delta": 9000,
@@ -81311,7 +81311,7 @@
           "bytes_per_row": 417.3824
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "sqlite",
           "n": 100000,
           "inserted_delta": 90000,
@@ -81440,7 +81440,7 @@
       ],
       "libsql_steps": [
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 1,
           "inserted_delta": 1,
@@ -81567,7 +81567,7 @@
           "bytes_per_row": 81920
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 10,
           "inserted_delta": 9,
@@ -81694,7 +81694,7 @@
           "bytes_per_row": 182471.2
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 100,
           "inserted_delta": 90,
@@ -81821,7 +81821,7 @@
           "bytes_per_row": 31678.32
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 1000,
           "inserted_delta": 900,
@@ -81948,7 +81948,7 @@
           "bytes_per_row": 4922.952
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 10000,
           "inserted_delta": 9000,
@@ -82075,7 +82075,7 @@
           "bytes_per_row": 1040.2552
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 100000,
           "inserted_delta": 90000,
@@ -82202,7 +82202,7 @@
           "bytes_per_row": 496.78128
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 1000000,
           "inserted_delta": 900000,
@@ -82329,7 +82329,7 @@
           "bytes_per_row": 427.308792
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "libsql",
           "n": 10000000,
           "inserted_delta": 9000000,
@@ -82458,7 +82458,7 @@
       ],
       "turso_steps": [
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 1,
           "inserted_delta": 1,
@@ -82585,7 +82585,7 @@
           "bytes_per_row": 49152
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 10,
           "inserted_delta": 9,
@@ -82712,7 +82712,7 @@
           "bytes_per_row": 8192
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 100,
           "inserted_delta": 90,
@@ -82839,7 +82839,7 @@
           "bytes_per_row": 1310.72
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 1000,
           "inserted_delta": 900,
@@ -82966,7 +82966,7 @@
           "bytes_per_row": 507.904
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 10000,
           "inserted_delta": 9000,
@@ -83093,7 +83093,7 @@
           "bytes_per_row": 414.1056
         },
         {
-          "object": "tpui_stores",
+          "object": "hexu_ui_stores",
           "engine": "turso-syscall",
           "n": 100000,
           "inserted_delta": 90000,
@@ -92559,7 +92559,7 @@
   ],
   "concurrency": [
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "sqlite",
       "reader_threads": 1,
       "duration_ms": 4000,
@@ -92576,7 +92576,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "sqlite",
       "reader_threads": 4,
       "duration_ms": 4000,
@@ -92593,7 +92593,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "sqlite",
       "reader_threads": 8,
       "duration_ms": 4116,
@@ -92610,7 +92610,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "sqlite",
       "reader_threads": 16,
       "duration_ms": 4000,
@@ -92627,7 +92627,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "turso-syscall",
       "reader_threads": 1,
       "duration_ms": 4017,
@@ -92644,7 +92644,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "turso-syscall",
       "reader_threads": 4,
       "duration_ms": 4000,
@@ -92661,7 +92661,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "turso-syscall",
       "reader_threads": 8,
       "duration_ms": 4304,
@@ -92678,7 +92678,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "turso-syscall",
       "reader_threads": 16,
       "duration_ms": 7353,
@@ -92695,7 +92695,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "libsql",
       "reader_threads": 1,
       "duration_ms": 4030,
@@ -92712,7 +92712,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "libsql",
       "reader_threads": 4,
       "duration_ms": 4002,
@@ -92729,7 +92729,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "libsql",
       "reader_threads": 8,
       "duration_ms": 4032,
@@ -92746,7 +92746,7 @@
       "sample_error": null
     },
     {
-      "workload": "wal_stream_writer_tpui_readers",
+      "workload": "wal_stream_writer_hexu_ui_readers",
       "engine": "libsql",
       "reader_threads": 16,
       "duration_ms": 4004,
@@ -93701,7 +93701,7 @@
     },
     {
       "direction": "sqlite->turso",
-      "table": "tpui_cached_timelines",
+      "table": "hexu_ui_cached_timelines",
       "passed": true,
       "row_count": 1,
       "error": null
@@ -93750,7 +93750,7 @@
     },
     {
       "direction": "turso->sqlite",
-      "table": "tpui_cached_timelines",
+      "table": "hexu_ui_cached_timelines",
       "passed": true,
       "row_count": 1,
       "error": null
@@ -101026,8 +101026,8 @@
       "libsql_status": "OK"
     },
     {
-      "id": "tpui.direct_timeline_read",
-      "store": "tpui",
+      "id": "hexu_ui.direct_timeline_read",
+      "store": "hexu_ui",
       "kind": "read",
       "sql": "SELECT seq_start, item_type, row FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL ORDER BY seq_start DESC LIMIT 101",
       "sqlite_plan": [
@@ -101101,8 +101101,8 @@
       "libsql_status": "OK"
     },
     {
-      "id": "tpui.statistics_usage_upsert_without_rowid",
-      "store": "tpui",
+      "id": "hexu_ui.statistics_usage_upsert_without_rowid",
+      "store": "hexu_ui",
       "kind": "write",
       "sql": "INSERT INTO usage VALUES (1, 1, 0, 10, 0, 0, 0, 5, 0, 1, 0, 1, 0, 0, 0) ON CONFLICT (slot, context, size_class) DO UPDATE SET input = input + excluded.input",
       "sqlite_plan": [],
@@ -101172,8 +101172,8 @@
       "libsql_status": "OK"
     },
     {
-      "id": "tpui.statistics_files_replace_without_rowid",
-      "store": "tpui",
+      "id": "hexu_ui.statistics_files_replace_without_rowid",
+      "store": "hexu_ui",
       "kind": "write",
       "sql": "INSERT OR REPLACE INTO files VALUES ('/tmp/a.jsonl', 100, 200, 1700000000, 'ok')",
       "sqlite_plan": [],
