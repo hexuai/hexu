@@ -26,4 +26,6 @@ Windows Setup keeps the installed gateway and its rollback target when it finds 
 
 The `hexu-ui` [update selector](https://github.com/hexuai/hexu-ui/blob/main/src/releases.rs) checks the desktop app track for programs and both tracks for desktop packages. When the same package version appears on both tracks, it uses the desktop package release. A [failed-start app release](../guides/hexu-ui.md#when-a-new-version-does-not-start) can be skipped until a user retries it. Publish fixes under a new tag.
 
+On macOS, rerunning the shell installer keeps a newer installed desktop app if the latest disk image is delayed. The installer can finish with the existing app when no disk image is available.
+
 Installers that only query the former combined repository no longer find releases there. Use the [current installer](../user/getting-started.md) to upgrade. See [updates and rollback](../guides/daemon.md#updates-and-rollback) for operator commands and [Releasing and CI](../cookbook/releasing-and-ci.md) for publishing procedures.
