@@ -23,9 +23,16 @@ hexu plugin update gust
 hexu plugin remove gust
 ```
 
-- New installs default to disabled. `--enable` activates both plugin and plugin system at next daemon start. For live changes, use [Desktop](#desktop). Remove running plugins in Settings before CLI cleanup.
+- New installs default to disabled. `--enable` activates the plugin and plugin system at the next daemon start. Use [Desktop](#desktop) to install and activate a new plugin on an already running daemon. Remove running plugins in Settings before CLI cleanup.
+- After editing a linked plugin or updating an enabled copy, run `hexu plugin reload gust` to apply the change without restarting the daemon. Reloading can interrupt work handled by that plugin. Use `--host <endpoint>` to reload it on a remote daemon.
 - Under the daemon home (`--home`), files live in `PASEO_HOME/plugins/<id>` and private records in `plugins/.hexu-sources/<id>`. Updates reuse source, ref and relative directory. Link updates refresh mappings. Neither updating nor removing links edits the checkout.
 - **Back up edited copies before forced add, update or removal.** Even `--force` refuses unrelated installations. After staged registration fails, fix and retry or discard with `hexu plugin remove <id>`.
+
+### Reinstall a plugin
+
+Uninstalling leaves saved settings in `plugin-settings/<plugin-id>/` in the
+daemon home. Reinstall under the same plugin ID on the same daemon to pick up
+those settings automatically.
 
 ## Source reference
 

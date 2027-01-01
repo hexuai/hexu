@@ -27,7 +27,15 @@ Launch `hexu-ui` (`open -a hexu` on macOS). [Desktop-only packages](../guides/he
 
 ### Windows x64
 
-[Download](../../README.md#windows-x64) `hexu-installer-windows-x64.exe` and its `.sha256`. Run the installer to update user `PATH`, register Start Menu shortcuts and `hexu://` links, and launch `hexu-ui`.
+[Download](../../README.md#windows-x64) `hexu-installer-windows-x64.exe` and its `.sha256` file from the same release. In PowerShell, open the download folder and compare the hashes before running the installer.
+
+```powershell
+$expected = (Get-Content .\hexu-installer-windows-x64.exe.sha256 -Raw).Trim().Split(' ')[0]
+$actual = (Get-FileHash .\hexu-installer-windows-x64.exe -Algorithm SHA256).Hash
+$actual -eq $expected
+```
+
+If the comparison returns `True`, run the installer. It updates your `PATH`, registers the Start Menu shortcut and `hexu://` links, and opens Hexu.
 
 For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional `--dir <path>` and `--no-launch`, or [install directly with `hexu-windows-x64.exe`](../guides/daemon.md#installation).
 
@@ -45,11 +53,21 @@ For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional
 - **`GitHub is limiting requests`, HTTP 403/429**. Retry after a few minutes.
 - **`127.0.0.1:6767` busy**. Usually Paseo or TurboPaseo. Preview with `hexu migrate --dry-run`, quit the old daemon or stop its service (`systemctl --user stop paseo.service`).
 - **Headless, container or no systemd**. Run `hexu start`, then [`hexu pair`](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
-- **Windows launch or replacement failure**. Wait for antivirus scanning or allow the file. Close running hexu programs and select **Retry**.
+- **Windows install folder is unwritable**. Select **Change folder** on the error screen, choose a folder you can write to, and review it before selecting **Install**.
+- **Windows file replacement failure**. Close running Hexu programs and select **Retry**. If antivirus is scanning the file, wait for it to finish.
+- **Hexu does not open after installation**. Check the launch error, then select **Launch hexu** again or open it later from the Start menu.
 
 ## Connect to an existing backend
 
-Choose **Connect** in `hexu-ui` or run `hexu-ui --url ws://<host>:<port>/ws`. Local or remote `hexu-server`, [custom backends](../reference/backends.md) and Paseo require no migration.
+Choose **Connect** in `hexu-ui` and enter the daemon's WebSocket address.
+For the default listener on this computer, you can also run:
+
+```sh
+hexu-ui --url ws://127.0.0.1:6767/ws
+```
+
+For another computer, use its configured endpoint, [connect over SSH](cli-and-hosts.md#remote-hosts-over-ssh-hexu-ssh), or [pair a phone](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
+Local or remote `hexu-server`, [custom backends](../reference/backends.md) and Paseo require no migration.
 
 `~/.hexu` (`HEXU_HOME`) holds launcher and UI state. Backend data lives under `~/.hexu/server/<backend>`. For [Paseo](../reference/paseo-compatibility.md), `~/.hexu/server/paseo` and `~/.paseo` are one folder.
 

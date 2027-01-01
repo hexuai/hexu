@@ -21,19 +21,36 @@ hexu ssh devbox --bootstrap  # install or start remote server if needed
 
 ## Pairing mobile devices (`hexu pair`)
 
-**Keep the QR code and link private. Either grants daemon access.** Run [`hexu pair`](../guides/daemon.md#pair-another-device) for hexu or compatible Paseo clients. Add `--relay` for relay pairing.
+Run `hexu status` on the host to check the daemon, then run
+[`hexu pair --relay`](../guides/daemon.md#pair-another-device) to connect from a
+phone without changing the host's listener. Scan the QR code or paste the
+complete pairing link in the mobile app.
+
+**Keep the QR code and link private. Either grants daemon access.** For a direct
+connection, use an existing WebSocket address the phone can reach, such as
+`wss://hexu.example.com/ws`. The default `127.0.0.1:6767` listener is local to
+the host. On a physical phone, `127.0.0.1` points to the phone.
 
 ## Scriptable terminals and events
 
 [Scripts and agents](../guides/daemon.md#scriptable-terminals-and-events) use the local daemon unless given `--host <url>` or `PASEO_HOST`.
 
+Start an interactive terminal, then attach or read its output.
+
+```sh
+hexu term run --label dev
+hexu term attach dev             # Ctrl+] detaches without closing the shell
+hexu term capture dev --lines 40
+```
+
+Run a command on the local daemon and return its exit code to your script.
+
 ```sh
 hexu term run --label checks -- bun test
 hexu term wait checks
-hexu term capture checks --lines 40
-hexu term attach checks          # Ctrl+] detaches without closing the shell
-hexu events --type agent,terminal --json
 ```
+
+For a remote terminal, [use a path on the remote host and wait for the live exit event](../guides/daemon.md#scriptable-terminals-and-events). To stream agent and terminal events, run `hexu events --type agent,terminal --json`.
 
 Output defaults to text on TTYs and JSON in pipes (`--output auto|text|json`, `--json`, `--quiet`).
 
