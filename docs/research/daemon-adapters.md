@@ -1,6 +1,6 @@
 # Interchangeable agent daemons
 
-Proposed design based on hexu revision `c6ae8dbf`. A user could connect the same window to Paseo, Ghostex, OpenMausBot or a custom server. Manager, plugins and the Parquet recorder would share the same operations and events. Start with Ghostex to test the boundary against an independently designed server.
+The target design lets one window connect to Paseo, Ghostex, OpenMausBot or a custom server. Manager, plugins and the Parquet recorder share the same operations and events. The implementation baseline is the release layout in #394. Start with Ghostex to test the boundary against an independently designed server.
 
 [Interactive architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](daemon-atlas/architecture.pdf)
 
@@ -12,17 +12,77 @@ Keep the window's asynchronous command and event channels. Introduce a shared do
 
 Each host owns a connection, negotiated capabilities, credentials, outstanding requests and subscriptions. Key resources by backend, stable host ID and native resource ID. Include the connection generation on pending work. Discard late replies from superseded connections. A window can initially select one host, then subscribe to multiple independent links once IDs and caches are isolated.
 
-### Two clients of the core
+## Process model
 
-hexu skills call the `hexu` CLI. Each command describes its arguments, effects and results. The CLI calls the same scoped operations as the UI. Keep provider selection and translation behind the core API. Preserve the selected host when an operation fails.
+[Trace a connection or simulate a switch](daemon-atlas/hosts.html) · [Printable host diagram](daemon-atlas/hosts.pdf)
 
-The stock Paseo mobile app connects to the Paseo daemon directly or through its protected relay. It can keep using the same daemon as a hexu adapter. A desktop adapter alone cannot serve the mobile app. To expose another backend, put a Paseo-compatible gateway in front of the core. Preserve pairing, authentication, server IDs, JSON negotiation, agent sessions, permissions, notifications, subscriptions and the plugin catalog. Test reconnects and unsupported operations with a stock client before advertising support. Keep the gateway optional.
+Release 1 distributes the Paseo build as `hexud-<os>-<arch>`. The release 1 command is `hexu start`. Keep existing filenames, tags, service commands and pairing behavior until the [bundle migration](#independent-upgrades).
 
-hexu shares `~/.hexu` across components. An absolute `HEXU_HOME` changes that root. Reserve `manager/<backend>/<server-scope>/` for Manager state, built-in memory and new agent workspaces. Preserve native daemon data, existing working directories and sibling stores.
+After the split, each managed host runs **one on-demand `hexud` per user and hexu home**. The app joins hosts directly. No machine has to dispatch requests for the others. Stock Paseo works without `hexud`.
+
+| Boundary | Responsibility |
+| --- | --- |
+| Desktop and CLI | `hexu-ui` and `hexu` select hosts independently. hexu skills call the CLI. Both use the same scoped operations. A window combines results by origin. |
+| Host core | Start `hexud` on demand over a private socket or named pipe. Keep it running for schedules and unattended work. Route commands, enforce grants and publish scoped events. |
+| Backend | Own agents, sessions and terminals. Use separate service lifetimes so a core restart cannot kill backend work. Reattach to existing daemons. Supervise only installations explicitly managed by hexu. |
+| Hosted server | Connect directly to the same `hexud` API over authenticated TLS. Isolate each tenant's identity and storage. The operator manages updates. `hexu-cloud` handles accounts, billing and machine provisioning outside the session API. |
+
+Use `hexu start --backend <name>` for backend selection after the split. Keep one user command across backends. Identify stock Paseo as `paseo` and the managed build as `hexu-paseo`. If another build already owns the home, require a [confirmed switch](#switching-paseo-builds). Starting a backend never authorizes a takeover.
+
+Each CLI command describes its arguments, effects and results. Keep provider selection and translation behind the API. Preserve the selected host on failure. Share client bindings and value types. Ship the core separately so it can upgrade independently.
+
+The core takes an exclusive lock before opening shared stores for writes. Concurrent clients connect to the lock holder. Only the core may commit Manager state, grants and schedules. Windows own their view state. Preserve one writer during transfer from an existing plugin. After a crash, recover the store before accepting work. A stale client must reconnect and renegotiate.
+
+### State and installation identity
+
+Share `~/.hexu` across components. An absolute `HEXU_HOME` changes that root. Keep installation names separate from storage keys.
+
+- Use `~/.hexu/<backend>/` for backend data. Register a stable directory name that cannot collide with shared stores. Never derive it from an address or arbitrary user input.
+- Both Paseo builds share the `paseo` storage key. Preserve `~/.hexu/paseo` as the link to the existing Paseo home. Keep the upstream default `~/.paseo`, explicit overrides, native data and working directories intact.
+- Reserve `manager/<backend>/<server-scope>/` for Manager state, built-in memory and new agent workspaces. Keep the same server scope across upgrades and build switches. Never replace sibling stores.
+
+### Direct connections and pairing
+
+One independently versioned Paseo adapter supports stock `paseo` and the managed `hexu-paseo` build. Start with JSON and enable advertised extensions. The desktop and CLI can launch the adapter on demand without a local core. Direct mode uses the daemon's grants and cannot write core state. Never silently bypass a failed or denied core request. Never update external daemons or automatically install Manager on them.
+
+Keep `hexu pair` scoped to Paseo. The stock phone app connects to either build directly or via its existing relay. A second server control connection on the same relay route displaces the first. Keep `server-id`, `daemon-keypair.json`, routes, device grants and relay settings in the Paseo home. Keep a separate core identity and device list in the hexu home across upgrades and rollbacks. Never import Paseo's private key or bind the core to Paseo's port.
+
+A core that terminates a connection can read the traffic. Use scoped backend credentials. Bind revocable grants to a device, backend and operation. Check them at dispatch and throughout subscriptions. Revoke streams on sign-out. Reject forwarding that would elevate the caller to backend owner. Direct terminal streams require independent authorization and reachability. A relay pairing with the core alone would carry those streams through the core.
+
+Use direct TLS for hosted servers. Never carry non-Paseo traffic through `relay.paseo.sh` without permission from its operators. Revisit a hexu-operated relay only if direct access proves insufficient. Defer a mobile gateway. A future gateway must preserve pairing, authentication, server IDs, JSON negotiation, sessions, permissions, notifications, subscriptions and plugin discovery. Exclude already paired Paseo sessions. Verify reconnects and unsupported operations with a stock client.
+
+### Switching Paseo builds
+
+Treat the switch as a change of distribution for one logical Paseo server. Keep the same Manager scope, Paseo home and listener (normally `~/.paseo` and port 6767). Separate simultaneous instances require distinct homes, identities and listeners.
+
+1. Offer the same reversible switch in the app and CLI. Resolve both executables and their service owners by installation path. A `paseo` alias can point to hexu.
+2. Before stopping anything, inspect `paseo.db` read-only. Check both versions against the schema, configuration and plugin formats in both directions. Refuse unknown or irreversible transitions with a reason.
+3. List active agents, turns and terminals. Wait by default. Require explicit permission to interrupt work and a one-time grant to switch the external service. Recheck ownership and activity before stopping.
+4. Lock the switch and journal the previous command, service and autostart settings. Disable automatic restart and stop the current daemon through its own service or command. Verify the home and listener are free. Start the candidate on that home. Never replace upstream binaries or grant ongoing supervision.
+5. Check readiness, server identity, workspace access and relay recovery when enabled. Preserve the original autostart policy. Commit only after verification.
+6. On failure, stop the candidate, restore the saved settings and restart the original daemon. If exclusive ownership is uncertain, stop the switch and report recovery steps.
+
+### Independent upgrades
+
+Give each program, adapter, plugin and data pack a stable ID, artifact, version, release tag, compatibility manifest and rollback target. Aliases and private libraries follow their owner. Extend `hexu update --only` and `hexu rollback --only` beyond the three release 1 targets. Keep installed, selected and running versions visible separately.
+
+Keep `paseo-*` helpers with the Paseo backend. For a shared job, define a backend-independent request and event contract, then publish a separate `hexud-<job>` helper. For example, `hexud-dictate` could own dictation streams for multiple backends. Migrate one adapter at a time. Keep the Paseo path available until the shared helper supports its features and can resume or drain existing streams.
+
+| Independent targets | Activation rule |
+| --- | --- |
+| CLI, desktop, core, each adapter and managed backend launcher | Resolve versioned paths at launch. Upgrade external backends with their own tools. |
+| `paseo-daemon` supervisor and `paseo-worker` | Version their control protocol. Replace the worker through a verified handoff. Defer a supervisor change if it cannot preserve active work. |
+| `paseo-terminal-worker` | Start new terminals on the selected release. Keep existing PTYs with their worker, shell integration and native library until exit. |
+| `paseo-speech-worker`, `paseo-transcribe`, dictation and model packs | Extract dictation behind a stream API. Pin each recording to compatible workers and models until completion. Keep audio capture and consent in the client. |
+| `paseo-plugin-compiler`, individual plugins and skill packs | Resolve versions by manifest, independent of install defaults. Check compiler, provider, core and UI contracts. Activate matching plugin entries together until they negotiate separate contracts. Preserve settings, grants, data and opt-outs. |
+
+Negotiate supported protocol ranges and capabilities at each boundary. Give legacy daemons a tested compatibility profile. Reject incompatible changes before activation with the installed version, required range and remedy. Never silently upgrade or restart another target. Test the current and three previous releases in both directions, including retained data formats. Defer activation when rollback would lose data. Retain files while any process uses them.
+
+First ship a launcher that understands both layouts and release tag schemes. Stage the verified core and managed Paseo releases beside the old bundle. Preserve `--unpack`, `--home` and `--json`. Delegate `hexud daemon …` and the existing `paseo` alias to the managed Paseo launcher. Give the core its own service command. Attach to the old backend until a safe handoff is possible. Journal service, alias and release pointers so a failed migration restores the single bundle. Subsequent upgrades are independent.
 
 ## Where plugins run
 
-A plugin can ship components for several layers. **Manager belongs primarily at the core API layer.** Its provider component connects the agent to its tools. Its UI component presents the chat and handles requests that need a window. The green boxes show the proposed split of today's Paseo Manager.
+A plugin can ship components for several layers. **Manager belongs primarily at the core API layer.** Its provider component connects the agent to its tools. Its UI component presents the chat and handles requests that need a window. The green boxes show where today's Paseo Manager responsibilities move.
 
 ```mermaid
 flowchart TB
@@ -31,7 +91,7 @@ flowchart TB
     Panels["Plugin panels and actions"]
     Bridge["Trusted window bridge<br/>Layout and confirmations"]
   end
-  subgraph Core["Core API · shared across windows"]
+  subgraph Core["hexud · core API on the selected host"]
     Manager["Manager plugin<br/>Workflows, memory and target selection"]
     Router["Operation catalog and dispatch<br/>Capabilities, permissions and targets"]
     Events["Normalized events"]
@@ -41,7 +101,7 @@ flowchart TB
     Events --> Manager
   end
   subgraph Hosts["Daemon adapters and provider plugins · one connection per host"]
-    Paseo["Paseo daemon<br/>Manager compatibility plugin"]
+    Paseo["Paseo adapter<br/>Manager compatibility plugin"]
     Ghostex["Ghostex service"]
     Mausbot["OpenMausBot service"]
     Custom["Custom daemon"]
@@ -55,8 +115,8 @@ flowchart TB
     Binding --> Codex & Claude & OpenCode & DSH
   end
   Skills["hexu skills"] --> CLI["hexu CLI"] --> Router
-  Mobile["Paseo mobile"] -->|existing protocol| Paseo
-  Mobile -.-> Gateway["Proposed Paseo gateway"] -.-> Router
+  Mobile["Paseo mobile"] -->|direct or paired relay| Active["Active Paseo daemon<br/>paseo or hexu-paseo"]
+  Paseo --> Active
   Manager --> Data["hexu home · manager subtree"]
   Chat --> Manager
   Panels -->|declare actions| Router
@@ -212,11 +272,25 @@ Use the least invasive supported interface for each daemon. Keep process ownersh
 | OpenMausBot | The installed app has a local SQLite message store with thread IDs, timestamps, roles and typed records. Read-only inspection found user and bot text plus activity and options. Investigate a supported server API for live operations. Treat any local history reader as version-specific and read-only. |
 | Custom | Offer a Rust adapter and a versioned bidirectional RPC interface over stdio or a local socket. Negotiate capabilities, correlate replies by ID, support cancellation and reject incompatible versions before dispatch. |
 
-Require explicit local configuration to launch an external adapter. A remote address must never select an arbitrary executable. Manage only processes the host owns. Keep connection secrets out of displayed addresses, logs and persisted defaults. Switching to an external daemon must never start, stop or update local Paseo.
+Require explicit local configuration to launch an external adapter. A remote address must never select an arbitrary executable. Manage only processes the host owns. Keep connection secrets out of displayed addresses, logs and persisted defaults. Selecting another connection never changes a service. Only a separate, confirmed [distribution switch](#switching-paseo-builds) may stop an external Paseo.
 
 ## Migration and verification
 
 Land each step with a working Paseo path. Use isolated homes and ports for live tests.
+
+### Check a Paseo round trip
+
+Run the [switch check](../../scripts/porffor-standard-client-check.ts) from a built, unmodified upstream Paseo checkout on Linux. Use its installed dependencies, including `tsx`. Point to the unpacked managed CLI. Substitute absolute paths for both files.
+
+```sh
+node --import tsx /path/to/hexu/scripts/porffor-standard-client-check.ts --switch /path/to/hexud
+```
+
+Each order starts three daemons in sequence with one disposable home and a loopback relay. The stock CLI creates one pairing for the mobile SDK. The SDK must reconnect in protected mode and list the workspace IDs created on both builds. The same database file must survive. This checks process compatibility. A device and the OS service manager need separate tests.
+
+### Verify the full integration
+
+Test simultaneous starts with two windows and a CLI, core failure during a turn, expired grants during streaming and independent updates with live terminals. Exercise both switch orders with a paired phone, an incompatible database, a failed health check and a reboot. Verify the original pairing, only one active service, unchanged user plugins and both builds’ workspaces.
 
 1. Extract domain types and operation descriptors. Compare Paseo snapshots, histories and errors against existing fixtures.
 2. Share unsupported-operation handling and connection handover. Exercise disconnects, stale replies, empty pages, duplicate IDs and draft recovery with the [scripted backend](../../native/hexu-ui/src/client/backend/tests.rs).
