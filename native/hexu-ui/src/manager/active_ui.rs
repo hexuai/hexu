@@ -624,7 +624,7 @@ impl DictationContext {
             .map(|(item, _, value)| (item.key(), json!(value)))
             .collect::<std::collections::BTreeMap<_, _>>();
         if !done.is_empty() {
-            data.insert("alreadyDoneByTpui", json!(done));
+            data.insert("alreadyDoneByHexu", json!(done));
         }
         let json = json!(data)
             .to_string()
@@ -715,7 +715,7 @@ mod tests {
 
         let attached = DictationContext::default().attach("And now?", &["Vibe mode on".into()]);
         assert!(attached.starts_with("And now?\n"));
-        assert!(attached.contains(r#""alreadyDoneByTpui":["Vibe mode on"]"#));
+        assert!(attached.contains(r#""alreadyDoneByHexu":["Vibe mode on"]"#));
         assert_eq!(DictationContext::default().attach("Hi", &[]), "Hi");
     }
 }

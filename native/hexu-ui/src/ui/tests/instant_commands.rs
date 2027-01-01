@@ -148,7 +148,7 @@ fn the_next_message_tells_the_manager_what_was_done_once() {
     assert!(f.state.submit_manager_dictation(&f.ctx.clone()));
     let messages = f.messages();
     assert_eq!(messages.len(), 1);
-    assert!(messages[0].contains(r#""alreadyDoneByTpui":["#), "{messages:?}");
+    assert!(messages[0].contains(r#""alreadyDoneByHexu":["#), "{messages:?}");
     assert!(f.state.manager.dictation.done.is_empty());
 }
 
