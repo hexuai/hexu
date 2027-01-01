@@ -1,0 +1,7 @@
+{
+  "id": "shared-board",
+  "name": "Shared Board (Experimental)",
+  "description": "EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted text by Tailcat ID. Off until you host or join.",
+  "managerActions": { "board.control": { "hidden": true } },
+  "requirements": { "paseo": ">=0.23.2" }
+}
