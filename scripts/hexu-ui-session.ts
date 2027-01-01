@@ -154,6 +154,7 @@ try {
     DISPLAY: `:${display}`,
     HEXU_UI_SCRIPT: script,
     HEXU_UI_SCRIPT_PROGRESS: "1",
+    HEXU_HOME: dir("hexu"),
     XDG_CONFIG_HOME: dir("config"),
     XDG_STATE_HOME: dir("state"),
     XDG_CACHE_HOME: dir("cache"),

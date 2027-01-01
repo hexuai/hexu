@@ -49,9 +49,9 @@ function program(path: string, text: string): void {
 }
 
 /** An image of an app that prints `version`. The fake tools take a tar file for one. */
-function image(version: string, status = 0, bundleName = "hexu.app"): Buffer {
+function image(version: string, status = 0): Buffer {
   const folder = mkdtempSync(join(root, "image-"));
-  const bin = join(folder, "disk", bundleName, "Contents", "MacOS");
+  const bin = join(folder, "disk", "hexu.app", "Contents", "MacOS");
   mkdirSync(bin, { recursive: true });
   program(join(bin, "hexu-ui"), `echo ${version}; exit ${status}`);
   const file = join(folder, DMG);
@@ -95,34 +95,31 @@ function reset(enableApi = false): void {
 }
 
 type InstallFixture = {
-  existing?: "home-hexu" | "home-legacy" | "system-hexu" | "system-legacy" | "none";
+  existing?: "home" | "system" | "none";
   writableSystemApps?: boolean;
 };
 
 /** Runs the script in a new isolated home and system Applications directory. */
 async function install(opts: InstallFixture = {}) {
-  const existing = opts.existing ?? "home-hexu";
+  const existing = opts.existing ?? "home";
   const home = mkdtempSync(join(root, "home "));
   const systemApps = join(home, "system-apps");
-  if (opts.writableSystemApps || existing === "system-hexu" || existing === "system-legacy") {
+  if (opts.writableSystemApps || existing === "system") {
     mkdirSync(systemApps, { recursive: true });
   }
-  const seed = (folder: string, bundleName: string) => {
-    const bundle = join(folder, bundleName);
+  const seed = (folder: string) => {
+    const bundle = join(folder, "hexu.app");
     mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
     program(join(bundle, "Contents", "MacOS", "hexu-ui"), "echo old");
   };
-  if (existing === "home-hexu") seed(join(home, "Applications"), "hexu.app");
-  if (existing === "home-legacy") seed(join(home, "Applications"), "hexu-ui.app");
-  if (existing === "system-hexu") seed(systemApps, "hexu.app");
-  if (existing === "system-legacy") seed(systemApps, "hexu-ui.app");
+  if (existing === "home") seed(join(home, "Applications"));
+  if (existing === "system") seed(systemApps);
 
   const targetFolder =
-    existing === "system-hexu" || existing === "system-legacy" || (existing === "none" && opts.writableSystemApps)
+    existing === "system" || (existing === "none" && opts.writableSystemApps)
       ? systemApps
       : join(home, "Applications");
   const app = join(targetFolder, "hexu.app");
-  const legacyApp = join(targetFolder, "hexu-ui.app");
 
   const env = {
     ...process.env,
@@ -147,9 +144,7 @@ async function install(opts: InstallFixture = {}) {
     status,
     output,
     app,
-    legacyApp,
     version: runVersion(app),
-    legacyVersion: runVersion(legacyApp),
     calls: text(join(home, "prefix", "calls")),
     record: text(join(home, "prefix", "opt", "hexu", "hexu-ui-macos.json")),
     applications: existsSync(targetFolder) ? readdirSync(targetFolder) : [],
@@ -201,25 +196,12 @@ test("installs into /Applications when writable and falls back to ~/Applications
   assert.equal(JSON.parse(userDone.record!).path, userDone.app);
 });
 
-test("migrates existing /Applications/hexu-ui.app and ~/Applications/hexu-ui.app to hexu.app", async () => {
+test("replaces an app in /Applications and takes its folder over ~/Applications", async () => {
   reset();
   release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("two") });
-  for (const existing of ["system-legacy", "home-legacy"] as const) {
-    const done = await install({ existing });
-    assert.equal(done.status, 0, done.output);
-    assert.equal(done.version, "two");
-    assert.equal(done.legacyVersion, undefined, "legacy hexu-ui.app should be removed");
-    assert.deepEqual(done.applications, ["hexu.app"]);
-    assert.equal(JSON.parse(done.record!).path, done.app);
-  }
-});
-
-test("installs from a legacy DMG containing hexu-ui.app as hexu.app", async () => {
-  reset();
-  release("v1-1", { [HEXU]: hexu("v1-1"), [DMG]: image("legacy-dmg", 0, "hexu-ui.app") });
-  const done = await install({ existing: "system-legacy" });
+  const done = await install({ existing: "system" });
   assert.equal(done.status, 0, done.output);
-  assert.equal(done.version, "legacy-dmg");
+  assert.equal(done.version, "two");
   assert.deepEqual(done.applications, ["hexu.app"]);
   assert.equal(JSON.parse(done.record!).path, done.app);
 });
@@ -242,7 +224,7 @@ test("installs the daemon and fails if no release has hexu-ui", async () => {
   release("v1-1", { [HEXU]: hexu("v1-1") });
   const done = await install();
   assert.equal(done.status, 1);
-  assert.match(done.output, /hexu-ui is not\n$/);
+  assert.match(done.output, /hexu\.app is not\n$/);
   assert.equal(done.calls, "v1-1 install \n");
   assert.equal(done.version, "old");
 });
@@ -255,12 +237,6 @@ test("keeps the old app if the new one is damaged or does not start", async () =
   assert.match(done.output, /does not start on this Mac/);
   assert.equal(done.version, "old");
   assert.deepEqual(done.applications, ["hexu.app"], "a draft stays");
-
-  // Legacy hexu-ui.app must also stay intact if migration fails before swap.
-  const legacyFailed = await install({ existing: "system-legacy" });
-  assert.equal(legacyFailed.status, 1);
-  assert.equal(legacyFailed.legacyVersion, "old");
-  assert.deepEqual(legacyFailed.applications, ["hexu-ui.app"], "legacy app stays intact on failure");
 
   files.set(`${REPO}/releases/download/v1-1/${DMG}`, Buffer.from("damaged"));
   done = await install();
@@ -435,7 +411,7 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
     'case "$1" in',
     '  --version) echo "hexu-ui 0.23.0"; exit 0 ;;',
     "  desktop-files)",
-    '    printf \'[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu-ui\\n\' > "$2/hexu.desktop"',
+    '    printf \'[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu\\n\' > "$2/hexu.desktop"',
     '    : > "$2/hexu.png"',
     "    exit 0 ;;",
     "  *) exit 1 ;;",
@@ -449,6 +425,7 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
       ...process.env,
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
+      HEXU_HOME: join(home, ".hexu"),
       HEXU_PREFIX: prefix,
       PASEO_HOME: join(home, ".paseo"),
       HEXU_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),

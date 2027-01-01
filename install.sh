@@ -92,12 +92,12 @@ api_release_with() {
   fi
   awk -v target="$1" '
     function matches_track(tag) {
-      if (target ~ /^hexu-/) return tag ~ /^hexu-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
+      if (target ~ /^hexu-/ && target !~ /^hexu-ui-/) return tag ~ /^hexu-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$/
       return tag ~ /^(hexu-ui-v|v)[0-9]/
     }
     function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn) {
-      ta = (substr(a, 1, 6) == "hexu-ui-v") ? 1 : 0
-      tb = (substr(b, 1, 6) == "hexu-ui-v") ? 1 : 0
+      ta = (index(a, "hexu-ui-v") == 1) ? 1 : 0
+      tb = (index(b, "hexu-ui-v") == 1) ? 1 : 0
       if (ta != tb) return ta - tb
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
@@ -186,8 +186,8 @@ api_release_with() {
 tag_is_newer() {
   awk -v a="$1" -v b="$2" '
     BEGIN {
-      ta = (substr(a, 1, 6) == "hexu-ui-v") ? 1 : 0
-      tb = (substr(b, 1, 6) == "hexu-ui-v") ? 1 : 0
+      ta = (index(a, "hexu-ui-v") == 1) ? 1 : 0
+      tb = (index(b, "hexu-ui-v") == 1) ? 1 : 0
       if (ta != tb) exit (ta > tb ? 0 : 1)
       na = split(a, ia, /[^0-9]+/)
       nb = split(b, ib, /[^0-9]+/)
@@ -238,8 +238,7 @@ fetch() {
     (cd "$tmp_dir" && sha256_check "$2.sha256")
 }
 
-# Installs hexu.app into /Applications (or ~/Applications if not writable),
-# migrating any existing hexu-ui.app install.
+# Installs hexu.app into /Applications (or ~/Applications if not writable).
 install_app() {
   image=hexu-ui-macos.dmg
   app_tag="$(component_release_with "$image")" || return 1
@@ -254,10 +253,6 @@ install_app() {
     folder="$HOME/Applications"
   elif [ -d "$system_apps/hexu.app" ]; then
     folder="$system_apps"
-  elif [ -d "$HOME/Applications/hexu-ui.app" ]; then
-    folder="$HOME/Applications"
-  elif [ -d "$system_apps/hexu-ui.app" ]; then
-    folder="$system_apps"
   elif [ -d "$system_apps" ] && [ -w "$system_apps" ]; then
     folder="$system_apps"
   else
@@ -265,7 +260,6 @@ install_app() {
   fi
   app="$folder/hexu.app"
   app_target="$app"
-  legacy_app="$folder/hexu-ui.app"
   mkdir -p "$folder" "$tmp_dir/disk" || return 1
   if [ ! -e "$app" ]; then
     for leftover in "$folder"/.hexu.app.old.*; do
@@ -281,15 +275,11 @@ install_app() {
     disk=""
     return 1
   fi
-  if [ -d "$disk/hexu.app" ]; then
-    src_app="$disk/hexu.app"
-  elif [ -d "$disk/hexu-ui.app" ]; then
-    src_app="$disk/hexu-ui.app"
-  else
-    printf 'Disk image %s does not contain hexu.app or hexu-ui.app\n' "$image" >&2
+  if [ ! -d "$disk/hexu.app" ]; then
+    printf 'Disk image %s does not contain hexu.app\n' "$image" >&2
     return 1
   fi
-  ditto "$src_app" "$new_app" || return 1
+  ditto "$disk/hexu.app" "$new_app" || return 1
   hdiutil detach -quiet -force "$disk" </dev/null || true
   disk=""
   if ! "$new_app/Contents/MacOS/hexu-ui" --version </dev/null >/dev/null; then
@@ -311,9 +301,6 @@ install_app() {
     old_app=""
   fi
   app_target=""
-  if [ -d "$legacy_app" ]; then
-    rm -rf "$legacy_app" || true
-  fi
 
   # Tells hexu which release the app is from.
   record="$PREFIX/opt/hexu/hexu-ui-macos.json"
@@ -396,11 +383,11 @@ install_newer_linux_ui() {
 # On macOS a daemon build can arrive later than the CLI.
 daemon_tag="$latest"
 if [ "$os" = Darwin ]; then
-  daemon_tag="$(release_with "paseo-$asset")"
+  daemon_tag="$(release_with "hexud-$host")"
 fi
 if [ -n "$daemon_tag" ] && [ "$daemon_tag" != "$latest" ]; then
-  fetch "$daemon_tag" "paseo-$asset"
-  HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install "$tmp_dir/paseo-$asset" </dev/null
+  fetch "$daemon_tag" "hexud-$host"
+  HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install "$tmp_dir/hexud-$host" </dev/null
 else
   HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install </dev/null
 fi
@@ -417,6 +404,6 @@ case ":${PATH:-}:" in
 esac
 
 if [ -n "$app_missing" ]; then
-  printf '\ntp and the daemon are installed, but hexu-ui is not\n' >&2
+  printf '\nThe hexu command and the daemon are installed, but hexu.app is not\n' >&2
   exit 1
 fi

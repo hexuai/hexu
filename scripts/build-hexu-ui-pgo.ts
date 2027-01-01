@@ -75,6 +75,7 @@ function runBenchAndDigest(binPath: string, label: string): { summary: string } 
   try {
     const env = {
       ...process.env,
+      HEXU_HOME: xdg,
       XDG_CONFIG_HOME: xdg,
       XDG_DATA_HOME: xdg,
       XDG_CACHE_HOME: xdg,
@@ -138,6 +139,7 @@ try {
     const trainEnv = {
       ...process.env,
       LLVM_PROFILE_FILE: join(profDir, "hexu-ui-%p-%m.profraw"),
+      HEXU_HOME: trainXdg,
       XDG_CONFIG_HOME: trainXdg,
       XDG_DATA_HOME: trainXdg,
       XDG_CACHE_HOME: trainXdg,

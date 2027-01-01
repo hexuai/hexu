@@ -58,7 +58,7 @@ record() {
     mkdir -- "$session"
     mkfifo -- "$session/control" "$session/ack"
 
-    env XDG_CONFIG_HOME="$session/config" XDG_STATE_HOME="$session/state" \
+    env HEXU_HOME="$session/hexu" XDG_CONFIG_HOME="$session/config" XDG_STATE_HOME="$session/state" \
         XDG_CACHE_HOME="$session/cache" XDG_DATA_HOME="$session/data" \
         HEXU_UI_PERF_CTL="$session/control" HEXU_UI_PERF_ACK="$session/ack" \
         timeout --kill-after=5s "$duration" \

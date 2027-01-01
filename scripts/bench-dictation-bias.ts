@@ -89,14 +89,14 @@ const CASES: BenchCase[] = [
   {
     id: "core-01",
     category: "Core hexu",
-    asrRaw: "open turbo pass eo and check the daemon status",
+    asrRaw: "open hex you and check the daemon status",
     reference: "open hexu and check the daemon status",
     targetTerms: ["hexu"],
   },
   {
     id: "core-02",
     category: "Core hexu",
-    asrRaw: "rebuild tee pee you eye with locked dependencies",
+    asrRaw: "rebuild hex you ui with locked dependencies",
     reference: "rebuild hexu-ui with locked dependencies",
     targetTerms: ["hexu-ui"],
   },
@@ -187,7 +187,7 @@ const CASES: BenchCase[] = [
   {
     id: "core-15",
     category: "Core hexu",
-    asrRaw: "check turbo pass eo's fast frame text layout",
+    asrRaw: "check hex you's fast frame text layout",
     reference: "check hexu's FastFrame text layout",
     targetTerms: ["hexu", "FastFrame"],
   },
@@ -215,7 +215,7 @@ const CASES: BenchCase[] = [
   {
     id: "core-19",
     category: "Core hexu",
-    asrRaw: "verify Vulkan rendering inside tee pee you eye",
+    asrRaw: "verify Vulkan rendering inside hex you ui",
     reference: "verify Vulkan rendering inside hexu-ui",
     targetTerms: ["Vulkan", "hexu-ui"],
   },
@@ -352,7 +352,7 @@ const CASES: BenchCase[] = [
   {
     id: "acr-02",
     category: "Acronyms & Stack",
-    asrRaw: "test tee pee ui with w g p u backend",
+    asrRaw: "test hex you u i with w g p u backend",
     reference: "test hexu-ui with WGPU backend",
     targetTerms: ["hexu-ui", "WGPU"],
   },
@@ -545,7 +545,7 @@ const CASES: BenchCase[] = [
   {
     id: "mix-01",
     category: "Multi-Term Mixed",
-    asrRaw: "in turbo pass eo open voice settings dot rs and test tee pee you eye with sherpa on x",
+    asrRaw: "in hex you open voice settings dot rs and test hex you ui with sherpa on x",
     reference: "in hexu open voice_settings.rs and test hexu-ui with sherpa-onnx",
     targetTerms: ["hexu", "voice_settings.rs", "hexu-ui", "sherpa-onnx"],
   },
@@ -573,7 +573,7 @@ const CASES: BenchCase[] = [
   {
     id: "mix-05",
     category: "Multi-Term Mixed",
-    asrRaw: "check e gui frame time in tee pee ui while pipe wire records s t t audio",
+    asrRaw: "check e gui frame time in hex you u i while pipe wire records s t t audio",
     reference: "check egui frame time in hexu-ui while PipeWire records STT audio",
     targetTerms: ["egui", "hexu-ui", "PipeWire", "STT"],
   },
@@ -909,8 +909,8 @@ function renderSvg(rust: RustBenchOutput, stats: ReturnType<typeof computeStats>
 
   // Panel 4 (Bottom-Right): Real sample recoveries + control guard (full unclipped phrases)
   const sampleSpecs: { id: string; beforeDisp?: string; afterDisp?: string }[] = [
-    { id: "core-01", beforeDisp: "open turbo pass eo and check...", afterDisp: "open hexu and check..." },
-    { id: "core-02", beforeDisp: "rebuild tee pee you eye with...", afterDisp: "rebuild hexu-ui with locked..." },
+    { id: "core-01", beforeDisp: "open hex you and check...", afterDisp: "open hexu and check..." },
+    { id: "core-02", beforeDisp: "rebuild hex you ui with...", afterDisp: "rebuild hexu-ui with locked..." },
     { id: "core-04", beforeDisp: "run poor for smoke tests on linux", afterDisp: "run Porffor smoke tests on linux" },
     { id: "core-06", beforeDisp: "enable ghost tea terminal support", afterDisp: "enable Ghostty terminal support" },
     { id: "file-02", beforeDisp: "edit voice settings dot rs to...", afterDisp: "edit voice_settings.rs to..." },

@@ -57,6 +57,7 @@ await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${bui
 await $`${built} --bench-digest`.quiet().env({
   PATH: process.env.PATH ?? "",
   HOME: home,
+  HEXU_HOME: join(home, "hexu"),
   XDG_CONFIG_HOME: join(home, "config"),
   XDG_STATE_HOME: join(home, "state"),
   XDG_CACHE_HOME: join(home, "cache"),

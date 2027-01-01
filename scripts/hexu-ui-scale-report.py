@@ -86,7 +86,7 @@ def measure(label, binary, groups):
         for i, group in enumerate(groups):
             home = Path(scratch) / str(i)
             home.mkdir()
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("PASEO", "hexu-ui"))}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("PASEO", "HEXU"))}
             env |= {"HOME": str(home)} | {f"XDG_{kind}_HOME": str(home / kind) for kind in ("CONFIG", "STATE", "CACHE", "DATA")}
             with open(home / "out.json", "w") as out:
                 jobs.append((group, home, subprocess.Popen([binary, "--bench-scale", group], env=env, stdout=out)))
