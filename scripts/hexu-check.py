@@ -259,11 +259,11 @@ def check_bundled_plugins(folder: Path, paseo_home: Path, hexu: str, base_env: d
         program = folder / name
         program.write_text(
             f"{PASEO % name}"
-            "mkdir -p plugins/sortie plugins/paseo-alias plugins/user-owned\n"
+            "mkdir -p plugins/sortie plugins/alias plugins/user-owned\n"
             'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json\n'
             f"printf 'sortie-{ver}\\n' > plugins/sortie/index.server.ts\n"
-            'printf \'{"id":"paseo-alias"}\' > plugins/paseo-alias/paseo-plugin.json\n'
-            f"printf 'alias-{ver}\\n' > plugins/paseo-alias/index.server.ts\n"
+            'printf \'{"id":"alias"}\' > plugins/alias/paseo-plugin.json\n'
+            f"printf 'alias-{ver}\\n' > plugins/alias/index.server.ts\n"
             'printf \'{"id":"user-owned"}\' > plugins/user-owned/paseo-plugin.json\n'
             f"printf 'bundled-user-{ver}\\n' > plugins/user-owned/index.server.ts\n",
             encoding="utf-8",
@@ -281,25 +281,25 @@ def check_bundled_plugins(folder: Path, paseo_home: Path, hexu: str, base_env: d
     assert done.returncode == 0, done
     assert (plugins_dir / "sortie" / "index.server.ts").read_text(encoding="utf-8") == "sortie-v1\n"
     assert (plugins_dir / "sortie" / ".hexu-bundled").is_file()
-    assert (plugins_dir / "paseo-alias" / "index.server.ts").read_text(encoding="utf-8") == "alias-v1\n"
+    assert (plugins_dir / "alias" / "index.server.ts").read_text(encoding="utf-8") == "alias-v1\n"
     assert (user_dir / "index.server.ts").read_text(encoding="utf-8") == "custom-user\n"
     assert not (user_dir / ".hexu-bundled").exists()
     state = json.loads((plugins_dir / ".hexu-seeded.json").read_text(encoding="utf-8"))
-    assert state["seeded"] == ["paseo-alias", "sortie"], state
+    assert state["seeded"] == ["alias", "sortie"], state
     assert (os.stat(plugins_dir / ".hexu-seeded.json").st_mode & 0o777) == 0o600
     cfg = json.loads((paseo_home / "config.json").read_text(encoding="utf-8"))
     assert cfg["pluginsEnabled"] is True
-    assert set(cfg["plugins"]) == {"paseo-alias", "sortie"}, cfg
+    assert set(cfg["plugins"]) == {"alias", "sortie"}, cfg
 
-    # User deletes paseo-alias; next release must update sortie and NOT re-seed paseo-alias.
-    for child in (plugins_dir / "paseo-alias").iterdir():
+    # User deletes alias; next release must update sortie and NOT re-seed alias.
+    for child in (plugins_dir / "alias").iterdir():
         child.unlink()
-    (plugins_dir / "paseo-alias").rmdir()
+    (plugins_dir / "alias").rmdir()
 
     done2 = run("install", make_release("plugins-v2", "v2"))
     assert done2.returncode == 0, done2
     assert (plugins_dir / "sortie" / "index.server.ts").read_text(encoding="utf-8") == "sortie-v2\n"
-    assert not (plugins_dir / "paseo-alias").exists()
+    assert not (plugins_dir / "alias").exists()
     assert (user_dir / "index.server.ts").read_text(encoding="utf-8") == "custom-user\n"
 
     # Explicit `hexu plugins sync` is idempotent.
@@ -309,7 +309,7 @@ def check_bundled_plugins(folder: Path, paseo_home: Path, hexu: str, base_env: d
     assert sync_data["changed"] is False, sync_data
     assert sync_data["unchanged"] == ["sortie"], sync_data
     assert sync_data["skipped_user"] == ["user-owned"], sync_data
-    assert sync_data["skipped_removed"] == ["paseo-alias"], sync_data
+    assert sync_data["skipped_removed"] == ["alias"], sync_data
     assert run("remove").returncode == 0
 
 

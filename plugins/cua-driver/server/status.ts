@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { getStatus, managerSummary, watchCua, type CuaStatus } from "../shared/contracts";
+import { getStatus, managerSummary, watchCua, type CuaStatus, type TailRemoteStatus } from "../shared/contracts";
 import { packageManagers, prerequisites } from "../shared/setup";
 import type { CuaDriverManager } from "./driver";
 import { ImagePuller } from "./image-pull";
 import type { PrivateDesktopManager } from "./private-desktop";
 import { buildStatusHints, resolveTarget } from "./resolve";
 import type { CuaStore } from "./store";
+import type { TailRemoteManager } from "./tailremote";
 import { resolveWorkspaceCwd } from "./workspace";
 
 type Paseo = PluginServerContext["paseo"];
@@ -37,6 +38,7 @@ export function registerStatus(
   store: CuaStore,
   driver: CuaDriverManager,
   privateDesktop: PrivateDesktopManager,
+  tailremote: TailRemoteManager,
 ) {
   const watchers = new Set<Watcher>();
   const puller = new ImagePuller(() => void notifyWatchers());
@@ -46,6 +48,7 @@ export function registerStatus(
     input: { workspaceId?: string; agentId?: string },
     paseo: Paseo,
     refresh: boolean,
+    tailremoteOverride?: TailRemoteStatus,
   ) {
     const state = await store.load();
     const scope = {
@@ -53,9 +56,10 @@ export function registerStatus(
       agentId: input.agentId,
       workspaceCwd: await resolveWorkspaceCwd(paseo, input.workspaceId),
     };
-    const [local, desktop] = await Promise.all([
+    const [local, desktop, tailremoteStatus] = await Promise.all([
       driver.inspect(state.config, refresh),
       privateDesktop.inspect(state.config, scope),
+      tailremoteOverride ? Promise.resolve(tailremoteOverride) : tailremote.inspect(refresh),
     ]);
     const resolution = resolveTarget({
       state,
@@ -64,14 +68,24 @@ export function registerStatus(
       local,
       privateDesktop: desktop,
     });
-    return { state, scope, local, desktop, resolution };
+    return { state, scope, local, desktop, resolution, tailremoteStatus };
   }
 
   async function buildStatus(
-    input: { workspaceId?: string; agentId?: string; refresh?: boolean },
+    input: {
+      workspaceId?: string;
+      agentId?: string;
+      refresh?: boolean;
+      tailremoteOverride?: TailRemoteStatus;
+    },
     paseo: Paseo,
   ): Promise<CuaStatus> {
-    const { state, local, desktop, resolution } = await inspectTargets(input, paseo, input.refresh === true);
+    const { state, local, desktop, resolution, tailremoteStatus } = await inspectTargets(
+      input,
+      paseo,
+      input.refresh === true,
+      input.tailremoteOverride,
+    );
     const hints = buildStatusHints({
       state,
       resolution,
@@ -100,6 +114,7 @@ export function registerStatus(
         image: desktop.image,
         imageReady: desktop.imageReady,
       }),
+      tailremote: tailremoteStatus,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -199,6 +214,10 @@ export function registerStatus(
           takeoverPaused: status.takeover.paused,
           takeoverPausedAt: status.takeover.pausedAt,
           takeoverPausedBy: status.takeover.pausedBy,
+          tailremoteSupported: status.tailremote?.supported ?? false,
+          tailremoteInstalled: status.tailremote?.installed ?? false,
+          tailremoteRunning: status.tailremote?.running ?? false,
+          tailremoteMode: status.tailremote?.mode ?? null,
           hintCount: status.hints.length,
           prerequisitesMissing: (status.prerequisites ?? []).filter((p) => p.state !== "ok").map((p) => ({
             id: p.id,

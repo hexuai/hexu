@@ -29,6 +29,10 @@ Tiles stream while visible. **Take control** pauses the agent in both modes and 
 
 Override binary via `CUA_DRIVER_PATH`/plugin config; set forwarded/remote socket under **Diagnostics**.
 
+## Optional TailRemote host
+
+If [TailRemote](https://github.com/LewisOrton/tailremote/releases) (AGPL-3.0, installed externally) is present on a supported host (macOS arm64, Windows x64, or Linux Wayland), `cua-driver` probes `tailremote status` and exposes `tailremote_refresh`, `tailremote_start`, and `tailremote_stop` control actions. When TailRemote is absent or unsupported (such as Linux X11), clients fall back to the built-in Paseo VNC stream.
+
 ## Diagnostics
 
-Read-only checks: `cua-driver manifest --pretty`, `cua-driver doctor --json`, `cua-driver status`, `cua-driver permissions status --json` (macOS), `podman info`/`docker info`.
+Read-only checks: `cua-driver manifest --pretty`, `cua-driver doctor --json`, `cua-driver status`, `cua-driver permissions status --json` (macOS), `podman info`/`docker info`, and `tailremote status` (when installed externally).

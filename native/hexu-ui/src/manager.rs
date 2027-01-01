@@ -39,7 +39,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use crate::time::{Duration, Instant};
 
-pub const PLUGIN: &str = "paseo-manager";
+pub const PLUGIN: &str = "manager";
 pub const DEFAULT_MANAGER_NAME: &str = "Manager";
 pub const MAX_MANAGER_NAME_CHARS: usize = 40;
 pub const MEMORY_CATEGORIES: [&str; 6] = [
@@ -1412,7 +1412,7 @@ impl AppState {
         if notify_plugin && self.manager_available() {
             let call = self.manager.next_call();
             self.send_cmd(UiCommand::PluginCall {
-                plugin_id: PLUGIN.into(),
+                plugin_id: self.resolve_plugin_id(PLUGIN),
                 method: "manager.set_name".into(),
                 input: json!({ "name": normalized }),
                 call,
@@ -1455,7 +1455,7 @@ impl AppState {
         self.manager.memory.loading = true;
         self.manager.memory.list_call = Some(call);
         self.send_cmd(UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.memory.list".into(),
             input: json!({ "limit": 200 }),
             call,
@@ -1544,7 +1544,7 @@ impl AppState {
             },
         );
         self.send_cmd(UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.memory.remember".into(),
             input: json!({
                 "key": key,
@@ -1560,7 +1560,7 @@ impl AppState {
         {
             let forget_call = self.manager.next_call();
             self.send_cmd(UiCommand::PluginCall {
-                plugin_id: PLUGIN.into(),
+                plugin_id: self.resolve_plugin_id(PLUGIN),
                 method: "manager.memory.forget".into(),
                 input: json!({ "key": old_key, "confirm": true }),
                 call: forget_call,
@@ -1595,7 +1595,7 @@ impl AppState {
             .pending_ops
             .insert(call, PendingMemoryOp::Delete { prev_entries });
         self.send_cmd(UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.memory.forget".into(),
             input: json!({ "key": key, "confirm": true }),
             call,
@@ -1662,7 +1662,7 @@ impl AppState {
         if self.manager_available() {
             let call = self.manager.next_call();
             self.send_cmd(UiCommand::PluginCall {
-                plugin_id: PLUGIN.into(),
+                plugin_id: self.resolve_plugin_id(PLUGIN),
                 method: "manager.set_pinned".into(),
                 input: json!({ "pinned": pinned }),
                 call,
@@ -1917,7 +1917,7 @@ impl AppState {
         }
         let call = self.manager.next_call();
         let command = UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.ensure_agent".into(),
             input: json!({}),
             call,
@@ -2024,7 +2024,7 @@ impl AppState {
         self.manager.open_beside_on_ready = beside;
         self.manager.ensure_call = Some(call);
         self.send_cmd(UiCommand::PluginCall {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.ensure_agent".into(),
             input: json!({}),
             call,
@@ -2060,7 +2060,7 @@ impl AppState {
             self.send_cmd(UiCommand::WatchManager(Some(watch)));
             let call = self.manager.next_call();
             self.send_cmd(UiCommand::PluginCall {
-                plugin_id: PLUGIN.into(),
+                plugin_id: self.resolve_plugin_id(PLUGIN),
                 method: "manager.status".into(),
                 input: json!({}),
                 call,
@@ -2078,7 +2078,7 @@ impl AppState {
                 self.manager.last_ui_push = Some(Instant::now());
                 if let Ok(input) = serde_json::to_value(build_ui_state_snapshot(self)) {
                     self.send_cmd(UiCommand::PluginRpc {
-                        plugin_id: PLUGIN.into(),
+                        plugin_id: self.resolve_plugin_id(PLUGIN),
                         method: "manager.ui_state.update".into(),
                         input,
                     });
@@ -2347,7 +2347,7 @@ impl AppState {
         let target = if let Some(id) = p["agentId"].as_str() {
             format!("agent.{id}")
         } else if domain == "subscriptions" {
-            "settings.plugin.paseo-subscriptions".into()
+            "settings.plugin.subscriptions".into()
         } else if let Some(id) = p["workspaceId"]
             .as_str()
             .or(self.selected_workspace_id.as_deref())

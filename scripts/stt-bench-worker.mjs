@@ -7,8 +7,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(repoRoot, "../hexu-paseo"));
 
 function readVmHwmMb() {
   try {
@@ -60,7 +63,7 @@ function readWavFloat32(wavPath) {
 }
 
 async function runSherpa(spec, clips) {
-  const sherpa = require(path.resolve("paseo/node_modules/sherpa-onnx-node"));
+  const sherpa = require(path.join(paseoDir, "node_modules/sherpa-onnx-node"));
   const tLoad0 = performance.now();
 
   let recognizer;
@@ -197,7 +200,7 @@ async function runSherpa(spec, clips) {
 }
 
 async function runTranscribeCpp(spec, clips) {
-  const mod = await import(path.resolve("paseo/node_modules/transcribe-cpp/dist/index.js"));
+  const mod = await import(pathToFileURL(path.join(paseoDir, "node_modules/transcribe-cpp/dist/index.js")).href);
   const devices = await mod.getAvailableBackendsAsync();
   let loadOpts;
   let backendUsed;

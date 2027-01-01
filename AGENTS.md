@@ -17,12 +17,13 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 # Tooling
 
-- Use `bun` over `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`).
+- Use `bun` over `npm` wherever possible, except in the separate `hexu-paseo` checkout (`npm` + `package-lock.json`).
 - Write scripts in TypeScript (`bun`), not Python.
 - Run heavy builds/benches (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs wherever possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
+- Wrap local and agent Cargo/Zig builds with `gust` (`HOME=/home/maci gust cargo test --locked -j 64`, `HOME=/home/maci gust cargo build --locked -j 64`, or `CARGO_BUILD_JOBS=64`; `gust zig build`) to saturate enrolled `sortie` workers (`gust workers list`, `gust workers set gust-1 ...`) with concurrent `rustc` and verified caching; pass `gust --local` when keeping source local.
 - `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling hexu-ui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
-- Push `paseo` commits to `maci0/hexu-paseo` before committing the submodule pin.
+- Keep `maci0/hexu-paseo` as a separate sibling checkout at `../hexu-paseo` (override with `HEXU_PASEO_DIR`); it has its own CI and release workflows.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
 - Pin workflow actions by commit; downloads by version + SHA-256.
 - CI macOS jobs are optional (runners can stall hours): merge/release once Linux/Windows pass. New macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT need them. Report macOS unchecked until passed.
@@ -32,7 +33,7 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 - Never stop/restart the port-6767 daemon without permission (hosts running agents, incl. yours). Test on an isolated `PASEO_HOME`, `HEXU_HOME` and port (`XDG_*` does not move `~/.hexu`).
 - Older/newer daemons connect: gate versioned features on `state.features()`. New reply fields MUST be optional/defaulted; new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
-- TP wire format: update `native/hexu-ui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts` together, version-negotiated. Regenerate `native/hexu-ui/testdata` via `bun scripts/tp-wire-fixture.ts write native/hexu-ui/testdata` and run `make hexu-ui-wire-check` (compares both directions with current submodule).
+- TP wire format: update `native/hexu-ui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `hexu-paseo` (`packages/protocol/src/turbopaseo*.ts`) together, version-negotiated. Regenerate `native/hexu-ui/testdata` via `bun scripts/tp-wire-fixture.ts write native/hexu-ui/testdata` and run `make hexu-ui-wire-check` (compares both directions with `HEXU_PASEO_DIR` / `../hexu-paseo`).
 - UI code reaches a server only via `UiCommand`/`DaemonEvent`; build wire messages in `native/hexu-ui/src/client`. Contract: [docs/reference/backends.md](docs/reference/backends.md).
 - After reconnect, resend only daemon-deduplicated commands (messages by ID); other waiting commands MUST error when disconnected/dropped.
 - Write state atomically via `session::write_private` (`0600`); pre-create private SQLite files `0600`. Open daemon/other-agent DBs and transcripts read-only.

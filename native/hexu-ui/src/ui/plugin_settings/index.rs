@@ -301,6 +301,8 @@ impl Index {
                 if ui.standalone
                     && (cfg!(hexu_ui_ghostty) || ui.id != "quick-terminal")
                     && !installed.contains(ui.id)
+                    && !crate::plugins::legacy_plugin_id(ui.id)
+                        .is_some_and(|legacy| installed.contains(legacy))
                     && matches(&Entry::standalone(ui), "Built-in")
                 {
                     index.rows.push(Row {

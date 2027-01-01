@@ -2,15 +2,19 @@
 // Samples memory and CPU of one isolated Paseo daemon under steady light load.
 //   node scripts/porffor-soak.mjs <paseo> <web-ui-dir> <output.jsonl> [--minutes 180]
 //     [--agents 10000] [--idle-minutes 5] [--max-rss-mb 1500] [--round-ms 2000] [--no-turns]
-// Needs a built paseo submodule for its daemon client. Exits 1 if a request fails, the daemon
+// Needs a built hexu-paseo checkout for its daemon client. Exits 1 if a request fails, the daemon
 // dies, or its process tree passes --max-rss-mb.
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { DaemonClient } from "../paseo/packages/client/dist/daemon-client.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(root, "../hexu-paseo"));
+const { DaemonClient } = await import(pathToFileURL(path.join(paseoDir, "packages/client/dist/daemon-client.js")).href);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

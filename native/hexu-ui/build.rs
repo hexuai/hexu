@@ -147,7 +147,7 @@ fn pack_manager() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let mut raw = Vec::new();
     for name in include_str!("manager-files.txt").lines() {
-        let source = format!("../../plugins/paseo-manager/{name}");
+        let source = format!("../../plugins/manager/{name}");
         println!("cargo:rerun-if-changed={source}");
         let body = std::fs::read(manifest_dir.join(&source))
             .unwrap_or_else(|err| panic!("failed to read {source}: {err}"));

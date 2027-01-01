@@ -89,6 +89,10 @@ pub enum UiCommand {
         in_new_workspace: bool,
         in_report: bool,
     },
+    /// Checks dropped sidebar paths on a background worker thread to filter directories.
+    InspectDroppedSidebarFolders {
+        paths: Vec<std::path::PathBuf>,
+    },
     /// Extra listener for agent events (`None` disables).
     PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
@@ -606,6 +610,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::SetClipboardSync(_)
         | UiCommand::ClipboardSyncPublish { .. }
         | UiCommand::ReadDroppedLocalImages { .. }
+        | UiCommand::InspectDroppedSidebarFolders { .. }
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::DismissAlert { .. }
@@ -697,6 +702,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::FetchUploadedImage { .. }
         | UiCommand::UploadFile { .. }
         | UiCommand::ReadDroppedLocalImages { .. }
+        | UiCommand::InspectDroppedSidebarFolders { .. }
         | UiCommand::Ask(_)
         | UiCommand::SetAlerts(_)
         | UiCommand::SetClipboardSync(_)

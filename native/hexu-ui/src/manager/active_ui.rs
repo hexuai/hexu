@@ -559,6 +559,12 @@ impl DictationContext {
                 "Confirm Clear Goal",
             ),
             (
+                !state.drop_workspace_confirm.is_empty(),
+                "modal",
+                "confirm-create-workspace",
+                "Confirm Create Workspace",
+            ),
+            (
                 state.yolo_confirm_open,
                 "modal",
                 "confirm-yolo",

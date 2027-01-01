@@ -260,8 +260,9 @@ export function detectDaybreakSession(
   }
 
   if (paseoHome && paseoHome.length > 0) {
-    const subsHomes = join(resolve(paseoHome), "paseo-subscriptions", "data", "homes");
-    if (existsSync(subsHomes)) {
+    for (const subDir of ["subscriptions", "paseo-subscriptions"]) {
+      const subsHomes = join(resolve(paseoHome), subDir, "data", "homes");
+      if (!existsSync(subsHomes)) continue;
       try {
         for (const entry of readdirSync(subsHomes)) {
           const full = join(subsHomes, entry);
@@ -781,13 +782,16 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
             }
             return sortieAvailable;
           }
-          if (id === "paseo-daybreak") {
+          if (id === "daybreak" || id === "paseo-daybreak") {
             if (daybreakAvailable === undefined) {
               daybreakAvailable = options.hasDaybreakSession
                 ? options.hasDaybreakSession()
                 : detectDaybreakSession(process.env, undefined, paseoHome);
             }
             return daybreakAvailable;
+          }
+          if (id === "parquet" || id === "paseo-parquet") {
+            return false;
           }
           return true;
         };

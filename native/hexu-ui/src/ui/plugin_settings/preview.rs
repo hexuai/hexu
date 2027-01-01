@@ -2,14 +2,14 @@ use super::*;
 use crate::plugins::{Gallery, inspection::Picture};
 
 pub(super) fn icon(id: &str) -> Icon {
-    match id {
+    match crate::plugins::canonical_plugin_id(id) {
         "sortie" => Icon::Cloud,
         "cua-driver" | "computer-use" => Icon::Monitor,
-        "paseo-subscriptions" => Icon::Wallet,
-        "paseo-alias" => Icon::SquareSlash,
-        "paseo-cleanup" => Icon::BrushCleaning,
-        "paseo-daybreak" => Icon::Sunrise,
-        "paseo-yolo" => Icon::Zap,
+        "subscriptions" => Icon::Wallet,
+        "alias" => Icon::SquareSlash,
+        "cleanup" => Icon::BrushCleaning,
+        "daybreak" => Icon::Sunrise,
+        "yolo" => Icon::Zap,
         "better-paseo" => Icon::SquareKanban,
         "nested-workspaces" => Icon::FolderGit2,
         "hexu-ui-skills" => Icon::Blocks,
@@ -190,9 +190,10 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
     for x in [326.0, 340.0, 354.0] {
         painter.circle_filled(at(x, 15.0), 3.0 * scale, muted);
     }
-    match entry.id {
-        "hexu-ui-agent-graph" | "hive" | "manager" | "paseo-manager" | "hexu-ui-manager" => {
-            let graph = entry.id == "hexu-ui-agent-graph";
+    let canonical = crate::plugins::canonical_plugin_id(entry.id);
+    match canonical {
+        "hexu-ui-agent-graph" | "hive" | "manager" | "hexu-ui-manager" => {
+            let graph = canonical == "hexu-ui-agent-graph";
             let nodes = if graph {
                 [
                     (183., 99.),
@@ -245,9 +246,9 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
                 }
             }
         }
-        "paseo-statistics" | "hexu-ui-resources" | "paseo-subscriptions" => {
-            let accounts = entry.id == "paseo-subscriptions";
-            let metrics = match entry.id {
+        "paseo-statistics" | "hexu-ui-resources" | "subscriptions" => {
+            let accounts = canonical == "subscriptions";
+            let metrics = match canonical {
                 "paseo-statistics" => [("Tokens", "2.4M"), ("Cost", "$18.30"), ("Lines", "+938")],
                 "hexu-ui-resources" => [("CPU", "34%"), ("Memory", "4.8 GB"), ("Disk", "18 GB")],
                 _ => [("Account", "Personal"), ("5 hours", "74% left"), ("Weekly", "42% left")],
@@ -317,8 +318,8 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
                 }
             }
         }
-        "paseo-yolo" | "paseo-daybreak" => {
-            let yolo = entry.id == "paseo-yolo";
+        "yolo" | "daybreak" => {
+            let yolo = canonical == "yolo";
             let label = if yolo { "Auto-approve requests" } else { "Daybreak" };
             block(12., 43., 346., 49., 6., p.surface2);
             glyph(34., 67., icon(entry.id), accent);
@@ -373,12 +374,12 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
         }
         id => {
             let rows = match id {
-                "paseo-alias" => [
+                "alias" => [
                     ("/review", "Review changes"),
                     ("/fix", "Repair failing tests"),
                     ("/ship", "Prepare release"),
                 ],
-                "paseo-cleanup" => [
+                "cleanup" => [
                     ("Stuck agents", "End"),
                     ("Quiet workspaces", "Archive"),
                     ("Old projects", "Review"),

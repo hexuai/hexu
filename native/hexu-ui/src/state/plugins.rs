@@ -95,6 +95,36 @@ impl AppState {
         self.plugins.iter().any(|plugin| plugin.is_running(id))
     }
 
+    /// Resolves a canonical plugin ID to the actual ID advertised by the connected daemon
+    /// (preferring canonical if present, else falling back to its legacy `paseo-*` ID).
+    pub fn resolve_plugin_id(&self, id: &str) -> String {
+        let canonical = crate::plugins::canonical_plugin_id(id);
+        if self
+            .plugins
+            .iter()
+            .any(|p| p.id == canonical && p.enabled && p.status == "running")
+        {
+            return canonical.to_owned();
+        }
+        if let Some(legacy) = crate::plugins::legacy_plugin_id(canonical)
+            && self
+                .plugins
+                .iter()
+                .any(|p| p.id == legacy && p.enabled && p.status == "running")
+        {
+            return legacy.to_owned();
+        }
+        if self.plugins.iter().any(|p| p.id == canonical) {
+            return canonical.to_owned();
+        }
+        if let Some(legacy) = crate::plugins::legacy_plugin_id(canonical)
+            && self.plugins.iter().any(|p| p.id == legacy)
+        {
+            return legacy.to_owned();
+        }
+        canonical.to_owned()
+    }
+
     pub const fn use_builtin_subscriptions(&self) -> bool {
         self.config.builtin_plugin_uis.use_subscriptions()
     }
@@ -106,7 +136,7 @@ impl AppState {
     /// Expands plugin aliases locally until an agent exists to receive them.
     pub fn use_draft_aliases(&self) -> bool {
         self.use_builtin_aliases()
-            || (self.lists_compiled("paseo-alias") && self.has_plugin("paseo-alias"))
+            || (self.lists_compiled("alias") && self.has_plugin("alias"))
     }
 
     pub const fn use_builtin_cleanup(&self) -> bool {
@@ -121,10 +151,10 @@ impl AppState {
         self.config.builtin_plugin_uis.use_daybreak()
     }
 
-    /// Daybreak state for an existing Codex chat whenever `paseo-daybreak` is active and its
+    /// Daybreak state for an existing Codex chat whenever `daybreak` is active and its
     /// built-in UI is enabled, including unavailable sessions so the Mode menu can explain why.
     pub fn chat_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
-        if !self.use_builtin_daybreak() || !self.has_plugin("paseo-daybreak") {
+        if !self.use_builtin_daybreak() || !self.has_plugin("daybreak") {
             return None;
         }
         let agent = self.agents.get(agent_id)?;
@@ -165,7 +195,8 @@ impl AppState {
         self.daybreak_seq = self.daybreak_seq.wrapping_add(1);
         let seq = self.daybreak_seq;
         self.daybreak_in_flight.insert(agent_id.to_owned(), seq);
-        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command, seq });
+        let plugin_id = self.resolve_plugin_id("daybreak");
+        self.ask(Ask::Daybreak { plugin_id, agent_id: agent_id.to_owned(), value, command, seq });
         self.show_toast(Toast::working(if value { "Turning Daybreak on" } else { "Turning Daybreak off" }));
     }
 
@@ -173,10 +204,10 @@ impl AppState {
     /// the plugin too, as compiled items of a message box know only the agent on screen.
     pub fn offers_daybreak_for_draft(&self) -> bool {
         let draft = &self.new_workspace;
-        if draft.provider != "codex" || !self.has_plugin("paseo-daybreak") {
+        if draft.provider != "codex" || !self.has_plugin("daybreak") {
             return false;
         }
-        self.use_builtin_daybreak() || self.lists_compiled("paseo-daybreak")
+        self.use_builtin_daybreak() || self.lists_compiled("daybreak")
     }
 
     pub fn use_builtin_nested_workspaces(&self) -> bool {
@@ -188,9 +219,9 @@ impl AppState {
     /// Check on navigation and inventory changes, including a switch to a daemon with no plugins.
     pub(super) fn plugin_view_ready(&mut self) -> bool {
         let id = match self.active_view {
-            ActiveView::Subscriptions => "paseo-subscriptions",
-            ActiveView::Aliases => "paseo-alias",
-            ActiveView::Cleanup => "paseo-cleanup",
+            ActiveView::Subscriptions => "subscriptions",
+            ActiveView::Aliases => "alias",
+            ActiveView::Cleanup => "cleanup",
             _ => return true,
         };
         if !self.plugins_listed {
@@ -231,7 +262,7 @@ impl AppState {
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
                     || self.selected_aot_screen.as_ref().is_none_or(|(id, _)| {
-                        self.config.disabled_plugin_uis.contains(id)
+                        self.config.is_plugin_ui_disabled(id)
                             // The app draws this page itself.
                             || (id != crate::cua::PLUGIN
                                 && !self.plugins.is_empty()
@@ -588,7 +619,7 @@ impl AppState {
         for effect in effects {
             // A compiled plugin may predate session eligibility or have rendered before a login change.
             if let crate::plugin_aot::PluginEffect::Rpc { method, input, call } = &effect
-                && plugin_id == "paseo-daybreak" && method == "daybreak.toggle"
+                && crate::plugins::canonical_plugin_id(plugin_id) == "daybreak" && method == "daybreak.toggle"
                 && input["value"] != false
                 && let Err(reason) = self.daybreak_change(input["agentId"].as_str().unwrap_or_default(), Some(true))
             {
@@ -646,7 +677,7 @@ impl AppState {
                         }
                         continue;
                     }
-                    if plugin_id == "paseo-subscriptions"
+                    if crate::plugins::canonical_plugin_id(&plugin_id) == "subscriptions"
                         && matches!(
                             method.as_str(),
                             "subscriptions.accounts.browser_profile.reset"
@@ -660,7 +691,7 @@ impl AppState {
                     self.ask_for_plugin(&plugin_id, call, request);
                 }
                 crate::plugin_aot::PluginEffect::Rpc { method, input, .. } => {
-                    if plugin_id == "paseo-subscriptions"
+                    if crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions"
                         && matches!(
                             method.as_str(),
                             "subscriptions.accounts.browser_profile.reset"
@@ -678,7 +709,7 @@ impl AppState {
                 }
                 crate::plugin_aot::PluginEffect::OpenUrl { url } => {
                     if !url.is_empty() {
-                        if plugin_id == "paseo-subscriptions"
+                        if crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions"
                             && let Some((profile_dir, label, account_id)) =
                                 self.isolated_login_for_url(&url)
                         {
@@ -925,7 +956,7 @@ impl AppState {
         self.aliases.error = None;
         self.aliases.saving = Some(change);
         self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-alias".into(),
+            plugin_id: self.resolve_plugin_id("alias"),
             method: "settings.aliases.write".into(),
             input: json!({ "revision": self.aliases.revision, "values": { "aliases": aliases } }),
         });
@@ -942,7 +973,7 @@ impl AppState {
         let sub = ALIAS_COMPRESSION_SUB_START + self.aliases.next_compression_sub;
         self.aliases.next_compression_sub += 1;
         let command = UiCommand::PluginRpcSubscribe {
-            plugin_id: crate::manager::PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(crate::manager::PLUGIN),
             method: "manager.aliases.compress".into(),
             input: json!({ "aliases": self.aliases.aliases }),
             sub,
@@ -964,7 +995,7 @@ impl AppState {
             PluginNews::Live => return,
             PluginNews::Event(event) => {
                 self.send_cmd(UiCommand::PluginRpcRelease {
-                    plugin_id: crate::manager::PLUGIN.into(),
+                    plugin_id: self.resolve_plugin_id(crate::manager::PLUGIN),
                     sub,
                 });
                 event
@@ -1035,7 +1066,7 @@ impl AppState {
             after_words,
         });
         self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-alias".into(),
+            plugin_id: self.resolve_plugin_id("alias"),
             method: "settings.aliases.write".into(),
             input: json!({ "revision": self.aliases.revision, "values": { "aliases": next } }),
         });
@@ -1056,7 +1087,7 @@ impl AppState {
     pub fn read_aliases(&mut self) {
         self.aliases.load_error = None;
         self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-alias".into(),
+            plugin_id: self.resolve_plugin_id("alias"),
             method: "settings.aliases.read".into(),
             input: json!({}),
         });
@@ -1165,10 +1196,10 @@ impl AppState {
     }
 
     pub(super) fn refresh_subscriptions(&mut self) {
-        if self.use_builtin_subscriptions() && self.has_plugin("paseo-subscriptions") {
+        if self.use_builtin_subscriptions() && self.has_plugin("subscriptions") {
             self.subscriptions_asked = Some(Instant::now());
             self.send_cmd(UiCommand::PluginRpc {
-                plugin_id: "paseo-subscriptions".into(),
+                plugin_id: self.resolve_plugin_id("subscriptions"),
                 method: "subscriptions.state".into(),
                 input: json!({ "refreshUsage": false }),
             });
@@ -1187,7 +1218,7 @@ impl AppState {
         self.subscriptions_refreshing = true;
         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
         self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-subscriptions".into(),
+            plugin_id: self.resolve_plugin_id("subscriptions"),
             method: "subscriptions.state".into(),
             input,
         });
@@ -1218,7 +1249,7 @@ impl AppState {
             self.plugin_settings_cache
                 .insert(sid.to_owned(), (rev, values));
         }
-        match (plugin_id, method) {
+        match (crate::plugins::canonical_plugin_id(plugin_id), method) {
             ("sortie", "sessions.list") => {
                 let workspace = output.pointer("/workspace/id").and_then(serde_json::Value::as_str);
                 if workspace.is_some() && workspace == self.explorer_workspace_id()
@@ -1235,7 +1266,7 @@ impl AppState {
                     self.changes.pane(crate::pane::Pane::Composer);
                 }
             }
-            ("paseo-subscriptions", "subscriptions.state") => {
+            ("subscriptions", "subscriptions.state") => {
                 // Skip overwriting optimistic account edits with a stale background poll
                 // that was in flight while an account mutation was submitted.
                 if self.account_changes.in_flight_mutations == 0
@@ -1250,7 +1281,7 @@ impl AppState {
                     self.show_toast(Toast::done("Usage refreshed"));
                 }
             }
-            ("paseo-subscriptions", "subscriptions.agents.account") => {
+            ("subscriptions", "subscriptions.agents.account") => {
                 self.finish_account_switch(output["failed"].as_array().is_some_and(|v| !v.is_empty()));
                 if let Some(failed) =
                     output.get("failed").and_then(serde_json::Value::as_array).filter(|arr| !arr.is_empty())
@@ -1277,31 +1308,31 @@ impl AppState {
                     self.show_toast(Toast::note("The account changes when the running turn ends"));
                 }
                 self.send_cmd(UiCommand::PluginRpc {
-                    plugin_id: "paseo-subscriptions".into(),
+                    plugin_id: self.resolve_plugin_id("subscriptions"),
                     method: "subscriptions.state".into(),
                     input: json!({ "refreshUsage": false }),
                 });
             }
-            ("paseo-subscriptions", "subscriptions.accounts.browser_profile.open") => {
+            ("subscriptions", "subscriptions.accounts.browser_profile.open") => {
                 self.handle_browser_profile_open_response(&output);
                 self.send_cmd(UiCommand::PluginRpc {
-                    plugin_id: "paseo-subscriptions".into(),
+                    plugin_id: self.resolve_plugin_id("subscriptions"),
                     method: "subscriptions.state".into(),
                     input: json!({ "refreshUsage": false }),
                 });
             }
-            ("paseo-subscriptions", "subscriptions.accounts.browser_profile.reset") => {
+            ("subscriptions", "subscriptions.accounts.browser_profile.reset") => {
                 if let Some(account_id) = output.get("accountId").and_then(serde_json::Value::as_str) {
                     self.shutdown_account_browser_profile(account_id);
                 }
                 self.account_answered(method, Ok(&output));
                 self.send_cmd(UiCommand::PluginRpc {
-                    plugin_id: "paseo-subscriptions".into(),
+                    plugin_id: self.resolve_plugin_id("subscriptions"),
                     method: "subscriptions.state".into(),
                     input: json!({ "refreshUsage": false }),
                 });
             }
-            ("paseo-subscriptions", _) => {
+            ("subscriptions", _) => {
                 if method == "subscriptions.login.start"
                     && self.account_dialog.is_none()
                     && let Ok(login) = serde_json::from_value::<crate::plugins::LoginView>(output.clone())
@@ -1316,12 +1347,12 @@ impl AppState {
                 self.account_answered(method, Ok(&output));
                 // After any mutation RPC, refresh subscriptions state so UI stays exact.
                 self.send_cmd(UiCommand::PluginRpc {
-                    plugin_id: "paseo-subscriptions".into(),
+                    plugin_id: self.resolve_plugin_id("subscriptions"),
                     method: "subscriptions.state".into(),
                     input: json!({ "refreshUsage": false }),
                 });
             }
-            ("paseo-alias", "settings.aliases.read") | ("paseo-alias", "settings.aliases.write") => {
+            ("alias", "settings.aliases.read") | ("alias", "settings.aliases.write") => {
                 let is_write = method == "settings.aliases.write";
                 let status = output.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
                 let reason = output.get("error").and_then(serde_json::Value::as_str).unwrap_or("the plugin gave no reason");
@@ -1375,7 +1406,7 @@ impl AppState {
                     self.aliases.aliases = map;
                 }
             }
-            ("paseo-cleanup", "stuck.list") => {
+            ("cleanup", "stuck.list") => {
                 self.cleanup.scanning = false;
                 self.cleanup.claude_scan_failed = !output.is_object();
                 if let Some(arr) = output.get("agents").cloned()
@@ -1391,7 +1422,7 @@ impl AppState {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as u32;
             }
-            ("paseo-cleanup", "stuck.purge") => {
+            ("cleanup", "stuck.purge") => {
                 let count = output
                     .get("purged")
                     .and_then(|v| v.as_array())
@@ -1412,7 +1443,7 @@ impl AppState {
                 match agent {
                     Some(agent) if !runs(&agent) => {
                         self.send_cmd(UiCommand::PluginReloadAgent {
-                            plugin_id: "paseo-cleanup".into(),
+                            plugin_id: self.resolve_plugin_id("cleanup"),
                             agent_id: agent.agent_id,
                             call: Self::CLEANUP_RELOAD,
                         });
@@ -1425,15 +1456,15 @@ impl AppState {
                     None => self.cleanup.last_message = Some(ended),
                 }
             }
-            ("paseo-cleanup", "cleanup.missing_paths") => {
+            ("cleanup", "cleanup.missing_paths") => {
                 let missing = output.get("missing").cloned().unwrap_or_default();
                 self.cleanup.missing_paths = serde_json::from_value(missing).unwrap_or_default();
                 self.cleanup.stale.0 = Default::default();
             }
-            ("paseo-yolo", "yolo.status" | "yolo.disable") => {
+            ("yolo", "yolo.status" | "yolo.disable") => {
                 self.yolo_plugin = serde_json::from_value(output).ok();
             }
-            ("paseo-daybreak", "daybreak.toggle") => {
+            ("daybreak", "daybreak.toggle") => {
                 self.show_toast(Toast::done("Daybreak updated"));
             }
             _ => {}

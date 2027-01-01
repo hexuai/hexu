@@ -209,10 +209,10 @@ impl Page {
             Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
             Self::ImportSessions => state.config.builtin_plugin_uis.use_import_sessions(),
             Self::Subscriptions => {
-                state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
+                state.use_builtin_subscriptions() && state.has_plugin("subscriptions")
             }
-            Self::Aliases => state.use_builtin_aliases() && state.has_plugin("paseo-alias"),
-            Self::Cleanup => state.use_builtin_cleanup() && state.has_plugin("paseo-cleanup"),
+            Self::Aliases => state.use_builtin_aliases() && state.has_plugin("alias"),
+            Self::Cleanup => state.use_builtin_cleanup() && state.has_plugin("cleanup"),
             Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
             Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),

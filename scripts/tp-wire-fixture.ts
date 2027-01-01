@@ -5,16 +5,22 @@
 //   bun scripts/tp-wire-fixture.ts read <folder>    checks tp1-c2s.bin and tp3-c2s.bin from hexu-ui
 //
 // `cargo test` reads the first two files from `native/hexu-ui/testdata`: write them again when the
-// format changes. `make hexu-ui-wire-check` compares both directions with the current submodule.
+// format changes. `make hexu-ui-wire-check` compares both directions with the hexu-paseo checkout.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import {
+import { pathToFileURL } from "node:url";
+
+const root = path.resolve(import.meta.dir, "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(root, "../hexu-paseo"));
+const {
   TP3_STATIC_DICT,
   TurbopaseoOutboundCoalescer,
   TurbopaseoServerSession,
-} from "../paseo/packages/protocol/src/turbopaseo.ts";
-import { createNodeTpDeflateCodec } from "../paseo/packages/protocol/src/turbopaseo-node.ts";
+} = await import(pathToFileURL(path.join(paseoDir, "packages/protocol/src/turbopaseo.ts")).href);
+const { createNodeTpDeflateCodec } = await import(
+  pathToFileURL(path.join(paseoDir, "packages/protocol/src/turbopaseo-node.ts")).href
+);
 
 type Json = Record<string, unknown>;
 

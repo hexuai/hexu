@@ -61,7 +61,9 @@ pub(super) enum InstallState {
 
 impl AppState {
     fn listed_manager(&self) -> Option<&PluginListItem> {
-        self.plugins.iter().find(|p| p.id == PLUGIN)
+        self.plugins
+            .iter()
+            .find(|p| crate::plugins::same_plugin_id(&p.id, PLUGIN))
     }
 
     fn manager_missing(&self) -> bool {
@@ -136,7 +138,8 @@ impl AppState {
         }
         let installed = match self.listed_manager() {
             Some(p)
-                if p.is_running(PLUGIN)
+                if p.id == PLUGIN
+                    && p.is_running(PLUGIN)
                     && p.required != Some(true)
                     && Path::new(&p.path).ends_with(Path::new(".hexu-ui").join(PLUGIN))
                     && p.source.as_deref().is_none_or(|s| s == "directory")
@@ -314,7 +317,11 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> 
         }
         _ => return Ok(Action::Skip),
     };
-    if !config.is_object() || read_json(&plugins.join("sources.json"))?.get(PLUGIN).is_some() {
+    let legacy_configured = &config["plugins"]["paseo-manager"];
+    if !config.is_object()
+        || read_json(&plugins.join("sources.json"))?.get(PLUGIN).is_some()
+        || read_json(&plugins.join("sources.json"))?.get("paseo-manager").is_some()
+    {
         return Ok(Action::Skip);
     }
     if let Some(listed) = installed {
@@ -326,11 +333,13 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> 
             return Ok(Action::Skip);
         }
     } else if !configured.is_null()
+        || !legacy_configured.is_null()
         || (!manual
             && (plugins.join(PLUGIN).try_exists()?
+                || plugins.join("paseo-manager").try_exists()?
                 || read_json(&plugins.join(".hexu-seeded.json"))?["seeded"]
                     .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == PLUGIN))))
+                    .is_some_and(|ids| ids.iter().any(|id| id == PLUGIN || id == "paseo-manager"))))
     {
         return Ok(Action::Skip);
     }

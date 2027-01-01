@@ -300,8 +300,15 @@ fn stage(tool: &Tool, root: &Path) -> Option<(String, PathBuf)> {
     return None;
     let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let ticket = format!("setup-{}-{suffix}", tool.family());
+    let plugin_dir = if root.join("subscriptions").join("data").is_dir()
+        || !root.join("paseo-subscriptions").join("data").is_dir()
+    {
+        super::PLUGIN
+    } else {
+        "paseo-subscriptions"
+    };
     let mut parent = root.to_owned();
-    for part in [super::PLUGIN, "data"] {
+    for part in [plugin_dir, "data"] {
         parent.push(part);
         private_dir(&parent, false).ok()?;
     }
@@ -581,7 +588,7 @@ mod tests {
             }
             let (ticket, dir) = stage(tool, &tmp.0).unwrap();
             assert!(ticket.starts_with(&format!("setup-{}-", tool.family())));
-            assert!(dir.starts_with(tmp.0.join("paseo-subscriptions/data")));
+            assert!(dir.starts_with(tmp.0.join("subscriptions/data")));
             let copy = fs::read(dir.join("auth")).unwrap();
             if tool.id == "claude" {
                 let profile: Value = serde_json::from_slice(&fs::read(dir.join("profile")).unwrap()).unwrap();
@@ -647,7 +654,7 @@ mod tests {
         let mut tool = tmp.probe().tools().pop().unwrap();
         tool.select(Choice::Reuse);
         assert!(stage(&tool, &tmp.0.join(".codex")).is_none());
-        symlink(tmp.0.join(".codex"), tmp.0.join("paseo-subscriptions")).unwrap();
+        symlink(tmp.0.join(".codex"), tmp.0.join("subscriptions")).unwrap();
         assert!(stage(&tool, &tmp.0).is_none());
         assert!(!tmp.0.join(".codex/data").exists());
         symlink(&tool.source, tmp.0.join("alias")).unwrap();

@@ -399,11 +399,11 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
       `printf '#!/bin/sh\\necho hexud-${ver}\\n' > hexud`,
       "chmod 755 hexud",
       'printf \'{"version":"0.23.0"}\' > package.json',
-      "mkdir -p plugins/sortie plugins/paseo-alias",
+      "mkdir -p plugins/sortie plugins/alias",
       'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json',
       `printf 'sortie-${ver}\\n' > plugins/sortie/index.server.ts`,
-      'printf \'{"id":"paseo-alias"}\' > plugins/paseo-alias/paseo-plugin.json',
-      `printf 'alias-${ver}\\n' > plugins/paseo-alias/index.server.ts`,
+      'printf \'{"id":"alias"}\' > plugins/alias/paseo-plugin.json',
+      `printf 'alias-${ver}\\n' > plugins/alias/index.server.ts`,
       "",
     ].join("\n");
   const mockLinuxUi = [

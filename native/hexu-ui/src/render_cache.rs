@@ -1495,6 +1495,7 @@ pub fn check_cache_eligibility(
         || state.add_project.open
         || state.yolo_mode
         || state.yolo_confirm_open
+        || !state.drop_workspace_confirm.is_empty()
         || state.loss_question.is_some()
         || state.vibe.active
         || state.next_look.is_some()
@@ -1507,6 +1508,7 @@ pub fn check_cache_eligibility(
         || state.cursor_to_end
         || state.restart_requested
         || state.wayland_dnd_hovering
+        || state.wayland_dnd_rx.as_ref().is_some_and(|rx| !rx.is_empty())
         || state.scrolling.is_active()
         || state.active_view == ActiveView::Skills
         || state.active_view == ActiveView::Terminal
@@ -2110,6 +2112,7 @@ fn try_retained_frame_in_place(
         || state.add_project.open
         || state.yolo_mode
         || state.yolo_confirm_open
+        || !state.drop_workspace_confirm.is_empty()
         || state.loss_question.is_some()
         || state.vibe.active
         || state.next_look.is_some()
@@ -2122,6 +2125,7 @@ fn try_retained_frame_in_place(
         || state.cursor_to_end
         || state.restart_requested
         || state.wayland_dnd_hovering
+        || state.wayland_dnd_rx.as_ref().is_some_and(|rx| !rx.is_empty())
         || state.active_view == ActiveView::Skills
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph

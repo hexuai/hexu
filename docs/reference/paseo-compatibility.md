@@ -11,12 +11,12 @@ This pair provides the full hexu desktop feature set, subject to host platform, 
 | Wire and transport | The handshake starts in Paseo v1 JSON. With both peers advertising TP3, the link upgrades to binary protocol v3. Over WebSocket it carries TP3 frames. On supported local Unix hosts, hexu-ui can connect through the TP3 Unix socket and negotiate a shared-memory ring, retaining the socket when SHM is unavailable. TP3 can replay missed session updates while the server's resume journal still covers the gap. |
 | Daemon runtime | hexud runs the Porffor build of the Paseo fork. [Restart handoff and launcher limits](../guides/daemon.md#memory-and-cpu-limits) depend on the host platform and the daemon's advertised capabilities. |
 | Agents, workspaces, and terminals | Chat and workspace operations, diffs, file browsing, and shared terminals use the daemon. Capability flags enable features such as stream resume, archive warnings or undo, and remote forwarding. Agent profiles need configured profiles. Themes and window layouts belong to the client. |
-| Bundled plugins and Manager | The installer seeds bundled plugins on eligible homes. Manager needs the enabled `paseo-manager` plugin and its provider setup. UI actions use the connected hexu window. See [bundled plugins](../guides/daemon.md#bundled-plugins) and [Manager](../guides/hexu-ui.md#manager). |
+| Bundled plugins and Manager | The installer seeds bundled plugins on eligible homes. Manager needs the enabled `manager` plugin and its provider setup. UI actions use the connected hexu window. See [bundled plugins](../guides/daemon.md#bundled-plugins) and [Manager](../guides/hexu-ui.md#manager). |
 | Hive and Board | [Hive](../guides/hexu-ui.md#hive) is a hexu-ui workflow over agents and workspaces. [Board](../guides/hexu-ui.md#workspace-board) is gated on the daemon's `workspaceBoard` capability. Pins and threads have their own flags. |
 | Computer Use | Requires the [CUA driver plugin](../../plugins/cua-driver/README.md) and a supported desktop or container. Live plugin streams need `pluginSubscriptions`. Local capture and transport depend on host support. |
 | Resources and QoS | hexu-ui reads local process telemetry on supported hosts. hexud also offers remote resource data. Resource QoS is a local process control and needs the experimental setting and a supported host. Daemon cgroup limits are a separate [Linux capability](../guides/daemon.md#per-workspace-containment). |
 
-See the [client handshake](../../native/hexu-ui/src/client/connection.rs), [transport selection](../../native/hexu-ui/src/daemon_socket.rs), and [daemon negotiation](../../paseo/packages/server/src/server/websocket-server.ts).
+See the [client handshake](../../native/hexu-ui/src/client/connection.rs), [transport selection](../../native/hexu-ui/src/daemon_socket.rs), and [daemon negotiation](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/server/src/server/websocket-server.ts).
 
 ## hexu-ui with an upstream Paseo daemon
 
@@ -44,7 +44,7 @@ Use the regular Paseo app, including the full upstream iOS and Android app, as a
 | Plugin UI | The apps load compatible Paseo client bundles, including React Native UI from `index.client.tsx`. The daemon runs server RPCs. Native hexu pages, compiled Manager actions, Hive, and the hexu Resources UI are desktop client features. |
 | Paths | The Paseo client can be remote. It does not need the daemon's data directory or the hexu desktop settings directory mounted on the phone. |
 
-See the shared [connection offer schema](../../paseo/packages/protocol/src/connection-offer.ts), [protected relay transport](../../paseo/packages/relay/src/secure-channel.ts), and [device admission and protocol negotiation](../../paseo/packages/server/src/server/websocket-server.ts). The separate [native hexu mobile client](../../native/hexu-ui/mobile/README.md) has its own feature set.
+See the shared [connection offer schema](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/protocol/src/connection-offer.ts), [protected relay transport](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/relay/src/secure-channel.ts), and [device admission and protocol negotiation](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/server/src/server/websocket-server.ts). The separate [native hexu mobile client](../../native/hexu-ui/mobile/README.md) has its own feature set.
 
 ## Plugins, CLI, and storage
 
@@ -57,4 +57,4 @@ See the shared [connection offer schema](../../paseo/packages/protocol/src/conne
 | Daemon state | `PASEO_HOME` selects the home containing daemon configuration, sessions, workspaces, and plugins. Both daemons default to `~/.paseo` and port 6767. Give parallel trial instances separate homes and listener ports. |
 | hexu state | `HEXU_HOME` defaults to `~/.hexu` and holds launcher and UI settings. The `hexu` launcher can resolve daemon state through its `paseo` link. See [home precedence and switching](../guides/daemon.md#shared-paseo-home). |
 
-Manifest lookup and home resolution are implemented in the [daemon manifest loader](../../paseo/packages/server/src/server/plugins/manifest.ts), [Paseo home resolver](../../paseo/packages/server/src/server/paseo-home.ts), and [hexu home bridge](../../native/hexu-ui/install/paseo_home.rs).
+Manifest lookup and home resolution are implemented in the [daemon manifest loader](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/server/src/server/plugins/manifest.ts), [Paseo home resolver](https://github.com/maci0/hexu-paseo/blob/0.23.2-tp/packages/server/src/server/paseo-home.ts), and [hexu home bridge](../../native/hexu-ui/install/paseo_home.rs).

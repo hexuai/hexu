@@ -74,11 +74,15 @@ function run(variable: string, args: string[]): string {
   return stdout.toString();
 }
 
+export function isHexuUiOutput(output: string): boolean {
+  return /^hexu[-_]ui(-[0-9a-f]+)?$/.test(basename(output));
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const output = args[args.indexOf("-o") + 1] ?? "";
   // Build scripts are linked with this too.
-  if (!/^hexu-ui(-[0-9a-f]+)?$/.test(basename(output))) {
+  if (!isHexuUiOutput(output)) {
     process.stdout.write(run("HEXU_UI_LINKER", args));
     process.exit(0);
   }

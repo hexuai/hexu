@@ -69,7 +69,7 @@ impl AppState {
 
     pub(super) fn send_surface_reply(&self, id: &str, result: Value) {
         self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: PLUGIN.into(),
+            plugin_id: self.resolve_plugin_id(PLUGIN),
             method: "manager.ui.reply".into(),
             input: json!({"id":id,"result":result}),
         });
@@ -1471,8 +1471,8 @@ impl AppState {
     }
 
     fn manager_accounts(&mut self, action: &str, p: &Value, id: &str) -> Reply {
-        let plugin = "paseo-subscriptions";
-        if !self.has_plugin(plugin) {
+        let plugin = self.resolve_plugin_id("subscriptions");
+        if !self.has_plugin(&plugin) {
             return Err("Subscriptions unavailable.");
         }
         match action {
@@ -1481,9 +1481,9 @@ impl AppState {
                 Ok(json!({}))
             }
             "list" | "usage" | "routing" => {
-                self.surface_call(id, plugin, "subscriptions.state", json!({"refreshUsage":false}))
+                self.surface_call(id, &plugin, "subscriptions.state", json!({"refreshUsage":false}))
             }
-            "refresh_usage" => self.surface_call(id, plugin, "subscriptions.state", json!({"refreshUsage":true})),
+            "refresh_usage" => self.surface_call(id, &plugin, "subscriptions.state", json!({"refreshUsage":true})),
             "enable" | "disable" | "next_agent" | "clear_next_agent" | "clear_cooldown" => {
                 let account = field(p, "accountId")?;
                 let mut args = json!({"accountId":account});
@@ -1495,7 +1495,7 @@ impl AppState {
                 if action != "clear_cooldown" {
                     args["enabled"] = matches!(action, "enable" | "next_agent").into();
                 }
-                self.surface_call(id, plugin, method, args)
+                self.surface_call(id, &plugin, method, args)
             }
             "switch" => {
                 let account = field(p, "accountId")?;
@@ -1505,14 +1505,14 @@ impl AppState {
                     }
                     self.surface_call(
                         id,
-                        plugin,
+                        &plugin,
                         "subscriptions.agents.account",
                         json!({"agentId":agent,"accountId":account}),
                     )
                 } else {
                     self.surface_call(
                         id,
-                        plugin,
+                        &plugin,
                         "subscriptions.accounts.default",
                         json!({"accountId":account}),
                     )
@@ -1538,8 +1538,10 @@ impl AppState {
     }
 
     pub(crate) fn manager_surface_call(&self, plugin: &str, call: u64) -> bool {
-        matches!(plugin, crate::board::PLUGIN | "paseo-subscriptions" | "sortie")
-            && self.manager.pending_surface.contains_key(&call)
+        matches!(
+            crate::plugins::canonical_plugin_id(plugin),
+            crate::board::PLUGIN | "subscriptions" | "sortie"
+        ) && self.manager.pending_surface.contains_key(&call)
     }
 
     pub(crate) fn answer_manager_surface(&mut self, ctx: &egui::Context, method: &str, call: u64, output: Result<Value, String>) {
@@ -1620,7 +1622,7 @@ fn subscription_error(raw: &str) -> Option<Cow<'static, str>> {
     static ERRORS: LazyLock<SubscriptionErrors<'static>> = LazyLock::new(|| {
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/paseo-manager/shared/subscription-errors.json"
+            "/../../plugins/manager/shared/subscription-errors.json"
         )))
         .expect("valid subscription error messages")
     });
@@ -2142,11 +2144,11 @@ mod tests {
 
     #[test]
     fn plugin_surface_schema_matches_vibe_styles_moods_and_visual_ask_widgets() {
-        let surface_ts = include_str!("../../../../plugins/paseo-manager/shared/surface.ts");
+        let surface_ts = include_str!("../../../../plugins/manager/shared/surface.ts");
         for style in SoundStyle::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", style.label())),
-                "SoundStyle `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "SoundStyle `{}` missing from plugins/manager/shared/surface.ts",
                 style.label()
             );
         }
@@ -2154,14 +2156,14 @@ mod tests {
         for mood in Mood::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", mood.label())),
-                "Mood `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "Mood `{}` missing from plugins/manager/shared/surface.ts",
                 mood.label()
             );
         }
         for kind in VisualAskKind::ALL {
             assert!(
                 surface_ts.contains(&format!("\"{}\"", kind.key())),
-                "VisualAskKind `{}` missing from plugins/paseo-manager/shared/surface.ts",
+                "VisualAskKind `{}` missing from plugins/manager/shared/surface.ts",
                 kind.key()
             );
         }

@@ -4,7 +4,8 @@
 # Dependency patches live in patches/porffor-node-modules/. Outputs land in builds/ and dist/.
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-PASEO := $(ROOT)/paseo
+PASEO ?= $(abspath $(or $(HEXU_PASEO_DIR),$(ROOT)/../hexu-paseo))
+export HEXU_PASEO_DIR := $(PASEO)
 PATCH_DIR := $(ROOT)/patches
 BUILD_DIR := $(ROOT)/builds
 DIST_DIR := $(ROOT)/dist
@@ -134,7 +135,7 @@ help:
 	@echo "make hexu-ui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
 	@echo "make hexu-ui-exe         it as one program in $(DIST_DIR) (on Windows, with Visual Studio)"
 	@echo "make hexu-ui-cross-windows  MSVC x64 release on Linux (with the CI cross toolchain)"
-	@echo "make hexu-ui-wire-check  its wire format against the paseo submodule"
+	@echo "make hexu-ui-wire-check  its wire format against the hexu-paseo checkout"
 	@echo "make hexu-check         build hexu and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -156,7 +157,11 @@ help:
 	@echo
 
 $(PASEO)/package.json:
-	git -C $(ROOT) submodule update --init paseo
+	@printf '%s\n' \
+	  "Missing hexu-paseo checkout at $(PASEO)." \
+	  "Check out https://github.com/maci0/hexu-paseo (branch 0.23.2-tp) beside hexu at $(abspath $(ROOT)/../hexu-paseo)," \
+	  "or set HEXU_PASEO_DIR=/path/to/hexu-paseo." >&2
+	@exit 1
 
 patches:
 	$(call apply_paseo_patches,$(PATCH_DIR)/porffor-node-modules)
@@ -175,7 +180,7 @@ paseo-build: $(PASEO)/package.json
 	cd $(PASEO) && $(NPM) run build --workspace=@getpaseo/server
 	cd "$(PASEO)" && $(NPM) run postinstall
 
-# The submodule must still build and run as normal Paseo under Node.
+# The hexu-paseo checkout must still build and run as normal Paseo under Node.
 paseo-check: patches
 	cd $(PASEO) && $(NPM) run build:server
 	cd $(PASEO) && $(NPM) run typecheck:server
@@ -323,7 +328,7 @@ porffor-terminal-check: porffor-terminal-worker
 # Needs porffor-deps: the npm packages under Node are the reference.
 porffor-xterm-check: porffor-compiler porffor-xterm
 	$(PORF) native $(PORFFOR_OPT) $(PORFFOR_TERMINAL_ALIASES) "$(ROOT)/native/porffor/xterm-smoke.mjs" -o "$(BUILD_DIR)/porffor/xterm-smoke$(EXE)"
-	cd "$(PASEO)" && $(NODE) --import ../native/porffor/xterm-npm.mjs "$(ROOT)/native/porffor/xterm-smoke.mjs" > "$(BUILD_DIR)/porffor/xterm-smoke.expected"
+	cd "$(PASEO)" && $(NODE) --import "$(ROOT)/native/porffor/xterm-npm.mjs" "$(ROOT)/native/porffor/xterm-smoke.mjs" > "$(BUILD_DIR)/porffor/xterm-smoke.expected"
 	"$(BUILD_DIR)/porffor/xterm-smoke$(EXE)" > "$(BUILD_DIR)/porffor/xterm-smoke.actual"
 	diff "$(BUILD_DIR)/porffor/xterm-smoke.expected" "$(BUILD_DIR)/porffor/xterm-smoke.actual"
 

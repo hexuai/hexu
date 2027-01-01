@@ -1,6 +1,7 @@
 // Bundled with the plugin. The client sends only a single-use ticket to the local service.
+import { existsSync } from "node:fs";
 import { lstat, mkdir, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const files = {
   claude: ".credentials.json",
@@ -16,7 +17,16 @@ export function signInTicket(data: string, ticket: string) {
   const match = /^setup-([a-z]+)-[a-f0-9]{32}$/.exec(ticket);
   if (!match || !Object.hasOwn(files, match[1])) return null;
   const family = match[1] as Family;
-  const dir = join(data, ticket);
+  const candidates = [data];
+  const parent = dirname(data);
+  const root = dirname(parent);
+  if (parent.endsWith("/subscriptions") || parent.endsWith("\\subscriptions")) {
+    candidates.push(join(root, "paseo-subscriptions", "data"));
+  } else if (parent.endsWith("/paseo-subscriptions") || parent.endsWith("\\paseo-subscriptions")) {
+    candidates.push(join(root, "subscriptions", "data"));
+  }
+  const base = candidates.find((candidate) => existsSync(join(candidate, ticket))) ?? data;
+  const dir = join(base, ticket);
   const source = join(dir, "auth");
   return {
     family,

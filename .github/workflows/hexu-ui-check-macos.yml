@@ -95,7 +95,7 @@ jobs:
   sdk-free-build:
     name: Check ${{ inputs.sdk_free_product != 'native' && inputs.sdk_free_product || 'hexu-ui' }} on Linux for macOS (${{ matrix.cpu }})
     if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product != 'native'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     continue-on-error: true
     strategy:
@@ -106,6 +106,9 @@ jobs:
       PRODUCT: ${{ inputs.sdk_free_product || 'hexu-ui' }}
       TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      # Avoid OOM SIGKILL during aarch64-apple-darwin fat LTO linking on self-hosted runners.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -121,6 +124,22 @@ jobs:
         if: env.PRODUCT == 'hexu-ui'
         with:
           workload: hexu-ui-macos-${{ matrix.cpu }}
+      - name: Use persistent build caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          target_dir="$HOME/.cache/hexu-ci/target/sdk-free-${{ env.PRODUCT }}-${{ matrix.cpu }}"
+          mkdir -p "$target_dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
+          if [[ "$PRODUCT" == hexu-ui ]]; then
+            rev=$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)
+            ghostty_root="$HOME/.cache/hexu-ci/ghostty"
+            ghostty_dir="$ghostty_root/macos-${{ matrix.cpu }}-$rev"
+            mkdir -p "$ghostty_dir" builds
+            find "$ghostty_root" -mindepth 1 -maxdepth 1 -name 'macos-${{ matrix.cpu }}-*' ! -name "macos-${{ matrix.cpu }}-$rev" -exec rm -rf {} +
+            rm -rf "builds/ghostty-vt-${{ matrix.cpu }}"
+            ln -sfn "$ghostty_dir" "builds/ghostty-vt-${{ matrix.cpu }}"
+          fi
       - name: Compile the macOS tests
         if: github.event_name != 'workflow_dispatch'
         shell: bash

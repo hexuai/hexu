@@ -7,6 +7,7 @@ import {
   setConfig,
   setTarget,
   type PreviewResult,
+  type TailRemoteStatus,
 } from "./shared/contracts";
 import { CuaDriverManager } from "./server/driver";
 import { DesktopInput } from "./server/desktop-input";
@@ -16,6 +17,7 @@ import { ShmBridgeManager } from "./server/shm-bridge";
 import { CuaStore } from "./server/store";
 import { registerStatus } from "./server/status";
 import { desktopWire, streamDesktop } from "./server/stream-contracts";
+import { TailRemoteManager } from "./server/tailremote";
 import { decodeWirePacket, VncStreamManager } from "./server/vnc-stream";
 import { resolveWorkspaceCwd } from "./server/workspace";
 
@@ -24,10 +26,11 @@ export default function contribute(server: PluginServerContext) {
   const driver = new CuaDriverManager(server.dataDir);
   const shmBridges = new ShmBridgeManager();
   const privateDesktop = new PrivateDesktopManager({ shmDir: shmBridges.hostDir() });
+  const tailremote = new TailRemoteManager();
   const desktopInput = new DesktopInput();
   const vncStreams = new VncStreamManager();
   const { buildStatus, inspectTargets, notifyWatchers, puller, disposeStatus } =
-    registerStatus(server, store, driver, privateDesktop);
+    registerStatus(server, store, driver, privateDesktop, tailremote);
 
   server.handle(setTarget, async (input, { paseo }) => {
     await store.setTarget({
@@ -81,6 +84,7 @@ export default function contribute(server: PluginServerContext) {
     );
 
     let result: { ok: boolean; message: string | null };
+    let tailremoteOverride: TailRemoteStatus | undefined;
     switch (input.action) {
       case "start_local":
         result = await driver.startLocal(state.config);
@@ -139,15 +143,36 @@ export default function contribute(server: PluginServerContext) {
       case "refresh_diagnostics":
         driver.invalidateCache();
         privateDesktop.invalidateRuntimeCache();
+        tailremote.invalidateCache();
         result = { ok: true, message: "Diagnostics refreshed." };
         break;
+      case "tailremote_refresh": {
+        tailremote.invalidateCache();
+        tailremoteOverride = await tailremote.inspect(true);
+        result = { ok: true, message: "TailRemote status refreshed." };
+        break;
+      }
+      case "tailremote_start": {
+        const res = await tailremote.start();
+        tailremoteOverride = res.status;
+        result = { ok: res.ok, message: res.message };
+        break;
+      }
+      case "tailremote_stop": {
+        const res = await tailremote.stop();
+        tailremoteOverride = res.status;
+        result = { ok: res.ok, message: res.message };
+        break;
+      }
     }
 
+    const isTailRemoteAction = tailremoteOverride !== undefined;
     const status = await buildStatus(
       {
         workspaceId: input.workspaceId,
         agentId: input.agentId,
-        refresh: true,
+        refresh: !isTailRemoteAction,
+        tailremoteOverride,
       },
       paseo,
     );

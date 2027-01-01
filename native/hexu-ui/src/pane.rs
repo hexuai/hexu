@@ -653,6 +653,8 @@ impl Panes {
             || (state.find.open && (state.is_split() || state.find.is_settling()))
             || state.dictation.is_active()
             || state.wayland_dnd_hovering
+            || state.wayland_dnd_rx.as_ref().is_some_and(|rx| !rx.is_empty())
+            || !state.drop_workspace_confirm.is_empty()
             || state.next_look.is_some()
             || egui::Popup::is_any_open(ctx)
             || ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false)

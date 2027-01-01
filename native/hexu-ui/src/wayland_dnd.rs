@@ -27,8 +27,15 @@ pub fn session_is_active() -> Option<bool> {
 /// Events produced by the Wayland drag-and-drop listener thread.
 #[derive(Debug)]
 pub enum WaylandDndEvent {
-    Hovering(bool),
-    DroppedPaths(Vec<PathBuf>),
+    Hovering {
+        hovering: bool,
+        pos: Option<egui::Pos2>,
+    },
+    Motion(egui::Pos2),
+    DroppedPaths {
+        paths: Vec<PathBuf>,
+        pos: Option<egui::Pos2>,
+    },
     DroppedImage { bytes: Vec<u8>, mime: String },
     DroppedText(String),
 }
@@ -154,6 +161,7 @@ mod imp {
         data_device: Option<WlDataDevice>,
         offers: HashMap<ObjectId, Vec<String>>,
         active_offer: Option<(WlDataOffer, Option<String>)>,
+        active_pos: Option<egui::Pos2>,
         selection_offer: Option<(WlDataOffer, Vec<String>)>,
         surface: Option<WlSurface>,
         activation: Option<XdgActivationV1>,
@@ -306,9 +314,12 @@ mod imp {
                 }
                 wl_data_device::Event::Enter {
                     serial,
+                    x,
+                    y,
                     id: Some(offer),
                     ..
                 } => {
+                    let pos = egui::Pos2::new(x as f32, y as f32);
                     let mimes = state
                         .offers
                         .get(&offer.id())
@@ -326,24 +337,51 @@ mod imp {
                     }
                     let accepted = chosen.is_some();
                     state.active_offer = Some((offer, chosen));
+                    state.active_pos = accepted.then_some(pos);
                     if accepted {
-                        let _ = state.tx.send(WaylandDndEvent::Hovering(true));
+                        let _ = state.tx.send(WaylandDndEvent::Hovering {
+                            hovering: true,
+                            pos: Some(pos),
+                        });
                         state.ctx.request_repaint();
                     }
                 }
-                wl_data_device::Event::Motion { .. } => {
+                wl_data_device::Event::Enter { id: None, .. } => {
+                    state.active_pos = None;
+                }
+                wl_data_device::Event::Motion { x, y, .. } => {
                     // Offer acceptance already sent on Enter.
+                    if state
+                        .active_offer
+                        .as_ref()
+                        .is_some_and(|(_, mime)| mime.is_some())
+                    {
+                        let pos = egui::Pos2::new(x as f32, y as f32);
+                        if state.active_pos != Some(pos) {
+                            state.active_pos = Some(pos);
+                            let _ = state.tx.send(WaylandDndEvent::Motion(pos));
+                            state.ctx.request_repaint();
+                        }
+                    }
                 }
                 wl_data_device::Event::Leave => {
+                    state.active_pos = None;
                     if let Some((offer, _)) = state.active_offer.take() {
                         state.offers.remove(&offer.id());
                         offer.destroy();
                     }
-                    let _ = state.tx.send(WaylandDndEvent::Hovering(false));
+                    let _ = state.tx.send(WaylandDndEvent::Hovering {
+                        hovering: false,
+                        pos: None,
+                    });
                     state.ctx.request_repaint();
                 }
                 wl_data_device::Event::Drop => {
-                    let _ = state.tx.send(WaylandDndEvent::Hovering(false));
+                    let drop_pos = state.active_pos.take();
+                    let _ = state.tx.send(WaylandDndEvent::Hovering {
+                        hovering: false,
+                        pos: None,
+                    });
                     state.ctx.request_repaint();
                     let Some((offer, Some(mime))) = state.active_offer.take() else {
                         return;
@@ -370,7 +408,10 @@ mod imp {
                                     if mime == "text/uri-list" {
                                         let paths = parse_uri_list(&buf);
                                         if !paths.is_empty() {
-                                            let _ = tx.send(WaylandDndEvent::DroppedPaths(paths));
+                                            let _ = tx.send(WaylandDndEvent::DroppedPaths {
+                                                paths,
+                                                pos: drop_pos,
+                                            });
                                             ctx.request_repaint();
                                         }
                                     } else if mime.starts_with("image/") {
@@ -707,6 +748,7 @@ mod imp {
                     data_device: None,
                     offers: HashMap::new(),
                     active_offer: None,
+                    active_pos: None,
                     selection_offer: None,
                     surface,
                     activation: None,
