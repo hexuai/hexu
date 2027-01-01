@@ -73,6 +73,7 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 Historical findings and proposals. For current behavior, see [user guides](#user-guides) and [architecture](architecture.md).
 
+- [Build and release latency](research/99-percent-build-speedup.md) (critical paths and the 99% target)
 - [WASM server plugins](research/wasm-server-plugin-poc.md) (Rust and C)
 - [Atomicity audit](research/atomicity-audit.md) · [Agent microVMs](research/agent-microvms.md) · [Agent suspension](research/agent-suspend-research.md)
 - [Dictation context biasing](research/dictation-context-biasing.md) · [Dictation research](research/dictation-research.md) · [Dictation roadmap](research/dictation-roadmap.md)
