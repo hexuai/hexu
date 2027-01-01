@@ -80,7 +80,17 @@ try {
       complete = true;
       break;
     }
-    if (complete) { send({ op: "leave" }); break; }
+    if (complete) {
+      // Give Tailcat time to forward leave before closing the tunnel.
+      clearTimeout(timeout);
+      if (child.exitCode === null && child.signalCode === null) {
+        timeout = setTimeout(() => child.kill(), 2000);
+        const exited = once(child, "exit");
+        child.stdin.end(JSON.stringify({ op: "leave" }) + "\n");
+        await exited;
+      }
+      break;
+    }
     if (buffer.length > 32768) throw Error();
   }
   if (!complete && (!joined || op !== "tail")) fail();
