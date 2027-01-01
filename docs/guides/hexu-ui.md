@@ -81,8 +81,8 @@ Opens on first launch. Reopen via **Settings → Setup wizard** or Command Cente
 
 | Setting | Turn it on again |
 | --- | --- |
-| Agent Arena duel and its sounds | **Settings → Appearance → Arena visualizations** or **Show visualizations** on the Agent Arena page |
-| Home animation | **Settings → Appearance → Home animation** |
+| Agent Arena duel and its sounds | **Settings → Animations & effects → Arena visualizations** or **Show visualizations** on the Agent Arena page |
+| Home animation | **Settings → Animations & effects → Home animation** |
 
 **Playful** (default) preserves both unless switching from **Calm**, which enables both. Reruns preserve later edits unless you change answers. Neither choice changes motion, activity indicators or alerts.
 
@@ -92,16 +92,18 @@ Opens on first launch. Reopen via **Settings → Setup wizard** or Command Cente
 
 **Settings** search: `Ctrl+F` (`Cmd+F` macOS) across all levels; arrows pick, **Enter** opens, **Esc** clears. Levels accumulate:
 
-| Level | Sections |
-| --- | --- |
-| Simple | Appearance, Text and layout, Keyboard shortcuts, Chat, Notifications, Connection, Local daemon, Budgets, Updates |
-| Standard (default) | Sidebar, Better Paseo, Voice, Agents, Skills, Plugins, Bug reports |
-| Expert | Git, Doctor, advanced controls |
-| Experimental | Opt-in previews under Experimental |
+| Level | Pages | More on pages of a lower level |
+| --- | --- | --- |
+| Simple | Appearance, Text and layout, Chat, Notifications, Updates | |
+| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks (Better Paseo), Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
+| Expert | Git, Performance, Doctor | Agent shell, metadata, system prompt, tools, workspace limits; Manager request log; resource limits, mounts and migration check |
+| Experimental | Experimental: microVMs, Auto-optimize, compiled plugins, plugin catalog, Agent Freeze, Shared Board, each with its risk | Building plugins from source |
+
+Links and search results open their page at any level and raise the level when needed.
 
 **Switch to** raises saved level; lowering keeps hidden values. **Keyboard shortcuts**: click to record key or two-key chord; fix conflicts by rebinding/resetting; works inside focused terminals.
 
-**Text and layout** sample focuses slider (arrows adjust). **Appearance**/**Sidebar** share density. **Chat** preview reads **Text and layout** width + **Better Paseo** steps.
+**Text and layout** sample focuses slider (arrows adjust). **Chat → New chats** sets the default agent and model; choosing others for a new chat changes them too. The **Chat** preview reads **Text and layout** width + **Timeline & tasks** steps.
 
 **Notifications**: **Standard** (selected events), **Needs input** (questions/permissions), **Quiet** (desktop silent; phones alert). **Hide notification previews** replaces titles/messages with generic notice. **Send test notification** checks delivery.
 
@@ -140,7 +142,7 @@ Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Se
 
 hexu **Start**, **Reload** (worker only; update launcher or Restart if missing), **Restart**, **Stop** use [launcher](daemon.md#commands) (last 3 confirm). [Limits](daemon.md#memory-and-cpu-limits) apply next start/restart; [mounts](daemon.md#temporary-filesystem) need stop + start.
 
-**Logs and diagnostics**: copy logs, [`hexu doctor`](daemon.md#diagnostics), migration preview (fixes exclude switching). **Installed releases**: retained versions, confirms rollback.
+**Logs**: copy logs, open [Doctor](daemon.md#diagnostics). **Installed releases**: retained versions, confirms rollback. At Expert: **Resource limits and hexu config** and **Migration check** (preview; fixes exclude switching).
 
 ## Terminals and browser tabs
 
@@ -210,7 +212,7 @@ With `manager` enabled, Shift-click the pinned row above the sidebar or vertical
 
 Hold `Ctrl+Space` and release, or tap once to start and again to finish. Transcription sends automatically unless [review is enabled](#budgets-and-voice). During recording, **×** removes captured UI attachments such as selected chat text. `Esc` cancels before sending.
 
-**Settings → Voice → Instant commands** lets hexu execute fully understood interface commands locally. Watch the lightning preview. Release to execute, or wait 0.8 seconds in silence after tap recording. Try “turn on Vibe Mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”.
+**Settings → Manager → Instant commands** lets hexu execute fully understood interface commands locally. Watch the lightning preview. Release to execute, or wait 0.8 seconds in silence after tap recording. Try “turn on Vibe Mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”.
 
 Questions, conditions, incomplete matches and stop/close/archive/approval requests go to Manager. Your next message reports local actions. Disable Instant commands to send interface commands to Manager too.
 
@@ -226,7 +228,7 @@ Manager can list and read sanitized read-only summaries across plugins (includin
 
 - `hexu-ui --manager-log` shows `Ctrl+Space` stage times from first word through action, slowest requests, recent failures and potential instant commands.
 - `hexu-ui --manager-log --json` includes all records with text, live corrections, model, effort, context size, reasoning time, tool and window actions/results, and repeat requests.
-- Reply timing requires pinned Manager or open chat. State files `manager-requests.jsonl` and `manager-requests.1.jsonl` stay local, user-only (~8 MB total). Disable under **Settings → Voice → Log Manager requests**.
+- Reply timing requires pinned Manager or open chat. State files `manager-requests.jsonl` and `manager-requests.1.jsonl` stay local, user-only (~8 MB total). Disable under **Settings → Manager → Log Manager requests** (Expert).
 
 [Recording limits and review](#budgets-and-voice)
 
@@ -330,7 +332,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 **Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. With the duel visible, use **Show all** to expand a reply.
 
-Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Animations & effects → Motion**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
 Without the duel, the verdict, reasoning and question precede both answers. Unrecognized outcomes show the judge’s reply under **No clear verdict**. Select **Read full judge’s comparison** when available. Cards show model, effort, status, elapsed time including input waits, and daemon-reported tokens/cost. Narrow windows stack cards.
 
@@ -411,7 +413,7 @@ See [bundled plugins](daemon.md#bundled-plugins) and [Manager](../../plugins/man
 - **Aliases** (`alias`): slash commands (search >=6); keeps text/error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak**: **New workspace** + composer **Mode** when `daybreak` active (supported provider); hover info icon beside **Daybreak unavailable** for key/model details.
 - Workspaces nest natively (`nested-workspaces` web-only).
-- **Settings → Experimental**: **Porffor AOT compiled plugins**, **Official daemon plugin catalog** ([Experimental](#find-a-setting)); immediate save; **Turn all off** disables all.
+- **Settings → Experimental**: **Compiled plugins** (Porffor AOT), **Plugin catalog** ([Experimental](#find-a-setting)); immediate save; **Turn all off** asks, then disables all.
 
 ### Subscriptions
 
@@ -464,7 +466,7 @@ The dog accompanies a running agent and chases pigeons. The guitarist plays duri
 
 Lighting and sky follow local time and actual moon phase. Change hours with `←`/`→`, wheel or sun/moon drag. `T` cycles dawn/noon/dusk/midnight/live. `R` restores live time. `F` launches fireworks. `Esc` returns.
 
-**Settings → Appearance → Motion** off freezes the scene and disables `F`.
+**Settings → Animations & effects → Motion** off freezes the scene and disables `F`.
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/hexu-ui-stroll.png)
 
@@ -529,11 +531,11 @@ High Contrast maintains 7:1 minimum for UI text (including disabled) and termina
 | --- | --- |
 | ![A conversation and its changes in the Windows Vista Aero theme](../images/screenshots/hexu-ui-vista-aero.png) | ![A conversation and its changes in the macOS Liquid Glass theme](../images/screenshots/hexu-ui-liquid-glass.png) |
 
-Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) take input frame 1; disable in **Settings → Appearance → Motion**.
+Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) take input frame 1; disable in **Settings → Animations & effects → Motion**.
 
 The frame counter measures layout. Hover for whole-frame timing. Click to open **Frame Timing** and adjust **VSync**, **Max FPS** and **Motion**.
 
-Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
+Frames sync to refresh; disabling **Settings → Performance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
 **Zen Mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance** or Command Center) uses **E-ink** with shaped statuses and grayscale images, logos and terminals. Terminal colors follow **Terminal style** (**Match app theme** uses E-ink).
 

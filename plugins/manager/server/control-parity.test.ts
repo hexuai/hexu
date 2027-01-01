@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools } from "./agent-tools";
+import { SETTINGS_GUIDE_CATALOG } from "./settings-guide";
 import { ManagerStore } from "./store";
 import { builtinAction, layoutAction, pluginActions, subscriptionsAction, viewsAction } from "../shared/surface";
 
@@ -32,14 +33,19 @@ test("every view and settings section has a Manager navigation route", () => {
   expect(members("state/explorer", "ExplorerTab").sort()).toEqual(
     [...explorer.matchAll(/Some\(ExplorerTab::(\w+)\)/g)].map((m) => m[1]!).sort(),
   );
-  const settings = src("ui/settings").split("fn open_section_by_name")[1]!.split("\n}")[0]!;
   expect(members("state", "ActiveView").sort()).toEqual([
     ...views.matchAll(/Some\(ActiveView::(\w+)\)/g),
   ].map((m) => m[1]!).concat("AotPlugin").sort());
   expect(pluginActions.input.shape.action.options).toContain("open");
-  expect(members("ui/settings", "SettingsSection").sort()).toEqual(
-    [...settings.matchAll(/=> SettingsSection::(\w+),/g)].map((m) => m[1]!).sort(),
-  );
+  // A page opens by its label or another name of it, and the settings guide has an entry for every page.
+  const settings = src("ui/settings").split("impl SettingsSection {")[1]!.split("\n}")[0]!;
+  const pages = new Map<string, string>();
+  for (const [, page, label] of settings.matchAll(/Self::(\w+) => "([^"]+)",/g))
+    pages.set(label!.toLowerCase().replace(/[^a-z0-9]+/g, "_"), page!);
+  for (const [, names, page] of settings.matchAll(/^ +(".+") => Self::(\w+),$/gm))
+    for (const name of names!.split(" | ")) pages.set(JSON.parse(name), page!);
+  const guided = SETTINGS_GUIDE_CATALOG.flatMap((entry) => entry.settingsSection ? [pages.get(entry.settingsSection)] : []);
+  expect([...new Set(guided)].sort()).toEqual(members("ui/settings", "SettingsSection").sort());
 });
 
 // Map transport and follow-up work to the user operation that starts it.

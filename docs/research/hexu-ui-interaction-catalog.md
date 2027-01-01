@@ -19,7 +19,7 @@ Research snapshot of 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `Setti
 13. [Schedules, tasks and agents](#13-schedules-better-paseo-spydrhive-arena--agent-graph) · `Page`, `Sidebar`, `Conversation` · `ui/hive/*`, `ui/arena/*`, `ui/agent_graph/*`
 14. [Statistics, maps and tools](#14-statistics-workspace-map-sweep-session-import-bug-reports-visual-ask--microvm) · `Page`, `Overlay`
 15. [Ambient modes](#15-ambient-modes--vibe-mode--stroll) · Fullscreen / `Overlay` · `ui/vibe/*`
-16. [Settings and shared widgets](#16-settings-20-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
+16. [Settings and shared widgets](#16-settings-22-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
 
 ## 1. Global Shortcuts, Chords, Input, Clipboard, Space-Hold & OS DnD
 
@@ -503,34 +503,36 @@ Promenade easter egg and live agent switcher.
 
 Keys (`Esc`, `←`/`→` time, `T` presets, `R` live, `F` fireworks), Wheel time scrub, Pointer parallax/cat gaze, Sun/Moon orb drag, Agent walkers click-open, 6 interactive props (balloon, sloop, ice cream cart, cat, guitarist, dog), Background clicks (water ripple/dolphins, night meteor, promenade pigeons)
 
-## 16. Settings (20 Sections), Setup Wizard, Accounts, Plugins, Skills, YOLO & Shared Widgets
+## 16. Settings (22 Sections), Setup Wizard, Accounts, Plugins, Skills, YOLO & Shared Widgets
 
-**Settings Shell & 20 Sections** · `ui/settings.rs`, `ui/settings/*`, `ui/daemon_settings/*`, `ui/voice_settings.rs`, `ui/plugin_settings/*`
+**Settings Shell & 22 Sections** · `ui/settings.rs`, `ui/settings/*`, `ui/daemon_settings/*`, `ui/voice_settings.rs`, `ui/plugin_settings/*`
 
 Desktop and daemon settings in `Pane::Page`.
 
-Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`Esc`/pagination, `Settings level` segmented), Left Nav (4 collapsible groups, 20 sections, narrow select), Level-hint jump buttons
+Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`Esc`/pagination, `Settings level` segmented), Left Nav (5 collapsible groups, 22 sections, narrow select), Level-hint jump buttons
 
-- **Appearance** (theme grid, Auto light/dark menus, titlebar, density, terminal theme, Zen, VSync, Max FPS + custom slider)
+- **Appearance** (theme grid, Auto light/dark menus, density, terminal theme, Zen, titlebar)
 - **Animations** (Motion + Arena + 7 effect toggles + Home anim)
 - **Typography** (4 specimen tiles + 4 sliders, code font, width, bubble %, split gap)
-- **Sidebar** (density, sort, names, trailing, pin/name Manager, expert toggles)
+- **Sidebar** (sort, names, trailing, sections, tools and categories, list details, reset confirm)
 - **Keybindings** (filter, Reset all, per-action live 1/2-stroke recorder + reset)
-- **Chat**
-- **Better Paseo**
+- **Chat** (default agent and model, send keys, spellcheck, links, conversation display)
+- **Timeline & tasks** (Better Paseo)
 - **Voice** (mic test, Space delay, mute, context bias + custom vocab pills, local/OpenAI dictation & voice mode + model catalog download/delete)
 - **Notifications**
 - **Agents** (profiles CRUD/reorder, shell, lifecycle, hooks confirm, prompts, tools, sandbox, per-provider settings)
+- **Manager** (name, instant commands, request log)
 - **Budgets**
 - **Skills**
 - **Git**
 - **Bug Reports**
-- **Plugins** (search, 5 filter chips, virtualized rows, install/remove confirms, screenshot lightbox, UI mode, reload/logs/AOT)
+- **Plugins** (search, 5 filter chips, virtualized rows, install/remove confirms, screenshot lightbox, UI mode, reload/logs, build from source)
 - **Connection** (URL/password, QR pairing, clipboard sync, LAN discovery/PIN, saved remotes)
-- **Local Daemon** (self-install, lifecycle confirms, runtime switch confirm, config/limits sliders, logs, doctor, migrate confirm, rollback confirm)
+- **Local Daemon** (self-install, lifecycle confirms, runtime switch confirm, config/limits sliders, logs, migration check, rollback confirm)
 - **Doctor**
-- **Experimental** (4 toggles + MicroVM)
-- **Updates** (auto-update, hexu-ui/daemon install/reload, Frame timing HUD)
+- **Performance** (VSync, Max FPS + custom slider, Frame timing HUD)
+- **Experimental** (4 toggles with risks, microVM options, 2 daemon plugins, Turn all off confirm)
+- **Updates** (auto-update, hexu-ui/daemon install/reload)
 
 **Setup Wizard & Feature Tour** · `ui/setup.rs`, `ui/setup/*`
 
