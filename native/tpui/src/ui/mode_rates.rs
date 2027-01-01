@@ -294,6 +294,8 @@ pub(super) fn option_choice_hint(
     }
     let key_norm = control_key.trim().to_ascii_lowercase();
     let is_fast_key = matches!(key_norm.as_str(), "fast" | "fast_mode" | "fast-mode" | "fastmode");
+    let is_speed_key = is_fast_key
+        || matches!(key_norm.as_str(), "service_tier" | "servicetier" | "speed" | "tier" | "ultrafast");
     let inactive_choice = matches!(
         value_key.as_str(),
         "" | "default" | "standard" | "normal" | "off" | "false" | "disabled" | "none"
@@ -303,6 +305,15 @@ pub(super) fn option_choice_hint(
     );
     if is_fast_key && !inactive_choice {
         return usage.hint("fast");
+    }
+    if is_speed_key && (value_key == "flex" || label_key == "flex") {
+        return (
+            "Slower · lower cost",
+            "Lower-cost, slower processing that may wait for spare capacity. Best for background work.",
+        );
+    }
+    if is_speed_key && inactive_choice {
+        return ("", "Standard processing speed and normal usage rate.");
     }
     ("", "")
 }
@@ -381,6 +392,7 @@ mod tests {
         for (provider, model, key, value, label, expected) in [
             ("codex", "gpt-6.2-sol", "service_tier", "priority", "Fast", "2×"),
             ("codex", "gpt-6.2-sol", "service_tier", "priority", "Priority", "2×"),
+            ("codex", "gpt-6.2-sol", "service_tier", "flex", "Flex", "Slower · lower cost"),
             ("codex", "gpt-6.2-sol", "service_tier", "ultrafast", "Ultrafast", "6× included"),
             ("codex", "gpt-6.2-sol", "service_tier", "default", "Normal", ""),
             ("claude", "claude-opus-5-5", "fast_mode", "fast_mode", "Fast", "2× · credits only"),

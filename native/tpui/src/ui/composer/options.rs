@@ -20,6 +20,14 @@ fn is_speed_control_key(key: &str) -> bool {
     )
 }
 
+fn format_option_detail(detail: &str) -> std::borrow::Cow<'_, str> {
+    if detail.ends_with('×') {
+        std::borrow::Cow::Owned(format!("{detail} usage"))
+    } else {
+        std::borrow::Cow::Borrowed(detail)
+    }
+}
+
 fn option_control_tint(p: &Palette, key: &str) -> Color32 {
     if is_speed_control_key(key) {
         p.status_text(p.status_warning, p.surface1)
@@ -394,9 +402,9 @@ fn options_menu_width(
                 widest = widest.max(toggle_w).max(desc_w);
             }
             AgentOptionControl::Select { key, choices, .. } => {
-                let choice_w = menu_width(
-                    ui,
-                    choices.iter().map(|choice| {
+                let rows: Vec<(&str, std::borrow::Cow<'_, str>)> = choices
+                    .iter()
+                    .map(|choice| {
                         let (detail, _) = crate::ui::mode_rates::option_choice_hint(
                             provider,
                             model_id,
@@ -404,8 +412,12 @@ fn options_menu_width(
                             &choice.value,
                             &choice.label,
                         );
-                        (choice.label.as_str(), detail)
-                    }),
+                        (choice.label.as_str(), format_option_detail(detail))
+                    })
+                    .collect();
+                let choice_w = menu_width(
+                    ui,
+                    rows.iter().map(|(label, detail)| (*label, detail.as_ref())),
                 );
                 let header_w = 8.0 + 22.0 + measure(control.label(), 13.0, Weight::Medium) + 80.0 + 18.0;
                 widest = widest.max(choice_w).max(header_w);
@@ -506,9 +518,10 @@ pub(in crate::ui) fn show_options_menu(
                         } else {
                             choice.description.as_deref().unwrap_or("")
                         };
+                        let detail = format_option_detail(rate_detail);
                         let row = MenuRow {
                             label: &choice.label,
-                            detail: rate_detail,
+                            detail: detail.as_ref(),
                             usage_note,
                             selected: selected_value == Some(choice.value.as_str()),
                             ..Default::default()
@@ -1184,8 +1197,13 @@ mod tests {
             "Plan toggle row should appear in Options menu"
         );
         assert!(
-            menu_texts.iter().any(|(t, _)| t == "2×"),
-            "Fast multiplier 2× should appear in Options menu, got: {:?}",
+            menu_texts.iter().any(|(t, _)| t == "Slower · lower cost"),
+            "Flex hint should appear in Options menu, got: {:?}",
+            menu_texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        assert!(
+            menu_texts.iter().any(|(t, _)| t == "2× usage"),
+            "Fast multiplier 2× usage should appear in Options menu, got: {:?}",
             menu_texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );
         assert!(
