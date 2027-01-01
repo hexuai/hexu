@@ -33,7 +33,7 @@ jobs:
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'hexu-installer').version
-          if ($env:GITHUB_REF_NAME -cne "hexu-installer-v$version") {
+          if ($env:GITHUB_REF_NAME -cnotmatch ("^hexu-installer-v" + [regex]::Escape($version) + "(-[1-9][0-9]*)?$")) {
             throw "Installer tag must match hexu-installer-v$version"
           }
       - name: Build the release executable
