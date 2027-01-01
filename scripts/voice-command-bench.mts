@@ -1,6 +1,6 @@
 #!/usr/bin/env -S npx tsx
-// Says the phrases of native/tpui/testdata/voice-commands.json to the dictation of the Paseo
-// daemon at the speed of speech and records when which text arrives. `tpui --bench-voice` reads
+// Says the phrases of native/hexu-ui/testdata/voice-commands.json to the dictation of the Paseo
+// daemon at the speed of speech and records when which text arrives. `hexu-ui --bench-voice` reads
 // the result and measures the rest of the way, up to the frame that shows the action.
 //
 //   cd paseo && npx tsx ../scripts/voice-command-bench.mts --out DIR [--device cpu|gpu]
@@ -28,7 +28,7 @@ if (!options.out) throw new Error("--out DIR is missing");
 const out = path.resolve(options.out);
 
 const SAMPLE_RATE = 16_000;
-/** As tpui sends it: two frames of 40 ms. */
+/** As hexu-ui sends it: two frames of 40 ms. */
 const CHUNK_MS = 80;
 const CHUNK_BYTES = (SAMPLE_RATE * 2 * CHUNK_MS) / 1000;
 const SPEECH_RMS = 200;
@@ -61,7 +61,7 @@ interface Phrase {
 }
 const phrases: Phrase[] = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL("../native/tpui/testdata/voice-commands.json", import.meta.url)),
+    fileURLToPath(new URL("../native/hexu-ui/testdata/voice-commands.json", import.meta.url)),
     "utf8",
   ),
 );

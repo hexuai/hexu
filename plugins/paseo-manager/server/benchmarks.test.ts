@@ -198,7 +198,7 @@ describe("manager model benchmarks", () => {
     ]);
     const bridge = new UiBridge();
 
-    // Without TPUI open, quota is null and unavailable
+    // Without hexu-ui open, quota is null and unavailable
     const noVersion = await queryModelBenchmarks(
       paseo,
       bridge,
@@ -240,7 +240,7 @@ describe("manager model benchmarks", () => {
     expect(models[1]?.costPerTask).toBeNull();
   });
 
-  test("reads daemon usage without a TPUI window and leaves missing quota unknown", async () => {
+  test("reads daemon usage without a hexu window and leaves missing quota unknown", async () => {
     const paseo = fakePaseo([
       { provider: "codex", models: [{ id: "model-with-quota" }, { id: "hidden", isSelectable: false }] },
       { provider: "opencode", models: [{ id: "model-without-quota" }] },
@@ -272,7 +272,7 @@ describe("manager model benchmarks", () => {
     ]);
   });
 
-  test("surfaces remaining subscription quota when TPUI bridge responds and registers Manager tool", async () => {
+  test("surfaces remaining subscription quota when hexu bridge responds and registers Manager tool", async () => {
     const dir = makeTempDir();
     const store = new ManagerStore(dir);
     const bridge = new UiBridge();

@@ -40,14 +40,14 @@ Read-only local DBs; only numeric length frequencies/per-type size buckets (coun
 |Active timeline records (scope lengths)|2,269,611|22,696,110|
 |Agent catalog|9,658|96,580|
 |Active catalog subset|274|2,740|
-|TPUI saved graph agents|1,148|11,480|
-|TPUI usage buckets|107,694|1,076,940|
+|hexu-ui saved graph agents|1,148|11,480|
+|hexu-ui usage buckets|107,694|1,076,940|
 
 Max scope: 54,524 rows; tool calls: 1,485,646 rows, 6,460,006,532/6,695,234,368 JSON B in type histogram. Live DB gained 1 row between reads; generator used scope count, dropped last shuffled event/copy. Models active `timeline_rows.row` only (excl. `timeline_text`, inactive versions, attachments, search indexes, provider-only sessions; Codex ~3.23M items excluded to avoid double-counting; no 10× claim for all files).
 
 ## Workload design
 
-[workload.rs](src/workload.rs) deterministically shuffles `(kind,size)` (preserving power-of-two counts/bytes pre-1-row trim), repeats scope lengths 10× with distinct IDs (omits session order, ancestry, real JSON structure, user timing): **Timeline** pages hold ≤100 length-prefixed JSON events from 1 scope, Zstd level 1+Base64 (base=260,720 pages, 66,952,314,740 logical JSON B); **Catalog/graph/usage** fixed-width rows near measured means (contiguous keys for active catalog/recent graph), 4 numeric fields/usage row across 10,770 physical rows modeling [store.rs](../../../../../native/tpui/src/statistics/store.rs)/[store.rs](../../../../../native/tpui/src/agent_graph/store.rs); **Interactive** mirrors [timeline_cache.rs](../../../../../native/tpui/src/timeline_cache.rs) (100-row min tail, ≤200 warmup)—50 deterministic scopes (≥300 events), last 100/last 200/prev 100 via exact page keys (1 conn, verify IDs, unsub between); **Broader** PK range vs indexed-page equality subs (catalog loads 2,800/consumes 2,740—partial last bucket; graph 2,000 recent; usage decodes/sums); **Live** 100 seq 4,348 B rows to subscribed bucket, writer’s own insert callback (not cross-device/UI streaming). Approximates code patterns (uninstrumented clicks); excludes connect, paint, cache hits, FTS, concurrent providers.
+[workload.rs](src/workload.rs) deterministically shuffles `(kind,size)` (preserving power-of-two counts/bytes pre-1-row trim), repeats scope lengths 10× with distinct IDs (omits session order, ancestry, real JSON structure, user timing): **Timeline** pages hold ≤100 length-prefixed JSON events from 1 scope, Zstd level 1+Base64 (base=260,720 pages, 66,952,314,740 logical JSON B); **Catalog/graph/usage** fixed-width rows near measured means (contiguous keys for active catalog/recent graph), 4 numeric fields/usage row across 10,770 physical rows modeling [store.rs](../../../../../native/hexu-ui/src/statistics/store.rs)/[store.rs](../../../../../native/hexu-ui/src/agent_graph/store.rs); **Interactive** mirrors [timeline_cache.rs](../../../../../native/hexu-ui/src/timeline_cache.rs) (100-row min tail, ≤200 warmup)—50 deterministic scopes (≥300 events), last 100/last 200/prev 100 via exact page keys (1 conn, verify IDs, unsub between); **Broader** PK range vs indexed-page equality subs (catalog loads 2,800/consumes 2,740—partial last bucket; graph 2,000 recent; usage decodes/sums); **Live** 100 seq 4,348 B rows to subscribed bucket, writer’s own insert callback (not cross-device/UI streaming). Approximates code patterns (uninstrumented clicks); excludes connect, paint, cache hits, FTS, concurrent providers.
 
 ## Reproduction
 

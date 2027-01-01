@@ -79,7 +79,7 @@ function Fleet({ theme, sessions, running }: {
 }
 
 type SortieScreenProps = PluginScreenProps & {
-  /** Only in TurboPaseo's native client: opens a page in its built-in browser. */
+  /** Only in hexu's native client: opens a page in its built-in browser. */
   openBrowser?: (url: string) => void;
 };
 

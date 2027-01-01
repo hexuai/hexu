@@ -25,7 +25,7 @@ const RANGE_SECONDS: Record<Exclude<RangePreset, "all">, number> = {
   "90d": 90 * 86_400,
 };
 
-// Matches native/tpui/src/statistics/prices.rs.
+// Matches native/hexu-ui/src/statistics/prices.rs.
 const PRICE_STEPS = [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000] as const;
 const PRICE_MAKERS = [
   "anthropic",
@@ -136,22 +136,17 @@ function isAbsoluteForPlatform(p: string, isWindows: boolean): boolean {
 }
 
 /**
- * Mirrors native/tpui/src/session.rs resolve_state_dir:
- * $XDG_STATE_HOME/tpui, %LOCALAPPDATA%\tpui on Windows, or ~/.local/state/tpui.
+ * Mirrors native/hexu-ui/src/session.rs state_dir: $HEXU_HOME/ui, or ~/.hexu/ui.
  */
-export function resolveTpuiStateDir(
+export function resolveHexuUiStateDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
 ): string | null {
-  const isWindows = platform === "win32";
-  const absolute = (raw: string | undefined) =>
-    raw && isAbsoluteForPlatform(raw, isWindows) ? raw : null;
-  const base =
-    absolute(env.XDG_STATE_HOME) ??
-    (isWindows ? absolute(env.LOCALAPPDATA) : null) ??
-    (absolute(home) ? join(home, ".local", "state") : null);
-  return base ? join(base, "tpui") : null;
+  const isAbsolute = (path: string) => isAbsoluteForPlatform(path, platform === "win32");
+  const set = env.HEXU_HOME?.replace(/^~(?=$|[\\/])/, home);
+  if (set) return isAbsolute(set) ? join(set, "ui") : null;
+  return isAbsolute(home) ? join(home, ".hexu", "ui") : null;
 }
 
 function roundUsd(value: number): number {
@@ -580,7 +575,7 @@ function compareMetricDesc(a: MetricValue, b: MetricValue): number {
 }
 
 /**
- * Queries TPUI's statistics.db strictly read-only.
+ * Queries hexu-ui's statistics.db strictly read-only.
  * Queries ONLY usage, contexts, agents, and projects tables.
  * Never opens, reads, creates, modifies, or migrates any other table or file.
  */
@@ -602,7 +597,7 @@ export function queryStatistics(
     agent: input.agent ?? null,
   };
 
-  const stateDir = options.stateDir ?? resolveTpuiStateDir(options.env, options.platform, options.home);
+  const stateDir = options.stateDir ?? resolveHexuUiStateDir(options.env, options.platform, options.home);
   const dbPath = options.dbPath ?? (stateDir ? join(stateDir, DB_FILE) : null);
   const pricesPath = options.pricesPath ?? (stateDir ? join(stateDir, PRICES_FILE) : null);
 
@@ -693,7 +688,7 @@ export function queryStatistics(
 
   if (!dbPath) {
     return unavailableResult({
-      reason: "Could not resolve TPUI state directory for statistics.db.",
+      reason: "Could not resolve hexu state directory for statistics.db.",
       dbPath: null,
       groupBy,
       range,

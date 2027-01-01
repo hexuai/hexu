@@ -11,7 +11,7 @@ export class UiRequests {
   disconnect(subscriber: UiSubscriber) {
     for (const entry of this.pending.values()) {
       if (entry.subscriber === subscriber)
-        entry.finish({ ok: false, message: "TPUI disconnected. Check state before retrying." });
+        entry.finish({ ok: false, message: "hexu disconnected. Check state before retrying." });
     }
   }
 
@@ -38,18 +38,18 @@ export class UiRequests {
       return Promise.resolve({
         ok: false,
         message: domain === "microvm"
-          ? "MicroVM actions require one open TPUI window connected to the local daemon with Manager reply support."
-          : "Connect exactly one TPUI window with Manager reply support.",
+          ? "MicroVM actions require one open hexu window connected to the local daemon with Manager reply support."
+          : "Connect exactly one hexu window with Manager reply support.",
       });
     if (this.pending.size >= 32)
-      return Promise.resolve({ ok: false, message: "Too many pending TPUI requests." });
+      return Promise.resolve({ ok: false, message: "Too many pending hexu requests." });
     const sub = live[0];
     const id = randomUUID();
     return new Promise((resolve) => {
       const failed = () =>
         finish({
           ok: false,
-          message: "TPUI disconnected or timed out. Check state before retrying.",
+          message: "hexu disconnected or timed out. Check state before retrying.",
         });
       const timeoutMs = domain === "microvm" ? 660_000 : domain === "settings" || domain === "plugins" ? 95_000 : 10_000;
       const timer = setTimeout(failed, timeoutMs);

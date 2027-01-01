@@ -1,24 +1,24 @@
 # Interchangeable agent daemons
 
-Proposed design based on TurboPaseo revision `c6ae8dbf`. A user could connect the same window to Paseo, Ghostex, OpenMausBot or a custom server. Manager, plugins and the Parquet recorder would share the same operations and events. Start with Ghostex to test the boundary against an independently designed server.
+Proposed design based on hexu revision `c6ae8dbf`. A user could connect the same window to Paseo, Ghostex, OpenMausBot or a custom server. Manager, plugins and the Parquet recorder would share the same operations and events. Start with Ghostex to test the boundary against an independently designed server.
 
-[Interactive architecture atlas](https://maci0.github.io/turbopaseo/architecture/) · [Printable diagrams](daemon-atlas/architecture.pdf)
+[Interactive architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](daemon-atlas/architecture.pdf)
 
 ## Where to put the boundary
 
-The [desktop backend contract](../reference/backends.md) already routes addresses and switches connections. Paseo provides the full daemon connection. The desktop prototype adds read-only Ghostex and OpenMausBot adapters. The [registry](../../native/tpui/src/client/backend.rs) selects one backend per link, and TPUI mobile has its own connection. A second desktop transport alone would leave Paseo-specific assumptions in replies, storage, lifecycle controls, tunnels and plugins.
+The [desktop backend contract](../reference/backends.md) already routes addresses and switches connections. Paseo provides the full daemon connection. The desktop prototype adds read-only Ghostex and OpenMausBot adapters. The [registry](../../native/hexu-ui/src/client/backend.rs) selects one backend per link, and hexu-ui mobile has its own connection. A second desktop transport alone would leave Paseo-specific assumptions in replies, storage, lifecycle controls, tunnels and plugins.
 
-Keep the window's asynchronous command and event channels. Introduce a shared domain model between those channels and the adapters. Keep the existing Paseo wire types and codecs inside the Paseo implementation. Migrate individual JSON replies in [answers.rs](../../native/tpui/src/answers.rs) to typed results before reusing them across backends.
+Keep the window's asynchronous command and event channels. Introduce a shared domain model between those channels and the adapters. Keep the existing Paseo wire types and codecs inside the Paseo implementation. Migrate individual JSON replies in [answers.rs](../../native/hexu-ui/src/answers.rs) to typed results before reusing them across backends.
 
 Each host owns a connection, negotiated capabilities, credentials, outstanding requests and subscriptions. Key resources by backend, stable host ID and native resource ID. Include the connection generation on pending work. Discard late replies from superseded connections. A window can initially select one host, then subscribe to multiple independent links once IDs and caches are isolated.
 
 ### Two clients of the core
 
-Hexu skills call the `hexu` CLI. Each command describes its arguments, effects and results. The CLI calls the same scoped operations as the UI. Keep provider selection and translation behind the core API. Preserve the selected host when an operation fails.
+hexu skills call the `hexu` CLI. Each command describes its arguments, effects and results. The CLI calls the same scoped operations as the UI. Keep provider selection and translation behind the core API. Preserve the selected host when an operation fails.
 
-The stock Paseo mobile app connects to the Paseo daemon directly or through its protected relay. It can keep using the same daemon as a Hexu adapter. A desktop adapter alone cannot serve the mobile app. To expose another backend, put a Paseo-compatible gateway in front of the core. Preserve pairing, authentication, server IDs, JSON negotiation, agent sessions, permissions, notifications, subscriptions and the plugin catalog. Test reconnects and unsupported operations with a stock client before advertising support. Keep the gateway optional.
+The stock Paseo mobile app connects to the Paseo daemon directly or through its protected relay. It can keep using the same daemon as a hexu adapter. A desktop adapter alone cannot serve the mobile app. To expose another backend, put a Paseo-compatible gateway in front of the core. Preserve pairing, authentication, server IDs, JSON negotiation, agent sessions, permissions, notifications, subscriptions and the plugin catalog. Test reconnects and unsupported operations with a stock client before advertising support. Keep the gateway optional.
 
-Hexu shares `~/.hexu` across components. An absolute `HEXU_HOME` changes that root. Reserve `manager/<backend>/<server-scope>/` for Manager state, built-in memory and new agent workspaces. Preserve native daemon data, existing working directories and sibling stores.
+hexu shares `~/.hexu` across components. An absolute `HEXU_HOME` changes that root. Reserve `manager/<backend>/<server-scope>/` for Manager state, built-in memory and new agent workspaces. Preserve native daemon data, existing working directories and sibling stores.
 
 ## Where plugins run
 
@@ -54,10 +54,10 @@ flowchart TB
     DSH["DeepSeek Harness"]
     Binding --> Codex & Claude & OpenCode & DSH
   end
-  Skills["Hexu skills"] --> CLI["hexu CLI"] --> Router
+  Skills["hexu skills"] --> CLI["hexu CLI"] --> Router
   Mobile["Paseo mobile"] -->|existing protocol| Paseo
   Mobile -.-> Gateway["Proposed Paseo gateway"] -.-> Router
-  Manager --> Data["Hexu home · manager subtree"]
+  Manager --> Data["hexu home · manager subtree"]
   Chat --> Manager
   Panels -->|declare actions| Router
   Router -->|window action| Bridge
@@ -104,7 +104,7 @@ Keep the Manager's execution host, target host, harness and model as separate fi
 
 ### Execution boundaries
 
-The target core routes a launch to the selected execution owner. Today TPUI also runs [smolvm guest jobs](agent-microvms.md#shipped-in-tpui) directly. Keep that route explicit until a host advertises equivalent launch and recovery semantics.
+The target core routes a launch to the selected execution owner. Today hexu-ui also runs [smolvm guest jobs](agent-microvms.md#shipped-in-hexu-ui) directly. Keep that route explicit until a host advertises equivalent launch and recovery semantics.
 
 - [Daemon mount namespaces](../guides/daemon.md#temporary-filesystem) change selected paths for a daemon tree through bwrap or systemd.
 - [Workspace containment](../guides/daemon.md#per-workspace-containment) groups processes for cleanup and, where supported, resource limits. It can coexist with daemon mounts.
@@ -115,12 +115,12 @@ Record the effective policy with the session. Refuse a launch if the host cannot
 
 ### Migrating paseo-manager
 
-The [server entry](../../plugins/paseo-manager/index.server.ts) currently binds Paseo hooks, builds agent tools, opens the Manager store and handles requests to the window. The [client entry](../../plugins/paseo-manager/index.client.tsx) registers no UI. TPUI renders the pinned chat natively and [dispatches plugin actions](../../native/tpui/src/manager/plugin_actions.rs). Move responsibilities incrementally so existing installations keep their chat and memory.
+The [server entry](../../plugins/paseo-manager/index.server.ts) currently binds Paseo hooks, builds agent tools, opens the Manager store and handles requests to the window. The [client entry](../../plugins/paseo-manager/index.client.tsx) registers no UI. hexu-ui renders the pinned chat natively and [dispatches plugin actions](../../native/hexu-ui/src/manager/plugin_actions.rs). Move responsibilities incrementally so existing installations keep their chat and memory.
 
 1. Keep the existing Paseo RPC names and tool bindings as a compatibility layer. Delegate one read operation at a time to the core. Compare replies against the current [Manager contracts](../../plugins/paseo-manager/README.md#action-reference).
 2. Move orchestration and memory behind the core API. Preserve one writer per store and bind existing data to its original host. Keep the Manager agent's home host distinct from the host it acts on.
-3. Register live window actions through the [plugin action interface](../reference/plugin-interface.md#actions). Keep rendering and confirmation in TPUI. Withdraw actions when their window closes. Return an unavailable result if the target disappears before dispatch.
-4. Enable additional adapters per operation. Verify that a Paseo-hosted Manager can list authorized OpenMausBot threads while writes remain unavailable. Test that closing TPUI removes layout actions while headless reads still work.
+3. Register live window actions through the [plugin action interface](../reference/plugin-interface.md#actions). Keep rendering and confirmation in hexu-ui. Withdraw actions when their window closes. Return an unavailable result if the target disappears before dispatch.
+4. Enable additional adapters per operation. Verify that a Paseo-hosted Manager can list authorized OpenMausBot threads while writes remain unavailable. Test that closing hexu-ui removes layout actions while headless reads still work.
 
 For example, “show this thread in a split” needs two targets. The core reads the thread through its host adapter, then asks the selected window to split and focus the view. If the window closes, report which step succeeded. Never redirect the action to a different window or repeat a completed mutation on reconnect.
 
@@ -219,7 +219,7 @@ Require explicit local configuration to launch an external adapter. A remote add
 Land each step with a working Paseo path. Use isolated homes and ports for live tests.
 
 1. Extract domain types and operation descriptors. Compare Paseo snapshots, histories and errors against existing fixtures.
-2. Share unsupported-operation handling and connection handover. Exercise disconnects, stale replies, empty pages, duplicate IDs and draft recovery with the [scripted backend](../../native/tpui/src/client/backend/tests.rs).
+2. Share unsupported-operation handling and connection handover. Exercise disconnects, stale replies, empty pages, duplicate IDs and draft recovery with the [scripted backend](../../native/hexu-ui/src/client/backend/tests.rs).
 3. Scope credentials, storage, discovery and lifecycle to the selected host. Verify external hosts cannot invoke local Paseo controls.
 4. Add Ghostex session discovery and history. Test messaging in a disposable session before enabling it. Verify switching back to Paseo.
 5. Implement OpenMausBot against its verified interface. Test unsupported actions and distinguish text, activity and interactive records.

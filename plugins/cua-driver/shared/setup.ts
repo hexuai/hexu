@@ -1,4 +1,4 @@
-// What computer use needs on a host, and the command that supplies it. `tp doctor` imports this file
+// What computer use needs on a host, and the command that supplies it. `hexu doctor` imports this file
 // as well, so it must stay free of imports.
 
 /** Full name, because Podman looks up short names only where it is configured to. */

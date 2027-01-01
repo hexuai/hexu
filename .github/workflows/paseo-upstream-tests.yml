@@ -1,7 +1,7 @@
 name: Upstream Paseo CLI tests
 
-# Builds the native Porffor daemon and CLI without TPUI and runs the pinned upstream
-# Paseo local CLI test suite against the installed native paseo-tp binary.
+# Builds the native Porffor daemon and CLI without hexu-ui and runs the pinned upstream
+# Paseo local CLI test suite against the installed native hexud binary.
 on:
   push:
     branches: [main]
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   cli-suite:
     name: Upstream Paseo CLI suite (Linux x64)
-    runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -77,14 +77,14 @@ jobs:
           key: static-linux-x64-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: src/tp/target
-          key: tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/tp/Cargo.lock', 'native/single/Cargo.lock') }}
+          path: src/hexu/target
+          key: hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/hexu/Cargo.lock', 'native/single/Cargo.lock') }}
           restore-keys: |
-            tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
+            hexu-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
       - uses: ./.github/actions/cargo-cache
         with:
-          crate: tp
-          lock-hash: ${{ hashFiles('src/tp/Cargo.lock') }}
+          crate: hexu
+          lock-hash: ${{ hashFiles('src/hexu/Cargo.lock') }}
       - name: Build and install native Porffor binaries
         shell: bash
         env:
@@ -95,9 +95,9 @@ jobs:
           make porffor-deps
           make dist UI= CC=clang CXX=clang++
           prefix="$RUNNER_TEMP/installed"
-          PATH=/usr/bin:/bin TP_PREFIX="$prefix" ./dist/tp-linux-x64 install dist/paseo-tp-linux-x64
-          candidate=$(readlink -f "$prefix/bin/paseo-tp")
-          printf 'NATIVE_PASEO_TP=%s\n' "$candidate" >> "$GITHUB_ENV"
+          PATH=/usr/bin:/bin HEXU_PREFIX="$prefix" ./dist/hexu-linux-x64 install dist/hexud-linux-x64
+          candidate=$(readlink -f "$prefix/bin/hexud")
+          printf 'NATIVE_HEXUD=%s\n' "$candidate" >> "$GITHUB_ENV"
       - name: Install agent CLIs for upstream provider tests
         shell: bash
         working-directory: paseo
@@ -110,7 +110,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/upstream-paseo-tests"
           bun scripts/upstream-paseo-tests.ts \
-            --cli "$NATIVE_PASEO_TP" \
+            --cli "$NATIVE_HEXUD" \
             --concurrency 2 \
             --badge-out "$RUNNER_TEMP/upstream-paseo-tests/upstream-paseo-tests.json" \
             --summary-out "$RUNNER_TEMP/upstream-paseo-tests/summary.json"

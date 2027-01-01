@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const src = join(root, "native", "tp3-napi", "tp3_native.c");
 const out = join(root, "native", "tp3-napi", "tp3_native.node");
-const dictPath = join(root, "native", "tpui", "src", "tp3_zstd.dict");
+const dictPath = join(root, "native", "hexu-ui", "src", "tp3_zstd.dict");
 
 const argv = new Set(process.argv.slice(2));
 const usePgo =
@@ -95,7 +95,7 @@ function runTrainingWorkload(addonPath) {
     const addon = require(${JSON.stringify(addonPath)});
     const dict = fs.existsSync(${JSON.stringify(dictPath)})
       ? fs.readFileSync(${JSON.stringify(dictPath)})
-      : Buffer.from("status: running workspace: turbopaseo");
+      : Buffer.from("status: running workspace: hexu");
     const staticDict = Buffer.from(
       "https://github.com/pull/main/feature/origin/worktree/workspace/project/session/" +
       "assistant_messageuser_messagereasoningtool_callrunningidlewaiting" +
@@ -104,7 +104,7 @@ function runTrainingWorkload(addonPath) {
 
     // 1. LZ4 block compress / decompress across small, medium, large, and incompressible inputs
     const samples = [
-      Buffer.from("status: running; agent: ag_01; workspace: turbopaseo; ".repeat(12)),
+      Buffer.from("status: running; agent: ag_01; workspace: hexu; ".repeat(12)),
       Buffer.from("diff --git a/src/daemon_socket.rs b/src/daemon_socket.rs\\n+pub fn decode_tp_frame() {}\\n".repeat(50)),
       Buffer.from("{" + Array.from({ length: 400 }, (_, i) => '"k' + i + '":"value_' + (i % 19) + '"').join(",") + "}"),
       Buffer.alloc(4096).map((_, i) => (i * 131 + 17) & 0xff),

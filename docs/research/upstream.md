@@ -49,6 +49,6 @@ Reproduced on unmodified `main` (`63ea3e5`):
 
 ## Agents in a sandbox (2026-12-29)
 
-Checked on Paseo `main` (`68de943`) while adding Claude Code sandboxing to `tpui` bug reports:
-- **Claude `SandboxNetworkAccess` title:** Claude Code 2.1.358 showed raw tool name+`{"host":"example.com"}`; fix shows "Allow network access to example.com" (verified Linux real agent, new test fails `main`, `agent.test.ts` 158/158; `tpui` formats locally too). Sent: https://github.com/getpaseo/paseo/issues/15487, https://github.com/getpaseo/paseo/pull/15488.
-- **Codex `apps`/`plugins`/`shell_tool` switches:** `providerOptions.features` rejects them, leaving user apps/MCP reachable. Unsent: open https://github.com/getpaseo/paseo/pull/10625 adds all 3; user Codex MCP servers stay reachable unless overridden by name, so `tpui` still treats Codex as unsandboxed.
+Checked on Paseo `main` (`68de943`) while adding Claude Code sandboxing to `hexu-ui` bug reports:
+- **Claude `SandboxNetworkAccess` title:** Claude Code 2.1.358 showed raw tool name+`{"host":"example.com"}`; fix shows "Allow network access to example.com" (verified Linux real agent, new test fails `main`, `agent.test.ts` 158/158; `hexu-ui` formats locally too). Sent: https://github.com/getpaseo/paseo/issues/15487, https://github.com/getpaseo/paseo/pull/15488.
+- **Codex `apps`/`plugins`/`shell_tool` switches:** `providerOptions.features` rejects them, leaving user apps/MCP reachable. Unsent: open https://github.com/getpaseo/paseo/pull/10625 adds all 3; user Codex MCP servers stay reachable unless overridden by name, so `hexu-ui` still treats Codex as unsandboxed.

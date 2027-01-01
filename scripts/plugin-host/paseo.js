@@ -43,7 +43,7 @@ let __localRevisions = {};
 const __settingsSaves = {};
 
 function __unsupported(name) {
-  return Promise.reject(new Error(name + " is not available in tpui"));
+  return Promise.reject(new Error(name + " is not available in hexu"));
 }
 
 function __openScreen(opts) {

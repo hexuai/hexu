@@ -11,18 +11,18 @@ on:
       - 'Makefile'
       - 'install.sh'
       - 'native/**'
-      - '!native/tpui/**'
-      - 'native/tpui/Cargo.toml'
-      - 'native/tpui/Cargo.lock'
-      - 'native/tpui/assets/**'
-      - 'native/tpui/linux/**'
-      - 'native/tpui/macos/**'
-      - 'native/tpui/windows/**'
-      - 'native/tpui/skills/**'
-      - 'native/tpui/src/protocol.rs'
-      - 'native/tpui/src/turbopaseo.rs'
-      - 'native/tpui/testdata/**'
-      - 'native/tpui/standard-paseo.ts'
+      - '!native/hexu-ui/**'
+      - 'native/hexu-ui/Cargo.toml'
+      - 'native/hexu-ui/Cargo.lock'
+      - 'native/hexu-ui/assets/**'
+      - 'native/hexu-ui/linux/**'
+      - 'native/hexu-ui/macos/**'
+      - 'native/hexu-ui/windows/**'
+      - 'native/hexu-ui/skills/**'
+      - 'native/hexu-ui/src/protocol.rs'
+      - 'native/hexu-ui/src/turbopaseo.rs'
+      - 'native/hexu-ui/testdata/**'
+      - 'native/hexu-ui/standard-paseo.ts'
       - 'porffor-revision'
       - 'patches/**'
       - 'examples/plugins/**'
@@ -38,17 +38,17 @@ on:
       - 'scripts/single-licenses.ts'
       - 'scripts/stage-bundled-plugins.ts'
       - 'scripts/static-libs.sh'
-      - 'scripts/tp-check.py'
+      - 'scripts/hexu-check.py'
       - 'scripts/tp-wire-fixture.ts'
-      - 'scripts/tpui-licenses.py'
-      - 'scripts/tpui-link.ts'
-      - 'scripts/tpui-pgo.ts'
-      - 'scripts/tpui-session*.ts'
-      - 'scripts/tpui-update-check.ts'
+      - 'scripts/hexu-ui-licenses.py'
+      - 'scripts/hexu-ui-link.ts'
+      - 'scripts/hexu-ui-pgo.ts'
+      - 'scripts/hexu-ui-session*.ts'
+      - 'scripts/hexu-ui-update-check.ts'
       - 'scripts/transcribe-release.ts'
       - 'scripts/zig-cc.sh'
-      - 'tp/VERSION'
-      - 'src/tp/**'
+      - 'hexu/VERSION'
+      - 'src/hexu/**'
       - 'paseo'
   # Runs on main fill the caches that pull requests and releases read.
   push:
@@ -66,12 +66,12 @@ on:
         description: Compare the installed release with npm Paseo
         type: boolean
         default: false
-      tpui_only:
-        description: Build only the AppImage, Flatpak and disk image of tpui
+      hexu_ui_only:
+        description: Build only the AppImage, Flatpak and disk image of hexu-ui
         type: boolean
         default: false
       release_tag:
-        description: Release tag to bake into TPUI_RELEASE for tag-parity rehearsals
+        description: Release tag to bake into HEXU_UI_RELEASE for tag-parity rehearsals
         type: string
         default: ''
 
@@ -87,7 +87,7 @@ jobs:
     uses: ./.github/workflows/native-build.yml
     with:
       quick: ${{ inputs.quick || github.event_name == 'pull_request' || github.event_name == 'push' && github.ref_type != 'tag' }}
-      tpui_only: ${{ inputs.tpui_only || false }}
+      hexu_ui_only: ${{ inputs.hexu_ui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
       release_tag: ${{ inputs.release_tag || '' }}
 
@@ -98,7 +98,7 @@ jobs:
     uses: ./.github/workflows/native-build.yml
     with:
       macos: true
-      tpui_only: ${{ inputs.tpui_only || false }}
+      hexu_ui_only: ${{ inputs.hexu_ui_only || false }}
       compare_performance: ${{ inputs.compare_performance || false }}
       release_tag: ${{ inputs.release_tag || '' }}
 

@@ -1,0 +1,933 @@
+{
+  "source": "docs/performance/performance.md#long-conversations-and-workspace-switches",
+  "tables": [
+    {
+      "id": "rendering_and_search_1",
+      "heading": "Rendering and search",
+      "label": "Rendering and search",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 5,
+      "rows": [
+        {
+          "Scene": "StreamTable",
+          "CPU µs": "1,106/1,258/1,446 → 390/446/559",
+          "GPU µs": "41/41/43 → 41/41/43",
+          "Instructions (M)": "13.23/15.54/15.77 → 3.14/3.16/3.17",
+          "Cycles (M)": "5.67/6.39/7.51 → 1.96/2.26/2.51"
+        },
+        {
+          "Scene": "LongChat",
+          "CPU µs": "642/850/1,693 → 641/793/1,017",
+          "GPU µs": "41/42/43 → 41/42/43",
+          "Instructions (M)": "7.38/7.76/7.88 → 5.98/6.26/6.37",
+          "Cycles (M)": "3.24/3.90/8.18 → 3.14/3.82/4.88"
+        },
+        {
+          "Scene": "LongFind",
+          "CPU µs": "563/634/655 → 603/850/1,064",
+          "GPU µs": "44/44/45 → 44/45/45",
+          "Instructions (M)": "5.76/5.84/5.85 → 5.38/5.46/5.46",
+          "Cycles (M)": "2.90/3.21/3.41 → 2.99/4.24/5.34"
+        },
+        {
+          "Scene": "DenseFind",
+          "CPU µs": "867/963/1,315 → 769/884/1,094",
+          "GPU µs": "52/53/53 → 52/53/54",
+          "Instructions (M)": "9.70/9.76/9.76 → 8.68/8.76/8.77",
+          "Cycles (M)": "4.44/4.84/6.64 → 3.96/4.47/4.68"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "177/232/300 → 173/215/249",
+          "GPU µs": "41/42/43 → 41/42/43",
+          "Instructions (M)": "0.95/1.18/1.27 → 0.94/1.17/1.26",
+          "Cycles (M)": "0.84/1.08/1.27 → 0.81/1.00/1.17"
+        }
+      ]
+    },
+    {
+      "id": "isolated_operations_2",
+      "heading": "Isolated operations",
+      "label": "Isolated operations",
+      "columns": [
+        "Operation",
+        "Time µs",
+        "Allocated bytes"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Operation": "Save outgoing Explorer data, 100,000 diff lines and 10,000 files",
+          "Time µs": "6,912 → 0.28",
+          "Allocated bytes": "12,028,261 → 1,112"
+        },
+        {
+          "Operation": "Same operation, 1,000 diff lines and 100 files",
+          "Time µs": "26.02 → 0.16",
+          "Allocated bytes": "119,977 → 1,112"
+        },
+        {
+          "Operation": "Plan history loads, 10,000 agents in one workspace and 48 tabs",
+          "Time µs": "1,791 → 344",
+          "Allocated bytes": "1,777,644 → 21,334"
+        },
+        {
+          "Operation": "Same agent count, 5,000 in the workspace and 500 tabs",
+          "Time µs": "10,616 → 442",
+          "Allocated bytes": "1,682,660 → 79,614"
+        }
+      ]
+    },
+    {
+      "id": "work_per_operation_3",
+      "heading": "Work per operation",
+      "label": "Work per operation",
+      "columns": [
+        "Case",
+        "Thread CPU µs",
+        "Instructions",
+        "Cycles",
+        "Allocated bytes"
+      ],
+      "rowCount": 9,
+      "rows": [
+        {
+          "Case": "`subagents.chain=3500`",
+          "Thread CPU µs": "17,412,597 → 1,380",
+          "Instructions": "213.54B → 19.52M",
+          "Cycles": "92.82B → 7.39M",
+          "Allocated bytes": "366,770,696 → 1,784,998"
+        },
+        {
+          "Case": "`sort.empty=3000`",
+          "Thread CPU µs": "41,705 → 2,976",
+          "Instructions": "628.30M → 40.94M",
+          "Cycles": "218.15M → 14.78M",
+          "Allocated bytes": "4,293,024 → 4,295,672"
+        },
+        {
+          "Case": "`subagents.chain=1000`",
+          "Thread CPU µs": "411,253 → 399",
+          "Instructions": "5.35B → 6.14M",
+          "Cycles": "2.19B → 2.06M",
+          "Allocated bytes": "29,168,036 → 735,070"
+        },
+        {
+          "Case": "`tool.status=4194304`",
+          "Thread CPU µs": "67.36 → 0.408",
+          "Instructions": "200,465 → 2,738",
+          "Cycles": "359,601 → 846",
+          "Allocated bytes": "4,194,361 → 29"
+        },
+        {
+          "Case": "`frame.board=10000`",
+          "Thread CPU µs": "472 → 222",
+          "Instructions": "5.93M → 2.98M",
+          "Cycles": "2.50M → 1.17M",
+          "Allocated bytes": "1,470,481 → 1,430,409"
+        },
+        {
+          "Case": "`palette.type=10000`",
+          "Thread CPU µs": "5,927 → 5,304",
+          "Instructions": "38.13M → 28.72M",
+          "Cycles": "32.01M → 28.85M",
+          "Allocated bytes": "2,795,899 → 2,153,305"
+        },
+        {
+          "Case": "`find.type=10000`",
+          "Thread CPU µs": "17,790 → 17,521",
+          "Instructions": "179.88M → 179.44M",
+          "Cycles": "90.44M → 85.93M",
+          "Allocated bytes": "42,475,417 → 42,344,349"
+        },
+        {
+          "Case": "`find.idle=10000`",
+          "Thread CPU µs": "404 → 404",
+          "Instructions": "4.85M → 4.85M",
+          "Cycles": "2.15M → 2.17M",
+          "Allocated bytes": "1,268,702 → 1,268,702"
+        },
+        {
+          "Case": "`frame.hover=10000`",
+          "Thread CPU µs": "536 → 540",
+          "Instructions": "7.59M → 7.55M",
+          "Cycles": "2.86M → 2.86M",
+          "Allocated bytes": "1,401,782 → 1,401,782"
+        }
+      ]
+    },
+    {
+      "id": "whole_frames_4",
+      "heading": "Whole frames",
+      "label": "Whole frames",
+      "columns": [
+        "Scene",
+        "CPU µs",
+        "GPU µs",
+        "Instructions (M)",
+        "Cycles (M)"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Scene": "DenseFind",
+          "CPU µs": "8,686/9,023/9,888 → 807/855/952",
+          "GPU µs": "52/54/54 → 52/52/53",
+          "Instructions (M)": "257.53/257.55/257.58 → 9.70/9.74/9.75",
+          "Cycles (M)": "46.11/47.54/51.94 → 4.25/4.40/4.72"
+        },
+        {
+          "Scene": "ToolOutput",
+          "CPU µs": "1,963/2,046/2,546 → 327/354/368",
+          "GPU µs": "41/43/43 → 41/42/42",
+          "Instructions (M)": "40.70/40.77/40.78 → 2.50/2.57/2.57",
+          "Cycles (M)": "10.29/10.69/11.52 → 1.66/1.78/1.83"
+        },
+        {
+          "Scene": "LargeBoard",
+          "CPU µs": "590/695/877 → 328/368/443",
+          "GPU µs": "39/40/41 → 39/40/41",
+          "Instructions (M)": "6.14/6.15/6.16 → 3.19/3.20/3.21",
+          "Cycles (M)": "3.05/3.55/4.35 → 1.67/1.83/2.23"
+        },
+        {
+          "Scene": "Conversation",
+          "CPU µs": "168/201/215 → 171/203/239",
+          "GPU µs": "41/42/43 → 41/42/43",
+          "Instructions (M)": "0.95/1.18/1.27 → 0.95/1.18/1.27",
+          "Cycles (M)": "0.81/0.97/1.06 → 0.81/1.00/1.18"
+        }
+      ]
+    },
+    {
+      "id": "isolated_operations_5",
+      "heading": "Isolated operations",
+      "label": "Isolated operations (Tasks, Scan, Cold; 7 rows)",
+      "columns": [
+        "Tasks",
+        "Scan",
+        "Cold",
+        "Warm"
+      ],
+      "rowCount": 7,
+      "rows": [
+        {
+          "Tasks": "4 contiguous",
+          "Scan": "23 ns",
+          "Cold": "77 ns",
+          "Warm": "22 ns"
+        },
+        {
+          "Tasks": "40 contiguous",
+          "Scan": "333 ns",
+          "Cold": "138 ns",
+          "Warm": "65 ns"
+        },
+        {
+          "Tasks": "40 sparse",
+          "Scan": "355 ns",
+          "Cold": "362 ns",
+          "Warm": "93 ns"
+        },
+        {
+          "Tasks": "4,000 contiguous",
+          "Scan": "5.57 ms",
+          "Cold": "9.34 µs",
+          "Warm": "4.83 µs"
+        },
+        {
+          "Tasks": "4,000 sparse",
+          "Scan": "5.98 ms",
+          "Cold": "34.4 µs",
+          "Warm": "13.7 µs"
+        },
+        {
+          "Tasks": "40,000 contiguous",
+          "Scan": "898 ms",
+          "Cold": "104 µs",
+          "Warm": "36.5 µs"
+        },
+        {
+          "Tasks": "40,000 sparse",
+          "Scan": "844 ms",
+          "Cold": "403 µs",
+          "Warm": "175 µs"
+        }
+      ]
+    },
+    {
+      "id": "loaded_web_frames_6",
+      "heading": "Loaded web frames",
+      "label": "Loaded web frames",
+      "columns": [
+        "Metric, p50 / p95 / p99",
+        "Original",
+        "Before packing geometry",
+        "Packed"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Metric, p50 / p95 / p99": "CPU µs",
+          "Original": "1,072 / 1,175 / 1,214",
+          "Before packing geometry": "542 / 624 / 668",
+          "Packed": "444 / 508 / 575"
+        },
+        {
+          "Metric, p50 / p95 / p99": "Instructions (millions)",
+          "Original": "12.83 / 13.00 / 13.00",
+          "Before packing geometry": "6.05 / 6.12 / 6.12",
+          "Packed": "5.25 / 5.25 / 5.25"
+        },
+        {
+          "Metric, p50 / p95 / p99": "Cycles (millions)",
+          "Original": "5.61 / 6.15 / 6.29",
+          "Before packing geometry": "2.89 / 3.32 / 3.48",
+          "Packed": "2.35 / 2.71 / 3.10"
+        },
+        {
+          "Metric, p50 / p95 / p99": "GPU pass µs",
+          "Original": "25.2 / 25.8 / 26.0",
+          "Before packing geometry": "24.9 / 25.4 / 25.7",
+          "Packed": "24.9 / 25.4 / 25.6"
+        }
+      ]
+    },
+    {
+      "id": "theme_transition_baseline_7",
+      "heading": "Theme transition baseline",
+      "label": "Theme transition baseline",
+      "columns": [
+        "Path",
+        "CPU",
+        "GPU pass",
+        "Instructions",
+        "Cycles"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Path": "Original",
+          "CPU": "508/1,179/1,632",
+          "GPU pass": "21.14/34.78/36.10",
+          "Instructions": "5.29/10.14/15.47",
+          "Cycles": "2.52/5.35/7.97"
+        },
+        {
+          "Path": "Retained",
+          "CPU": "167/1,082/1,290",
+          "GPU pass": "21.22/33.14/34.38",
+          "Instructions": "1.38/7.97/9.22",
+          "Cycles": "0.83/5.61/6.10"
+        },
+        {
+          "Path": "Snapshot",
+          "CPU": "166/1,058/1,265",
+          "GPU pass": "20.88/24.94/44.52",
+          "Instructions": "1.31/7.89/7.97",
+          "Cycles": "0.81/5.32/6.12"
+        },
+        {
+          "Path": "Control",
+          "CPU": "137/885/995",
+          "GPU pass": "9.06/20.40/21.20",
+          "Instructions": "0.95/4.93/7.11",
+          "Cycles": "0.66/4.50/5.16"
+        }
+      ]
+    },
+    {
+      "id": "frame_statistics_sampling_8",
+      "heading": "Frame statistics sampling",
+      "label": "Frame statistics sampling",
+      "columns": [
+        "Renderer",
+        "Build",
+        "Frames",
+        "FPS",
+        "Ins",
+        "Cycles",
+        "UI",
+        "Draw",
+        "Gaps"
+      ],
+      "rowCount": 16,
+      "rows": [
+        {
+          "Renderer": "Vulkan GPU",
+          "Build": "A",
+          "Frames": "21637",
+          "FPS": "5409",
+          "Ins": "402936",
+          "Cycles": "271840",
+          "UI": "127/253/466",
+          "Draw": "50/103/144",
+          "Gaps": "156/318/703"
+        },
+        {
+          "Renderer": "Vulkan GPU",
+          "Build": "B",
+          "Frames": "23373",
+          "FPS": "5843",
+          "Ins": "400991",
+          "Cycles": "233004",
+          "UI": "112/234/535",
+          "Draw": "48/100/148",
+          "Gaps": "136/313/732"
+        },
+        {
+          "Renderer": "Vulkan GPU",
+          "Build": "A",
+          "Frames": "21968",
+          "FPS": "5492",
+          "Ins": "401364",
+          "Cycles": "255222",
+          "UI": "120/259/522",
+          "Draw": "50/108/162",
+          "Gaps": "148/330/730"
+        },
+        {
+          "Renderer": "Vulkan GPU",
+          "Build": "B",
+          "Frames": "21043",
+          "FPS": "5261",
+          "Ins": "401046",
+          "Cycles": "259349",
+          "UI": "122/301/601",
+          "Draw": "51/117/198",
+          "Gaps": "150/387/747"
+        },
+        {
+          "Renderer": "Vulkan CPU",
+          "Build": "A",
+          "Frames": "6783",
+          "FPS": "1696",
+          "Ins": "395477",
+          "Cycles": "422371",
+          "UI": "434/984/1386",
+          "Draw": "60/330/542",
+          "Gaps": "505/1201/1739"
+        },
+        {
+          "Renderer": "Vulkan CPU",
+          "Build": "B",
+          "Frames": "6461",
+          "FPS": "1615",
+          "Ins": "395896",
+          "Cycles": "469349",
+          "UI": "442/1090/1595",
+          "Draw": "67/339/485",
+          "Gaps": "524/1280/1932"
+        },
+        {
+          "Renderer": "Vulkan CPU",
+          "Build": "A",
+          "Frames": "4928",
+          "FPS": "1232",
+          "Ins": "395398",
+          "Cycles": "604961",
+          "UI": "569/1472/2202",
+          "Draw": "77/401/715",
+          "Gaps": "677/1782/2751"
+        },
+        {
+          "Renderer": "Vulkan CPU",
+          "Build": "B",
+          "Frames": "5912",
+          "FPS": "1478",
+          "Ins": "398350",
+          "Cycles": "533402",
+          "UI": "474/1199/1764",
+          "Draw": "68/365/592",
+          "Gaps": "572/1428/2184"
+        },
+        {
+          "Renderer": "GL GPU",
+          "Build": "A",
+          "Frames": "10719",
+          "FPS": "2680",
+          "Ins": "923370",
+          "Cycles": "612182",
+          "UI": "219/513/911",
+          "Draw": "n/a",
+          "Gaps": "311/723/1200"
+        },
+        {
+          "Renderer": "GL GPU",
+          "Build": "B",
+          "Frames": "11847",
+          "FPS": "2962",
+          "Ins": "920019",
+          "Cycles": "571148",
+          "UI": "209/386/830",
+          "Draw": "n/a",
+          "Gaps": "297/546/1115"
+        },
+        {
+          "Renderer": "GL GPU",
+          "Build": "A",
+          "Frames": "9613",
+          "FPS": "2403",
+          "Ins": "922981",
+          "Cycles": "698383",
+          "UI": "242/638/1172",
+          "Draw": "n/a",
+          "Gaps": "344/871/1459"
+        },
+        {
+          "Renderer": "GL GPU",
+          "Build": "B",
+          "Frames": "10784",
+          "FPS": "2696",
+          "Ins": "920686",
+          "Cycles": "591271",
+          "UI": "232/410/806",
+          "Draw": "n/a",
+          "Gaps": "329/581/1102"
+        },
+        {
+          "Renderer": "GL CPU",
+          "Build": "A",
+          "Frames": "1705",
+          "FPS": "426",
+          "Ins": "4367201",
+          "Cycles": "3884950",
+          "UI": "875/1557/2137",
+          "Draw": "n/a",
+          "Gaps": "2190/3673/4488"
+        },
+        {
+          "Renderer": "GL CPU",
+          "Build": "B",
+          "Frames": "1729",
+          "FPS": "432",
+          "Ins": "4373508",
+          "Cycles": "3809290",
+          "UI": "850/1607/2388",
+          "Draw": "n/a",
+          "Gaps": "2112/3623/5132"
+        },
+        {
+          "Renderer": "GL CPU",
+          "Build": "A",
+          "Frames": "1680",
+          "FPS": "420",
+          "Ins": "4370762",
+          "Cycles": "3869526",
+          "UI": "879/1668/2251",
+          "Draw": "n/a",
+          "Gaps": "2172/3822/4985"
+        },
+        {
+          "Renderer": "GL CPU",
+          "Build": "B",
+          "Frames": "2014",
+          "FPS": "503",
+          "Ins": "4371771",
+          "Cycles": "3177749",
+          "UI": "708/1228/1692",
+          "Draw": "n/a",
+          "Gaps": "1848/2913/3713"
+        }
+      ]
+    },
+    {
+      "id": "manager_resource_history_9",
+      "heading": "Manager resource history",
+      "label": "Manager resource history",
+      "columns": [
+        "Input",
+        "Build",
+        "UI frame",
+        "UI thread CPU",
+        "Render thread",
+        "Instructions p50",
+        "Cycles p50"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Input": "Scroll",
+          "Build": "Baseline",
+          "UI frame": "337/2,067/3,062",
+          "UI thread CPU": "154/326/430",
+          "Render thread": "419/909/1,225",
+          "Instructions p50": "639,444",
+          "Cycles p50": "468,965"
+        },
+        {
+          "Input": "Scroll",
+          "Build": "History",
+          "UI frame": "316/1,833/2,512",
+          "UI thread CPU": "161/268/351",
+          "Render thread": "425/750/1,044",
+          "Instructions p50": "639,973",
+          "Cycles p50": "498,856"
+        },
+        {
+          "Input": "Hover",
+          "Build": "Baseline",
+          "UI frame": "931/2,119/3,062",
+          "UI thread CPU": "163/269/363",
+          "Render thread": "523/2,017/2,622",
+          "Instructions p50": "651,960",
+          "Cycles p50": "504,363"
+        },
+        {
+          "Input": "Hover",
+          "Build": "History",
+          "UI frame": "831/2,289/3,428",
+          "UI thread CPU": "184/330/414",
+          "Render thread": "592/2,299/2,858",
+          "Instructions p50": "652,583",
+          "Cycles p50": "594,794"
+        }
+      ]
+    },
+    {
+      "id": "spoken_manager_commands_10",
+      "heading": "Spoken Manager commands",
+      "label": "Spoken Manager commands",
+      "columns": [
+        "Model",
+        "Host load",
+        "Release",
+        "First word after first sound",
+        "Command known after last word",
+        "Action on screen after release",
+        "Right"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Model": "Cohere Nano, GPU",
+          "Host load": "30-45",
+          "Release": "0",
+          "First word after first sound": "264 / 295 / 499",
+          "Command known after last word": "-76 / 54 / 62",
+          "Action on screen after release": "32 / 62 / 491",
+          "Right": "60 of 60"
+        },
+        {
+          "Model": "Cohere Nano, GPU",
+          "Host load": "30-45",
+          "Release": "200",
+          "First word after first sound": "266 / 322 / 523",
+          "Command known after last word": "-81 / 143 / 236",
+          "Action on screen after release": "5 / 18 / 36",
+          "Right": "60 of 60"
+        },
+        {
+          "Model": "Parakeet v2, CPU",
+          "Host load": "30-45",
+          "Release": "0",
+          "First word after first sound": "283 / 444 / 493",
+          "Command known after last word": "-52 / 272 / 349",
+          "Action on screen after release": "86 / 350 / 426",
+          "Right": "59 of 60"
+        },
+        {
+          "Model": "Parakeet v2, CPU",
+          "Host load": "30-45",
+          "Release": "200",
+          "First word after first sound": "302 / 444 / 502",
+          "Command known after last word": "39 / 462 / 620",
+          "Action on screen after release": "74 / 394 / 600",
+          "Right": "59 of 60"
+        }
+      ]
+    },
+    {
+      "id": "classic_graph_surfaces_and_rings_11",
+      "heading": "Classic graph surfaces and rings",
+      "label": "Classic graph surfaces and rings",
+      "columns": [
+        "Series",
+        "View",
+        "Build",
+        "CPU µs",
+        "GPU µs",
+        "Instructions M",
+        "Cycles M"
+      ],
+      "rowCount": 10,
+      "rows": [
+        {
+          "Series": "Initial",
+          "View": "Orbit",
+          "Build": "Before",
+          "CPU µs": "938/2676/5115",
+          "GPU µs": "44.2/45.1/45.4",
+          "Instructions M": "2.711/2.762/2.776",
+          "Cycles M": "4.269/8.354/10.348"
+        },
+        {
+          "Series": "Initial",
+          "View": "Near",
+          "Build": "Before",
+          "CPU µs": "1096/2960/4844",
+          "GPU µs": "51.9/52.9/53.3",
+          "Instructions M": "3.870/3.955/3.967",
+          "Cycles M": "4.931/9.934/11.093"
+        },
+        {
+          "Series": "Unpinned",
+          "View": "Orbit",
+          "Build": "Before",
+          "CPU µs": "495.2/1266.3/1643.9",
+          "GPU µs": "44.4/45.3/45.7",
+          "Instructions M": "2.711/2.759/2.776",
+          "Cycles M": "2.371/5.935/7.435"
+        },
+        {
+          "Series": "Unpinned",
+          "View": "Orbit",
+          "Build": "After",
+          "CPU µs": "436.3/1053.3/1314.1",
+          "GPU µs": "32.3/33.2/33.4",
+          "Instructions M": "1.737/1.750/1.753",
+          "Cycles M": "1.951/4.494/5.528"
+        },
+        {
+          "Series": "Unpinned",
+          "View": "Near",
+          "Build": "Before",
+          "CPU µs": "613.7/1516.5/2172.3",
+          "GPU µs": "52.0/53.1/53.6",
+          "Instructions M": "3.869/3.953/3.968",
+          "Cycles M": "3.061/6.984/8.558"
+        },
+        {
+          "Series": "Unpinned",
+          "View": "Near",
+          "Build": "After",
+          "CPU µs": "455.5/1015.0/1286.7",
+          "GPU µs": "41.2/42.0/42.4",
+          "Instructions M": "2.622/2.682/2.699",
+          "Cycles M": "2.244/4.794/6.262"
+        },
+        {
+          "Series": "Pinned",
+          "View": "Orbit",
+          "Build": "Before",
+          "CPU µs": "301.2/414.6/449.6",
+          "GPU µs": "44.3/45.0/45.3",
+          "Instructions M": "2.710/2.758/2.774",
+          "Cycles M": "1.456/2.001/2.156"
+        },
+        {
+          "Series": "Pinned",
+          "View": "Orbit",
+          "Build": "After",
+          "CPU µs": "228.6/357.0/399.0",
+          "GPU µs": "32.3/32.7/33.2",
+          "Instructions M": "1.737/1.750/1.753",
+          "Cycles M": "1.089/1.688/1.840"
+        },
+        {
+          "Series": "Pinned",
+          "View": "Near",
+          "Build": "Before",
+          "CPU µs": "377.9/614.4/664.8",
+          "GPU µs": "51.9/52.8/53.1",
+          "Instructions M": "3.868/3.952/3.967",
+          "Cycles M": "1.865/3.010/3.218"
+        },
+        {
+          "Series": "Pinned",
+          "View": "Near",
+          "Build": "After",
+          "CPU µs": "256.5/337.3/482.1",
+          "GPU µs": "41.1/41.7/42.1",
+          "Instructions M": "2.620/2.682/2.702",
+          "Cycles M": "1.255/1.648/2.119"
+        }
+      ]
+    },
+    {
+      "id": "live_graph_views_12",
+      "heading": "Live graph views",
+      "label": "Live graph views",
+      "columns": [
+        "View",
+        "Whole frame p50/p95/p99 µs, before",
+        "After",
+        "p50 instructions k, before to after",
+        "p50 cycles k, before to after"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "View": "Guild Hall",
+          "Whole frame p50/p95/p99 µs, before": "396/967/1186, 742/1226/1906",
+          "After": "478/861/1501, 708/1024/2484",
+          "p50 instructions k, before to after": "299,298 to 278,279",
+          "p50 cycles k, before to after": "2228,4261 to 2531,3971"
+        },
+        {
+          "View": "Platinum",
+          "Whole frame p50/p95/p99 µs, before": "815/1402/1789, 526/768/1499",
+          "After": "604/927/1956, 786/984/2336",
+          "p50 instructions k, before to after": "339,339 to 286,284",
+          "p50 cycles k, before to after": "4493,2928 to 3459,4361"
+        },
+        {
+          "View": "Sortie",
+          "Whole frame p50/p95/p99 µs, before": "623/1027/1293, 588/958/1472",
+          "After": "474/849/1616, 696/1038/2513",
+          "p50 instructions k, before to after": "299,299 to 280,280",
+          "p50 cycles k, before to after": "3578,3221 to 2833,3882"
+        },
+        {
+          "View": "Spydr",
+          "Whole frame p50/p95/p99 µs, before": "465/2647/6775, 703/950/1049",
+          "After": "618/857/1010, 591/771/888",
+          "p50 instructions k, before to after": "341,340 to 280,280",
+          "p50 cycles k, before to after": "2708,3828 to 3618,3183"
+        }
+      ]
+    },
+    {
+      "id": "live_graph_views_13",
+      "heading": "Live graph views",
+      "label": "Live graph views (View, Frames, Whole UI frame; 8 rows)",
+      "columns": [
+        "View",
+        "Frames",
+        "Whole UI frame",
+        "Layout",
+        "Draw",
+        "p50 ins k",
+        "p50 cycles k",
+        "Peak MiB"
+      ],
+      "rowCount": 8,
+      "rows": [
+        {
+          "View": "Guild Hall idle",
+          "Frames": "202",
+          "Whole UI frame": "600/835/926",
+          "Layout": "324/499/554",
+          "Draw": "710/934/1057",
+          "p50 ins k": "265",
+          "p50 cycles k": "3336",
+          "Peak MiB": "155"
+        },
+        {
+          "View": "Guild Hall hover",
+          "Frames": "230",
+          "Whole UI frame": "615/936/1712",
+          "Layout": "325/556/1456",
+          "Draw": "740/1039/1116",
+          "p50 ins k": "275",
+          "p50 cycles k": "3447",
+          "Peak MiB": "155"
+        },
+        {
+          "View": "Platinum idle",
+          "Frames": "237",
+          "Whole UI frame": "616/818/952",
+          "Layout": "335/472/581",
+          "Draw": "763/970/1107",
+          "p50 ins k": "271",
+          "p50 cycles k": "3327",
+          "Peak MiB": "152"
+        },
+        {
+          "View": "Platinum hover",
+          "Frames": "237",
+          "Whole UI frame": "614/795/1815",
+          "Layout": "322/469/1618",
+          "Draw": "749/960/1102",
+          "p50 ins k": "282",
+          "p50 cycles k": "3385",
+          "Peak MiB": "152"
+        },
+        {
+          "View": "Sortie idle",
+          "Frames": "234",
+          "Whole UI frame": "531/741/927",
+          "Layout": "291/420/536",
+          "Draw": "636/820/955",
+          "p50 ins k": "264",
+          "p50 cycles k": "3080",
+          "Peak MiB": "145"
+        },
+        {
+          "View": "Sortie hover",
+          "Frames": "237",
+          "Whole UI frame": "558/869/1782",
+          "Layout": "295/467/1502",
+          "Draw": "626/881/1048",
+          "p50 ins k": "275",
+          "p50 cycles k": "3161",
+          "Peak MiB": "145"
+        },
+        {
+          "View": "Spydr idle",
+          "Frames": "225",
+          "Whole UI frame": "431/589/692",
+          "Layout": "235/339/413",
+          "Draw": "528/684/717",
+          "p50 ins k": "265",
+          "p50 cycles k": "2402",
+          "Peak MiB": "144"
+        },
+        {
+          "View": "Spydr hover",
+          "Frames": "234",
+          "Whole UI frame": "446/676/770",
+          "Layout": "231/377/446",
+          "Draw": "523/663/937",
+          "p50 ins k": "277",
+          "p50 cycles k": "2444",
+          "Peak MiB": "144"
+        }
+      ]
+    },
+    {
+      "id": "hexu_ui_cold_start_14",
+      "heading": "hexu-ui cold start",
+      "label": "hexu-ui cold start",
+      "columns": [
+        "Files",
+        "Runs",
+        "First frame drawn",
+        "Window shown and closed"
+      ],
+      "rowCount": 4,
+      "rows": [
+        {
+          "Files": "In memory",
+          "Runs": "21",
+          "First frame drawn": "`51.2 → 23.9 ms` (-53%)",
+          "Window shown and closed": "`56.9 → 40.4 ms`"
+        },
+        {
+          "Files": "Binary and `/usr/share/fonts` evicted",
+          "Runs": "15",
+          "First frame drawn": "`300.4 → 41.3 ms` (-86%)",
+          "Window shown and closed": "`304.9 → 55.4 ms`"
+        },
+        {
+          "Files": "Only the binary evicted",
+          "Runs": "15",
+          "First frame drawn": "`96.1 → 45.5 ms` (-53%)",
+          "Window shown and closed": "`100.7 → 62.0 ms`"
+        },
+        {
+          "Files": "`drop_caches` before each start, `sortie` VM, Xvfb, software Vulkan",
+          "Runs": "11",
+          "First frame drawn": "`131.9 → 96.9 ms` (-27%)",
+          "Window shown and closed": "`180.8 → 145.7 ms`"
+        }
+      ]
+    }
+  ]
+}

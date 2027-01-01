@@ -341,7 +341,7 @@
 <text text-anchor="" x="1180.47" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::ui::widgets::GalleyCache&gt;::get (37,507 estimated instructions/op, 0.38%)</title><rect x="277.1" y="141" width="4.5" height="15.0" fill="rgb(216,60,33)" rx="2" ry="2" />
+<title>&lt;hexu_ui::ui::widgets::GalleyCache&gt;::get (37,507 estimated instructions/op, 0.38%)</title><rect x="277.1" y="141" width="4.5" height="15.0" fill="rgb(216,60,33)" rx="2" ry="2" />
 <text text-anchor="" x="280.07" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -393,11 +393,11 @@
 <text text-anchor="" x="41.56" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::paint_spinner (16,670 estimated instructions/op, 0.17%)</title><rect x="818.2" y="141" width="2.0" height="15.0" fill="rgb(250,131,2)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::paint_spinner (16,670 estimated instructions/op, 0.17%)</title><rect x="818.2" y="141" width="2.0" height="15.0" fill="rgb(250,131,2)" rx="2" ry="2" />
 <text text-anchor="" x="821.21" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::row_baseline (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.5" y="157" width="0.5" height="15.0" fill="rgb(241,68,13)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::row_baseline (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.5" y="157" width="0.5" height="15.0" fill="rgb(241,68,13)" rx="2" ry="2" />
 <text text-anchor="" x="1192.50" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -429,7 +429,7 @@
 <text text-anchor="" x="149.79" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;alloc::vec::Vec&lt;emath::pos2::Pos2&gt; as alloc::vec::spec_from_iter_nested::SpecFromIterNested&lt;emath::pos2::Pos2, core::iter::adapters::map::Map&lt;core::ops::range::RangeInclusive&lt;usize&gt;, tpui::ui::widgets::paint_spinner::{closure#0}&gt;&gt;&gt;::from_iter (12,502 estimated instructions/op, 0.13%)</title><rect x="131.8" y="141" width="1.5" height="15.0" fill="rgb(210,31,39)" rx="2" ry="2" />
+<title>&lt;alloc::vec::Vec&lt;emath::pos2::Pos2&gt; as alloc::vec::spec_from_iter_nested::SpecFromIterNested&lt;emath::pos2::Pos2, core::iter::adapters::map::Map&lt;core::ops::range::RangeInclusive&lt;usize&gt;, hexu_ui::ui::widgets::paint_spinner::{closure#0}&gt;&gt;&gt;::from_iter (12,502 estimated instructions/op, 0.13%)</title><rect x="131.8" y="141" width="1.5" height="15.0" fill="rgb(210,31,39)" rx="2" ry="2" />
 <text text-anchor="" x="134.76" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -453,7 +453,7 @@
 <text text-anchor="" x="278.56" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::ui::widgets::IconButton&gt;::show_at (4,167 estimated instructions/op, 0.04%)</title><rect x="96.2" y="157" width="0.5" height="15.0" fill="rgb(206,108,42)" rx="2" ry="2" />
+<title>&lt;hexu_ui::ui::widgets::IconButton&gt;::show_at (4,167 estimated instructions/op, 0.04%)</title><rect x="96.2" y="157" width="0.5" height="15.0" fill="rgb(206,108,42)" rx="2" ry="2" />
 <text text-anchor="" x="99.18" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -461,7 +461,7 @@
 <text text-anchor="" x="1191.00" y="71.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;core::option::Option&lt;tpui::render_cache::FrameRecorder&gt;&gt;&gt;&gt;::with::&lt;tpui::render_cache::record_widget::{closure#0},  (4,167 estimated instructions/op, 0.04%)</title><rect x="92.7" y="157" width="0.5" height="15.0" fill="rgb(238,46,47)" rx="2" ry="2" />
+<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;core::option::Option&lt;hexu_ui::render_cache::FrameRecorder&gt;&gt;&gt;&gt;::with::&lt;hexu_ui::render_cache::record_widget::{closure#0},  (4,167 estimated instructions/op, 0.04%)</title><rect x="92.7" y="157" width="0.5" height="15.0" fill="rgb(238,46,47)" rx="2" ry="2" />
 <text text-anchor="" x="95.68" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -477,15 +477,15 @@
 <text text-anchor="" x="95.17" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::completions::rank (3,992,385 estimated instructions/op, 40.68%)</title><rect x="336.2" y="141" width="480.0" height="15.0" fill="rgb(236,62,41)" rx="2" ry="2" />
-<text text-anchor="" x="339.19" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui::ui::completions::rank</text>
+<title>hexu_ui::ui::completions::rank (3,992,385 estimated instructions/op, 40.68%)</title><rect x="336.2" y="141" width="480.0" height="15.0" fill="rgb(236,62,41)" rx="2" ry="2" />
+<text text-anchor="" x="339.19" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >hexu_ui::ui::completions::rank</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>&lt;read_fonts::tables::variations::ItemVariationStore&gt;::compute_delta_with_scalars (4,167 estimated instructions/op, 0.04%)</title><rect x="164.8" y="141" width="0.5" height="15.0" fill="rgb(233,202,6)" rx="2" ry="2" />
 <text text-anchor="" x="167.83" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::state::AppState&gt;::workspace_updated_secs (4,167 estimated instructions/op, 0.04%)</title><rect x="95.7" y="157" width="0.5" height="15.0" fill="rgb(227,91,26)" rx="2" ry="2" />
+<title>&lt;hexu_ui::state::AppState&gt;::workspace_updated_secs (4,167 estimated instructions/op, 0.04%)</title><rect x="95.7" y="157" width="0.5" height="15.0" fill="rgb(227,91,26)" rx="2" ry="2" />
 <text text-anchor="" x="98.68" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -513,7 +513,7 @@
 <text text-anchor="" x="44.07" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;&amp;mut tpui::ui::completions::session_offers&lt;std::collections::hash::map::Iter&lt;alloc::string::String, tpui::state::AgentEntry&gt;&gt;::{closure#1} as core::ops::function::FnMut&lt; (220,873 estimated instructions/op, 2.25%)</title><rect x="10.0" y="157" width="26.6" height="15.0" fill="rgb(234,137,12)" rx="2" ry="2" />
+<title>&lt;&amp;mut hexu_ui::ui::completions::session_offers&lt;std::collections::hash::map::Iter&lt;alloc::string::String, hexu_ui::state::AgentEntry&gt;&gt;::{closure#1} as core::ops::function::FnMut&lt; (220,873 estimated instructions/op, 2.25%)</title><rect x="10.0" y="157" width="26.6" height="15.0" fill="rgb(234,137,12)" rx="2" ry="2" />
 <text text-anchor="" x="13.00" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -529,7 +529,7 @@
 <text text-anchor="" x="77.64" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::ui::completions::show_list::{closure#1} as core::ops::function::FnOnce&lt; (4,167 estimated instructions/op, 0.04%)</title><rect x="276.6" y="141" width="0.5" height="15.0" fill="rgb(240,141,54)" rx="2" ry="2" />
+<title>&lt;hexu_ui::ui::completions::show_list::{closure#1} as core::ops::function::FnOnce&lt; (4,167 estimated instructions/op, 0.04%)</title><rect x="276.6" y="141" width="0.5" height="15.0" fill="rgb(240,141,54)" rx="2" ry="2" />
 <text text-anchor="" x="279.56" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -585,7 +585,7 @@
 <text text-anchor="" x="81.65" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::sidebar::show_footer (4,167 estimated instructions/op, 0.04%)</title><rect x="817.2" y="141" width="0.5" height="15.0" fill="rgb(244,160,39)" rx="2" ry="2" />
+<title>hexu_ui::ui::sidebar::show_footer (4,167 estimated instructions/op, 0.04%)</title><rect x="817.2" y="141" width="0.5" height="15.0" fill="rgb(244,160,39)" rx="2" ry="2" />
 <text text-anchor="" x="820.21" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -645,7 +645,7 @@
 <text text-anchor="" x="47.07" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;alloc::vec::Vec&lt;egui::data::input::event::Event&gt;&gt;::retain::&lt;tpui::ui::composer::take_key&lt;tpui::ui::composer::show_composer::{closure#7}::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="41.6" y="157" width="0.5" height="15.0" fill="rgb(245,11,30)" rx="2" ry="2" />
+<title>&lt;alloc::vec::Vec&lt;egui::data::input::event::Event&gt;&gt;::retain::&lt;hexu_ui::ui::composer::take_key&lt;hexu_ui::ui::composer::show_composer::{closure#7}::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="41.6" y="157" width="0.5" height="15.0" fill="rgb(245,11,30)" rx="2" ry="2" />
 <text text-anchor="" x="44.57" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -681,7 +681,7 @@
 <text text-anchor="" x="335.18" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::completions::format_session_reference (4,167 estimated instructions/op, 0.04%)</title><rect x="1188.0" y="157" width="0.5" height="15.0" fill="rgb(253,96,40)" rx="2" ry="2" />
+<title>hexu_ui::ui::completions::format_session_reference (4,167 estimated instructions/op, 0.04%)</title><rect x="1188.0" y="157" width="0.5" height="15.0" fill="rgb(253,96,40)" rx="2" ry="2" />
 <text text-anchor="" x="1191.00" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -717,7 +717,7 @@
 <text text-anchor="" x="105.70" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::paint_truncated_text (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.0" y="157" width="0.5" height="15.0" fill="rgb(229,124,6)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::paint_truncated_text (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.0" y="157" width="0.5" height="15.0" fill="rgb(229,124,6)" rx="2" ry="2" />
 <text text-anchor="" x="1192.00" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -769,7 +769,7 @@
 <text text-anchor="" x="279.56" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::paint_truncated_text (4,167 estimated instructions/op, 0.04%)</title><rect x="820.2" y="141" width="0.5" height="15.0" fill="rgb(228,159,42)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::paint_truncated_text (4,167 estimated instructions/op, 0.04%)</title><rect x="820.2" y="141" width="0.5" height="15.0" fill="rgb(228,159,42)" rx="2" ry="2" />
 <text text-anchor="" x="823.22" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -821,7 +821,7 @@
 <text text-anchor="" x="77.14" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::flow::Flow&gt;::toward (4,167 estimated instructions/op, 0.04%)</title><rect x="276.1" y="141" width="0.5" height="15.0" fill="rgb(212,136,26)" rx="2" ry="2" />
+<title>&lt;hexu_ui::flow::Flow&gt;::toward (4,167 estimated instructions/op, 0.04%)</title><rect x="276.1" y="141" width="0.5" height="15.0" fill="rgb(212,136,26)" rx="2" ry="2" />
 <text text-anchor="" x="279.06" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -833,11 +833,11 @@
 <text text-anchor="" x="291.59" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::state::AppState&gt;::workspace_status (8,335 estimated instructions/op, 0.08%)</title><rect x="94.7" y="157" width="1.0" height="15.0" fill="rgb(212,219,12)" rx="2" ry="2" />
+<title>&lt;hexu_ui::state::AppState&gt;::workspace_status (8,335 estimated instructions/op, 0.08%)</title><rect x="94.7" y="157" width="1.0" height="15.0" fill="rgb(212,219,12)" rx="2" ry="2" />
 <text text-anchor="" x="97.68" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::truncated_galley (4,167 estimated instructions/op, 0.04%)</title><rect x="820.2" y="125" width="0.5" height="15.0" fill="rgb(243,222,32)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::truncated_galley (4,167 estimated instructions/op, 0.04%)</title><rect x="820.2" y="125" width="0.5" height="15.0" fill="rgb(243,222,32)" rx="2" ry="2" />
 <text text-anchor="" x="823.22" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -921,7 +921,7 @@
 <text text-anchor="" x="801.17" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::sidebar::draw_row (4,167 estimated instructions/op, 0.04%)</title><rect x="94.2" y="141" width="0.5" height="15.0" fill="rgb(225,225,22)" rx="2" ry="2" />
+<title>hexu_ui::ui::sidebar::draw_row (4,167 estimated instructions/op, 0.04%)</title><rect x="94.2" y="141" width="0.5" height="15.0" fill="rgb(225,225,22)" rx="2" ry="2" />
 <text text-anchor="" x="97.18" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -933,7 +933,7 @@
 <text text-anchor="" x="823.72" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >__rustc::__rust_alloc</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::flow::Rows&gt;::row::&lt;tpui::ui::sidebar::show_list::{closure#7}::{closure#0}::{closure#1}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="94.2" y="157" width="0.5" height="15.0" fill="rgb(240,22,39)" rx="2" ry="2" />
+<title>&lt;hexu_ui::flow::Rows&gt;::row::&lt;hexu_ui::ui::sidebar::show_list::{closure#7}::{closure#0}::{closure#1}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="94.2" y="157" width="0.5" height="15.0" fill="rgb(240,22,39)" rx="2" ry="2" />
 <text text-anchor="" x="97.18" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -953,7 +953,7 @@
 <text text-anchor="" x="143.78" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::paint_spinner (4,167 estimated instructions/op, 0.04%)</title><rect x="1188.5" y="157" width="0.5" height="15.0" fill="rgb(246,17,0)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::paint_spinner (4,167 estimated instructions/op, 0.04%)</title><rect x="1188.5" y="157" width="0.5" height="15.0" fill="rgb(246,17,0)" rx="2" ry="2" />
 <text text-anchor="" x="1191.50" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -965,7 +965,7 @@
 <text text-anchor="" x="279.56" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::paint_icon (4,167 estimated instructions/op, 0.04%)</title><rect x="817.7" y="141" width="0.5" height="15.0" fill="rgb(231,121,51)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::paint_icon (4,167 estimated instructions/op, 0.04%)</title><rect x="817.7" y="141" width="0.5" height="15.0" fill="rgb(231,121,51)" rx="2" ry="2" />
 <text text-anchor="" x="820.71" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -993,11 +993,11 @@
 <text text-anchor="" x="168.83" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::state::relative_time (4,167 estimated instructions/op, 0.04%)</title><rect x="335.7" y="141" width="0.5" height="15.0" fill="rgb(224,176,47)" rx="2" ry="2" />
+<title>hexu_ui::state::relative_time (4,167 estimated instructions/op, 0.04%)</title><rect x="335.7" y="141" width="0.5" height="15.0" fill="rgb(224,176,47)" rx="2" ry="2" />
 <text text-anchor="" x="338.69" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::widgets::truncated_galley (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.0" y="141" width="0.5" height="15.0" fill="rgb(220,81,28)" rx="2" ry="2" />
+<title>hexu_ui::ui::widgets::truncated_galley (4,167 estimated instructions/op, 0.04%)</title><rect x="1189.0" y="141" width="0.5" height="15.0" fill="rgb(220,81,28)" rx="2" ry="2" />
 <text text-anchor="" x="1192.00" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -1017,8 +1017,8 @@
 <text text-anchor="" x="80.64" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui (9,814,266 estimated instructions/op, 100.00%)</title><rect x="10.0" y="173" width="1180.0" height="15.0" fill="rgb(221,202,20)" rx="2" ry="2" />
-<text text-anchor="" x="13.00" y="183.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui</text>
+<title>hexu_ui (9,814,266 estimated instructions/op, 100.00%)</title><rect x="10.0" y="173" width="1180.0" height="15.0" fill="rgb(221,202,20)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="183.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >hexu_ui</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>&lt;read_fonts::tables::variations::TupleVariationData&lt;read_fonts::tables::gvar::GlyphDelta&gt;&gt;::simple_deltas_with_scalars::&lt;i32, font_types::fixed::Fixed&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="283.1" y="109" width="0.5" height="15.0" fill="rgb(230,228,8)" rx="2" ry="2" />
@@ -1049,7 +1049,7 @@
 <text text-anchor="" x="102.69" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;tpui::icon_atlas::AtlasStore&gt;&gt;&gt;::with::&lt;tpui::icon_atlas::lookup_or_pack&lt;tpui::icon_atlas::file_icon_entry::{closure#0}&gt;::{closure#0}, core::option::Option&lt;tpui::icon_atlas::AtlasEntry&gt;&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="93.2" y="157" width="0.5" height="15.0" fill="rgb(212,202,39)" rx="2" ry="2" />
+<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;hexu_ui::icon_atlas::AtlasStore&gt;&gt;&gt;::with::&lt;hexu_ui::icon_atlas::lookup_or_pack&lt;hexu_ui::icon_atlas::file_icon_entry::{closure#0}&gt;::{closure#0}, core::option::Option&lt;hexu_ui::icon_atlas::AtlasEntry&gt;&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="93.2" y="157" width="0.5" height="15.0" fill="rgb(212,202,39)" rx="2" ry="2" />
 <text text-anchor="" x="96.18" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -1057,7 +1057,7 @@
 <text text-anchor="" x="168.33" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;tpui::motion::Motion&gt;&gt;&gt;::with::&lt;&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;tpui::motion::Motion&gt;&gt;&gt;::with_borrow_mut&lt;tpui::motion::pop_in::{closure#1}, alloc::vec::Vec&lt; (4,167 estimated instructions/op, 0.04%)</title><rect x="93.7" y="157" width="0.5" height="15.0" fill="rgb(210,216,2)" rx="2" ry="2" />
+<title>&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;hexu_ui::motion::Motion&gt;&gt;&gt;::with::&lt;&lt;std::thread::local::LocalKey&lt;core::cell::RefCell&lt;hexu_ui::motion::Motion&gt;&gt;&gt;::with_borrow_mut&lt;hexu_ui::motion::pop_in::{closure#1}, alloc::vec::Vec&lt; (4,167 estimated instructions/op, 0.04%)</title><rect x="93.7" y="157" width="0.5" height="15.0" fill="rgb(210,216,2)" rx="2" ry="2" />
 <text text-anchor="" x="96.68" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -1085,7 +1085,7 @@
 <text text-anchor="" x="301.11" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui::ui::sidebar::draw_row (8,335 estimated instructions/op, 0.08%)</title><rect x="816.2" y="141" width="1.0" height="15.0" fill="rgb(207,30,9)" rx="2" ry="2" />
+<title>hexu_ui::ui::sidebar::draw_row (8,335 estimated instructions/op, 0.08%)</title><rect x="816.2" y="141" width="1.0" height="15.0" fill="rgb(207,30,9)" rx="2" ry="2" />
 <text text-anchor="" x="819.21" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -1193,7 +1193,7 @@
 <text text-anchor="" x="155.80" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;egui::response::Response&gt;::widget_info::&lt;tpui::ui::sidebar::draw_workspace_row::{closure#7}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="51.1" y="157" width="0.5" height="15.0" fill="rgb(239,13,36)" rx="2" ry="2" />
+<title>&lt;egui::response::Response&gt;::widget_info::&lt;hexu_ui::ui::sidebar::draw_workspace_row::{closure#7}&gt; (4,167 estimated instructions/op, 0.04%)</title><rect x="51.1" y="157" width="0.5" height="15.0" fill="rgb(239,13,36)" rx="2" ry="2" />
 <text text-anchor="" x="54.09" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">

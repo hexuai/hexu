@@ -18,7 +18,7 @@ export const QUICK_TOOLS: ReadonlySet<string> = new Set([
   "manager_workspace_action",
 ]);
 
-/** Settings that can be changed without listing them first. A test in tpui checks each key and value. */
+/** Settings that can be changed without listing them first. A test in hexu-ui checks each key and value. */
 export const QUICK_SETTINGS: Readonly<Record<string, string>> = {
   "theme": "auto|light|paseoDark|zinc|midnight|claude|ghostty|nikus|pureBlack|antigravity|antigravityLight|afterburner|vistaAero|liquidGlass|windows2000|winXp|macOs9|tokyoNight|catppuccinMocha|catppuccinLatte|gruvboxDark|gruvboxLight|rosePine|rosePineDawn|highContrastDark|highContrastLight|nextStep|eInk",
   "titlebarStyle": "custom|system",

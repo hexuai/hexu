@@ -1,4 +1,4 @@
-// The two functions that TPUI calls, for a plugin written for any SDK. The adapter of that SDK is
+// The two functions that hexu-ui calls, for a plugin written for any SDK. The adapter of that SDK is
 // `plugin-adapter`, and the plugin is `plugin-entry`.
 import { createPluginContext, listCommands, surfaceProps } from "plugin-adapter";
 import { Platform, __renderElement } from "./elements.js";

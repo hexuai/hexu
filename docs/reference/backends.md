@@ -1,11 +1,11 @@
-# TPUI backends
+# `hexu-ui` backends
 
-Backends connect TPUI to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
+Backends connect `hexu-ui` to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
 
 ## Choose a route
 
-- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with TPUI unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
-- **Add TPUI backend:** implement Rust `Backend` for a custom protocol → works in TPUI builds including it. Covered below.
+- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with `hexu-ui` unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
+- **Add `hexu-ui` backend:** implement Rust `Backend` for a custom protocol → works in `hexu-ui` builds including it. Covered below.
 
 ## Parts
 
@@ -14,18 +14,18 @@ flowchart LR
   UI[Window: state, ui] -- UiCommand --> Link
   Link -- DaemonEvent --> UI
   Link --- Pick{Address}
-  Pick --> Paseo[Paseo: connection, session, tp]
+  Pick --> Paseo[Paseo: connection, session, hexu]
   Pick --> Other[Your backend]
 ```
 
-Files in `native/tpui/src`:
-- [client/backend.rs](../../native/tpui/src/client/backend.rs): `Backend`, `Link`, backend registry
-- [client/commands.rs](../../native/tpui/src/client/commands.rs): commands, failure answers
-- [client/events.rs](../../native/tpui/src/client/events.rs): events
-- [ask.rs](../../native/tpui/src/ask.rs): JSON-answered requests
-- [protocol.rs](../../native/tpui/src/protocol.rs): agents, workspaces, timeline items, features
-- [client/paseo.rs](../../native/tpui/src/client/paseo.rs), [client/connection.rs](../../native/tpui/src/client/connection.rs): Paseo backend
-- [client/backend/tests.rs](../../native/tpui/src/client/backend/tests.rs): complete minimal test backend
+Files in `native/hexu-ui/src`:
+- [client/backend.rs](../../native/hexu-ui/src/client/backend.rs): `Backend`, `Link`, backend registry
+- [client/commands.rs](../../native/hexu-ui/src/client/commands.rs): commands, failure answers
+- [client/events.rs](../../native/hexu-ui/src/client/events.rs): events
+- [ask.rs](../../native/hexu-ui/src/ask.rs): JSON-answered requests
+- [protocol.rs](../../native/hexu-ui/src/protocol.rs): agents, workspaces, timeline items, features
+- [client/paseo.rs](../../native/hexu-ui/src/client/paseo.rs), [client/connection.rs](../../native/hexu-ui/src/client/connection.rs): Paseo backend
+- [client/backend/tests.rs](../../native/hexu-ui/src/client/backend/tests.rs): complete minimal test backend
 
 UI never builds/parses wire messages; a test in `client/backend/tests.rs` fails if code outside `client/` builds a Paseo message.
 
@@ -52,7 +52,7 @@ Local-only commands (no server; see `handle_offline_command` in `client/connecti
 
 ## Leave features out
 
-`ServerFeatures` fields default off (window hides/disables dependents). Keep `turbopaseo` at `0` (Paseo binary protocol version).
+`ServerFeatures` fields default off (window hides/disables dependents). Keep `hexu` at `0` (Paseo binary protocol version).
 
 Ungated features (files, diffs, terminals, schedules, plugins, model lists, daemon settings): answer via `command_error(cmd, reason)`. It returns nothing for the commands below (Paseo re-requests on reconnect); connected backends MUST answer them directly or UI hangs waiting:
 
@@ -73,11 +73,11 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 
 ## What still expects Paseo
 
-- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/tpui/src/answers.rs)).
+- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/hexu-ui/src/answers.rs)).
 - **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo names; populate directly.
 - **Plugins:** Manager, subscriptions, aliases, Computer Use, Board are Paseo plugins/features (otherwise empty/off).
 - **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
-- **Port forwarding:** [port_forward.rs](../../native/tpui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
+- **Port forwarding:** [port_forward.rs](../../native/hexu-ui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
 - **Local files:** transcript cache, storage, session import, process pages read local `PASEO_HOME`; unknown schemes count as remote.
-- **Setup, updates, daemon control:** manage local Paseo/TurboPaseo regardless of shown host.
-- **Mobile client:** [native/tpui/mobile](../../native/tpui/mobile/README.md) uses its own connection, not `Backend`.
+- **Setup, updates, daemon control:** manage local Paseo/hexu regardless of shown host.
+- **Mobile client:** [native/hexu-ui/mobile](../../native/hexu-ui/mobile/README.md) uses its own connection, not `Backend`.

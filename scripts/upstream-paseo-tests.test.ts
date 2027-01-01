@@ -84,10 +84,10 @@ test("parseRunAllLog extracts counts and failures from runner output", () => {
 
 test("parseCliArgs parses flags and rejects conflicting inputs", () => {
   const parsed = parseCliArgs(
-    ["--cli", "/tmp/paseo-tp", "--concurrency", "2", "--allow-failures"],
+    ["--cli", "/tmp/hexud", "--concurrency", "2", "--allow-failures"],
     {},
   );
-  expect(parsed.cli).toBe("/tmp/paseo-tp");
+  expect(parsed.cli).toBe("/tmp/hexud");
   expect(parsed.concurrency).toBe(2);
   expect(parsed.allowFailures).toBe(true);
 

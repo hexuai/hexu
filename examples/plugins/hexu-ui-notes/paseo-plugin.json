@@ -1,0 +1,6 @@
+{
+  "id": "hexu-ui-notes",
+  "name": "hexu Notes",
+  "description": "Example plugin written for hexu itself.",
+  "requirements": { "paseo": ">=0.22.4" }
+}

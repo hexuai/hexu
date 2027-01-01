@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Experimental: precompile a real Paseo client plugin (.tsx/.ts/.js) through Porffor
- * into a Linux shared library (.so) that `native/tpui` loads via `dlopen`
+ * into a Linux shared library (.so) that `native/hexu-ui` loads via `dlopen`
  * with zero embedded JS engine.
  *
  * Usage:
@@ -114,8 +114,8 @@ try {
   if (manifestPath !== manifest) fs.writeFileSync(manifestPath, "{}");
 
   // Which SDK the plugin was written for.
-  const kind = path.basename(inputPath).startsWith("index.tpui.")
-    ? "tpui"
+  const kind = path.basename(inputPath).startsWith("index.hexu.")
+    ? "hexu"
     : rawSrc.includes("window.__ModuleLoader__") ? "dsh" : "paseo";
   const dsh = kind === "dsh"
     ? [`--alias:dsh-client=${absInput}`, `--inject:${path.join(hostDir, "dsh-globals.js")}`]
@@ -136,7 +136,7 @@ try {
       `--alias:plugin-manifest=${manifestPath}`,
       `--alias:plugin-entry=${kind === "dsh" ? path.join(hostDir, "dsh-entry.js") : absInput}`,
       ...dsh,
-      `--alias:tpui/plugin=${path.join(hostDir, "tpui.js")}`,
+      `--alias:hexu/plugin=${path.join(hostDir, "hexu.js")}`,
       `--alias:react/jsx-runtime=${sdkPath}`,
       `--alias:react/jsx-dev-runtime=${sdkPath}`,
       `--alias:react=${sdkPath}`,
@@ -481,7 +481,7 @@ void paseo_plugin_free(char* ptr) {
     { stdio: "inherit" },
   );
 
-  // tpui compares this time with the one of this script, which can change during the build.
+  // hexu-ui compares this time with the one of this script, which can change during the build.
   fs.utimesSync(absOut, startedAt, startedAt);
   const stat = fs.statSync(absOut);
   console.log(`Built ${absOut} (${(stat.size / 1024).toFixed(1)} KB)`);

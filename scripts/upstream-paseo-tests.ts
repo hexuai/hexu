@@ -43,7 +43,7 @@ export interface SuiteResult {
 export interface SummaryReport extends SuiteResult {
   badge: ShieldsBadge;
   paseoCommit?: string;
-  turbopaseoCommit?: string;
+  hexuCommit?: string;
   cliPath?: string;
   recordedAt: string;
 }
@@ -275,7 +275,7 @@ Runs the upstream Paseo local CLI suite against a native Porffor binary (or pars
 captured run) and writes a Shields.io endpoint badge JSON file.
 
 Options:
-  --cli <path>          Path to native paseo-tp binary (defaults to PASEO_TEST_CLI or PORFFOR_TEST_CLI)
+  --cli <path>          Path to native hexud binary (defaults to PASEO_TEST_CLI or PORFFOR_TEST_CLI)
   --paseo-dir <path>    Path to the paseo submodule (default: paseo)
   --badge-out <path>    Output path for Shields.io JSON (default: docs/badges/upstream-paseo-tests.json)
   --summary-out <path>  Optional output path for full test summary JSON
@@ -294,7 +294,7 @@ function runSuite(options: CliOptions): { result: SuiteResult; exitCode: number;
   const cliPath = resolve(options.cli);
   accessSync(cliPath, constants.X_OK);
 
-  const tmpDir = mkdtempSync(join(tmpdir(), "turbopaseo-upstream-cli-"));
+  const tmpDir = mkdtempSync(join(tmpdir(), "hexu-upstream-cli-"));
   const jsonOutputPath = join(tmpDir, "run-all.json");
 
   try {
@@ -333,13 +333,13 @@ function runSuite(options: CliOptions): { result: SuiteResult; exitCode: number;
 
 export function buildSummary(
   result: SuiteResult,
-  meta: { paseoCommit?: string; turbopaseoCommit?: string; cliPath?: string; recordedAt?: string } = {},
+  meta: { paseoCommit?: string; hexuCommit?: string; cliPath?: string; recordedAt?: string } = {},
 ): SummaryReport {
   return {
     ...result,
     badge: formatBadge(result.counts),
     ...(meta.paseoCommit ? { paseoCommit: meta.paseoCommit } : {}),
-    ...(meta.turbopaseoCommit ? { turbopaseoCommit: meta.turbopaseoCommit } : {}),
+    ...(meta.hexuCommit ? { hexuCommit: meta.hexuCommit } : {}),
     ...(meta.cliPath ? { cliPath: meta.cliPath } : {}),
     recordedAt: meta.recordedAt ?? new Date().toISOString(),
   };
@@ -373,7 +373,7 @@ if (import.meta.main) {
   if (options.summaryOut) {
     const summary = buildSummary(result, {
       paseoCommit: gitShortHead(options.paseoDir),
-      turbopaseoCommit: gitShortHead(ROOT),
+      hexuCommit: gitShortHead(ROOT),
       cliPath,
     });
     writeJsonFile(options.summaryOut, summary);

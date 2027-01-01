@@ -8,7 +8,7 @@ import { stageBundledPlugins } from "./stage-bundled-plugins.ts";
 
 const roots: string[] = [];
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "tp-aot-"));
+  const root = mkdtempSync(join(tmpdir(), "hexu-aot-"));
   roots.push(root);
   return root;
 }
@@ -17,14 +17,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-test("source digest matches TPUI and covers nested edits and manifest versions", () => {
+test("source digest matches hexu-ui and covers nested edits and manifest versions", () => {
   const dir = fixture();
   mkdirSync(join(dir, "shared"));
   const helper = join(dir, "shared/util.ts");
   writeFileSync(helper, "helper");
   writeFileSync(join(dir, "index.client.ts"), "client");
   const hash = sourceHash(dir);
-  writeFileSync(join(dir, ".turbopaseo-bundled"), "installer marker");
+  writeFileSync(join(dir, ".hexu-bundled"), "installer marker");
   expect(sourceHash(dir)).toBe(hash);
   expect(hash).toBe("1009675ab3108ce8cb260baa7eb06ee242caf2ed7e9e9d70abccbef9f83d342d");
   writeFileSync(helper, "modified");
@@ -37,7 +37,7 @@ test("source digest matches TPUI and covers nested edits and manifest versions",
 });
 
 const linux = test.skipIf(process.platform !== "linux" || process.arch !== "x64");
-linux("builds each staged client once with TPUI entry precedence and writes its checksum", () => {
+linux("builds each staged client once with hexu-ui entry precedence and writes its checksum", () => {
   const release = fixture();
   for (const id of ["tsx", "ts", "jsx", "js", "server"]) {
     const dir = join(release, "src", id);

@@ -77,7 +77,7 @@ function styleOf(props) {
 }
 
 // --- React with HTML tags ---
-/** Gives an HTML tag the props that the elements of TPUI know. */
+/** Gives an HTML tag the props that the elements of hexu-ui know. */
 function toProps(tag, given) {
   const props = Object.assign({}, given);
   const style = styleOf(props);
@@ -102,7 +102,7 @@ const modules = {
   "react/jsx-runtime": { jsx: dshJsx, jsxs: dshJsx, Fragment },
 };
 function requireModule(name) {
-  if (!modules[name]) throw new Error("This plugin needs " + name + ", which TPUI does not have");
+  if (!modules[name]) throw new Error("This plugin needs " + name + ", which hexu does not have");
   return modules[name];
 }
 
@@ -117,7 +117,7 @@ export const document = {
   createElement: () => ({ textContent: "", setAttribute() {}, remove() {} }),
   head: { append: addStyle, appendChild: addStyle },
 };
-globalThis.__tpuiFetch = (url, init) => __call("dsh.fetch", {
+globalThis.__hexuUiFetch = (url, init) => __call("dsh.fetch", {
   url: "" + url,
   method: (init && init.method) || "GET",
   body: init && typeof init.body === "string" ? init.body : null,
@@ -139,7 +139,7 @@ function offerRoutes() {
     __offerAction(ids[i], {
       title,
       input: input && (() => input),
-      run: (given) => globalThis.__tpuiFetch(url, { method, body: method === "GET" ? undefined : JSON.stringify(given) })
+      run: (given) => globalThis.__hexuUiFetch(url, { method, body: method === "GET" ? undefined : JSON.stringify(given) })
         .then((response) => {
           if (!response.ok) throw new Error("The plugin's server answered " + response.status);
           return response.json();
@@ -192,7 +192,7 @@ function configForm(id) {
   });
 }
 
-// The slots that TPUI has a place for.
+// The slots that hexu-ui has a place for.
 const labels = {};
 const sessionProps = () => ({ useProjection: () => undefined });
 const place = (list, id, title, Component, props) => {
@@ -200,7 +200,7 @@ const place = (list, id, title, Component, props) => {
 };
 const slots = {
   "conversation.composer.dock": (entry, C) => place(__composerItems, entry.id, "", C, sessionProps),
-  // TPUI makes a row for each page itself, and takes only its name from here.
+  // hexu-ui makes a row for each page itself, and takes only its name from here.
   "sidebar.panellist": (entry) => { labels[entry.id] = entry.label; },
   main: (entry, C) => place(__screens, entry.key, () => {
     const label = labels[entry.key];
@@ -229,12 +229,12 @@ export default function contribute() {
   const plugin = loaded.factory(requireModule);
   const needs = plugin.inject || [];
   for (let i = 0; i < needs.length; i++) {
-    if (!context[needs[i]]) throw new Error("This plugin needs " + needs[i] + ", which TPUI does not have");
+    if (!context[needs[i]]) throw new Error("This plugin needs " + needs[i] + ", which hexu does not have");
   }
   plugin.apply(context);
   offerRoutes();
   if (__screens.length + __settingsScreens.length + __composerItems.length === 0) {
-    throw new Error("TPUI has no place for what this plugin shows");
+    throw new Error("hexu has no place for what this plugin shows");
   }
 }
 export const createPluginContext = () => ({});
