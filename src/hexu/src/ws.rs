@@ -76,7 +76,7 @@ struct Endpoint {
     password: Option<String>,
     local: bool,
 }
-fn decode(s: &str) -> Result<String> {
+pub(super) fn decode(s: &str) -> Result<String> {
     let mut out = vec![];
     let mut it = s.bytes();
     let invalid = || usage("invalid password encoding in daemon endpoint");

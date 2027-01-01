@@ -23,7 +23,7 @@ import { resources } from "./resources";
 import { compressAliasEntries } from "./aliases";
 import { compressPrompt, scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
-import { microvm, subscriptions, system } from "./system";
+import { microvm, subscriptions, system, repositoryAction } from "./system";
 import { terminals } from "./terminals";
 import { browser, layout, views } from "./views";
 import { runSortieAction } from "./sortie-bridge";
@@ -1221,5 +1221,54 @@ describe("Vibe Mode vibe_options regression and full control coverage", () => {
     expect(() => views(api, bridge, { action: "step_workspace" })).toThrow();
     expect(() => views(api, bridge, { action: "yolo_set" })).toThrow();
     expect((await system(api, bridge, { action: "reload_plugin" })).ok).toBe(false);
+  });
+});
+
+describe("repository plugins", () => {
+  test("all writes require exact confirmation and respect dryRun before staging", async () => {
+    const bridge = new UiBridge();
+    for (const action of ["install_plugin", "link_plugin", "enable_plugin", "disable_plugin", "remove_plugin", "reload_plugin"] as const) {
+      const input = { action, source: "/work/gust", pluginId: "gust" };
+      expect(systemAction.input.safeParse({ ...input, confirm: "yes" }).success).toBe(false);
+      expect((await system({} as PaseoApi, bridge, input)).requiresConfirmation).toBe(true);
+      expect((await system({} as PaseoApi, bridge, { ...input, confirm: true, dryRun: true })).dryRun).toBe(true);
+    }
+  });
+
+  test("a missing window prevents confirmed staging", async () => {
+    let ran = false;
+    const result = await repositoryAction(new UiBridge(), {
+      action: "install_plugin", source: "/work/gust", pluginId: "gust", confirm: true,
+    }, async () => {
+      ran = true;
+      throw Error("unexpected command");
+    });
+    expect(result.ok).toBe(false);
+    expect(ran).toBe(false);
+  });
+
+  test("discovery labels metadata and confirmed links use only the staged path", async () => {
+    const bridge = new UiBridge();
+    const calls: unknown[] = [];
+    bridge.request = async (domain, payload) => {
+      calls.push([domain, payload]);
+      return { ok: true, message: "requested" };
+    };
+    const source = "/work/gust folder";
+    const run: Parameters<typeof repositoryAction>[2] = async (program, args) => {
+      expect(program).toBe("hexu");
+      expect(args.slice(-2)).toEqual(["--", source]);
+      const reply = args[1] === "discover"
+        ? { local: true, plugins: [{ id: "gust", permissions: ["disk"] }] }
+        : { linked: args.includes("--link"), id: "gust", path: "/staged/gust" };
+      return { stdout: JSON.stringify(reply), stderr: "" };
+    };
+    const result = await repositoryAction(bridge, { action: "discover_plugins", source }, run);
+    expect(result.data).toMatchObject({ untrusted: true, local: true, plugins: [{ id: "gust" }] });
+    expect(calls).toHaveLength(0);
+    for (const action of ["link_plugin", "install_plugin"] as const) {
+      await repositoryAction(bridge, { action, source, path: "tools", pluginId: "gust", confirm: true }, run);
+      expect(calls.at(-1)).toEqual(["system", { action, pluginId: "gust", path: "/staged/gust", confirm: true }]);
+    }
   });
 });

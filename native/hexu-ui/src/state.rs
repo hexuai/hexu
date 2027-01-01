@@ -458,6 +458,7 @@ pub struct AppState {
 
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
+    pub sidebar_navigation_height: Option<f32>,
     pub show_right_explorer: bool,
     /// Whether the overview card has no room beside the conversation on screen, and whether it was
     /// opened over it.
@@ -866,6 +867,7 @@ impl AppState {
             clipboard_sync_worker: crate::clipboard_sync::ClipboardSyncWorker::new(),
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
+            sidebar_navigation_height: None,
             show_right_explorer: false,
             overview_floats: false,
             overview_over: false,

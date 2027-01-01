@@ -2,6 +2,7 @@
 
 mod index;
 mod preview;
+mod repo;
 
 use crate::config::{AppConfig, PluginUiMode};
 use crate::display::{home_relative, plural, single_line_summary};
@@ -520,6 +521,9 @@ pub(super) fn show(
     // Without a connection only the plugins of the last one are known.
     let unknown = !view.connected && index.installed == 0;
     group_heading(ui, p, Icon::Puzzle, "Plugins", if unknown { UNKNOWN } else { &count });
+    if let Some(host) = view.repo_host && !cfg!(target_arch = "wasm32") {
+        repo::show(ui, p, view, host, action);
+    }
     if let Some(installing) = view.manager_install {
         card(ui, p, |ui| {
             let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
@@ -1796,7 +1800,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { connected: true, manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
+        let none = PluginsView { connected: true, manager_install: None, repo_host: None, workspace_folder: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -2005,6 +2009,20 @@ mod tests {
     }
 
     #[test]
+    fn repository_form_selects_the_active_workspace_without_installing() {
+        let mut section = Section::new();
+        section.click("Add from repo / folder");
+        section.click("Active workspace");
+        assert!(section.has("/work/gust"));
+        assert!(section.actions.is_empty());
+        section.click("Close repository");
+        assert!(!section.has("/work/gust"));
+        section.connected = false;
+        section.pass(vec![]);
+        assert!(!section.has("Add from repo / folder"));
+    }
+
+    #[test]
     fn plugin_registry_install_requires_confirmation() {
         let mut section = Section::new();
         section.gallery.listings = Some(serde_json::from_value(serde_json::json!([{
@@ -2070,6 +2088,8 @@ mod tests {
             let view = PluginsView {
                 connected: self.connected,
                 manager_install: None,
+                repo_host: self.connected.then_some("local"),
+                workspace_folder: Some("/work/gust"),
                 gallery: &self.gallery,
                 features: crate::protocol::ServerFeatures {
                     plugin_registry: true,

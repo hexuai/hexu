@@ -49,6 +49,7 @@ pub enum Ask {
     CheckPluginUpdates,
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
+    EnablePluginsForRepo(String),
     EnablePluginsForManager(String),
     InstallManager(String),
     /// Keep a typed command locally until the plugin answers.

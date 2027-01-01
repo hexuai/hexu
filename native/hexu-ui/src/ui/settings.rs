@@ -291,6 +291,7 @@ pub enum PluginAction {
     InstallManager,
     Browse,
     Install(String),
+    EnableAndInstall(String),
     CheckUpdates,
     Update(String),
     UpdateAll,
@@ -312,6 +313,8 @@ pub enum PluginAction {
 pub struct PluginsView<'a> {
     pub connected: bool,
     pub manager_install: Option<bool>,
+    pub repo_host: Option<&'a str>,
+    pub workspace_folder: Option<&'a str>,
     pub gallery: &'a crate::plugins::Gallery,
     pub features: crate::protocol::ServerFeatures,
     pub plugins: &'a [PluginListItem],
