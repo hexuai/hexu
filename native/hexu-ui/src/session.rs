@@ -417,6 +417,8 @@ impl Default for WindowView {
 struct SidebarView {
     shown: bool,
     width: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation_height: Option<f32>,
     #[serde(deserialize_with = "lenient")]
     grouping: SidebarGrouping,
     collapsed: BTreeSet<String>,
@@ -430,6 +432,7 @@ impl Default for SidebarView {
         Self {
             shown: true,
             width: 280.0,
+            navigation_height: None,
             grouping: SidebarGrouping::default(),
             collapsed: BTreeSet::new(),
             pinned: BTreeSet::new(),
@@ -572,6 +575,7 @@ impl Session {
             sidebar: SidebarView {
                 shown: state.show_left_sidebar,
                 width: state.left_sidebar_width,
+                navigation_height: state.sidebar_navigation_height,
                 grouping: state.sidebar_grouping,
                 collapsed: state.collapsed_groups.iter().cloned().collect(),
                 pinned: state.pinned_ids.iter().cloned().collect(),
@@ -662,6 +666,7 @@ impl Session {
         state.focus_mode = self.focus_mode;
         state.show_left_sidebar = self.sidebar.shown;
         state.left_sidebar_width = self.sidebar.width;
+        state.sidebar_navigation_height = self.sidebar.navigation_height;
         state.sidebar_grouping = self.sidebar.grouping;
         state.collapsed_groups = self.sidebar.collapsed.into_iter().collect();
         state.pinned_ids = self.sidebar.pinned.into_iter().collect();
@@ -1444,6 +1449,26 @@ mod tests {
         assert!(after.selected_agent_id.is_none());
         after.reopen_tabs("ws".into());
         assert_eq!(after.selected_agent_id.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn sidebar_split_restores_from_session_and_can_be_cleared() {
+        let dir = TempDir::new("sidebar-split");
+        let ctx = egui::Context::default();
+        let mut state = state();
+        write_private(&dir.0, "session.json", br#"{"sidebar":{"width":320}}"#).unwrap();
+        Session::load(&dir.0).restore(&ctx, &mut state, &dir.0);
+        assert_eq!(state.left_sidebar_width, 320.0);
+        assert_eq!(state.sidebar_navigation_height, None);
+
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        for height in [Some(184.0), None] {
+            state.sidebar_navigation_height = height;
+            keeper.save(&ctx, &state);
+            state.sidebar_navigation_height = Some(400.0);
+            Session::load(&dir.0).restore(&ctx, &mut state, &dir.0);
+            assert_eq!(state.sidebar_navigation_height, height);
+        }
     }
 
     #[test]
