@@ -1,0 +1,60 @@
+name: Manager parity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # hexu-ui can change without a commit here.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manager-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  manager:
+    name: Manager reaches hexu-ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # A change to both repositories is checked together if its branches have the same name.
+      - name: Choose the hexu-ui branch
+        id: ui
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/hexuai/hexu-ui "refs/heads/$BRANCH" >/dev/null; then
+            ref=$BRANCH
+          fi
+          echo "Checking against hexu-ui $ref"
+          printf 'ref=refs/heads/%s\n' "$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: hexuai/hexu-ui
+          ref: ${{ steps.ui.outputs.ref }}
+          path: .deps/hexu-ui
+          persist-credentials: false
+          sparse-checkout: |
+            bundled-plugins/manager
+            src
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - name: Install the plugin SDK
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund @getpaseo/plugin@0.23.3 @getpaseo/protocol@0.23.3 zod@4.6.7
+      - name: Test Manager against hexu-ui
+        env:
+          HEXU_UI_DIR: ${{ github.workspace }}/.deps/hexu-ui
+        run: bun test --timeout 60000 ./plugins/manager ./scripts/sync-manager.test.ts
+      - name: Compare the copy in hexu-ui
+        if: ${{ !cancelled() }}
+        run: bun scripts/sync-manager.ts --check .deps/hexu-ui

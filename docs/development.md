@@ -32,6 +32,8 @@ Run the tracked tests, excluding the submodules' own suites. Set `HEXU_UI_DIR`, 
 bun test --timeout 120000 $(git ls-files 'plugins/*.test.ts' 'scripts/*.test.ts' | sed 's|^|./|')
 ```
 
+The `Manager parity` workflow runs the Manager tests on every pull request and once a day against `hexu-ui` `main`, or its branch of the same name. After a change in `plugins/manager`, run `bun scripts/sync-manager.ts` to update the copy in `hexu-ui`, and open both pull requests from branches of the same name. See [Manager coverage](https://github.com/hexuai/hexu-ui/blob/main/docs/testing.md#manager-coverage) for the list of controls it checks.
+
 See [adding a plugin](cookbook/adding-a-plugin.md) for development and packaging, and [adding a backend](cookbook/adding-a-backend.md) for gateway or client integration.
 
 ## Build and test component repositories
