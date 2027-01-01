@@ -132,4 +132,5 @@ export default function contribute(server: PluginServerContext) {
     await api.submit(input.number, revision, input.verdict, input.body);
     return { ok: true as const };
   });
+  return () => {};
 }
