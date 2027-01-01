@@ -20,7 +20,7 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 - Use `bun` over `npm` wherever possible, except in `paseo/` (`npm` + `package-lock.json`).
 - Write scripts in TypeScript (`bun`), not Python.
 - Run heavy builds/benches (`cargo build/test`, Porffor, multi-run benches) on `sortie` VMs wherever possible: `sortie run -d --keep --no-hold shell`, `sortie sync`/`--upload`, `sortie exec`, `sortie cp`/`--download`, `sortie rm` (or `--rm`/`--ttl`).
-- Wrap local and agent Cargo/Zig builds with `gust` (`gust cargo test --locked -j 32`, `gust cargo build --locked -j 32`, `gust zig build`) for verified caching and overflow to enrolled `sortie` workers (`gust workers list`, `gust workers set gust-1 ...`); pass `gust --local` when keeping source local.
+- Wrap local and agent Cargo/Zig builds with `gust` (`HOME=/home/maci gust cargo test --locked -j 64`, `HOME=/home/maci gust cargo build --locked -j 64`, or `CARGO_BUILD_JOBS=64`; `gust zig build`) to saturate enrolled `sortie` workers (`gust workers list`, `gust workers set gust-1 ...`) with concurrent `rustc` and verified caching; pass `gust --local` when keeping source local.
 - `sortie sync` sets old mtimes and never deletes: sync into a fresh dir or `touch` sources and confirm cargo logs `Compiling hexu-ui`.
 - Build `--locked`. Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
 - Push `paseo` commits to `maci0/hexu-paseo` before committing the submodule pin.

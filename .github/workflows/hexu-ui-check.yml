@@ -28,6 +28,10 @@ concurrency:
 env:
   # Nothing reads them here, and they are most of a build.
   CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_TEST_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_LTO: thin
   # Where CI is set, cargo builds incrementally only with this variable. A profile cannot ask for it.
   CARGO_INCREMENTAL: '1'
 

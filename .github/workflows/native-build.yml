@@ -202,7 +202,7 @@ jobs:
         if: inputs.quick
         shell: bash
         run: |
-          printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off OPT_LEVEL=0 >> "$GITHUB_ENV"
+          printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off OPT_LEVEL=0 CODEGEN_UNITS=16 >> "$GITHUB_ENV"
           # The dependencies come from the cache, so those can be optimized.
           mkdir -p ~/.cargo # not on a Mac
           printf '[profile.release.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
@@ -580,6 +580,9 @@ jobs:
           ln -sfn "$ghostty_dir" builds/ghostty-vt
           printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
       - name: Test
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           make hexu-ui-ghostty
           cd native/hexu-ui
@@ -849,6 +852,8 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           PACKAGE_LEVEL: ${{ inputs.quick && '3' || '19' }}
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.quick && 'off' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.quick && '16' || '1' }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           # A Mac has less memory, and a make that knows no -O.
