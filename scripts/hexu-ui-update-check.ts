@@ -65,7 +65,7 @@ const server = createServer((request, response) => {
 });
 server.listen(0, "127.0.0.1", () => {
   const { port } = server.address() as AddressInfo;
-  const env = { ...process.env, RUST_LOG: "warn,hexu-ui=info", HEXU_UI_GITHUB: `http://127.0.0.1:${port}` };
+  const env = { ...process.env, RUST_LOG: "warn,hexu_ui=info", HEXU_UI_GITHUB: `http://127.0.0.1:${port}` };
   const hexu_ui = spawn(program, args, { env, stdio: "inherit", detached: true });
   hexu_ui.on("error", (error) => {
     console.error(`cannot start ${program}: ${error.message}`);

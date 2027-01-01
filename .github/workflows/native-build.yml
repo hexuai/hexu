@@ -331,7 +331,9 @@ jobs:
         run: |
           app=ai.hexu.app
           cp dist/hexu-ui-linux-x64.AppImage "$RUNNER_TEMP/hexu-ui.AppImage"
-          xvfb-run -n 103 node scripts/hexu-ui-update-check.ts dist/hexu-ui-linux-x64.AppImage "$RUNNER_TEMP/hexu-ui.AppImage" & appimage=$!
+          # A home of its own, as only one hexu-ui of a home updates at a time.
+          xvfb-run -n 103 node scripts/hexu-ui-update-check.ts dist/hexu-ui-linux-x64.AppImage \
+            env HEXU_HOME="$RUNNER_TEMP/appimage-home" "$RUNNER_TEMP/hexu-ui.AppImage" & appimage=$!
           before=$(flatpak info --user --show-commit $app)
           timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/new.status" ]; do sleep 1; done'
           cat "$RUNNER_TEMP/new.log"
