@@ -20,6 +20,8 @@ The bundle's `package.json` records the embedded Paseo backend version. Run `hex
 
 The shell installer, Windows installer, and `hexu update` resolve the CLI, app, and gateway versions independently. The CLI [update selector](https://github.com/hexuai/hexu-cli/blob/main/src/updates.rs) selects compatible assets for the host and ignores draft releases. The stable channel excludes prereleases. See [update channels](https://github.com/hexuai/hexu-cli/blob/main/docs/headless.md). For the AppImage and the macOS app, `hexu update` and `install.sh` take the newest version from `hexuai/hexu` or `hexuai/hexu-ui` and report it as `hexu-ui-v*`. Preview availability with `hexu update --check --json`.
 
+Gateway builds can arrive at different times by platform. With GitHub’s release list available, `hexu update` selects the newest gateway release that contains a build for the current host. On macOS, `install.sh` can also check earlier releases when that list is unavailable.
+
 The `hexu-ui` [update selector](https://github.com/hexuai/hexu-ui/blob/main/src/releases.rs) checks the desktop app track for programs and both tracks for desktop packages. When the same package version appears on both tracks, it uses the desktop package release. A [failed-start app release](../guides/hexu-ui.md#when-a-new-version-does-not-start) can be skipped until a user retries it. Publish fixes under a new tag.
 
 Installers that only query the former combined repository no longer find releases there. Use the [current installer](../user/getting-started.md) to upgrade. See [updates and rollback](../guides/daemon.md#updates-and-rollback) for operator commands and [Releasing and CI](../cookbook/releasing-and-ci.md) for publishing procedures.
