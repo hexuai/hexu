@@ -80,7 +80,7 @@ func (b *board) broadcast(msg message) bool {
 		if b.Mode == "join" {
 			return p.send(frame{Op: "post", Text: msg.Text})
 		}
-		if p.subscribed && !p.send(b.live.external(msg)) {
+		if p.subscribed && msg.Source != "[EXTERNAL PEER: "+id+"]" && !p.send(b.live.external(msg)) {
 			b.record("disconnect", id, "slow reader")
 		}
 	}
@@ -89,6 +89,12 @@ func (b *board) broadcast(msg message) bool {
 
 func (b *board) attach(s *session, k key.NodePublic, c net.Conn, name string) *peer {
 	id := k.UntypedHexString()
+	if s.limits[id] == nil {
+		s.limits[id] = rate.NewLimiter(rate.Every(time.Second), 12)
+	}
+	if !s.limits[id].Allow() {
+		return nil
+	}
 	if b.live != s || b.Bans[id] || s.peers[id] != nil || len(s.peers) >= maxPeers {
 		return nil
 	}
@@ -97,9 +103,6 @@ func (b *board) attach(s *session, k key.NodePublic, c net.Conn, name string) *p
 	}
 	p := &peer{key: k, Conn: c, out: make(chan frame, 128), done: make(chan struct{}), name: name}
 	s.peers[id] = p
-	if s.limits[id] == nil {
-		s.limits[id] = rate.NewLimiter(rate.Every(time.Second), 12)
-	}
 	go p.writeLoop()
 	return p
 }

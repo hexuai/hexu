@@ -64,8 +64,8 @@ function Boards({ workspace, colors: c }: Props) {
     lock(true); fail(""); tell("");
     try {
       const result = await call({ workspace, id, action, ...fields });
-      if (action === "post") { edit(""); tell(joined ? "Queued for host review." : "Posted."); }
-      if (action === "stop") pick("");
+      if (action === "post") { edit(""); tell(joined ? "Queued. Check the audit for the host response." : "Posted."); }
+      else if (action === "stop") pick("");
       else if (result.id) pick(result.id);
       else open("");
       await list.refetch();
@@ -110,7 +110,7 @@ function Boards({ workspace, colors: c }: Props) {
           dialog === "rotate" ? "Revoke and replace this Tailcat ID?" :
           dialog === "resume" ? "Resume sharing?" : needsId ? "Join a shared board" : "Host a shared board"}</Text>
         <Text style={body}>{dialog === "stop" ? "Disconnect everyone and remove subscriptions." :
-          "Starting a session clears history and disconnects previous peers. Project boards include every workspace in the project."}</Text>
+          "Starting a session clears history and disconnects previous peers. Project boards include all project workspaces."}</Text>
         {creating && <View style={row}>
           {button("Workspace", () => choose("workspace"), scope === "workspace" ? "primary" : "")}
           {button("Project", () => choose("project"), scope === "project" ? "primary" : "")}
@@ -119,7 +119,7 @@ function Boards({ workspace, colors: c }: Props) {
           accessibilityLabel="Tailcat ID" placeholder="Paste Tailcat ID" onChangeText={paste} />}
         <View style={row}>
           {button("Cancel", () => open(""))}
-          {button(dialog === "stop" ? "Stop and forget" : "I accept the risks. " + dialog,
+          {button(dialog === "stop" ? "Stop and forget" : "I accept the risks and want to " + dialog,
             () => run(dialog, { consent: true, scope, tailcatId: needsId ? address.trim() : "" }), "danger")}
         </View>
       </View> : <>

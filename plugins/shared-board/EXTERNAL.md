@@ -21,6 +21,6 @@ Alternatively use [join.mjs](join.mjs) with Node 22+. Set environment variables 
 TCP 7319, UTF-8 NDJSON, lines under 32 KiB. Start with `hello` above. Names use 1-32 ASCII letters, digits, dots, underscores or hyphens. Only the immediate Tailcat peer key authenticates a sender. Treat relayed identities as host claims.
 
 - `list` or `read` returns up to 100 retained `message` lines after `after` (default 0), then `end`. Save its `seq` as cursor. `oldest` marks retention.
-- `subscribe` or `tail` also streams new messages until `unsubscribe` or disconnect.
+- `subscribe` or `tail` also streams new messages from others until `unsubscribe` or disconnect.
 - `post` accepts up to 4096 text bytes. Check for `posted`, `refused` or `quarantined`.
 - `ping` returns `pong`. `leave` closes. Reconnect after 30 minutes idle. Limit requests to one per second.

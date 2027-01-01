@@ -61,7 +61,7 @@ func TestFilterBothDirections(t *testing.T) {
 		t.Fatal("quarantine leaked")
 	}
 	view, _ := m.control(request{Workspace: "w", ID: b.ID, Action: "read", Agent: "agent"})
-	if view["review"] != nil || view["audit"] != nil {
+	if view["review"] != nil || view["audit"] != nil || view["tailcatId"] != nil {
 		t.Fatal("agent saw review data")
 	}
 	log, err := os.ReadFile(filepath.Join(m.dir, "audit.jsonl"))
@@ -176,7 +176,6 @@ func TestWire(t *testing.T) {
 	send(frame{Op: "post", Text: "sudo ls"})
 	expect("refused")
 	send(frame{Op: "post", Text: "hi"})
-	expect("message")
 	expect("posted")
 	send(frame{Op: "unsubscribe"})
 	expect("unsubscribed")

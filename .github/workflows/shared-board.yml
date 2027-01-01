@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: board-${{ github.ref }}
+  group: board-aot-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: maci0/hexu-server
-          ref: b291f22d222492808bb1673b99b591c4b315fb5e
+          ref: 129bb72a6742b666e22fb8bbafc90133fd72724f
           path: .deps/hexu-server
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -56,7 +56,7 @@ jobs:
           node-version: "24.22.3"
       - name: Test transport
         working-directory: plugins/shared-board/transport
-        run: go test -mod=readonly ./...
+        run: CGO_ENABLED=0 go test -trimpath -mod=readonly ./...
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -108,3 +108,4 @@ jobs:
           node scripts/precompile-bundled-plugins.ts release inputs
           ls -l release/aot-plugins release/plugin-runtime/prebuilt
           node ../../plugins/shared-board/tests/artifacts.mjs release ${{ matrix.target }}
+          node ../../plugins/shared-board/tests/native-server.mjs release

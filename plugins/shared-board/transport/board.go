@@ -193,7 +193,7 @@ func (b *board) view(r request, detail bool) result {
 		slices.Sort(peers)
 	}
 	out := result{"id": b.ID, "mode": b.Mode, "scope": b.Scope, "status": b.status, "policy": b.Policy, "subscribed": b.Subs[r.Agent]}
-	if detail {
+	if detail && r.Action != "read" {
 		out["tailcatId"] = id
 		out["peers"] = peers
 		if r.Agent == "" {

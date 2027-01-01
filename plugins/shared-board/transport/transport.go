@@ -92,8 +92,6 @@ func (b *board) start(id string) {
 			defer b.store.mu.Unlock()
 			if b.live == s {
 				b.pause()
-				b.messages = nil
-				b.review = nil
 				b.status = "disconnected"
 				b.record("disconnected", "", "")
 			}

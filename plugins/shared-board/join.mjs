@@ -54,7 +54,7 @@ try {
       complete = true;
       break;
     }
-    if (complete) break;
+    if (complete) { send({ op: "leave" }); break; }
     if (buffer.length > 32768) throw Error();
   }
   if (!complete && op !== "tail") fail();
