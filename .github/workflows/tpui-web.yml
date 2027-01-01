@@ -1,29 +1,30 @@
-name: Website
+name: TPUI Web
 
-# Refresh download links after tag builds on all three release tracks.
+# Builds the WebAssembly client, which hexu.ai serves as its live demo.
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
+    paths: &paths
+      - 'native/tpui/web/**'
+      - 'native/tpui/src/**'
+      - 'native/tpui/Cargo.toml'
+      - 'native/tpui/Cargo.lock'
+      - 'native/tpui/build.rs'
+      - '.github/actions/cargo-cache/**'
+      - '.github/workflows/tpui-web.yml'
   pull_request:
-    paths: ['site/**', 'native/tpui/web/**', 'native/tpui/src/**', 'native/tpui/Cargo.toml', 'native/tpui/Cargo.lock', 'native/tpui/build.rs', 'tp/updates.ts', 'docs/**', 'README.md', '.github/workflows/pages.yml']
-  workflow_run:
-    workflows: ['Porffor release', 'TPUI release', 'TP release']
-    types: [completed]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Give each release-triggered refresh its own group so branch pushes cannot cancel it.
 concurrency:
-  group: >-
-    pages-${{ github.event_name == 'workflow_run' && github.run_id || github.ref_type == 'tag' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_run' && github.ref_type != 'tag' }}
+  group: tpui-web-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v') || startsWith(github.event.workflow_run.head_branch, 'tp-v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -80,37 +81,8 @@ jobs:
         run: make tpui-web-check
       - name: Build TPUI Web
         run: make tpui-web
-      - name: Test the build script
-        run: bun test ./site
-      - name: Build the site
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REQUIRE_WEB_APP: "1"
-        run: bun site/build.ts
-      - name: Verify bundled browser app
+      - name: Verify the browser app
         run: |
-          test -s builds/site/app/index.html
-          test -s builds/site/app/tpui_web.js
-          test -s builds/site/app/tpui_web_bg.wasm
-          grep -q 'href="app/?demo"' builds/site/index.html
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-        if: github.event_name != 'pull_request'
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: builds/site
-
-  deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
-    concurrency: pages-deploy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          test -s builds/tpui-web/index.html
+          test -s builds/tpui-web/tpui_web.js
+          test -s builds/tpui-web/tpui_web_bg.wasm
