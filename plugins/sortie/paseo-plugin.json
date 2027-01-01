@@ -7,12 +7,12 @@
     "description": "Sortie VM session counts by machine, backend, and profile."
   },
   "managerActions": {
-    "sessions.list": { "description": "List Sortie sessions. Send job 0 to refresh. While pending is true, send the returned job number again.", "effect": "read" },
-    "sessions.saved-log": { "description": "Read the saved run log of a session.", "effect": "read" },
-    "sessions.load": { "description": "Measure CPU, memory and disk of up to 12 sessions. This can wake a sleeping machine." },
+    "sessions.list": { "description": "List Sortie sessions. Job 0 refreshes; while pending, resend the returned job number.", "effect": "read" },
+    "sessions.saved-log": { "description": "Read a session's saved run log.", "effect": "read" },
+    "sessions.load": { "description": "Measure CPU, memory and disk of up to 12 sessions. Can wake sleeping machines." },
     "terminals.workspaces": { "description": "Find workspaces that can open a Sortie terminal.", "effect": "read" },
-    "terminals.profiles": { "description": "List the launch profiles.", "effect": "read" },
-    "terminals.start": { "description": "Open a terminal that attaches to, syncs, follows, launches, stops, resumes or releases a session." },
+    "terminals.profiles": { "description": "List launch profiles.", "effect": "read" },
+    "terminals.start": { "description": "Open a terminal to attach to, sync, follow, launch, stop, resume or release a session." },
     "manager.open": { "hidden": true }
   },
   "requirements": { "paseo": ">=0.22.4" }
