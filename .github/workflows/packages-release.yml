@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   source:
-    runs-on: &runner ${{ vars.HEXU_SORTIE_RUNNER == '1' && github.event_name != 'pull_request' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: &runner ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     outputs:
       tag: ${{ steps.source.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
@@ -46,7 +46,7 @@ jobs:
       matrix:
         format: [AppImage, flatpak, dmg]
     # Flatpak needs a disposable host with user namespaces and a clean user installation.
-    runs-on: ${{ matrix.format != 'flatpak' && vars.HEXU_SORTIE_RUNNER == '1' && github.event_name != 'pull_request' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.format != 'flatpak' && vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     defaults:
       run:
