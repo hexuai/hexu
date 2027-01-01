@@ -2,6 +2,10 @@
   "id": "sortie",
   "name": "Sortie",
   "description": "Browse Sortie sessions and saved run logs on your Paseo host.",
+  "media": [
+    "assets/screenshot-sessions.png",
+    "assets/screenshot-launch.png"
+  ],
   "managerSummary": {
     "id": "sortie",
     "description": "Sortie VM session counts by machine, backend, and profile."

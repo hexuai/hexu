@@ -2,6 +2,8 @@
 
 Agent screen control via [Cua Driver](https://cua.ai) (host screen or container Linux desktop) with live view+user takeover.
 
+![Computer Use showing both desktop previews with the private desktop selected and a Take control button](assets/screenshot-desktops.png)
+
 ## Install
 
 Bundled with hexu. To install from a checkout on a compatible daemon (0.23.0+), enable **Settings → Plugins** and run from the repo root: `hexu plugin add "$PWD/plugins/cua-driver" --enable` (or `paseo plugin install "$PWD/plugins/cua-driver"` on upstream Paseo). In hexu: **Computer Use** Explorer tab, active composer pill, **Explorer: Computer Use** command. Web/mobile: workspace panel+sidebar screen.

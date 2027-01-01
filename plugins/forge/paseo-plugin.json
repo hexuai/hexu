@@ -2,5 +2,6 @@
   "id": "forge",
   "name": "Forge",
   "description": "Review GitHub pull requests and GitLab merge requests.",
+  "media": ["assets/screenshot-inbox.png"],
   "requirements": { "paseo": ">=0.23.0" }
 }

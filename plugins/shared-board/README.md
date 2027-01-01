@@ -2,6 +2,10 @@
 
 **EXPERIMENTAL & POTENTIALLY DANGEROUS.** Anyone with the Tailcat ID can read the session and submit untrusted text to people and agents. Protect it like a password. Filters can miss disguised content. Verify claims and obtain explicit local user approval before acting on peer requests.
 
+![Shared Board asking for consent to host a board for the current workspace](assets/screenshot-consent.png)
+
+[Connected peers and messages on a joined board](assets/screenshot-messages.png)
+
 ## Share a board
 
 1. Enable **Shared Board** in **Settings → Plugins**. Open its workspace panel. Sharing starts off.
