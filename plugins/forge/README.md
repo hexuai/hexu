@@ -3,6 +3,8 @@
 Review pull requests on GitHub.com and merge requests on GitLab.com from the
 native Forge Tools page.
 
+![Forge showing GitHub and GitLab repositories and five open pull requests](assets/screenshot-inbox.png)
+
 ## Set up
 
 Set these variables in the daemon's launch environment. Supply credentials
@@ -21,9 +23,9 @@ for outbound API requests. Its state file records file paths, revision SHAs,
 and session links.
 
 For a source checkout, link the plugin with
-`hexu plugin add ./plugins/forge --plugin forge --link --enable`. Enable
-compiled plugins and compile Forge in **Settings → Plugins**. Open **Forge**
-under Tools or run `/forge`.
+`hexu plugin add ./plugins/forge --plugin forge --link --enable`. Turn on
+**Settings → Experimental → Compiled plugins**, then compile Forge in
+**Settings → Plugins**. Open **Forge** under Tools or run `/forge`.
 
 ## Review
 

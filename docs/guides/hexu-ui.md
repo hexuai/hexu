@@ -1,6 +1,6 @@
 # hexu desktop guide
 
-Native Rust desktop app (fastframe, egui, wgpu) for coding agents across pluggable [backends](../reference/backends.md): run agents and review work beside terminals or browsers. Screenshots show demo data.
+Run coding agents across [backends](../reference/backends.md) and review work beside terminals or browsers. Native Rust (fastframe, egui, wgpu). Screenshots use demo data.
 
 [All docs](../README.md) · [Daemon](daemon.md) · [Mobile](https://github.com/maci0/hexu-ui/tree/main/mobile)
 
@@ -14,7 +14,7 @@ Native Rust desktop app (fastframe, egui, wgpu) for coding agents across pluggab
 
 ## Install or build
 
-Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases](https://github.com/maci0/hexu-ui/releases). [UI and daemon release separately](../releases/releases.md#release-tracks), so check each component in its own repository.
+[Download hexu](https://hexu.ai/#install). Verify `.sha256` against [UI releases](https://github.com/maci0/hexu-ui/releases). Check each [independent release](../releases/releases.md#release-tracks) in its own repository.
 
 | Platform | Steps and requirements |
 | --- | --- |
@@ -23,27 +23,25 @@ Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases
 | macOS 13+ | Universal `hexu-ui-macos.dmg`; run `hexu.app` or drag to Applications. Unnotarized: **System Settings → Privacy & Security**. |
 | Windows 10+ x64 | `hexu-ui-windows-x64.exe` from writable folder (in-place updates). Unsigned: verify SHA-256; in Edge choose **… → Keep**, then **Delete ⌄ → Keep anyway** (on launch: **More info → Run anyway**). State: `%APPDATA%\hexu-ui`, `%LOCALAPPDATA%\hexu-ui`. |
 
-**Install hexu** ([wizard](#setup-wizard) or **Settings → Updates**; check card destination): adds Start Menu (Windows) / app menu (Linux), copies to `/Applications` or `~/Applications` (macOS). Or run [`install.sh`](../../install.sh) (Linux/macOS).
+Select **Install hexu** in the [wizard](#setup-wizard) or **Settings → Updates**. Check the destination first. This adds Windows Start/Linux app menu entries or copies to `/Applications` or `~/Applications` on macOS. Linux/macOS also support [`install.sh`](../../install.sh).
 
-Keeps existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`); SHA-256 checks downloads. Failed download keeps app; retry via **Retry hexu CLI** when online. No `PATH` change needed. **Not now** hides for session; **Don't ask again** saves.
+Downloads use SHA-256. Existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`) stays. No `PATH` change needed. Failed downloads leave the app installed. Select **Retry hexu CLI** online. **Not now** dismisses for this session, **Don't ask again** permanently.
 
 ### Updates
 
-The app looks for releases of itself, `hexu`, and `hexu-server` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+Shortly after launch and every 6 h, hexu checks `hexu-ui`, `hexu` and `hexu-server`. The bottom-left notice and **Settings → Updates** show available or ready versions.
 
-- Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
-- Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
-- Zen Mode, Settings and open dialogs hide it.
-
-**Settings → Updates → Update and restart automatically** (on by default) installs new `hexu-ui` releases after a SHA-256 check and restarts after 3 s without input. `hexu` and `hexu-server` are updated only after a click. For source builds, the switch only covers restarting into a new build.
+- Click to update and restart. **Daemon reloads can stop agents** and require confirmation.
+- **Dismiss** hides the notice until another version. Zen Mode, Settings and dialogs hide it temporarily.
+- **Update and restart automatically** defaults on. After SHA-256 verification, `hexu-ui` installs and restarts after 3 s idle. Source builds only restart into new builds. CLI and server updates require clicks.
 
 #### When a new version does not start
 
-If a new `hexu-ui` ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
+If `hexu-ui` exits before displaying its window for one second, hexu restores and starts the previous version. For a windowless hang, end it manually and relaunch. The notice and **Settings → Updates** identify the skipped version. **Try again** reinstalls it.
 
-hexu keeps its current version and the 3 before it: in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) when `hexu` installed it, otherwise under `~/.hexu/ui/versions/`.
+hexu keeps the current and 3 previous versions in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) for `hexu` installs, otherwise `~/.hexu/ui/versions/`. Flatpak and source builds lack automatic rollback. For Flatpak use `flatpak update --commit`.
 
-A version that hangs without a window is not ended. End it and start hexu again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
+### Build from source
 
 [Source build](https://github.com/maci0/hexu-ui) (Rust 1.98+, Zig 0.17+):
 1. `make release` (or `make release HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
@@ -54,23 +52,23 @@ Swift AppKit shell: [macOS builds](https://github.com/maci0/hexu-ui/tree/main/ma
 
 ### Deep links
 
-hexu accepts `hexu://` and `paseo://` with the same routes. Scheme names are case-insensitive. Run `hexu-ui "hexu://settings/connection"` to open Connection settings. If hexu is running, the existing window handles the link.
+`hexu://` and `paseo://` share routes and case-insensitive scheme names. `hexu-ui "hexu://settings/connection"` opens Connection settings in the existing window if available.
 
-Use `hexu://` for links that should open hexu from another app. The Linux and Windows installers preserve an existing handler for `paseo://`. Linux packages advertise both schemes through their desktop entries, and macOS through the app bundle.
+Use `hexu://` from other apps. Linux and Windows installers preserve existing `paseo://` handlers. Linux desktop entries and macOS bundles advertise both schemes.
 
 ## Setup wizard
 
-Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
+Opens on first launch. Reopen via **Settings → Setup wizard** or Command Center.
 
-1. Pick [settings level](#find-a-setting) (permissions unchanged).
-2. Answer **How do you use AI?** (**Just getting started**, **Daily builder**, **Orchestrating a fleet**, or **Daredevil**) to set starting sidebar tools, CPU activity, FPS HUD, and (for **Daredevil**) experimental features without arming YOLO mode. Toggle any tool later in **Settings → Plugins**; rerunning setup keeps manual tool edits unless you pick an option.
-3. Keep connection, **Install and start** locally, connect remotely, or **Skip for now** (offline).
-4. Check detected tools/logins (`PATH`, Homebrew, winget, MSYS2; paths shown). None found: pick one → **Install and set up** (check Node.js/npm; **Installation details** shows manual command). Verifies download, rescans.
-5. Per tool: **Reuse** (copies file login to private local Subscriptions profile; originals untouched, re-login on expiry), **Sign in fresh** (Keychain or older Subscriptions plugin), or **Skip**. Remote accounts: host [Subscriptions](#subscriptions).
-6. Preview layout, **Feel**, send shortcut, alerts. [Playful or Calm](#playful-or-calm) sets the playful extras. **Enable dictation** downloads model (language/hardware); **Show advanced settings** picks provider, model, device.
-7. Review → **Finish** (saves desktop prefs). **Choose sessions** opens importer.
+1. Choose a [settings level](#find-a-setting). Permissions stay unchanged.
+2. **How do you use AI?** sets initial sidebar tools, CPU activity and FPS HUD. **Just getting started**, **Daily builder**, **Orchestrating a fleet** and **Daredevil** are available. Daredevil also enables experiments without arming YOLO. Adjust **Settings → Plugins** later. Rerunning preserves manual edits unless you select a preset.
+3. Keep the connection, **Install and start** locally, connect remotely or **Skip for now** (offline).
+4. Review detected tools, paths and logins (`PATH`, Homebrew, winget, MSYS2). If none, check Node.js/npm and choose **Install and set up**. hexu verifies downloads and rescans. **Installation details** gives the manual command.
+5. **Reuse** copies file logins into private local Subscriptions profiles, preserving originals. Sign in again on expiry. Alternatively **Sign in fresh** (Keychain or older Subscriptions plugin) or **Skip**. Manage remote accounts in host [Subscriptions](#subscriptions).
+6. Preview layout, [**Feel**](#playful-or-calm), send shortcut and alerts. **Enable dictation** downloads a language/hardware-matched model. **Show advanced settings** selects provider, model and device.
+7. Review and **Finish** to save desktop preferences. **Choose sessions** opens import.
 
-Connection, install, account, and voice edits apply immediately; **Leave without saving** keeps them.
+**Leave without saving** keeps immediate connection, installation, account and voice changes.
 
 **Review switch**: check [compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the [same backend home](daemon.md#shared-paseo-home).
 
@@ -79,14 +77,14 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 ### Playful or Calm
 
-**Feel** in the layout step sets the defaults of the settings that only entertain. **Calm** turns off:
+**Feel** changes entertainment defaults only. **Calm** disables both below.
 
 | Setting | Turn it on again |
 | --- | --- |
 | Agent Arena duel and its sounds | **Settings → Animations & effects → Arena visualizations** or **Show visualizations** on the Agent Arena page |
 | Home animation | **Settings → Animations & effects → Home animation** |
 
-**Playful** (default) keeps them as they are. Either answer preserves your interface motion, activity indicator and alert settings. Running setup again keeps changes made since, unless you change the answer. Going from **Calm** to **Playful** turns both on.
+**Playful** (default) preserves both unless switching from **Calm**, which enables both. Reruns preserve later edits unless you change answers. Neither choice changes motion, activity indicators or alerts.
 
 ![The Feel choice with Calm selected, beside a preview of the home page](../images/onboarding/hexu-ui-setup-feel.webp)
 
@@ -109,7 +107,7 @@ Links and search results open their page at any level and raise the level when n
 
 **Notifications**: **Standard** (selected events), **Needs input** (questions/permissions), **Quiet** (desktop silent; phones alert). **Hide notification previews** replaces titles/messages with generic notice. **Send test notification** checks delivery.
 
-Toasts above the message box report results inside the window. A toast stays while the pointer rests on it; errors and warnings stay longer and can be dismissed.
+Toasts above the composer pause on hover. Errors and warnings last longer and allow dismissal.
 
 Daemon-wide (when supported):
 - **Agents → Check provider usage**: polls account usage.
@@ -120,23 +118,23 @@ Daemon-wide (when supported):
 
 ## Connect to a daemon
 
-Leave running daemons alone. To start locally, run `hexu start` ([hexu](daemon.md#installation)). `hexu-ui` also connects to custom [backends](../reference/backends.md) or existing Paseo daemons (`paseo daemon start` or archived `paseo-bun daemon start`).
+Leave running daemons alone. For local startup use [`hexu start`](daemon.md#installation), `paseo daemon start` or archived `paseo-bun daemon start`. [Custom backends](../reference/backends.md) also work.
 
-Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when the local backend supports it.
+Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`) or `hexu-ui --url ws://<host>:<port>/ws`. Linux/macOS switch automatically to TP3 Unix socket + SHM on supported local backends.
 
-hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
+Tabs, groups and splits restore per daemon. The sidebar picker shows live status (**Unknown** without presence). **?** shows connection, UI build and daemon version. If unresponsive, check [status/logs](daemon.md#diagnostics).
 
-[Pair devices](daemon.md#pair-another-device): **Settings → Connection → Show pairing QR code** (or **Copy pairing link**). Hides on leaving Connection; excluded from clipboard sync.
+[Pair devices](daemon.md#pair-another-device) via **Settings → Connection → Show pairing QR code** or **Copy pairing link**. Pairing details hide on leaving Connection and stay out of clipboard sync.
 
 ### Daemon compatibility
 
-See [Paseo backend compatibility](../reference/paseo-compatibility.md) for connection paths, daemon capabilities, and shared storage with the `hexu-paseo` backend and upstream Paseo, or [`hexu-ui` backends](../reference/backends.md) for custom servers.
+[Paseo paths, capabilities and shared storage](../reference/paseo-compatibility.md) · [Custom servers](../reference/backends.md)
 
 ### Local daemon control
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-If `hexu` is missing, choose **Install hexu CLI**. The app verifies the download with SHA-256 and refreshes the daemon status after installation. **Install hexu CLI and daemon** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
+Missing `hexu`? **Install hexu CLI** verifies SHA-256 and refreshes status. **Settings → Updates → Install hexu CLI and daemon** and wizard **Install and start** fetch a missing CLI first.
 
 1. Compare **hexu (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
@@ -150,7 +148,7 @@ hexu **Start**, **Reload** (worker only; update launcher or Restart if missing),
 
 **+** opens libghostty-vt terminal or browser; all connected clients (desktop, mobile, and compatible Paseo clients) share terminals (size/colors follow last active).
 
-Drag agent, terminal, browser, or Computer Use tab to pane edge to split; drop header on pane center to swap. Right-click: split, **Show in place of**, close. Drag the boundary to resize panes. In **Settings → Text and layout**, set **Split pane gap** from 0 to 12 px (reset restores 2 px).
+Drag agent, terminal, browser or Computer Use tabs to edges to split. Drop headers on centers to swap. Right-click to split, **Show in place of** or close. Drag dividers to resize. **Settings → Text and layout → Split pane gap** allows 0–12 px (reset 2 px).
 
 | Action | Default (`Cmd` on macOS) |
 | --- | --- |
@@ -181,7 +179,7 @@ Direct or [SSH](daemon.md#connect-over-ssh-hexu-ssh). Resumes from last received
 
 Right-click links to copy or pick built-in/external (default: **Settings → Chat → Links**; `Ctrl`/`Cmd`-click opens externally).
 
-Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` tools (incl. frames) in daemon settings or empty browser tab. Agent popups open in background tabs; hexu denies and reports page confirm/prompt dialogs under agent control; you can answer them when interacting with the page yourself.
+Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` tools (including frames) in daemon settings or an empty browser tab. Agent popups open in background tabs. hexu denies and reports agent-controlled page prompts and confirmations. Answer them during manual interaction.
 
 ## Skills
 
@@ -210,19 +208,13 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `manager` on, the pinned row sits above the sidebar or vertical tabs. Shift-click to keep the current view alongside Manager.
+With `manager` enabled, Shift-click the pinned row above the sidebar or vertical tabs to open Manager alongside the current view.
 
-Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
+Hold `Ctrl+Space` and release, or tap once to start and again to finish. Transcription sends automatically unless [review is enabled](#budgets-and-voice). During recording, **×** removes captured UI attachments such as selected chat text. `Esc` cancels before sending.
 
-hexu carries out interface commands itself, without a turn of the Manager. Say e.g. “turn on Vibe Mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”. While you speak, a line with a lightning icon shows the command it understood. The command runs when you release the keys. If you tapped to record, it runs after 0.8 seconds of silence. hexu only does this when it understands every word. Questions, conditions and anything that stops, closes, archives or approves go to the Manager. Your next message tells the Manager what hexu did. Turn this off with **Settings → Manager → Instant commands**.
+**Settings → Manager → Instant commands** lets hexu execute fully understood interface commands locally. Watch the lightning preview. Release to execute, or wait 0.8 seconds in silence after tap recording. Try “turn on Vibe Mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”.
 
-#### Find slow and failed requests
-
-`hexu-ui --manager-log` reports how long `Ctrl+Space` requests took at each step, from the first word to the finished action. It lists the slowest requests, recent failures and simple requests that an instant command could cover. `hexu-ui --manager-log --json` prints every record: the text, live-text corrections, model, effort, context size, reasoning time, each tool and window action with its result, and whether you asked again.
-
-hexu keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in its state folder, at most about 8 MB, readable only by you. It never sends the log anywhere. Times to the Manager's reply need its row pinned or its chat open. Turn the log off with **Settings → Manager → Log Manager requests** (Expert).
-
-See [Review before sending and recording limits](#budgets-and-voice).
+Questions, conditions, incomplete matches and stop/close/archive/approval requests go to Manager. Your next message reports local actions. Disable Instant commands to send interface commands to Manager too.
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Hive, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -231,6 +223,14 @@ Manager can inspect current settings, open **Execution timeline** or **Auto-opti
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/manager/README.md#action-reference) and [live window access](../../plugins/manager/README.md#live-hexu-requests).
+
+#### Find slow and failed requests
+
+- `hexu-ui --manager-log` shows `Ctrl+Space` stage times from first word through action, slowest requests, recent failures and potential instant commands.
+- `hexu-ui --manager-log --json` includes all records with text, live corrections, model, effort, context size, reasoning time, tool and window actions/results, and repeat requests.
+- Reply timing requires pinned Manager or open chat. State files `manager-requests.jsonl` and `manager-requests.1.jsonl` stay local, user-only (~8 MB total). Disable under **Settings → Manager → Log Manager requests** (Expert).
+
+[Recording limits and review](#budgets-and-voice)
 
 ### Agent profiles
 
@@ -288,19 +288,17 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Choosing a workspace
 
-Hive and new schedules list pinned workspaces first, then project groups in sidebar order (Agent Arena uses same outside a workspace; schedules also include project folders without workspaces). Filter by name, project, branch, or path; `Up`/`Down`, `Enter` selects, `Esc` keeps current.
+Hive, new schedules and Agent Arena outside workspaces list pinned workspaces first, then projects in sidebar order. Schedules include project folders without workspaces. Filter name/project/branch/path. Navigate with `Up`/`Down`, select with `Enter` or keep current with `Esc`.
 
 ### Schedules
 
-**Tools → Schedules**: schedules start a new agent per run; heartbeats return to an existing agent.
+**Tools → Schedules** starts fresh agents per run. Heartbeats revisit existing agents.
 
-1. **New schedule** → task (name optional).
-2. **Runs in**: pick [workspace or project folder](#choosing-a-workspace), assistant, cadence, time zone → **Save**.
-3. Row shows destination; expand for **Workspace** link. Search by workspace, project, or directory.
+1. **New schedule** → enter task and optional name.
+2. Under **Runs in**, choose [workspace or project folder](#choosing-a-workspace), assistant, cadence and time zone.
+3. Either form’s **Compress** shortens drafts via Manager. Review before **Save**.
 
-In either schedule form, choose **Compress** below the task to shorten the draft with Manager. Review the result before saving.
-
-Use **Run now**, pause, or resume.
+Search workspace, project or directory. Expand destination rows for the **Workspace** link. **Run now**, pause or resume.
 
 ### Importing sessions
 
@@ -314,7 +312,7 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 ### Agents and changes
 
 - `Ctrl+Shift+I` visits the next agent needing attention without answering its request; `Ctrl+Alt+Enter` sends and advances (`Cmd` on macOS). Right-click → **Open beside conversation** compares chats.
-- `Esc` first closes what is open: it clears or leaves a field, answers an inline question with **Keep**, or closes a thread or details in the right panel. With nothing open it stops the running agent.
+- `Esc` clears/exits fields, answers inline questions with **Keep**, or closes right-panel threads/details. **With nothing open, it stops the running agent.**
 - Drag across blocks to copy one Markdown selection; click checkboxes to toggle locally.
 - **Waiting on command** (above composer) shows foreground command and elapsed time; **Stop** cancels.
 - **Changes**: click diff line to append location + text to draft (`Esc`/outside closes). **Turn edits** shows per-turn patches.
@@ -334,33 +332,31 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 **Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. With the duel visible, use **Show all** to expand a reply.
 
-Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Animations & effects → Motion**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
-With the duel hidden, Agent Arena shows the verdict, the judge’s reason, and the question above both answers. Use **Read full judge’s comparison** when available to see the judge’s detailed assessment. The answer cards show each agent’s model, effort, status, and elapsed time, including time spent waiting for input. Token counts and cost appear when the daemon reports them. Narrow windows stack the cards. If the judge’s reply has no recognizable winner or tie, Agent Arena shows the reply under **No clear verdict**.
+Without the duel, the verdict, reasoning and question precede both answers. Unrecognized outcomes show the judge’s reply under **No clear verdict**. Select **Read full judge’s comparison** when available. Cards show model, effort, status, elapsed time including input waits, and daemon-reported tokens/cost. Narrow windows stack cards.
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/hexu-ui-arena.png)
 
 ## Hive
 
-**Tools → Hive** splits work in one workspace (shared permissions, possible charges). Keep hexu open to launch agents; runs resume on reopen.
+**Tools → Hive** splits work within one workspace. Agents share permissions and may incur charges. Keep hexu open for launches. Runs resume on reopening. Both tab layouts remember Hive alongside Chat and Arena per workspace.
 
-Hive opens alongside Chat and Arena in either tab layout. hexu remembers the open Hive tab for each workspace.
+1. Describe the task, choose [workspace](#choosing-a-workspace) and check provider/model.
+2. Git defaults to a worktree from the default branch. Uncheck **Create a new worktree for this run** to stay in place.
+3. [**Run options**](../images/screenshots/hexu-ui-spydr-launch.webp) sets this run’s split depth (default 3). **High workload** estimates tasks before retries. Daemon-wide defaults are 4 agents, 1 worker/task and 40 tasks/run.
+4. **Start** (`Ctrl+Enter`, `⌘ Enter` on macOS). Failed worktree creation leaves the draft open without starting. Sidebar counts active runs and those awaiting approval.
+5. Switch **Activity** to **Execution timeline** for nested tasks, attempts and reviews by start time/duration.
+6. Select tasks or use arrows for results, reviews and chats. In **Hive**, `Enter` without selection opens the root. Right-click to inspect or open available agent chats.
+7. Approve results or request changes with feedback. `N` starts a draft.
 
-1. Describe task, pick [workspace](#choosing-a-workspace), check provider/model.
-2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
-3. [**Run options**](../images/screenshots/hexu-ui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
-4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
-5. Switch from **Activity** to **Execution timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
-6. Select a task or use the arrows for results, reviews and chats. In **Hive** view, press `Enter` with no selection to open the root task.
-7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
+Multiple workers receive answer-only instructions prohibiting file edits. Finished chats archive unless **Keep chats** is enabled.
 
-Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
+Settings autosave per daemon. **Models** overrides role defaults. **Presets** immediately replace assignments and may change the default model. Disable Hive in **Settings → Plugins**.
 
-Hive settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Hive in **Settings → Plugins**.
+Hive and the picker share weekly scores from `models.dev/models.json` without opening **Statistics** or sending usage. The last valid snapshot stays private in state file `model-benchmarks.json`. Hive compares matching benchmarks and versions, falling back to built-in Artificial Analysis scores.
 
-Hive and the model picker share benchmark scores. hexu refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. hexu saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Hive compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
-
-**Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
+**Reset this run** clears draft depth and split request only. Icons reset individual defaults. **Limits → Reset splitting and work** resets both across runs, preserving review and models.
 
 ![A top-level Queen task split into honeycomb subtask cells, with busy bees at work](../images/screenshots/hexu-ui-spydr.png)
 
@@ -370,11 +366,11 @@ The starred **Paseo** row stays at the top of the process list.
 
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
-Auto-optimize is off by default and applies to local, non-Flatpak sessions. Enable **Settings → Experimental → Auto-optimize**, then tick **Auto-optimize** above the process list. Sustained CPU, memory, disk I/O, or free space pressure lowers scheduling priority for **Low**, **Background**, and heavily loaded **Normal** agents. **Normal** is the default. Focused and **High** priority agents stay responsive.
+Auto-optimize defaults off and requires a local non-Flatpak session. Enable **Settings → Experimental → Auto-optimize**, then check **Auto-optimize** above processes. Sustained CPU, memory, disk I/O or free-space pressure deprioritizes **Low**, **Background** and heavily loaded **Normal** agents (default priority). Focused and **High** agents stay responsive.
 
-Click the status badge or open **Auto-optimize** to see current pressure, policy thresholds, and the latest 200 decisions from this hexu session. Filter for actions, restores, or skipped and failed changes. The badge and log show scheduling limits and background errors. **Restore** sets an agent to **High** priority. Use its priority control in **Running** to change it back.
+The badge and **Auto-optimize** log show pressure, thresholds, limits, errors and this session’s latest 200 decisions. Filter actions, restores, skips or failures. **Restore** assigns **High**. Change back under **Running**.
 
-Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings. After a crash, hexu checks its private restore journal and skips reused PIDs. Linux uses writable workspace weights for isolated agents only. Without nice-restore rights or writable CPU weights, hexu can lower I/O priority only.
+Disabling, disconnecting or quitting restores scheduling. Crash recovery checks a private journal and skips reused PIDs. Linux uses writable workspace weights only for isolated agents. Without nice-restore rights or writable CPU weights, only I/O priority can drop.
 
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/hexu-ui-resources.png)
 
@@ -390,11 +386,10 @@ First scan reads all transcripts and daemon history (minutes); refreshes every 5
 
 ## Budgets and voice
 
-Hold `Space` in an empty chat or **New workspace** composer and release to send after transcription. hexu sends to the chat or new-chat target where you started recording and uses its usual Enter send behavior. If that draft has text or attachments when transcription finishes, hexu adds the transcript to the draft. Press `Esc` to cancel before sending. In chat or on **New workspace**, `Ctrl+D` toggles recording and inserts the transcript for you to send.
-
-Turn on **Review before sending** under **Settings → Voice → Dictation** to keep chat hold-`Space` and Manager `Ctrl+Space` dictation in a draft until you send it. Manager keeps the remaining attachments with its draft.
-
-Toggle dictation stays on through pauses until you stop it. hexu shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe Mode's hands-free setting sends after 10 seconds of silence.
+- In empty chat or **New workspace** composers, hold `Space` and release. Transcription uses normal Enter behavior at the original target. If text or attachments are present on completion, it appends to the draft instead. `Esc` cancels before sending.
+- `Ctrl+D` toggles recording in either composer and inserts the transcript for manual sending. Pauses keep recording active.
+- **Settings → Voice → Dictation → Review before sending** keeps chat hold-`Space` and Manager `Ctrl+Space` transcripts as drafts, retaining remaining Manager attachments.
+- A final-minute countdown precedes the 30-minute cutoff. The transcript stays in draft. Vibe hands-free sends after 10 seconds of silence.
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 
@@ -461,31 +456,17 @@ Checks on startup, in the background for `hexu` CLI crashes, and on local daemon
 
 ### Stroll
 
-**Stroll** (`Ctrl+Shift+P`) shows every agent on a promenade by the sea. Click an agent to open its chat. A ring marks the chat you came from.
+`Ctrl+Shift+P` shows all agents on a seaside promenade. Click to open chat. A ring marks your previous chat.
 
-| Agent | On the promenade |
-| --- | --- |
-| Running | Walks. A bubble shows each new tool call of a loaded chat, or the progress the agent reports. Two who meet stop to greet. |
-| Subagent of a running agent | Follows its parent |
-| Needs input | Waves |
-| Finished | Waits with a balloon. Rockets in the project's color go up if it finishes while you watch. |
-| Failed | Stands under a rain cloud |
-| Out of quota | Queues for ice cream |
-| Idle | Dozes on a bench |
+- Running agents walk, pausing to greet each other. Bubbles show new tool calls for loaded chats or reported progress. Subagents follow running parents.
+- Agents needing input wave. Finished agents hold balloons. Live finishes launch project-colored rockets.
+- Failed agents stand under rain clouds. Those out of quota queue for ice cream. Idle agents doze on benches.
 
-The dog walks with a running agent and chases the pigeons, and the guitarist plays while anyone works. Click the cat, dog, guitarist, boat, balloon, pigeons, sea, or night sky to get a reaction.
+The dog accompanies a running agent and chases pigeons. The guitarist plays during work. Click either, the cat, boat, balloon, pigeons, sea or night sky for reactions.
 
-Sky and light follow the local time, and the moon shows its real phase.
+Lighting and sky follow local time and actual moon phase. Change hours with `←`/`→`, wheel or sun/moon drag. `T` cycles dawn/noon/dusk/midnight/live. `R` restores live time. `F` launches fireworks. `Esc` returns.
 
-| Input | Effect |
-| --- | --- |
-| `←` `→`, wheel, or dragging the sun or moon | Change the hour |
-| `T` | Step through dawn, noon, dusk, midnight, and live time |
-| `R` | Return to live time |
-| `F` | Fireworks |
-| `Esc` | Go back |
-
-With **Settings → Animations & effects → Motion** off, the scene stands still and `F` does nothing.
+**Settings → Animations & effects → Motion** off freezes the scene and disables `F`.
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/hexu-ui-stroll.png)
 
@@ -513,9 +494,11 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** stands above them.
+Open the sidebar footer palette. Type to filter, arrow through groups and hover or focus to preview. Click or press `Enter` to save (first match in filter). `Esc` restores the saved theme.
 
-**Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `~/.hexu/ui/config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
+**Settings → Appearance** and Command Palette (`Ctrl+K` then `#`) show **Auto** above nonempty **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins** groups.
+
+**Auto** tracks system appearance. Choose matching light/dark themes on its settings card, including plugins declaring either appearance. Missing themes revert to **Light** or **Dark** defaults. `~/.hexu/ui/config.json` stores `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for plugins).
 
 hexu has 27 themes + **Auto**. Flags for some of them:
 
@@ -536,7 +519,7 @@ hexu has 27 themes + **Auto**. Flags for some of them:
 | [Rosé Pine](https://rosepinetheme.com/palette) (dark) / Rosé Pine Dawn (light) | `hexu-ui --theme rose-pine` / `hexu-ui --theme rose-pine-dawn` |
 | High Contrast Dark / High Contrast Light (low vision) | `hexu-ui --theme high-contrast-dark` / `hexu-ui --theme high-contrast-light` |
 
-The High Contrast themes keep interface text at a contrast of at least 7:1, disabled text included. Hovered and selected items have an outline, the keyboard focus has a 3-point ring, disabled buttons are dashed, and an agent's status also has a shape. Terminal text reaches 7:1 on the terminal's own background. A color that a program paints behind its text can leave less.
+High Contrast maintains 7:1 minimum for UI text (including disabled) and terminal text on its own background. Program backgrounds can reduce contrast. Hover and selection add outlines, keyboard focus a 3-point ring, disabled buttons dashes and agent statuses distinct shapes.
 
 | Windows 2000 | Windows XP |
 | --- | --- |
@@ -554,7 +537,11 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Performance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen Mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, logo, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen Mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen Mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
+**Zen Mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance** or Command Center) uses **E-ink** with shaped statuses and grayscale images, logos and terminals. Terminal colors follow **Terminal style** (**Match app theme** uses E-ink).
+
+- Zen hides sidebar, Explorer, tabs, logo, traffic graph and Arena duel. Vibe uses Potato. Browser pages retain animations.
+- With **Animate the interface**, paper appears immediately. Color fades as panels slide out and chat expands. Vibe, Zen and Command Palette glide to the upper right beside Focus. Toggle mid-transition to reverse the 1.2-second animation. Replies fade in.
+- Color previews remain available. Zen preserves your theme unless you select another. Exiting restores ordinary motion and fades into the selected theme (including plugins or **Auto**) within 0.34 seconds.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

@@ -263,7 +263,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if op == "cpu" {
-        let members = discover(&rows, args.get(2).context("Missing agent")?)?;
+        let mut members = discover(&rows, args.get(2).context("Missing agent")?)?;
+        // Siblings can arrive in a different hash table order on each scan.
+        members.sort_unstable_by_key(|m| m.pid);
         let mut sys = System::new();
         let ids: Vec<_> = members.iter().map(|m| Pid::from_u32(m.pid)).collect();
         sys.refresh_processes_specifics(

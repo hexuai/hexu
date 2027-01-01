@@ -5,6 +5,8 @@ Records daemon events to local Parquet (DuckDB/Polars/pandas/Spark). Bundled dis
 > [!WARNING]
 > Stores full conversations (prompts/answers/tool calls/outputs/paths/secrets) unencrypted indefinitely, readable only by daemon user.
 
+![A DuckDB query in chat showing 344 recorded events grouped by source](assets/screenshot-events.png)
+
 ## Install
 
 Bundled with hexu (disabled by default). Requires Linux/macOS, Rust, and a compatible daemon (0.23.2+). On the daemon host from the repo root:

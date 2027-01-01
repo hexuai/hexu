@@ -1,12 +1,12 @@
 # Portable plugin screens in Hexu
 
-Use **Wasmi behind an opt-in feature** for small, event-driven screens. Keep the native adapter for existing TypeScript plugins. The [preview host](https://github.com/maci0/hexu-ui/pull/46) renders a guest's tree with Hexu controls and retains it between events. A second host runs a tool from the same bytes in Node. Neither needs a live daemon.
+Use **opt-in Wasmi** for small event-driven screens. Keep the native TypeScript adapter. The [preview host](https://github.com/maci0/hexu-ui/pull/46) renders guest trees using Hexu controls and retains them between events. Node runs a tool from the same bytes. Neither requires a daemon.
 
 ## Try it
 
-Use sibling `hexu` and `hexu-ui` checkouts with the companion changes. The [C11 screen](../../examples/plugins/wasm-ui-c/README.md), [no_std Rust screen](../../examples/plugins/wasm-ui-rust/README.md) and [Rust screen plus tool](../../examples/plugins/wasm-poc/README.md) have individual build instructions.
+Use sibling `hexu` and `hexu-ui` checkouts with companion changes. Build individually ([C11](../../examples/plugins/wasm-ui-c/README.md), [no_std Rust](../../examples/plugins/wasm-ui-rust/README.md), [Rust plus tool](../../examples/plugins/wasm-poc/README.md)) or together from the umbrella root on Linux (Rust 1.101, Clang/LLD 18, Node 22.24).
 
-For all three, start at the umbrella repository root on Linux with Rust 1.101, Clang and LLD 18, and Node 22.24. This builds each guest once. The Node suite exercises every artifact, including replaying a stale action. The Rust test locates the rendered button, sends pointer down and up, checks the updated text and verifies a subsequent render.
+Build each once. Node tests every artifact including stale-action replay. Rust finds the rendered button, sends pointer down/up and checks updated text and subsequent rendering.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -26,17 +26,20 @@ done
 
 ## ABI v1
 
-The existing [plugin interface](../reference/plugin-interface.md) carries JSON between a native library and the host. The loader uses platform dynamic linking and resolves `paseo_plugin_eval` and `paseo_plugin_free`. Its worker throttles background runs according to their cost, with a 250 ms to 60 s cooldown. The library runs with the privileges of the UI process. The Wasm preview leaves that loader and its discovery rules alone.
+Preview leaves [native discovery and loading](../reference/plugin-interface.md) unchanged. Platform dynamic linking resolves `paseo_plugin_eval` and `paseo_plugin_free`. Libraries exchange JSON with UI-process privileges. Background worker cooldown scales with cost (250 ms–60 s).
 
-Add this experimental block to `paseo-plugin.json`, alongside `id`, `name`, `requirements` and any `managerActions`.
+Extend `paseo-plugin.json` alongside `id`, `name`, `requirements` and any `managerActions`.
 
 ```json
 { "wasm": { "abi": 1, "ui": "ui.wasm", "server": "server.wasm" } }
 ```
 
-Omit unused roles. Both can reference the same file. The preview accepts an explicit file or a directory with a manifest. It selects only `wasm.ui`, a regular sibling file with a simple ASCII filename. A failed load never falls back to native code. The example Node handler selects `wasm.server`. Its manifest declares a read-only action because `counter.add` returns a sum without changing any UI instance.
+Omit unused roles or share one file.
 
-Use a core wasm32 module with no imports or start function. The [C header](../../examples/plugins/wasm-ui-c/hexu_plugin_wasm.h) declares the two functions. The guest owns both buffers. Calls are synchronous, serial and non-reentrant.
+- Preview accepts explicit files or manifest directories. `wasm.ui` must be a regular sibling with simple ASCII filename. Failed loads never fall back to native code.
+- Node selects `wasm.server`. `counter.add` returns a sum without mutating UI instances, hence its read-only declaration.
+
+Core wasm32, no imports or start function. Calls are synchronous, serial and non-reentrant. Guests own both buffers. [C declarations](../../examples/plugins/wasm-ui-c/hexu_plugin_wasm.h)
 
 | Export | Contract |
 | --- | --- |
@@ -44,28 +47,32 @@ Use a core wasm32 module with no imports or start function. The [C header](../..
 | `hexu_input_v1() -> i32` | Return a writable 16 KiB region. Host writes one UTF-8 JSON request without a terminator. |
 | `hexu_eval_v1(len: i32) -> i64` | Read the request and return `(u64(offset) << 32) \| u32(length)`. Output remains valid through decoding, before the next evaluation. |
 
-Each direction allows 1 to 16,384 bytes. Read memory again after evaluation, since growth can invalidate views. Validate the length and range before decoding. No host pointers or guest allocator cross the boundary.
+Allow 1 to 16,384 bytes each way. Reacquire memory after evaluation (growth invalidates views). Check length and range before decoding. No host pointers or guest allocator cross the boundary.
 
-- An initial `{}` returns `gen` and one entry in `screens` with `id`, `title` and `tree`. Nodes can be `vstack`, `hstack`, `text`, `button` or `input`. The preview rejects effects, extra surfaces, arbitrary styles, more than 128 nodes and nesting beyond eight edges.
-- A click sends `{"event":{"kind":"press","id":"increment","gen":0}}`. The counter increments only for the current generation. Its next tree shows `Count: 1`. An input change uses `"kind":"input"` with `id`, `value` and `gen`. The two tiny guests match the exact compact press encoding shown here, including key order. Use the shared Rust example for general JSON decoding.
-- For discovery, `{"method":"hexu.manifest"}` returns `output.methods` containing `counter.add` and `output.tools` containing `counter_add`. The tool's `method` is `counter.add` and its `inputSchema` matches the package action. The [shared guest](../../examples/plugins/wasm-poc/README.md) embeds this schema without filesystem access.
-- The Node tool receives `{"method":"counter.add","input":{"count":39,"by":3}}` and returns `{"output":{"count":42}}` or an `error` string. It rejects unknown methods, invalid operands and overflow.
+- **Render** · `{}` returns `gen` and one `screens` entry (`id`, `title`, `tree`). Allow `vstack`, `hstack`, `text`, `button` and `input`, ≤128 nodes and ≤8 nesting edges. Reject effects, extra surfaces and arbitrary styles.
+- **Events** · `{"event":{"kind":"press","id":"increment","gen":0}}` increments only the current generation, yielding `Count: 1`. Changes use `"kind":"input"` with `id`, `value` and `gen`. Tiny guests require exact compact press encoding and key order. [Shared Rust](../../examples/plugins/wasm-poc/README.md) parses general JSON.
+- **Discovery** · `{"method":"hexu.manifest"}` returns `output.methods` including `counter.add` and `output.tools` including `counter_add`. Tool `method` is `counter.add`. Embedded `inputSchema` matches the package action without filesystem access.
+- **Node** · `{"method":"counter.add","input":{"count":39,"by":3}}` returns `{"output":{"count":42}}` or an `error` string. Reject unknown methods, invalid operands and overflow.
 
 ## Isolation and scope
 
-The UI bounds modules at 512 KiB and validates eagerly with Wasmi's strict translation limits. Before instantiation it installs limits of one instance, one table with 4,096 entries and one memory of at most 4 MiB. Disallowed growth traps. No WASI, filesystem, environment, network or callback is linked. The guest sees just the supplied request. Each evaluation gets 200,000 fuel shared by the input and evaluation exports. A trap or malformed reply discards the instance and shows a persistent error.
+**UI** · Wasmi eagerly validates ≤512 KiB modules with strict translation limits. Before instantiation, cap instances, tables and memories at one each (4,096 entries, 4 MiB linear memory). Disallowed growth traps. Guests see only requests, with no WASI, filesystem, environment, network or callbacks. Traps and malformed replies discard the instance and show persistent errors.
 
-Fuel bounds guest execution. It does not time module validation, JSON decoding or layout, or promise a 16.67 ms deadline. The memory limit applies to guest linear memory, excluding translation and host allocations. Keep compilation off the normal frame path. Before general installation, move evaluations to a worker with cancellation and a deadline, cap aggregate plugin resources, and mediate each additional capability independently.
+Input and evaluation exports share 200,000 fuel per evaluation. This excludes validation, JSON decoding and layout, so there is no 16.67 ms frame guarantee. Memory caps exclude translation and host allocations. Compile off the frame path. Before general installation, move evaluation to a cancelable worker with deadlines, cap aggregate resources and mediate each new capability independently.
 
-The standalone Node handler runs one fresh subprocess per call with a two-second timeout, V8 memory and table flags, no imports, and bounded messages. Only the trusted host reads the bundle. The JS API has no Wasmi fuel counter. The direct JS test helper is for known artifacts and would block on an infinite loop. This example does not implement daemon installation, permissions or a server registry.
+**Standalone Node** · Fresh subprocess per call, two-second timeout, V8 memory/table flags, bounded messages, no imports. Only trusted host reads bundles. JS lacks Wasmi fuel. Direct JS helper blocks on infinite loops, so use known artifacts only. No daemon installation, permissions or registry.
 
 ## Linux measurements
 
-One disposable Sortie VM, Ubuntu 24.04.5 x86-64, four virtual CPUs, 15 GiB RAM. The [example sources](https://github.com/maci0/hexu/tree/abe49153e1a70d09504178221c1f19cb7944e7ac/examples/plugins) ran against [the UI host and tests](https://github.com/maci0/hexu-ui/tree/c1aae24c09e5a19f39165741ea99ef11e19661bd/src). Both small guests also ran in a real preview window on a virtual X display. One C click showed 1 and three Rust clicks showed 3.
+[Guests](https://github.com/maci0/hexu/tree/abe49153e1a70d09504178221c1f19cb7944e7ac/examples/plugins) and [UI tests](https://github.com/maci0/hexu-ui/tree/c1aae24c09e5a19f39165741ea99ef11e19661bd/src) ran on one disposable Sortie VM (Ubuntu 24.04.5 x86-64, four vCPUs, 15 GiB RAM). A real preview window on virtual X showed 1 after one C click and 3 after three Rust clicks.
 
 ### Build and distribution
 
-Wall times are medians of three serial builds per example with downloads and compiler preparation excluded. The shared guest starts with a clean Cargo target each time. Rust 1.101 uses size optimization and LTO. Clang and LLD 18.1.3 build C11 without libc. The [matching native counter](../../examples/plugins/wasm-poc/native/index.hexu.tsx) bundles the SDK adapter with esbuild 0.28.2 and Node 26.15.1, uses patched Porffor `ec1cba0c96b9730305f972ad7dff80225a51fd3b` and links with Clang at `-Oz -s`. This compares deployment paths for the same interaction. Only the shared Rust guest also includes a tool.
+Median wall time of three serial builds each, excluding downloads and compiler preparation. Same interaction throughout. Only shared Rust includes a tool.
+
+- Rust 1.101 · Size optimization, LTO, clean Cargo target each shared build.
+- C11 · Clang/LLD 18.1.3 without libc.
+- [Native counter](../../examples/plugins/wasm-poc/native/index.hexu.tsx) · SDK adapter bundled via esbuild 0.28.2 and Node 26.15.1, patched Porffor `ec1cba0c96b9730305f972ad7dff80225a51fd3b`, Clang `-Oz -s`.
 
 | Artifact | Wall seconds (three runs) | Median | Raw bytes | Stripped bytes | gzip raw | gzip stripped |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -74,13 +81,16 @@ Wall times are medians of three serial builds per example with downloads and com
 | Rust UI + tool | 3.19, 3.06, 3.15 | 3.15 s | 82,645 | 64,371 | 32,136 | 28,035 |
 | Native Linux UI | 15.27, 15.23, 16.26 | 15.27 s | 1,041,200 | 1,041,200 | 528,681 | 528,681 |
 
-The timing tables use the pinned sources above, before tool discovery. With discovery, the shared guest measured 87,445 bytes raw, 68,207 stripped, 33,486 compressed raw and 29,248 compressed after stripping. In a separate VM check, the [server host](https://github.com/maci0/hexu-paseo/blob/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins/wasm-server-host.ts) loaded the guest without the package action fallback. Both the discovered tool and the RPC returned 42 for 39 plus 3. The earlier guest still worked through `managerActions`.
+Tables predate tool discovery. With discovery the shared guest measured 87,445 bytes raw, 68,207 stripped, 33,486 compressed raw and 29,248 compressed stripped. In a separate VM the [server](https://github.com/maci0/hexu-paseo/blob/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins/wasm-server-host.ts) discovered both tool and RPC without fallback. Both returned 42 for 39 + 3. Earlier guests still used `managerActions`.
 
-Use `wasm-strip` 1.0.34 and `gzip -9nc`. The native builder already strips its output. The tagged builder produces an ELF shared object on Linux. Windows DLL and macOS dylib builds require separate targets and were not timed. The plugin is a library, so there is no equivalent native plugin executable. Do not multiply the Linux measurement to predict other OS build costs. The Wasm workflow distributes one Linux-built file per guest to all three Node jobs.
+Use `wasm-strip` 1.0.34 and `gzip -9nc`. Tagged native builder produces stripped Linux ELF libraries, with no equivalent plugin executable. Windows DLLs and macOS dylibs need separate targets. Neither was timed. Avoid extrapolating Linux costs. All three Node jobs share one Linux-built file per Wasm guest.
 
 ### Screen and tool latency
 
-Each cell gives p50 / p95 / p99. Use the unstripped Wasm files and the native builder's stripped library. Each Wasm load creates an engine, validates and translates resident bytes, instantiates the guest, resolves exports and drops the instance. Native load opens a file and resolves symbols. Native runtime initialization waits for the first render. These phases are different, especially on a warm filesystem.
+Cells show p50/p95/p99. Loads differ, especially with warm filesystems.
+
+- Unstripped Wasm · Create engine, validate/translate resident bytes, instantiate, resolve exports and drop instance.
+- Stripped native · Open file and resolve symbols. Runtime initializes at first render.
 
 | Guest | Load (ms) | Render (µs) | Press + render (µs) | Retained egui frame (µs) |
 | --- | --- | --- | --- | --- |
@@ -89,26 +99,33 @@ Each cell gives p50 / p95 / p99. Use the unstripped Wasm files and the native bu
 | Rust UI + tool | 3.811100 / 3.918493 / 4.487720 | 105.532 / 112.915 / 122.209 | 144.785 / 153.355 / 161.563 | 11.341 / 11.560 / 15.763 |
 | Native Linux UI | 0.154452 / 0.225093 / 0.260063 | 20.441 / 26.578 / 37.425 | 30.544 / 34.755 / 50.021 | Unmeasured |
 
-After 10 warmups, the optimized test times 100 Wasm loads and 2,000 calls per operation. For native, repeat the timing test in 100 processes. Report percentiles of first loads and the median of each per-process render and event percentile. Index sorted samples at `floor(n * p)`. Render includes guest work and decoding. Press includes event construction and the new tree. Native receives its standard open-screen context. The two tiny guests handle one exact message while the shared guest parses JSON. These numbers apply only to these implementations.
+Optimized tests index sorted samples at `floor(n * p)`. After 10 warmups, measure 100 Wasm loads and 2,000 calls/operation. Across 100 native processes report first-load percentiles and medians of per-process render/event percentiles.
 
-The retained measurement paints the tree in headless egui with no guest calls. It excludes GPU submission, display latency and unrelated application work. Both raw and stripped Wasm artifacts passed the click test. Final render / press fuel was 6,135 / 9,613 for C, 2,748 / 5,307 for small Rust, and 116,193 / 153,315 for shared Rust. A deliberately looping guest also produced a visible stopped-plugin error in the desktop preview.
+Render includes guest work and decoding. Press includes event construction and updated tree. Native uses standard open-screen context. Tiny guests match one message, shared Rust parses JSON. Results apply only to these implementations.
 
-On Node 22.24, calling `counter.add` with 39 and 3 took 4.637 / 9.590 / 12.544 µs in a warm JS instance (2,000 calls after 10 warmups). The actual isolated handler took 87.524 / 111.529 / 117.540 ms including process startup (50 calls after three warmups). Keep this process boundary off the UI path. Consider a disposable worker pool for higher call rates, retaining timeouts and per-request isolation.
+Retained headless egui paints exclude guest calls, GPU submission, display latency and unrelated app work. Both raw and stripped guests passed clicks. Final render/press fuel was 6,135/9,613 (C), 2,748/5,307 (small Rust), 116,193/153,315 (shared Rust). A deliberate loop displayed a stopped-plugin error in desktop preview.
+
+Node 22.24 `counter.add` (39 + 3)
+
+- Warm JS · 4.637/9.590/12.544 µs (10 warmups, 2,000 calls)
+- Isolated handler including startup · 87.524/111.529/117.540 ms (three warmups, 50 calls)
+
+Keep subprocesses off the UI path. For frequent calls consider disposable workers preserving timeouts and per-request isolation.
 
 ### Desktop build cost
 
-Both Linux builds used the same checkout, Rust toolchain and cached dependency artifacts. After touching `src/lib.rs`, run `cargo build --locked --profile bench-fast --bin hexu-ui -j4` once without the feature and once with `--features wasm-plugins`. Both logs show only `hexu-ui` recompiling. The optional terminal library was absent in both. The no-LTO profile differs from the shipping fat-LTO build.
+Same Linux checkout, Rust toolchain and cached dependencies, without optional terminal library. Touch `src/lib.rs` before each `cargo build --locked --profile bench-fast --bin hexu-ui -j4`, first without then with `--features wasm-plugins`. Logs show only `hexu-ui` rebuilt. This profile disables LTO. Shipping uses fat LTO.
 
 | Feature | Wall time | User + system CPU | ELF bytes | After GNU strip |
 | --- | ---: | ---: | ---: | ---: |
 | Off | 179.76 s | 451.22 s | 171,957,256 | 105,435,128 |
 | On | 175.39 s | 452.13 s | 175,266,448 | 106,992,120 |
 
-Enabling the preview added 3,309,192 bytes before stripping and **1,556,992 bytes (+1.48%)** after stripping. The single warm pair shows 0.91 s more CPU and 4.37 s less wall time. Treat the wall difference as noise. The pair excludes first-time interpreter compilation. Release size and startup remain unmeasured. Default builds do not link Wasmi.
+Preview added 3,309,192 bytes raw and 1,556,992 (+1.48%) stripped. One warm pair (+0.91 s CPU, −4.37 s wall, likely wall-time noise) excludes initial interpreter compilation. Release size and startup unmeasured. Defaults omit Wasmi.
 
 ### Reproduce the measurements
 
-Use a prepared copy of the [tagged plugin builder](https://github.com/maci0/hexu-server/blob/ce516effaf58c3d181243cb6ced83cba8fcb4d16/scripts/build-porffor-plugin-so.mjs) with its patched Porffor checkout. Put `esbuild` on PATH. From the umbrella root, set `BUILDER` to that script and `PORF_ENTRY` to the prepared compiler's `runtime/index.js`.
+From the umbrella root, put `esbuild` on PATH. Set `BUILDER` to the [tagged builder](https://github.com/maci0/hexu-server/blob/ce516effaf58c3d181243cb6ced83cba8fcb4d16/scripts/build-porffor-plugin-so.mjs) and `PORF_ENTRY` to its prepared patched Porffor `runtime/index.js`. **Load only trusted native libraries. They execute in the timing test process.**
 
 ```sh
 export PORF_ENTRY
@@ -123,13 +140,11 @@ HEXU_NATIVE_COUNTER=/tmp/counter.so cargo test --locked --profile bench-fast --f
   --lib plugin_wasm::tests::native_timings -- --ignored --exact --nocapture
 ```
 
-Only load a native library you trust. The native timing test executes it inside the test process.
-
 ## Runtime choice and migration
 
-[Wasmi](https://github.com/wasmi-labs/wasmi) offers a Rust interpreter with fuel metering. The feature uses validation and portable dispatch without a native code generator, memory64 or a text parser in the shipped binary. The portable core targets Linux, Windows, macOS and wasm32. The browser build was type-checked with the feature. The preview switch is desktop-only. A browser integration would need a byte source, scheduling and measurements of download size and nested interpretation.
+[Wasmi](https://github.com/wasmi-labs/wasmi) supplies a fuel-metered Rust interpreter. Validation and portable dispatch ship without native codegen, memory64 or text parsing. Core targets Linux, Windows, macOS and wasm32. The browser build passed type checking with the feature. The preview switch is desktop-only. Browser integration needs byte sourcing, scheduling and download/nested interpretation measurements.
 
-[Wasmtime](https://docs.wasmtime.dev/stability-platform-support.html) offers Cranelift and Winch compilation, the Pulley interpreter, [fuel or epoch interruption](https://docs.wasmtime.dev/examples-interrupting-wasm.html) and [store limits](https://docs.wasmtime.dev/api/wasmtime/struct.StoreLimitsBuilder.html). Consider it for CPU-heavy tools or Component Model interoperability. Pulley still uses a compiler to produce its bytecode. Adding a compiler to every UI build is hard to justify for these short event handlers. [Feature trimming](https://docs.wasmtime.dev/examples-minimal.html) and precompilation can change the tradeoff. No Wasmtime binary or performance delta was measured here.
+Consider [Wasmtime](https://docs.wasmtime.dev/stability-platform-support.html) for CPU-heavy tools or Component Model support. It offers Cranelift, Winch, Pulley, [fuel/epoch interruption](https://docs.wasmtime.dev/examples-interrupting-wasm.html) and [store limits](https://docs.wasmtime.dev/api/wasmtime/struct.StoreLimitsBuilder.html). Even interpreted Pulley bytecode needs compilation. Shipping compilers for short handlers seems excessive. [Feature trimming](https://docs.wasmtime.dev/examples-minimal.html) or precompilation could help. Wasmtime size and performance deltas remain unmeasured.
 
 | Authoring route | Fit for this contract |
 | --- | --- |
@@ -140,4 +155,7 @@ Only load a native library you trust. The native timing test executes it inside 
 | [ComponentizeJS](https://github.com/bytecodealliance/ComponentizeJS) | Packages JavaScript and SpiderMonkey behind a WIT world. A component needs a different host or adapter. The embedded engine alone exceeds this PoC's module limit. |
 | [TinyGo](https://tinygo.org/docs/guides/webassembly/wasm/) | Useful for Go authors. The browser target normally expects JS helpers. Require an import audit and measure runtime initialization, allocation and collection with a freestanding build. |
 
-Start with explicit preview packages and the same conformance tests in both hosts. Generate typed bindings for the JSON subset next. Keep the existing TypeScript adapter installed until an opt-in port reproduces events, state, errors and capability decisions. Introduce mediated RPC only after defining per-method authorization, request IDs, cancellation and stale-response handling. Revisit a component runtime if real plugins need richer interfaces.
+1. Preview explicit packages against identical host conformance tests, then generate typed JSON subset bindings.
+2. Retain TypeScript until opt-in ports match events, state, errors and capability decisions.
+3. Before mediated RPC, define per-method authorization, request IDs, cancellation and stale-response handling.
+4. Reconsider component runtimes if real plugins need richer interfaces.

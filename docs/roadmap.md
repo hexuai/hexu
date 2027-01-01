@@ -49,6 +49,13 @@ See [Interchangeable agent daemons](research/daemon-adapters.md) for additional 
 - **Backend selection.** Use one CLI to select a supported managed backend and keep separate backend homes. External clients can continue to connect directly to their daemons.
 - **Typed domain layer and concurrent hosts.** Migrate remaining protocol-specific replies to typed operations and let one window subscribe to multiple hosts concurrently.
 
+### Cross-host `smolvm` warm migration
+
+- **Pre-flight compatibility check:** Verify target Hexu host reachability, `smolvm` availability, matching CPU architecture (`x86_64`/`arm64`), and explicit host-mount remapping (`mountMap`) before pausing the source microVM.
+- **Atomic two-phase transfer and cutover:** Quiesce/pause the source microVM, export `machine.checkpoint` plus an authenticated SHA-256 manifest (and optional workspace delta), stream chunks into a private `0700` staging directory on the target host, restore and verify liveness on the target, and only then retire the source copy so split-brain cannot occur.
+- **Automatic rollback on any fault:** Any transfer drop, digest mismatch, or target restore failure cleans up target staging and resumes the intact source microVM with zero lost state.
+- **UI and Manager integration:** Trigger via a "Migrate to host..." action in the Agent Freeze popover and via Manager tools (`agent_migrate_plan`, `agent_migrate`, `agent_migrate_status`).
+
 ## Hosted service (`hexu-cloud`)
 
 - Managed cloud accounts, billing, and remote host provisioning outside the session API.

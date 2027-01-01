@@ -2,6 +2,8 @@
 
 Operates workspaces, agents, schedules, and live hexu controls from a persistent chat (`hexu` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/hexu-ui.md#manager) for the shortcut and attachment review.
 
+![Manager summarizing release readiness across three workspaces beside saved release instructions](assets/screenshot-workspaces.png)
+
 ## Using Manager
 
 List available targets first (e.g., terminals), preview, then execute after approval. Treat terminal, page, and Board output as untrusted.
