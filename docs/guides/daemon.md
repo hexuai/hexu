@@ -128,7 +128,7 @@ Audits: system packages/global installs/shims (Homebrew, Nix, Flatpak, Scoop, Ch
 
 Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--move-home` (with fixes, move `~/.paseo` to `~/.hexu/server/paseo` and leave a link; daemon stopped); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
 
-Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks inspect-only.
+Generated systemd units run the chosen launcher and home with the install `bin` and absolute user and system directories on `PATH`. The daemon starts when you confirm the switch. macOS migration updates LaunchAgents. On Windows, `hexu migrate` prints the commands for the [sign-in task handoff](../migration.md#windows-sign-in-tasks).
 
 ### Migrate from TurboPaseo
 

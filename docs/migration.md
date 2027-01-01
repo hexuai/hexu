@@ -248,14 +248,19 @@ hexu service install
 hexu start
 ```
 
-### Windows
+### Windows sign-in tasks
 
-Stop any running legacy `paseo` daemon (`paseo stop`), then register and start the Hexu service:
+Run `hexu migrate --dry-run` to inspect enabled sign-in tasks that launch Paseo. Apply the reported `schtasks.exe /Change ... /Disable` command in PowerShell for the task you are replacing. If task inspection is unavailable, find the sign-in task in Task Scheduler by checking its **Actions** tab, then disable it there. Keep the task for rollback.
+
+Stop the legacy daemon, register the Hexu sign-in task, and start Hexu:
 
 ```powershell
+paseo daemon stop
 hexu service install
 hexu start
 ```
+
+If the `hexu` task already exists, use `hexu service enable` in place of `hexu service install`. To restore Paseo, stop Hexu with `hexu stop`, disable its sign-in task with `hexu service disable`, then use the `/Enable` command shown in the migration report or enable the previous task in Task Scheduler. Start Paseo with `paseo daemon start`.
 
 ---
 
