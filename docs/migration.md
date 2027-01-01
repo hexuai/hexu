@@ -295,7 +295,14 @@ systemctl --user daemon-reload
 systemctl --user restart hexu.service
 ```
 
-Then install plugins by ID (for example `hexu plugin add maci0/alias`).
+Then install community plugins by ID and restart the daemon so it loads them:
+
+```sh
+hexu plugin add <owner>/<slug>
+hexu restart
+```
+
+Note that `alias`, `subscriptions`, and `yolo` are already built into `hexu-server` and enabled by default, so you do not need to install a second copy unless you want to override them with a custom source checkout.
 
 ---
 
