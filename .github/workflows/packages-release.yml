@@ -55,19 +55,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        format: [AppImage, flatpak, dmg]
+        format: [AppImage, flatpak]
     # Flatpak needs a disposable host with user namespaces and a clean user installation.
     runs-on: ${{ matrix.format != 'flatpak' && vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
-    defaults:
+    defaults: &package_defaults
       run:
         working-directory: packaging
         shell: bash
-    env:
+    env: &package_env
       UI_VERSION: ${{ needs.source.outputs.version }}
       UI_TAG: ${{ needs.source.outputs.tag }}
       FORMAT: ${{ matrix.format }}
-    steps:
+    steps: &package_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
@@ -82,6 +82,13 @@ jobs:
           }
           if [[ "$FORMAT" == dmg ]]; then
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              # The UI release publishes Linux and Windows before both slices arrive.
+              for attempt in {1..40}; do
+                count=$(gh release view "$UI_TAG" -R hexuai/hexu-ui --json assets \
+                  --jq '[.assets[].name | select(test("^hexu-ui-macos-(aarch64|x86_64)([.]sha256)?$"))] | length')
+                if [[ "$count" == 4 ]]; then break; fi
+                sleep 30
+              done
               fetch hexu-ui-macos-aarch64
               fetch hexu-ui-macos-x86_64
             fi
@@ -135,7 +142,7 @@ jobs:
           for asset in *."$FORMAT"; do sha256sum "$asset" > "$asset.sha256"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: desktop-${{ matrix.format }}
+          name: desktop-${{ matrix.format == 'dmg' && 'macos' || 'linux' }}-${{ matrix.format }}
           path: packaging/dist/
           if-no-files-found: error
 
@@ -149,7 +156,7 @@ jobs:
       - *github_cli
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: desktop-*
+          pattern: desktop-linux-*
           merge-multiple: true
           path: release
       - working-directory: release
@@ -165,5 +172,41 @@ jobs:
             gh release upload "$TAG" --clobber -- *
           else
             gh release create "$TAG" --verify-tag --latest=false \
-              --notes "Linux AppImage, Flatpak and universal macOS disk image for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
+              --notes "Desktop packages for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
           fi
+
+  dmg:
+    needs: [source, publish]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      (github.ref_type != 'tag' || needs.publish.result == 'success')
+    runs-on: *runner
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        format: [dmg]
+    defaults: *package_defaults
+    env: *package_env
+    steps: *package_steps
+
+  publish-macos:
+    needs: [publish, dmg]
+    if: needs.publish.result == 'success' && needs.dmg.result == 'success'
+    runs-on: *runner
+    permissions:
+      contents: write
+    steps:
+      - *github_cli
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+      - working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --clobber -- hexu-ui-macos.dmg{,.sha256} SHA256SUMS
