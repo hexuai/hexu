@@ -20,7 +20,6 @@ import { join, resolve } from "node:path";
 import { parse } from "./cli.ts";
 import {
   BUNDLED_MARKER,
-  LEGACY_BUNDLED_STATE_FILE,
   SEEDED_STATE_FILE,
   detectDaybreakSession,
   detectSortieBinary,
@@ -762,13 +761,6 @@ describe("isUnmigratedExistingPaseoHome", () => {
     expect(hasHexuPluginState(withSeededState)).toBe(true);
     expect(isUnmigratedExistingPaseoHome(withSeededState)).toBe(false);
 
-    const withLegacyState = join(root, "legacy-state");
-    mkdirSync(withLegacyState, { recursive: true });
-    writeFileSync(join(withLegacyState, "config.json"), '{"version":1}\n');
-    writeFileSync(join(withLegacyState, LEGACY_BUNDLED_STATE_FILE), '{"version":1}\n');
-    expect(hasHexuPluginState(withLegacyState)).toBe(true);
-    expect(isUnmigratedExistingPaseoHome(withLegacyState)).toBe(false);
-
     const withPluginMarker = join(root, "plugin-marker");
     mkdirSync(join(withPluginMarker, "plugins", "sortie"), { recursive: true });
     writeFileSync(join(withPluginMarker, "paseo.db"), "sqlite-bytes");
@@ -822,7 +814,7 @@ describe("hexu install safe side-by-side preservation", () => {
         'case "$1" in',
         '  --version) echo "hexu-ui 0.23.0"; exit 0 ;;',
         "  desktop-files)",
-        '    printf \'[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu-ui\\n\' > "$2/hexu.desktop"',
+        '    printf \'[Desktop Entry]\\nName=hexu\\nExec=hexu-ui\\nIcon=hexu\\n\' > "$2/hexu.desktop"',
         '    : > "$2/hexu.png"',
         "    exit 0 ;;",
         "  *) exit 1 ;;",

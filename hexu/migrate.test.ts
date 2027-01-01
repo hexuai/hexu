@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   formatMigrateText,
   rewriteLaunchdPlist,
@@ -55,7 +55,6 @@ function makeFixture(opts?: {
   extraPathPrefix?: string[];
   extraPathSuffix?: string[];
   includeGit?: boolean;
-  hexuVersion?: string;
   isInteractive?: boolean;
   commandHandler?: (cmd: string, args: string[]) => CommandResult;
 }): Fixture {
@@ -145,11 +144,9 @@ function makeFixture(opts?: {
         PATH: pathParts.join(delim),
         SHELL: "/bin/zsh",
       },
-      selfPath: join(binDir, win ? "hexu.exe" : "hexu"),
-      hexuVersion: opts?.hexuVersion ?? "v0.23.0-hexu-1",
       xdgConfigHome,
       xdgDataHome,
-      hexuConfigPath: join(xdgConfigHome, "hexu", "config.json"),
+      hexuConfigPath: join(homeDir, ".hexu", "config.json"),
       systemPaths: {
         systemdSystemDirs: [join(root, "etc", "systemd", "system")],
         systemdUserVendorDirs: [
@@ -246,16 +243,10 @@ describe("hexu migrate", () => {
     expect(report.path_entries[0].shadows_hexu).toBe(true);
   });
 
-  test("detects missing HEXU_PREFIX/bin on PATH, legacy ~/.local/hexu, and old hexu version", async () => {
-    const f = makeFixture({ includePrefixOnPath: false, hexuVersion: "v0.22.4-13" });
-    mkdirSync(join(f.homeDir, ".local", "hexu", "bin"), { recursive: true });
-
+  test("detects missing HEXU_PREFIX/bin on PATH", async () => {
+    const f = makeFixture({ includePrefixOnPath: false });
     const report = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
-    const ids = report.findings.map((item) => item.id);
-    expect(ids).toContain("path.missing_prefix_bin");
-    expect(ids).toContain("path.legacy_apart_prefix");
-    expect(ids).toContain("path.old_hexu_version");
-    expect(report.manual_steps).toContain("hexu update && hexu update");
+    expect(report.findings.map((item) => item.id)).toContain("path.missing_prefix_bin");
   });
 
   test("backs up foreign bin/paseo and bin/hexud, removes broken symlinks, and is idempotent", async () => {
@@ -359,7 +350,7 @@ describe("hexu migrate", () => {
     mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
     const userDir = join(f.xdgConfigHome, "systemd", "user");
     mkdirSync(userDir, { recursive: true });
-    const unitFile = join(userDir, "paseo.service");
+    const unitFile = join(userDir, "hexu.service");
     const originalUnit = [
       "[Unit]",
       "Description=Paseo Daemon",
@@ -377,7 +368,7 @@ describe("hexu migrate", () => {
     mkdirSync(sysDir, { recursive: true });
     const sysUnit = join(sysDir, "paseo.service");
     writeFileSync(sysUnit, "[Service]\nExecStart=/usr/bin/paseo daemon run\n");
-    mkdirSync(join(f.xdgConfigHome, "hexu"), { recursive: true });
+    mkdirSync(dirname(f.ctx.hexuConfigPath), { recursive: true });
     writeFileSync(f.ctx.hexuConfigPath, JSON.stringify({ memory: "8G" }));
 
     const report = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
@@ -395,7 +386,7 @@ describe("hexu migrate", () => {
     expect(readFileSync(sysUnit, "utf8")).toContain("/usr/bin/paseo");
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("restart"))).toBe(false);
-    expect(report.manual_steps).toContain("systemctl --user restart paseo.service");
+    expect(report.manual_steps).toContain("systemctl --user restart hexu.service");
 
     // Re-running is idempotent: no stale systemd user unit reported anymore
     const second = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
@@ -406,9 +397,9 @@ describe("hexu migrate", () => {
   test("respects zz-hexu.conf drop-in override pointing to hexud", async () => {
     const f = makeFixture();
     const userDir = join(f.xdgConfigHome, "systemd", "user");
-    const dropInDir = join(userDir, "paseo.service.d");
+    const dropInDir = join(userDir, "hexu.service.d");
     mkdirSync(dropInDir, { recursive: true });
-    writeFileSync(join(userDir, "paseo.service"), "[Service]\nExecStart=/usr/bin/paseo daemon run\n");
+    writeFileSync(join(userDir, "hexu.service"), "[Service]\nExecStart=/usr/bin/paseo daemon run\n");
     writeFileSync(
       join(dropInDir, "zz-hexu.conf"),
       `[Service]\nExecStart=\nExecStart="/bin/zsh" "-ilc" "exec \\"$$0\\" \\"$$@\\"" "${join(f.binDir, "hexud")}" "daemon" "run" "--home" "${f.paseoHome}"\n`,
@@ -416,6 +407,91 @@ describe("hexu migrate", () => {
 
     const report = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
     expect(report.findings.some((i) => i.id === "service.stale_systemd_user")).toBe(false);
+  });
+
+  /** A systemd with `paseo.service` in the given state, which records what it is asked to do. */
+  function systemdFixture(state: { enabled: string; active: string }, failOn?: string) {
+    const calls: string[] = [];
+    const f = makeFixture({
+      commandHandler: (cmd, args) => {
+        if (cmd !== "systemctl") return { status: 1, stdout: "", stderr: "" };
+        const call = args.slice(1).join(" ");
+        if (args[1] === "show") return { status: 0, stdout: "NeedDaemonReload=no\n", stderr: "" };
+        const query = args[1] === "is-enabled" || args[1] === "is-active";
+        if (query && args[2] !== "paseo.service") return { status: 1, stdout: "", stderr: "" };
+        if (args[1] === "is-enabled") return { status: 0, stdout: `${state.enabled}\n`, stderr: "" };
+        if (args[1] === "is-active") return { status: 0, stdout: `${state.active}\n`, stderr: "" };
+        calls.push(call);
+        return { status: call === failOn ? 1 : 0, stdout: "", stderr: call === failOn ? "no" : "" };
+      },
+    });
+    mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
+    const userDir = join(f.xdgConfigHome, "systemd", "user");
+    mkdirSync(join(userDir, "paseo.service.d"), { recursive: true });
+    const unit = "[Unit]\nDescription=Paseo\n\n[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\nEnvironment=FOO=1\n";
+    writeFileSync(join(userDir, "paseo.service"), unit);
+    writeFileSync(join(userDir, "paseo.service.d", "memory.conf"), "[Service]\nMemoryMax=8G\n");
+    return { f, calls, userDir, unit };
+  }
+  const fix = { fix: true, yes: true, dryRun: false, includeDaemon: false };
+
+  test("takes over an enabled paseo.service as hexu.service and keeps the old unit unchanged", async () => {
+    const { f, calls, userDir, unit } = systemdFixture({ enabled: "enabled", active: "active" });
+    const dry = await runMigrate(f.ctx, { ...fix, dryRun: true });
+    expect(dry.actions.map((a) => a.id)).toEqual(["service.take_over_paseo_service"]);
+    expect(existsSync(join(userDir, "hexu.service"))).toBe(false);
+    expect(calls).toEqual([]);
+
+    const report = await runMigrate(f.ctx, fix);
+    expect(report.applied.map((a) => a.id)).toEqual(["service.take_over_paseo_service"]);
+    expect(readFileSync(join(userDir, "hexu.service"), "utf8")).toBe([
+      "# Created by hexu from paseo.service",
+      "[Unit]",
+      "Conflicts=paseo.service",
+      "After=paseo.service",
+      "Description=Paseo",
+      "",
+      "[Service]",
+      "ExecStart=%h/.local/bin/hexud daemon run --home %h/.paseo",
+      "Environment=FOO=1",
+      "",
+      "KillMode=process",
+    ].join("\n"));
+    expect(statSync(join(userDir, "hexu.service")).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(userDir, "hexu.service.d", "memory.conf"), "utf8")).toBe("[Service]\nMemoryMax=8G\n");
+    expect(readFileSync(join(userDir, "paseo.service"), "utf8")).toBe(unit);
+    expect(calls).toEqual(["daemon-reload", "disable paseo.service", "enable hexu.service"]);
+    // The running daemon is left alone without --include-daemon.
+    expect(report.manual_steps).toContain("systemctl --user start hexu.service");
+
+    const again = await runMigrate(f.ctx, fix);
+    expect(again.findings.some((i) => i.id === "service.paseo_unit")).toBe(false);
+    expect(again.changed).toBe(false);
+  });
+
+  test("starts hexu.service in place of a running paseo.service with --include-daemon", async () => {
+    const { f, calls } = systemdFixture({ enabled: "enabled", active: "active" });
+    await runMigrate(f.ctx, { ...fix, includeDaemon: true });
+    expect(calls).toEqual(["daemon-reload", "disable paseo.service", "enable hexu.service", "start hexu.service"]);
+  });
+
+  test("leaves hexu.service disabled when paseo.service does not start on login", async () => {
+    const { f, calls, userDir } = systemdFixture({ enabled: "disabled", active: "inactive" });
+    const report = await runMigrate(f.ctx, fix);
+    expect(existsSync(join(userDir, "hexu.service"))).toBe(true);
+    expect(calls).toEqual(["daemon-reload"]);
+    expect(report.manual_steps).not.toContain("systemctl --user start hexu.service");
+  });
+
+  test("restores paseo.service when hexu.service cannot be enabled", async () => {
+    const { f, calls, userDir, unit } = systemdFixture({ enabled: "enabled", active: "active" }, "enable hexu.service");
+    const report = await runMigrate(f.ctx, fix);
+    expect(report.applied).toEqual([]);
+    expect(report.skipped.map((a) => a.detail).join()).toContain("enable hexu.service failed");
+    expect(existsSync(join(userDir, "hexu.service"))).toBe(false);
+    expect(existsSync(join(userDir, "hexu.service.d", "memory.conf"))).toBe(false);
+    expect(readFileSync(join(userDir, "paseo.service"), "utf8")).toBe(unit);
+    expect(calls.slice(-3)).toEqual(["disable hexu.service", "daemon-reload", "enable paseo.service"]);
   });
 
   test("rewrites systemd ExecStart across common formats and rejects unsafe compound commands", () => {
@@ -692,7 +768,7 @@ describe("hexu migrate", () => {
     expect(verified.counts.warnings).toBe(0);
   });
 
-  test("detects vendor /usr/lib/systemd/user/paseo.service, creates zz-hexu.conf drop-in with backup, respects masking and idempotency", async () => {
+  test("detects vendor /usr/lib/systemd/user/hexu.service, creates zz-hexu.conf drop-in with backup, respects masking and idempotency", async () => {
     const f = makeFixture({
       commandHandler: (cmd, args) => {
         if (cmd === "systemctl" && args.includes("daemon-reload")) return { status: 0, stdout: "", stderr: "" };
@@ -704,12 +780,12 @@ describe("hexu migrate", () => {
     mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
     const vendorDir = f.ctx.systemPaths.systemdUserVendorDirs[1]; // /usr/lib/systemd/user
     mkdirSync(vendorDir, { recursive: true });
-    const vendorUnit = join(vendorDir, "paseo.service");
+    const vendorUnit = join(vendorDir, "hexu.service");
     const vendorContent = "[Unit]\nDescription=Vendor Paseo\n\n[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\n";
     writeFileSync(vendorUnit, vendorContent);
 
     // Pre-existing zz-hexu.conf without ExecStart (should be backed up before replacing)
-    const dropInDir = join(f.xdgConfigHome, "systemd", "user", "paseo.service.d");
+    const dropInDir = join(f.xdgConfigHome, "systemd", "user", "hexu.service.d");
     mkdirSync(dropInDir, { recursive: true });
     const overridePath = join(dropInDir, "zz-hexu.conf");
     writeFileSync(overridePath, "# old comment only\n[Service]\nEnvironment=FOO=1\n");
@@ -735,20 +811,21 @@ describe("hexu migrate", () => {
     expect(second.findings.some((i) => i.id === "service.stale_systemd_vendor_user")).toBe(false);
     expect(second.changed).toBe(false);
 
-    // Masked vendor unit in ~/.config/systemd/user/paseo.service -> /dev/null is skipped
+    // Masked vendor unit in ~/.config/systemd/user/hexu.service -> /dev/null is skipped
     rmSync(overridePath, { force: true });
-    symlinkSync("/dev/null", join(f.xdgConfigHome, "systemd", "user", "paseo.service"));
+    symlinkSync("/dev/null", join(f.xdgConfigHome, "systemd", "user", "hexu.service"));
     const masked = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
     expect(masked.findings.some((i) => i.id === "service.stale_systemd_vendor_user")).toBe(false);
   });
 
   test("reports failed, disabled, conflicting enabled systemd user units, linger disabled, and missing AssertPathIsMountPoint", async () => {
+    let hexuEnabled = false;
     const f = makeFixture({
       commandHandler: (cmd, args) => {
-        if (cmd === "systemctl" && args[1] === "is-enabled" && args[2] === "paseo.service") {
-          return { status: 1, stdout: "disabled\n", stderr: "" };
+        if (cmd === "systemctl" && args[1] === "is-enabled" && args[2] === "hexu.service") {
+          return { status: hexuEnabled ? 0 : 1, stdout: hexuEnabled ? "enabled\n" : "disabled\n", stderr: "" };
         }
-        if (cmd === "systemctl" && args[1] === "is-active" && args[2] === "paseo.service") {
+        if (cmd === "systemctl" && args[1] === "is-active" && args[2] === "hexu.service") {
           return { status: 3, stdout: "failed\n", stderr: "" };
         }
         if (cmd === "systemctl" && args[1] === "is-enabled" && args[2] === "paseo-bun.service") {
@@ -774,7 +851,7 @@ describe("hexu migrate", () => {
     writeFileSync(f.ctx.systemPaths.mountsFile, "22 1 0:21 / / rw,relatime - ext4 /dev/sda1 rw\n");
 
     writeFileSync(
-      join(userDir, "paseo.service"),
+      join(userDir, "hexu.service"),
       [
         "[Unit]",
         `AssertPathIsMountPoint=${unmountedDir}`,
@@ -789,26 +866,30 @@ describe("hexu migrate", () => {
     const singleIds = single.findings.map((i) => i.id);
     expect(singleIds).toContain("service.systemd_unit_failed");
     expect(singleIds).toContain("service.systemd_unit_disabled");
-    expect(singleIds).toContain("service.systemd_linger_disabled");
+    // A unit that does not start on login needs no linger.
+    expect(singleIds).not.toContain("service.systemd_linger_disabled");
     expect(singleIds).toContain("service.systemd_mount_missing");
     expect(singleIds).toContain("service.systemd_mount_not_mounted");
     const failedFinding = single.findings.find((i) => i.id === "service.systemd_unit_failed")!;
-    expect(failedFinding.manual_command).toContain("journalctl --user -u paseo.service");
-    expect(single.findings.find((i) => i.id === "service.systemd_linger_disabled")!.manual_command).toBe(
-      "loginctl enable-linger tester",
-    );
+    expect(failedFinding.manual_command).toContain("journalctl --user -u hexu.service");
 
-    // Add second enabled conflicting unit paseo-bun.service
+    // One enabled unit beside a disabled one is no conflict.
     writeFileSync(
       join(userDir, "paseo-bun.service"),
       "[Service]\nExecStart=%h/.local/bin/hexud daemon run --home %h/.paseo\n",
     );
+    const beside = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    expect(beside.findings.some((i) => i.id === "service.conflicting_systemd_units")).toBe(false);
+    expect(beside.findings.find((i) => i.id === "service.systemd_linger_disabled")!.manual_command).toBe(
+      "loginctl enable-linger tester",
+    );
+
+    hexuEnabled = true;
     const conflict = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
     const conflictFinding = conflict.findings.find((i) => i.id === "service.conflicting_systemd_units")!;
     expect(conflictFinding).toBeDefined();
-    expect(conflictFinding.summary).toContain("paseo-bun.service (enabled, active)");
-    expect(conflictFinding.summary).toContain("paseo.service (disabled, failed)");
-    expect(conflictFinding.manual_command).toBe("systemctl --user disable --now paseo-bun.service");
+    expect(conflictFinding.summary).toContain("hexu.service, paseo-bun.service");
+    expect(conflictFinding.manual_command).toBe("systemctl --user disable paseo-bun.service");
   });
 
   test("offers opt-in --install-service when no user unit exists, never overwrites existing unit, never starts without --include-daemon", async () => {
@@ -824,7 +905,7 @@ describe("hexu migrate", () => {
       },
     });
     mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
-    const unitPath = join(f.xdgConfigHome, "systemd", "user", "paseo.service");
+    const unitPath = join(f.xdgConfigHome, "systemd", "user", "hexu.service");
 
     // Without --install-service: info finding only, NOT fixable, nothing created
     const infoOnly = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
@@ -848,6 +929,8 @@ describe("hexu migrate", () => {
     const unitContent = readFileSync(unitPath, "utf8");
     expect(unitContent).toContain(`Environment="PATH=${f.binDir}:/opt/tools:/usr/bin:/usr/local/bin:/bin"`);
     expect(unitContent).not.toContain("TOKEN");
+    expect(unitContent).toStartWith("# Created by hexu\n[Unit]\n");
+    expect(unitContent).toContain("Conflicts=paseo.service\nAfter=paseo.service network-online.target\n");
     expect(statSync(unitPath).mode & 0o777).toBe(0o600);
     expect(unitContent).toContain("ExecStart=%h/.local/bin/hexud daemon run --home %h/.paseo");
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
@@ -987,7 +1070,7 @@ describe("hexu migrate", () => {
       includeDaemon: false,
       installService: true,
     });
-    const unitPath = join(f.xdgConfigHome, "systemd", "user", "paseo.service");
+    const unitPath = join(f.xdgConfigHome, "systemd", "user", "hexu.service");
     const installed = readFileSync(unitPath, "utf8");
     expect(installed).toContain("KillMode=process");
     expect(installed).toContain("ExecReload=");
@@ -1010,27 +1093,17 @@ describe("hexu migrate", () => {
     expect(after.findings.some((i) => i.id === "service.systemd_kill_mode")).toBe(false);
   });
 
-  test("migrates legacy hexu-managed hexu-ui.desktop to hexu.desktop without duplicates and preserves custom files", async () => {
+  test("creates hexu.desktop from the release and leaves other entries alone", async () => {
     const f = makeFixture();
     const desktopDir = join(f.prefix, "share", "applications");
     mkdirSync(desktopDir, { recursive: true });
     writeFileSync(join(f.releaseDir, "hexu-ui"), "#!/bin/sh\n");
-    // Older release dir containing only legacy hexu-ui.desktop template
-    writeFileSync(
-      join(f.releaseDir, "hexu-ui.desktop"),
-      "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nIcon=hexu-ui\n",
-    );
+    writeFileSync(join(f.releaseDir, "hexu.desktop"), "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nIcon=hexu\n");
     symlinkSync(join(f.optDir, "current", "hexu-ui"), join(f.binDir, "hexu-ui"));
+    const custom = join(desktopDir, "hexu-ui.desktop");
+    writeFileSync(custom, "[Desktop Entry]\nName=Custom\nExec=/opt/custom/hexu-ui\n");
 
-    // Existing hexu-managed legacy hexu-ui.desktop
-    const legacyDesktop = join(desktopDir, "hexu-ui.desktop");
-    const canonicalDesktop = join(desktopDir, "hexu.desktop");
-    writeFileSync(
-      legacyDesktop,
-      `[Desktop Entry]\nName=hexu\nExec="${join(f.binDir, "hexu-ui")}"\nX-hexu-Managed=true\n`,
-    );
-
-    // XDG autostart hexu.desktop should not be flagged as legacy Paseo autostart
+    // XDG autostart hexu.desktop is not flagged as a Paseo autostart
     const userAutostart = join(f.xdgConfigHome, "autostart");
     mkdirSync(userAutostart, { recursive: true });
     writeFileSync(join(userAutostart, "hexu.desktop"), "[Desktop Entry]\nName=hexu\nExec=hexu-ui\n");
@@ -1038,37 +1111,18 @@ describe("hexu migrate", () => {
     const report = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
     expect(report.findings.some((i) => i.id === "links.stale_hexu_ui")).toBe(true);
     expect(report.findings.some((i) => i.id === "service.xdg_autostart_paseo")).toBe(false);
-    expect(existsSync(canonicalDesktop)).toBe(true);
-    expect(existsSync(legacyDesktop)).toBe(false);
-    const written = readFileSync(canonicalDesktop, "utf8");
+    const written = readFileSync(join(desktopDir, "hexu.desktop"), "utf8");
     expect(written).toContain("Name=hexu");
     expect(written).toContain(`Exec="${join(f.binDir, "hexu-ui")}"`);
     expect(written).toContain("X-hexu-Managed=true");
+    expect(readFileSync(custom, "utf8")).toContain("Name=Custom");
 
     // Re-running migrate is clean (idempotent)
     const after = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
     expect(after.findings.some((i) => i.id === "links.stale_hexu_ui")).toBe(false);
-
-    // If a legacy hexu-managed hexu-ui.desktop reappears alongside canonical hexu.desktop, migrate removes it
-    writeFileSync(
-      legacyDesktop,
-      "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nX-hexu-Managed=true\n",
-    );
-    const dedupe = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
-    expect(dedupe.findings.some((i) => i.id === "links.stale_hexu_ui")).toBe(true);
-    expect(existsSync(canonicalDesktop)).toBe(true);
-    expect(existsSync(legacyDesktop)).toBe(false);
-
-    // User-custom (unmanaged) hexu-ui.desktop is never clobbered or deleted
-    const customContent = "[Desktop Entry]\nName=My Custom hexu\nExec=/usr/local/bin/my-hexu-ui\n";
-    writeFileSync(legacyDesktop, customContent);
-    const customCheck = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
-    expect(customCheck.findings.some((i) => i.id === "links.stale_hexu_ui")).toBe(false);
-    expect(existsSync(legacyDesktop)).toBe(true);
-    expect(readFileSync(legacyDesktop, "utf8")).toBe(customContent);
   });
 
-  test("hexu CLI linkUi and removeUi migrate managed hexu-ui.desktop to hexu.desktop and preserve custom entries", () => {
+  test("hexu CLI linkUi and removeUi manage hexu.desktop and preserve other entries", () => {
     const f = makeFixture();
     const hexuEntry = join(import.meta.dir, "index.ts");
     const runHexu = (...args: string[]) =>
@@ -1084,56 +1138,31 @@ describe("hexu migrate", () => {
         encoding: "utf8",
       });
 
-    // Release with legacy hexu-ui.desktop template (older release fallback) + pre-existing hexu-managed hexu-ui.desktop
-    const relA = join(f.optDir, "paseo-0.23.0-porffor-linux-x64-a");
-    mkdirSync(relA, { recursive: true });
-    writeFileSync(join(relA, ".hexu-tag"), "v0.23.0-a\n");
-    writeFileSync(join(relA, "hexud"), "#!/bin/sh\necho ok\n");
-    writeFileSync(join(relA, "hexu-ui"), "#!/bin/sh\necho ui\n");
-    writeFileSync(join(relA, "hexu-ui.desktop"), "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nIcon=hexu-ui\n");
-    writeFileSync(join(relA, "hexu.png"), "png");
+    const release = join(f.optDir, "paseo-0.23.0-porffor-linux-x64-a");
+    mkdirSync(release, { recursive: true });
+    writeFileSync(join(release, ".hexu-tag"), "v0.23.0-a\n");
+    writeFileSync(join(release, "hexud"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(release, "hexu-ui"), "#!/bin/sh\necho ui\n");
+    writeFileSync(join(release, "hexu.desktop"), "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nIcon=hexu\n");
+    writeFileSync(join(release, "hexu.png"), "png");
 
     const desktopDir = join(f.prefix, "share", "applications");
     mkdirSync(desktopDir, { recursive: true });
-    const legacyDesktop = join(desktopDir, "hexu-ui.desktop");
-    const canonicalDesktop = join(desktopDir, "hexu.desktop");
-    writeFileSync(legacyDesktop, "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nX-hexu-Managed=true\n");
+    const managed = join(desktopDir, "hexu.desktop");
+    const other = join(desktopDir, "hexu-ui.desktop");
+    const custom = "[Desktop Entry]\nName=Custom\nExec=/opt/custom/hexu-ui\n";
+    writeFileSync(other, custom);
 
-    // Switching to relA via `hexu rollback` invokes activateRelease -> linkUi
-    const rb = runHexu("rollback", "v0.23.0-a");
-    expect(rb.status).toBe(0);
-    expect(existsSync(canonicalDesktop)).toBe(true);
-    expect(existsSync(legacyDesktop)).toBe(false);
-    const written = readFileSync(canonicalDesktop, "utf8");
+    // Switching via `hexu rollback` invokes activateRelease -> linkUi
+    expect(runHexu("rollback", "v0.23.0-a").status).toBe(0);
+    const written = readFileSync(managed, "utf8");
     expect(written).toContain("Name=hexu");
     expect(written).toContain("X-hexu-Managed=true");
+    expect(readFileSync(other, "utf8")).toBe(custom);
 
-    // `hexu remove` removes both managed hexu.desktop and any managed legacy hexu-ui.desktop
-    writeFileSync(legacyDesktop, "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nX-hexu-Managed=true\n");
-    const rm1 = runHexu("remove");
-    expect(rm1.status).toBe(0);
-    expect(existsSync(canonicalDesktop)).toBe(false);
-    expect(existsSync(legacyDesktop)).toBe(false);
-
-    // User-custom (unmanaged) hexu-ui.desktop is never removed by linkUi or removeUi
-    mkdirSync(relA, { recursive: true });
-    writeFileSync(join(relA, ".hexu-tag"), "v0.23.0-b\n");
-    writeFileSync(join(relA, "hexud"), "#!/bin/sh\necho ok\n");
-    writeFileSync(join(relA, "hexu-ui"), "#!/bin/sh\necho ui\n");
-    writeFileSync(join(relA, "hexu.desktop"), "[Desktop Entry]\nName=hexu\nExec=hexu-ui\nIcon=hexu-ui\n");
-    writeFileSync(join(relA, "hexu.png"), "png");
-    const custom = "[Desktop Entry]\nName=Custom\nExec=/opt/custom/hexu-ui\n";
-    writeFileSync(legacyDesktop, custom);
-    const rb2 = runHexu("rollback", "v0.23.0-b");
-    expect(rb2.status).toBe(0);
-    expect(existsSync(canonicalDesktop)).toBe(true);
-    expect(existsSync(legacyDesktop)).toBe(true);
-    expect(readFileSync(legacyDesktop, "utf8")).toBe(custom);
-    const rm2 = runHexu("remove");
-    expect(rm2.status).toBe(0);
-    expect(existsSync(canonicalDesktop)).toBe(false);
-    expect(existsSync(legacyDesktop)).toBe(true);
-    expect(readFileSync(legacyDesktop, "utf8")).toBe(custom);
+    expect(runHexu("remove").status).toBe(0);
+    expect(existsSync(managed)).toBe(false);
+    expect(readFileSync(other, "utf8")).toBe(custom);
   });
 
   test("seeds bundled plugins during hexu migrate --fix on an unmigrated existing Paseo home", async () => {

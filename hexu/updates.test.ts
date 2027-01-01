@@ -6,10 +6,8 @@ import {
   buildUpdateCheckReport,
   compareReleaseTags,
   detectInstalledUi,
-  findMacDmgBundle,
   formatUpdateCheckText,
   isNewerTag,
-  legacyMacAppPath,
   macAppTarget,
   newerHexuRelease,
   normalizeUpdateTarget,
@@ -173,59 +171,40 @@ describe("detectInstalledUi", () => {
     expect(windowsUiShimTarget(shim, opt)).toBe("");
   });
 
-  test("detects macOS hexu.app, migrates legacy hexu.app, and resolves /Applications or ~/Applications", () => {
+  test("detects macOS hexu.app and resolves /Applications or ~/Applications", () => {
     const root = makeRoot();
     const prefix = join(root, ".local");
     const opt = join(prefix, "opt", "hexu");
     const systemApps = join(root, "SystemApplications");
     const userApps = join(root, "Applications");
-    const legacyBundle = join(systemApps, "hexu.app");
+    const bundle = join(systemApps, "hexu.app");
     mkdirSync(opt, { recursive: true });
-    mkdirSync(legacyBundle, { recursive: true });
+    mkdirSync(bundle, { recursive: true });
     writeFileSync(
       join(opt, "hexu-ui-macos.json"),
-      JSON.stringify({ tag: "v0.23.0-hexu-8", sha256: "abc123", path: legacyBundle }),
+      JSON.stringify({ tag: "v0.23.0-hexu-8", sha256: "abc123", path: bundle }),
     );
 
-    const legacyFound = detectInstalledUi({
+    const found = detectInstalledUi({
       host: "darwin-arm64",
       prefix,
       homeDir: root,
       macApplicationsDirs: [systemApps, userApps],
     });
-    expect(legacyFound).toEqual({
+    expect(found).toEqual({
       kind: "macos-app",
-      path: legacyBundle,
+      path: bundle,
       asset: "hexu-ui-macos.dmg",
       tag: "v0.23.0-hexu-8",
       sha256: "abc123",
     });
-    const migratedTarget = macAppTarget(root, legacyFound, systemApps);
-    expect(migratedTarget).toBe(join(systemApps, "hexu.app"));
-    expect(legacyMacAppPath(migratedTarget, legacyFound)).toBe(legacyBundle);
+    expect(macAppTarget(root, found, systemApps)).toBe(bundle);
 
-    // Existing ~/Applications/hexu-ui.app migrates inside ~/Applications.
-    const userLegacy = join(userApps, "hexu.app");
+    // An app in ~/Applications is updated there.
+    const userBundle = join(userApps, "hexu.app");
     expect(
-      macAppTarget(
-        root,
-        { kind: "macos-app", path: userLegacy, asset: "hexu-ui-macos.dmg" },
-        systemApps,
-      ),
-    ).toBe(join(userApps, "hexu.app"));
-
-    // Once hexu.app exists beside a stale hexu-ui.app record, detection prefers hexu.app.
-    const newBundle = join(systemApps, "hexu.app");
-    mkdirSync(newBundle, { recursive: true });
-    const preferred = detectInstalledUi({
-      host: "darwin-arm64",
-      prefix,
-      homeDir: root,
-      macApplicationsDirs: [systemApps, userApps],
-    });
-    expect(preferred?.path).toBe(newBundle);
-    expect(macAppTarget(root, preferred, systemApps)).toBe(newBundle);
-    expect(legacyMacAppPath(newBundle, preferred)).toBe(legacyBundle);
+      macAppTarget(root, { kind: "macos-app", path: userBundle, asset: "hexu-ui-macos.dmg" }, systemApps),
+    ).toBe(userBundle);
 
     // Fresh install uses writable /Applications and falls back to ~/Applications when unavailable.
     expect(macAppTarget(root, undefined, systemApps)).toBe(join(systemApps, "hexu.app"));
@@ -245,17 +224,6 @@ describe("detectInstalledUi", () => {
     } finally {
       chmodSync(readOnlyApps, 0o755);
     }
-
-    // DMG bundle lookup accepts both hexu.app and legacy hexu-ui.app.
-    const dmgNew = join(root, "dmg-new");
-    const dmgOld = join(root, "dmg-old");
-    const dmgEmpty = join(root, "dmg-empty");
-    mkdirSync(join(dmgNew, "hexu.app"), { recursive: true });
-    mkdirSync(join(dmgOld, "hexu.app"), { recursive: true });
-    mkdirSync(dmgEmpty, { recursive: true });
-    expect(findMacDmgBundle(dmgNew)).toBe(join(dmgNew, "hexu.app"));
-    expect(findMacDmgBundle(dmgOld)).toBe(join(dmgOld, "hexu.app"));
-    expect(findMacDmgBundle(dmgEmpty)).toBeUndefined();
   });
 });
 
@@ -331,11 +299,11 @@ describe("standalone CLI releases", () => {
     expect(() => replaceHexu(self, bad, sha256Bytes(bad), tag)).toThrow("version");
     expect(() => replaceHexu(self, good, sha256Bytes(good), "hexu-v1.0.2")).toThrow("version");
     expect(readFileSync(self, "utf8")).toBe("old");
-    expect(readdirSync(dir).sort()).toEqual(["original", "hexu"]);
+    expect(readdirSync(dir).sort()).toEqual(["hexu", "original"]);
     replaceHexu(self, good, sha256Bytes(good), tag);
     expect(readFileSync(self)).toEqual(good);
     expect(readFileSync(old, "utf8")).toBe("old");
-    expect(readdirSync(dir).sort()).toEqual(["original", "hexu"]);
+    expect(readdirSync(dir).sort()).toEqual(["hexu", "original"]);
   });
 });
 

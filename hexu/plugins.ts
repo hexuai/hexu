@@ -20,7 +20,6 @@ import { acquireLockFile, flushDir, flushFile, flushTree } from "./files.ts";
 
 export const BUNDLED_MARKER = ".hexu-bundled";
 export const SEEDED_STATE_FILE = ".hexu-seeded.json";
-export const LEGACY_BUNDLED_STATE_FILE = ".hexu-bundled-plugins.json";
 
 const EXISTING_PASEO_HOME_MARKERS = [
   "config.json",
@@ -50,9 +49,7 @@ export function hasHexuPluginState(paseoHome: string): boolean {
   const pluginsDir = join(home, "plugins");
   if (
     existsSync(join(pluginsDir, SEEDED_STATE_FILE)) ||
-    existsSync(join(home, SEEDED_STATE_FILE)) ||
-    existsSync(join(pluginsDir, LEGACY_BUNDLED_STATE_FILE)) ||
-    existsSync(join(home, LEGACY_BUNDLED_STATE_FILE))
+    existsSync(join(home, SEEDED_STATE_FILE))
   ) {
     return true;
   }

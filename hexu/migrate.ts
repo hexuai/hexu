@@ -1,4 +1,5 @@
 // Inspects an existing Paseo, Paseo Bun, or older hexu setup for conflicts and offers safe fixes.
+// Only the Rust CLI (src/hexu) migrates from TurboPaseo.
 import { STANDARD_PASEO_NOTICE } from "../native/hexu-ui/standard-paseo.ts";
 import { spawnSync } from "node:child_process";
 import {
@@ -30,6 +31,7 @@ import {
   syncBundledPlugins,
 } from "./plugins.ts";
 import { CONFIG, read } from "./settings.ts";
+import { HEXU_UNIT, PASEO_UNIT } from "./status.ts";
 
 export type Severity = "blocker" | "warning" | "info";
 export type Category =
@@ -127,8 +129,6 @@ export interface MigrateContext {
   prefix: string;
   paseoHome: string;
   env: Record<string, string | undefined>;
-  selfPath: string;
-  hexuVersion: string;
   xdgConfigHome: string;
   xdgDataHome: string;
   hexuConfigPath: string;
@@ -273,12 +273,7 @@ async function defaultPromptConfirm(question: string): Promise<boolean> {
   });
 }
 
-export function defaultMigrateContext(
-  prefix: string,
-  paseoHome: string,
-  selfPath: string,
-  hexuVersion: string,
-): MigrateContext {
+export function defaultMigrateContext(prefix: string, paseoHome: string): MigrateContext {
   const homeDir = homedir();
   const xdgConfigHome = process.env.XDG_CONFIG_HOME || join(homeDir, ".config");
   const xdgDataHome = process.env.XDG_DATA_HOME || join(homeDir, ".local", "share");
@@ -290,8 +285,6 @@ export function defaultMigrateContext(
     prefix,
     paseoHome,
     env,
-    selfPath,
-    hexuVersion,
     xdgConfigHome,
     xdgDataHome,
     hexuConfigPath: CONFIG,
@@ -570,11 +563,6 @@ function classifyBinary(entryPath: string, ctx: MigrateContext): { kind: string;
     return { kind: "standalone-unpack", target: real, manualRemove: `rm -rf "${unpackRoot}"` };
   }
 
-  const apartPrefix = join(ctx.homeDir, ".local", "hexu");
-  if (isUnder(apartPrefix, entryPath) || isUnder(apartPrefix, real)) {
-    return { kind: "legacy-hexu-prefix", target: linkTarget ?? real, manualRemove: `rm -rf "${apartPrefix}"` };
-  }
-
   const combined = `${entryPath} ${linkTarget ?? ""} ${real}`.toLowerCase();
   const sample = info.isFile() || (info.isSymbolicLink() && exists) ? readSmallText(entryPath, 4096) : "";
   const sampleLower = sample.toLowerCase();
@@ -665,19 +653,6 @@ function findOnPath(name: string, ctx: MigrateContext): string | null {
   return null;
 }
 
-function isOldHexuVersion(version: string): boolean {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+))?$/.exec(version.trim());
-  if (!match) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  const rev = match[4] !== undefined ? Number(match[4]) : 0;
-  if (major !== 0) return major < 0;
-  if (minor !== 22) return minor < 22;
-  if (patch !== 4) return patch < 4;
-  return rev <= 13;
-}
-
 function parsePidLock(home: string): PidLockRecord | null {
   const raw = read(join(home, "paseo.pid"));
   if (!raw) return null;
@@ -733,7 +708,7 @@ function daemonServiceFromCgroup(pid: number, ctx: MigrateContext): string | nul
 
 function classifyDaemonRuntime(exe: string | null, cmdline: string | null, ctx: MigrateContext): string {
   const text = `${exe ?? ""} ${cmdline ?? ""}`.toLowerCase();
-  if (exe && isUnder(optDir(ctx), exe)) return "hexu (hexu-managed)";
+  if (exe && isUnder(optDir(ctx), exe)) return "hexu";
   if (exe && isUnder(standaloneUnpackRoot(ctx), exe)) return "standalone hexud";
   if (text.includes("/usr/lib/hexu")) return "system-packaged hexu";
   if (text.includes("paseo-bun") || text.includes("/.bun/") || basename(exe ?? "") === "bun") return "Paseo Bun";
@@ -984,10 +959,12 @@ function renderNewSystemdUserUnit(ctx: MigrateContext, managerEnv: string): stri
     ? "%h/.paseo"
     : systemdQuoteIfNeeded(ctx.paseoHome);
   return [
-    "# Created by hexu migrate --install-service",
+    "# Created by hexu",
     "[Unit]",
-    "Description=Paseo Daemon",
-    "After=network-online.target",
+    "Description=hexu daemon",
+    // Both daemons use one home and one port, so starting either unit ends the other first.
+    `Conflicts=${PASEO_UNIT}`,
+    `After=${PASEO_UNIT} network-online.target`,
     "Wants=network-online.target",
     "",
     "[Service]",
@@ -1003,6 +980,47 @@ function renderNewSystemdUserUnit(ctx: MigrateContext, managerEnv: string): stri
     "WantedBy=default.target",
     "",
   ].join("\n");
+}
+
+/** `hexu.service` and its drop-ins, with the settings of `unit`, which they replace. */
+function takeOverFiles(unit: string, files: string[], dest: string, targetExec: string): Array<{ path: string; body: string }> {
+  const keepsProcesses = parseEffectiveSystemdKillMode(files) === "process";
+  const order = `[Unit]\nConflicts=${unit}\nAfter=${unit}\n`;
+  return files.map((file, index) => {
+    const text = read(file) ?? "";
+    let body = updateSystemdFileContent(text, targetExec) ?? text;
+    if (!keepsProcesses && (index === 0 || /^\s*KillMode\s*=/m.test(body))) body = upsertSystemdKillModeProcess(body);
+    if (index > 0) return { path: join(`${dest}.d`, basename(file)), body };
+    body = body.includes("[Unit]\n") ? body.replace("[Unit]\n", () => order) : `${order}\n${body}`;
+    return { path: dest, body: `# Created by hexu from ${unit}\n${body}` };
+  });
+}
+
+/** Creates `files` and lets `hexu.service` start on login if `unit` did. Undoes all of it on failure. */
+function takeOverUnit(ctx: MigrateContext, unit: string, enabled: boolean, files: Array<{ path: string; body: string }>): void {
+  const live = existsSync(ctx.systemPaths.systemdRuntime);
+  const systemctl = (...args: string[]) => {
+    const res = ctx.runCommand("systemctl", ["--user", ...args]);
+    if (res.status !== 0) fail("io", `systemctl --user ${args.join(" ")} failed: ${res.stderr.trim()}`);
+  };
+  if (safeLstat(files[0].path)) fail("conflict", `refusing to overwrite existing unit ${files[0].path}`);
+  try {
+    for (const { path, body } of files) {
+      mkdirSync(dirname(path), { recursive: true });
+      replaceFile(path, body, 0o600);
+    }
+    if (live) systemctl("daemon-reload");
+    if (enabled) {
+      systemctl("disable", unit);
+      systemctl("enable", HEXU_UNIT);
+    }
+  } catch (error) {
+    if (enabled) ctx.runCommand("systemctl", ["--user", "disable", HEXU_UNIT]);
+    for (const { path } of files) rmSync(path, { force: true });
+    if (live) ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+    if (enabled) ctx.runCommand("systemctl", ["--user", "enable", unit]);
+    throw error;
+  }
 }
 
 function parseAssertMountPoints(files: string[], homeDir: string): string[] {
@@ -1078,7 +1096,6 @@ function findOldPaseoReferencesInText(text: string): string[] {
   const patterns = [
     /[^\s"'`]*paseo-bun[^\s"'`]*/gi,
     /[^\s"'`]*node_modules[\\/]@getpaseo[\\/]cli[^\s"'`]*/gi,
-    /[^\s"'`]*\.local[\\/]hexu[\\/][^\s"'`]*/gi,
     /(?:\/usr\/bin|\/usr\/local\/bin|\/opt\/homebrew\/bin|\/\.bun\/bin|\/\.nvm\/[^"'\s]+\/bin|\/\.volta\/bin|\/\.asdf\/shims|\/\.local\/share\/mise\/shims)\/paseo(?:\b|$)/g,
   ];
   for (const re of patterns) {
@@ -1337,11 +1354,8 @@ function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: Migra
 }
 
 function releaseDesktopFile(dir: string): string | undefined {
-  for (const name of ["hexu.desktop", "hexu-ui.desktop"]) {
-    const file = join(dir, name);
-    if (existsSync(file)) return file;
-  }
-  return undefined;
+  const file = join(dir, "hexu.desktop");
+  return existsSync(file) ? file : undefined;
 }
 
 function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): string | null {
@@ -1351,7 +1365,6 @@ function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): strin
   const uiTarget = existsSync(appImageTarget) ? appImageTarget : join(opt, "current", "hexu-ui");
   const uiLink = join(bin, "hexu-ui");
   const uiEntry = join(ctx.prefix, "share", "applications", "hexu.desktop");
-  const legacyUiEntry = join(ctx.prefix, "share", "applications", "hexu-ui.desktop");
   if (!existsSync(uiTarget)) return null;
   mkdirSync(bin, { recursive: true });
   replaceLink(uiTarget, uiLink);
@@ -1370,10 +1383,6 @@ function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): strin
       backupPath = nextBackupPath(uiEntry);
       replaceFile(backupPath, existing);
       replaceFile(uiEntry, entry);
-    }
-    const legacy = read(legacyUiEntry);
-    if (legacy !== undefined && legacy.includes(UI_MARKER)) {
-      rmSync(legacyUiEntry, { force: true });
     }
   }
   return backupPath;
@@ -1406,7 +1415,6 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
   const aliasLink = join(bin, win ? "paseo.cmd" : "paseo");
   const uiLink = join(bin, "hexu-ui");
   const uiEntry = join(ctx.prefix, "share", "applications", "hexu.desktop");
-  const legacyUiEntry = join(ctx.prefix, "share", "applications", "hexu-ui.desktop");
   const installedBinary = installedPaseoIn(ctx);
 
   const addManual = (cmd: string | null) => {
@@ -1584,37 +1592,6 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         manual_command: removeHint,
       });
     }
-  }
-
-  if (isOldHexuVersion(ctx.hexuVersion)) {
-    addFinding({
-      id: "path.old_hexu_version",
-      category: "path",
-      severity: "warning",
-      summary: `hexu ${ctx.hexuVersion} predates single-step self-updates`,
-      detail: "hexu v0.22.4-13 and older update only hexu on the first run; run hexu update twice to update both hexu and Paseo.",
-      path: ctx.selfPath,
-      source: "hexu",
-      fixable: false,
-      action_id: null,
-      manual_command: "hexu update && hexu update",
-    });
-  }
-
-  const apartPrefix = join(ctx.homeDir, ".local", "hexu");
-  if (!samePath(ctx.prefix, apartPrefix, win) && existsSync(apartPrefix)) {
-    addFinding({
-      id: "path.legacy_apart_prefix",
-      category: "path",
-      severity: "warning",
-      summary: `Legacy separate-prefix hexu directory exists at ${apartPrefix}`,
-      detail: "Older installers used ~/.local/hexu to avoid conflicting with bin/paseo. Having both prefixes causes confusion during updates.",
-      path: apartPrefix,
-      source: "legacy-hexu-prefix",
-      fixable: false,
-      action_id: null,
-      manual_command: `rm -rf "${apartPrefix}"`,
-    });
   }
 
   // -------------------------------------------------------------------------
@@ -1864,8 +1841,6 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       hasDesktopTemplate &&
       existingDesktop !== undefined &&
       !desktopExecMatches(existingDesktop, uiLink);
-    const legacyDesktop = read(legacyUiEntry);
-    const legacyManagedDesktop = hasDesktopTemplate && legacyDesktop !== undefined && legacyDesktop.includes(UI_MARKER);
     if (uiForeign) {
       const writable = isUserWritablePath(uiLink, ctx);
       const actionId = "links.backup_and_link_hexu_ui";
@@ -1907,11 +1882,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             }
           : undefined,
       );
-    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale || legacyManagedDesktop) {
-      const writable =
-        isUserWritablePath(uiLink, ctx) &&
-        isUserWritablePath(uiEntry, ctx) &&
-        (!legacyManagedDesktop || isUserWritablePath(legacyUiEntry, ctx));
+    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale) {
+      const writable = isUserWritablePath(uiLink, ctx) && isUserWritablePath(uiEntry, ctx);
       const actionId = "links.relink_hexu_ui";
       const needsDesktopBackup = desktopStale && existingDesktop !== undefined && !existingDesktop.includes(UI_MARKER);
       const desktopBackupPreview = needsDesktopBackup ? nextBackupPath(uiEntry) : null;
@@ -1925,11 +1897,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               ? `${uiLink} is missing or stale`
               : desktopMissing
                 ? `Desktop menu entry missing: ${uiEntry}`
-                : desktopStale
-                  ? `Desktop menu entry ${uiEntry} points outside ${uiLink}`
-                  : `Legacy managed desktop menu entry still present: ${legacyUiEntry}`,
+                : `Desktop menu entry ${uiEntry} points outside ${uiLink}`,
           detail: "Relinking hexu-ui updates bin/hexu-ui and share/applications/hexu.desktop to the active release.",
-          path: uiTarget !== expectedUi ? uiLink : desktopMissing || desktopStale ? uiEntry : legacyUiEntry,
+          path: uiTarget !== expectedUi ? uiLink : uiEntry,
           source: "hexu",
           fixable: writable,
           action_id: writable ? actionId : null,
@@ -2078,11 +2048,11 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     }
   }
 
-  // Flatpak Paseo desktop apps (exclude ai.hexu.app)
+  // Flatpak Paseo desktop apps
   for (const flatpakAppDir of ctx.systemPaths.flatpakDirs) {
     for (const appId of safeReaddir(flatpakAppDir)) {
       const lower = appId.toLowerCase();
-      if (lower.includes("paseo") && lower !== "ai.hexu.app") {
+      if (lower.includes("paseo")) {
         addFinding({
           id: "packages.flatpak_paseo",
           category: "packages",
@@ -2292,13 +2262,13 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
           action_id: null,
           manual_command: `review and remove or update line ${i + 1} in "${rcPath}"`,
         });
-      } else if (trimmed.includes("paseo-bun") || trimmed.includes(".local/hexu")) {
+      } else if (trimmed.includes("paseo-bun")) {
         addFinding({
           id: "shell.legacy_reference",
           category: "shell",
           severity: "warning",
           summary: `Legacy Paseo reference in ${rcPath}:${i + 1}`,
-          detail: `Line ${i + 1} references paseo-bun or the legacy ~/.local/hexu prefix.`,
+          detail: `Line ${i + 1} references paseo-bun.`,
           path: `${rcPath}:${i + 1}`,
           source: "shell-rc",
           fixable: false,
@@ -2425,7 +2395,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         ctx.switchDaemonFn !== undefined;
       const actionId = "daemon.switch_to_hexu";
       const manualCmd = runningService
-        ? `systemctl --user restart ${runningService}`
+        ? `systemctl --user ${runningService === HEXU_UNIT ? "restart" : "start"} ${HEXU_UNIT}`
         : `hexu restart --force --home "${ctx.paseoHome}"`;
       addFinding(
         {
@@ -2630,29 +2600,25 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     const scanUnitNames = (dir: string) => {
       if (!existsSync(dir)) return;
       for (const entry of safeReaddir(dir)) {
-        if (/paseo.*\.service$/i.test(entry)) unitSet.add(entry);
-        else if (/paseo.*\.service\.d$/i.test(entry)) unitSet.add(entry.slice(0, -2));
+        if (entry === HEXU_UNIT || /paseo.*\.service$/i.test(entry)) unitSet.add(entry);
       }
     };
     scanUnitNames(userSystemdDir);
     for (const vDir of vendorUserDirs) scanUnitNames(vDir);
 
-    const userUnitNames: string[] = [];
-    const unitStates = new Map<string, { enabled: string | null; active: string | null }>();
+    const newUnitPath = join(userSystemdDir, HEXU_UNIT);
     const desiredExec = targetSystemdExec(ctx);
 
-    for (const unit of Array.from(unitSet).sort()) {
+    /** The unit file and its drop-ins. Returns null for a masked unit. */
+    const unitFiles = (unit: string): { baseUnitFile: string; isVendorBase: boolean; filesToRead: string[] } | null => {
       const userUnitFile = join(userSystemdDir, unit);
       const userUnitInfo = safeLstat(userUnitFile);
       // Skip units masked to /dev/null in ~/.config/systemd/user/
-      if (userUnitInfo && userUnitInfo.isSymbolicLink() && safeReadlink(userUnitFile) === "/dev/null") {
-        continue;
-      }
+      if (userUnitInfo && userUnitInfo.isSymbolicLink() && safeReadlink(userUnitFile) === "/dev/null") return null;
 
       // Resolve highest-precedence base unit file: user > /etc/systemd/user > /usr/lib/systemd/user > /lib/systemd/user
       let baseUnitFile: string | null = null;
       let isVendorBase = false;
-      let maskedInVendor = false;
       if (userUnitInfo) {
         baseUnitFile = userUnitFile;
       } else {
@@ -2660,16 +2626,13 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
           const candidate = join(vDir, unit);
           const info = safeLstat(candidate);
           if (!info) continue;
-          if (info.isSymbolicLink() && safeReadlink(candidate) === "/dev/null") {
-            maskedInVendor = true;
-            break;
-          }
+          if (info.isSymbolicLink() && safeReadlink(candidate) === "/dev/null") return null;
           baseUnitFile = candidate;
           isVendorBase = true;
           break;
         }
       }
-      if (maskedInVendor) continue;
+      if (!baseUnitFile) return null;
 
       // Collect drop-ins across directories (lowest precedence to highest so higher overrides same-named .conf)
       const dropInMap = new Map<string, string>();
@@ -2683,16 +2646,92 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         }
       }
 
-      const filesToRead: string[] = [];
-      if (baseUnitFile) filesToRead.push(baseUnitFile);
+      const filesToRead = [baseUnitFile];
       for (const confName of Array.from(dropInMap.keys()).sort()) {
         filesToRead.push(dropInMap.get(confName)!);
       }
-      if (filesToRead.length === 0) continue;
-      userUnitNames.push(unit);
+      return { baseUnitFile, isVendorBase, filesToRead };
+    };
 
+    const unitState = (action: string, unit: string): string | null => {
+      if (!liveSystemd || !ctx.probeSystemPackages) return null;
+      return ctx.runCommand("systemctl", ["--user", action, unit]).stdout.trim().split("\n")[0]?.trim() || null;
+    };
+    const units = Array.from(unitSet).sort().flatMap((unit) => {
+      const found = unitFiles(unit);
+      return found ? [{ unit, ...found, enabled: unitState("is-enabled", unit), active: unitState("is-active", unit) }] : [];
+    });
+    const enabledUnits = units.filter((u) => u.enabled === "enabled").map((u) => u.unit);
+
+    // Another unit that runs Paseo is replaced only while there is no hexu.service.
+    const rank = (u: (typeof units)[number]) =>
+      (u.enabled === "enabled" ? 4 : 0) + (u.active === "active" ? 2 : 0) + (u.unit === PASEO_UNIT ? 1 : 0);
+    const replaced = unitSet.has(HEXU_UNIT)
+      ? undefined
+      : units
+          .filter((u) => u.filesToRead.some((file) => /^\s*ExecStart\s*=.*paseo/im.test(read(file) ?? "")))
+          .sort((a, b) => rank(b) - rank(a))[0]?.unit;
+
+    for (const { unit, baseUnitFile, isVendorBase, filesToRead, enabled, active } of units) {
+      const own = unit === HEXU_UNIT;
       const effective = parseEffectiveSystemdExec(filesToRead);
-      if (effective) {
+      if (unit === replaced) {
+        const rewritable = effective !== null && rewriteSystemdExecStart(effective.value, desiredExec) !== null;
+        const canFix = rewritable && installedBinary !== undefined && isUserWritablePath(newUnitPath, ctx);
+        const actionId = `service.take_over_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+        addFinding(
+          {
+            id: "service.paseo_unit",
+            category: "service",
+            severity: "warning",
+            summary: `${unit} runs Paseo, and hexu uses ${HEXU_UNIT}`,
+            detail: `${active ?? "unknown"}, ${enabled ?? "unknown"}. Current ExecStart=${effective?.value ?? ""}. ${HEXU_UNIT} takes over its settings. Starting either unit ends the other, so upstream Paseo can be started again.`,
+            path: effective?.file ?? baseUnitFile,
+            source: "systemd-user",
+            fixable: canFix,
+            action_id: canFix ? actionId : null,
+            manual_command: rewritable ? null : `systemctl --user disable ${unit} && hexu service install`,
+          },
+          canFix
+            ? {
+                id: actionId,
+                finding_id: "service.paseo_unit",
+                kind: "take_over_systemd",
+                summary: `Create ${HEXU_UNIT} from ${unit}`,
+                path: baseUnitFile,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  takeOverUnit(ctx, unit, enabled === "enabled", takeOverFiles(unit, filesToRead, newUnitPath, desiredExec));
+                  return { backupPath: null, detail: `created ${newUnitPath}` };
+                },
+              }
+            : undefined,
+        );
+        if (canFix && active === "active") {
+          if (!options.includeDaemon || isAncestorOfSelf(runningPid ?? 0, ctx)) {
+            addManual(`systemctl --user start ${HEXU_UNIT}`);
+          } else {
+            actions.push({
+              id: "service.start_hexu_service",
+              finding_id: "service.paseo_unit",
+              kind: "start_systemd_user",
+              summary: `Start ${HEXU_UNIT} in place of ${unit} (interrupts active agents)`,
+              path: baseUnitFile,
+              backup_path: null,
+              interrupts_daemon: true,
+              reversible: false,
+              apply: () => {
+                const res = ctx.runCommand("systemctl", ["--user", "start", HEXU_UNIT]);
+                if (res.status !== 0) fail("daemon", `systemctl --user start ${HEXU_UNIT} failed: ${res.stderr.trim()}`);
+                return { backupPath: null, detail: `started ${HEXU_UNIT}` };
+              },
+            });
+          }
+        }
+      }
+      if (own && effective) {
         const pointsToHexu = isTargetSystemdExec(effective.value, ctx);
         if (!pointsToHexu) {
           const rewrittenPreview = rewriteSystemdExecStart(effective.value, desiredExec);
@@ -2892,9 +2931,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       const effectiveKillMode = parseEffectiveSystemdKillMode(filesToRead);
       const alreadySettingKillModeInExecFix =
         effective !== null && !isTargetSystemdExec(effective.value, ctx);
-      if (effectiveKillMode !== "process" && !alreadySettingKillModeInExecFix) {
+      if (own && effectiveKillMode !== "process" && !alreadySettingKillModeInExecFix) {
         const killModeDropInPath = join(userSystemdDir, `${unit}.d`, "zz-hexu-killmode.conf");
-        const targetIsUserUnit = baseUnitFile !== undefined && isUnder(userSystemdDir, baseUnitFile);
+        const targetIsUserUnit = isUnder(userSystemdDir, baseUnitFile);
         const editTarget = targetIsUserUnit ? baseUnitFile : killModeDropInPath;
         const writable = isUserWritablePath(editTarget, ctx);
         const actionId = `service.killmode_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
@@ -3002,7 +3041,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               severity: "warning",
               summary: `systemd user unit ${unit} changed on disk and needs daemon-reload`,
               detail: "systemd is still using the cached unit definition until daemon-reload runs.",
-              path: baseUnitFile ?? userUnitFile,
+              path: baseUnitFile,
               source: "systemd-user",
               fixable: true,
               action_id: actionId,
@@ -3013,7 +3052,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               finding_id: "service.need_daemon_reload",
               kind: "systemd_daemon_reload",
               summary: "Run systemctl --user daemon-reload",
-              path: baseUnitFile ?? userUnitFile,
+              path: baseUnitFile,
               backup_path: null,
               interrupts_daemon: false,
               reversible: true,
@@ -3026,20 +3065,14 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
           );
         }
 
-        const enabledRes = ctx.runCommand("systemctl", ["--user", "is-enabled", unit]);
-        const enabledState = enabledRes.stdout.trim().split("\n")[0]?.trim() || null;
-        const activeRes = ctx.runCommand("systemctl", ["--user", "is-active", unit]);
-        const activeState = activeRes.stdout.trim().split("\n")[0]?.trim() || null;
-        unitStates.set(unit, { enabled: enabledState, active: activeState });
-
-        if (activeState === "failed") {
+        if (active === "failed") {
           addFinding({
             id: "service.systemd_unit_failed",
             category: "service",
             severity: "warning",
             summary: `systemd user service ${unit} is in a failed state`,
             detail: `Inspect status and logs for ${unit} to see why it failed before restarting.`,
-            path: baseUnitFile ?? userUnitFile,
+            path: baseUnitFile,
             source: "systemd-user",
             fixable: false,
             action_id: null,
@@ -3049,50 +3082,37 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       }
     }
 
-    if (userUnitNames.length === 1) {
-      const onlyUnit = userUnitNames[0];
-      const st = unitStates.get(onlyUnit);
-      if (st?.enabled === "disabled") {
-        addFinding({
-          id: "service.systemd_unit_disabled",
-          category: "service",
-          severity: "info",
-          summary: `systemd user service ${onlyUnit} is disabled`,
-          detail: `${onlyUnit} exists but is not enabled, so it will not start automatically on login.`,
-          path: join(userSystemdDir, onlyUnit),
-          source: "systemd-user",
-          fixable: false,
-          action_id: null,
-          manual_command: `systemctl --user enable ${onlyUnit}`,
-        });
-      }
-    } else if (userUnitNames.length > 1) {
-      const described = userUnitNames.map((u) => {
-        const st = unitStates.get(u);
-        const tags = [st?.enabled, st?.active].filter((t): t is string => Boolean(t));
-        return tags.length > 0 ? `${u} (${tags.join(", ")})` : u;
+    if (units.some((u) => u.unit === HEXU_UNIT && u.enabled === "disabled")) {
+      addFinding({
+        id: "service.systemd_unit_disabled",
+        category: "service",
+        severity: "info",
+        summary: `systemd user service ${HEXU_UNIT} is disabled`,
+        detail: `${HEXU_UNIT} exists but is not enabled, so it will not start automatically on login.`,
+        path: newUnitPath,
+        source: "systemd-user",
+        fixable: false,
+        action_id: null,
+        manual_command: `systemctl --user enable ${HEXU_UNIT}`,
       });
-      const enabledNonPrimary = userUnitNames.find(
-        (u) => u !== "paseo.service" && unitStates.get(u)?.enabled === "enabled",
-      );
-      const disableTarget =
-        enabledNonPrimary ?? userUnitNames.find((u) => u.includes("bun")) ?? userUnitNames[1];
+    }
+    if (enabledUnits.length > 1) {
       addFinding({
         id: "service.conflicting_systemd_units",
         category: "service",
         severity: "blocker",
-        summary: `Multiple Paseo systemd user services found: ${described.join(", ")}`,
-        detail: "Running more than one Paseo service against the same home or port causes startup races and lock conflicts.",
+        summary: `Multiple Paseo systemd user services enabled: ${enabledUnits.join(", ")}`,
+        detail: "They start two daemons for one home and port. Keep one of them enabled.",
         path: userSystemdDir,
         source: "systemd-user",
         fixable: false,
         action_id: null,
-        manual_command: `systemctl --user disable --now ${disableTarget}`,
+        manual_command: `systemctl --user disable ${enabledUnits.find((unit) => unit !== HEXU_UNIT && unit !== replaced)}`,
       });
     }
 
-    // Check systemd user linger when a Paseo user service exists
-    if (userUnitNames.length > 0 && liveSystemd && ctx.probeSystemPackages) {
+    // Check systemd user linger when a Paseo user service starts on login
+    if (enabledUnits.length > 0) {
       const user = ctx.env.USER?.trim() || ctx.env.LOGNAME?.trim();
       if (user) {
         const lingerRes = ctx.runCommand("loginctl", ["show-user", user, "-p", "Linger", "--value"]);
@@ -3102,7 +3122,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             category: "service",
             severity: "warning",
             summary: `systemd user linger is disabled for ${user}`,
-            detail: `Without linger, systemd stops ${userUnitNames.join(", ")} when you log out.`,
+            detail: `Without linger, systemd stops ${enabledUnits.join(", ")} when you log out.`,
             path: null,
             source: "loginctl",
             fixable: false,
@@ -3114,10 +3134,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     }
 
     // Offer opt-in user service creation when NO Paseo user systemd unit exists on a live user systemd host
-    if (userUnitNames.length === 0 && liveSystemd && ctx.probeSystemPackages) {
+    if (units.length === 0 && liveSystemd && ctx.probeSystemPackages) {
       const userMgr = ctx.runCommand("systemctl", ["--user", "show-environment"]);
       if (userMgr.status === 0) {
-        const newUnitPath = join(userSystemdDir, "paseo.service");
         const alreadyExists = safeLstat(newUnitPath) !== undefined;
         const canInstall =
           Boolean(options.installService) &&
@@ -3130,7 +3149,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             id: "service.no_systemd_user_unit",
             category: "service",
             severity: "info",
-            summary: "No Paseo systemd user service (paseo.service) is installed",
+            summary: `No systemd user service (${HEXU_UNIT}) is installed`,
             detail: options.installService
               ? `Will create and enable ${newUnitPath} pointing to ${desiredExec} (without starting it unless --include-daemon is passed and confirmed).`
               : `Without a user service, the daemon will not auto-start on login (you can still run "hexu start" manually, or pass --install-service to create and enable ${newUnitPath}).`,
@@ -3145,7 +3164,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                 id: actionId,
                 finding_id: "service.no_systemd_user_unit",
                 kind: "install_systemd_user",
-                summary: `Create ${newUnitPath} pointing to ${desiredExec}, reload systemd, and enable paseo.service`,
+                summary: `Create ${newUnitPath} pointing to ${desiredExec}, reload systemd, and enable ${HEXU_UNIT}`,
                 path: newUnitPath,
                 backup_path: null,
                 interrupts_daemon: false,
@@ -3161,15 +3180,15 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                     rmSync(newUnitPath, { force: true });
                     fail("io", `systemctl --user daemon-reload failed: ${reload.stderr.trim()}`);
                   }
-                  const enable = ctx.runCommand("systemctl", ["--user", "enable", "paseo.service"]);
+                  const enable = ctx.runCommand("systemctl", ["--user", "enable", HEXU_UNIT]);
                   if (enable.status !== 0) {
                     rmSync(newUnitPath, { force: true });
                     ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
-                    fail("io", `systemctl --user enable paseo.service failed: ${enable.stderr.trim()}`);
+                    fail("io", `systemctl --user enable ${HEXU_UNIT} failed: ${enable.stderr.trim()}`);
                   }
                   return {
                     backupPath: null,
-                    detail: "created ~/.config/systemd/user/paseo.service, ran daemon-reload and enabled it (start with: systemctl --user start paseo.service)",
+                    detail: `created ${newUnitPath}, ran daemon-reload and enabled it (start with: systemctl --user start ${HEXU_UNIT})`,
                   };
                 },
               }
@@ -3182,8 +3201,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               id: "service.start_new_systemd_user",
               category: "service",
               severity: "info",
-              summary: "Start newly installed paseo.service user unit",
-              detail: "Starts paseo.service via systemctl --user start paseo.service.",
+              summary: `Start newly installed ${HEXU_UNIT} user unit`,
+              detail: `Starts ${HEXU_UNIT} via systemctl --user start ${HEXU_UNIT}.`,
               path: newUnitPath,
               source: "systemd-user",
               fixable: true,
@@ -3194,15 +3213,15 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               id: startActionId,
               finding_id: "service.start_new_systemd_user",
               kind: "start_systemd_user",
-              summary: "Start paseo.service via systemctl --user start paseo.service",
+              summary: `Start ${HEXU_UNIT} via systemctl --user start ${HEXU_UNIT}`,
               path: newUnitPath,
               backup_path: null,
               interrupts_daemon: true,
               reversible: false,
               apply: () => {
-                const res = ctx.runCommand("systemctl", ["--user", "start", "paseo.service"]);
-                if (res.status !== 0) fail("daemon", `systemctl --user start paseo.service failed: ${res.stderr.trim()}`);
-                return { backupPath: null, detail: "started paseo.service" };
+                const res = ctx.runCommand("systemctl", ["--user", "start", HEXU_UNIT]);
+                if (res.status !== 0) fail("daemon", `systemctl --user start ${HEXU_UNIT} failed: ${res.stderr.trim()}`);
+                return { backupPath: null, detail: `started ${HEXU_UNIT}` };
               },
             },
           );
@@ -3210,8 +3229,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       }
     }
 
-    // Warn when user has both a systemd user service and custom hexu config resource limits
-    if (userUnitNames.length > 0 && existsSync(ctx.hexuConfigPath)) {
+    // Warn when user has both hexu.service and custom hexu config resource limits
+    if (units.some((u) => u.unit === HEXU_UNIT) && existsSync(ctx.hexuConfigPath)) {
       let hexuCfg: Record<string, string> = {};
       try {
         hexuCfg = JSON.parse(readFileSync(ctx.hexuConfigPath, "utf8")) as Record<string, string>;
@@ -3224,7 +3243,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
           category: "service",
           severity: "info",
           summary: `hexu config limits in ${ctx.hexuConfigPath} do not apply to systemd user services`,
-          detail: `Detected systemd user service (${userUnitNames.join(", ")}). Set MemoryMax/CPUQuota/BindPaths in a systemd drop-in instead, or stop using the service and start via "hexu start".`,
+          detail: `Detected ${HEXU_UNIT}. Set MemoryMax/CPUQuota/BindPaths in a systemd drop-in instead, or stop using the service and start via "hexu start".`,
           path: ctx.hexuConfigPath,
           source: "systemd-user",
           fixable: false,
@@ -3240,7 +3259,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     if (existsSync(userAutostartDir)) {
       for (const entry of safeReaddir(userAutostartDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("hexu-ui") || lower.includes("hexu") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("hexu") || !lower.endsWith(".desktop")) continue;
         const full = join(userAutostartDir, entry);
         const content = read(full);
         if (content === undefined) continue;
@@ -3290,7 +3309,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       if (!existsSync(sysAutoDir)) continue;
       for (const entry of safeReaddir(sysAutoDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("hexu-ui") || lower.includes("hexu") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("hexu") || !lower.endsWith(".desktop")) continue;
         if (hiddenAutostarts.has(entry)) continue;
         const full = join(sysAutoDir, entry);
         addFinding({

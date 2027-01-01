@@ -32,6 +32,7 @@ import { streamEvents } from "./events.ts";
 import { acquireLockFile, flushDir, flushTree, replaceFile, replaceLink } from "./files.ts";
 import type { LockHandle } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
+import { homeLink, isLink, linkedHome, linkHome } from "./paseo-home.ts";
 import { isUnmigratedExistingPaseoHome, syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
@@ -57,11 +58,10 @@ import { termAttach, termCapture, termKill, termList, termRun, termSend, termWai
 import {
   buildUpdateCheckReport,
   detectInstalledUi,
-  findMacDmgBundle,
   formatUpdateCheckText,
   isNewerTag,
-  legacyMacAppPath,
   MAC_APP_EXECUTABLE,
+  MAC_APP_NAME,
   macAppTarget,
   newerHexuRelease,
   normalizeUpdateTarget,
@@ -325,16 +325,12 @@ const WIN_SHIM_MARKER = "REM hexu";
 
 const UI_LINK = join(BIN, IS_WIN ? "hexu-ui.cmd" : "hexu-ui");
 const UI_ENTRY = join(PREFIX, "share", "applications", "hexu.desktop");
-const LEGACY_UI_ENTRY = join(PREFIX, "share", "applications", "hexu-ui.desktop");
 const UI_MARKER = "X-hexu-Managed=true";
 
-/** Finds the desktop entry template in a release directory (preferring `hexu.desktop`). */
+/** Finds the desktop entry template in a release directory. */
 function releaseDesktopFile(dir: string): string | undefined {
-  for (const name of ["hexu.desktop", "hexu-ui.desktop"]) {
-    const file = join(dir, name);
-    if (existsSync(file)) return file;
-  }
-  return undefined;
+  const file = join(dir, "hexu.desktop");
+  return existsSync(file) ? file : undefined;
 }
 
 function isManagedDesktopEntry(path: string): boolean {
@@ -461,19 +457,15 @@ function linkUi(): boolean {
         .replace(/\n*$/, `\n${UI_MARKER}\n`)
     : undefined;
   const old = existsSync(UI_ENTRY) ? readFileSync(UI_ENTRY, "utf8") : undefined;
-  const hasLegacyManaged = isManagedDesktopEntry(LEGACY_UI_ENTRY);
   const canWriteEntry = entry !== undefined && (old === undefined || old.includes(UI_MARKER));
-  const desktopChanged = (canWriteEntry && old !== entry) || (entry !== undefined && hasLegacyManaged);
+  const desktopChanged = canWriteEntry && old !== entry;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
     replaceLink(target, UI_LINK);
   }
-  if (canWriteEntry && old !== entry) {
+  if (desktopChanged) {
     mkdirSync(dirname(UI_ENTRY), { recursive: true });
     replaceFile(UI_ENTRY, entry);
-  }
-  if (entry !== undefined && hasLegacyManaged) {
-    rmSync(LEGACY_UI_ENTRY, { force: true });
   }
   if (HOST.startsWith("linux-") && canWriteEntry && entry.includes("x-scheme-handler/hexu;")) {
     spawnSync("/bin/sh", ["-c", registerLinux, "hexu-ui-register", dirname(UI_ENTRY)], { stdio: "ignore" });
@@ -494,13 +486,8 @@ function removeUi(): boolean {
   }
   const linked = readLink(UI_LINK)?.startsWith(OPT + "/") === true;
   if (linked) rmSync(UI_LINK);
-  let listed = false;
-  for (const entryPath of [UI_ENTRY, LEGACY_UI_ENTRY]) {
-    if (isManagedDesktopEntry(entryPath)) {
-      rmSync(entryPath);
-      listed = true;
-    }
-  }
+  const listed = isManagedDesktopEntry(UI_ENTRY);
+  if (listed) rmSync(UI_ENTRY);
   return linked || listed;
 }
 
@@ -514,7 +501,7 @@ function carryOverInstalledUi(files: string): boolean {
   const name = basename(existing);
   copyFileSync(existing, join(files, name));
   if (!IS_WIN) chmodSync(join(files, name), 0o755);
-  for (const extra of [".hexu-ui-tag", "hexu-ui.desktop", "hexu.png"]) {
+  for (const extra of [".hexu-ui-tag", "hexu.desktop", "hexu.png"]) {
     const src = join(prevDir, extra);
     if (existsSync(src)) copyFileSync(src, join(files, extra));
   }
@@ -688,7 +675,6 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     return false;
   }
   const target = macAppTarget(HOME_DIR, existing);
-  const legacy = legacyMacAppPath(target, existing);
   const targetDir = dirname(target);
   // Recover an interrupted macOS .app swap if a previous run was killed after moving target aside.
   if (!existsSync(target) && existsSync(targetDir)) {
@@ -706,7 +692,7 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
       }
     }
   }
-  if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target) && legacy === undefined) {
+  if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target)) {
     return false;
   }
   const stage = join(OPT, `.hexu-ui-macos-stage.${process.pid}`);
@@ -727,15 +713,15 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     );
     if (attach.status !== 0) fail("io", "hdiutil could not mount hexu-ui-macos.dmg");
     mounted = true;
-    const sourceBundle = findMacDmgBundle(disk);
-    if (sourceBundle === undefined) fail("io", "hexu-ui-macos.dmg does not contain hexu.app or hexu.app");
+    const sourceBundle = join(disk, MAC_APP_NAME);
+    if (!existsSync(sourceBundle)) fail("io", `hexu-ui-macos.dmg does not contain ${MAC_APP_NAME}`);
     const ditto = spawnSync("ditto", [sourceBundle, staged], { stdio: ["ignore", "ignore", "inherit"] });
-    if (ditto.status !== 0) fail("io", `ditto could not copy ${basename(sourceBundle)}`);
+    if (ditto.status !== 0) fail("io", `ditto could not copy ${MAC_APP_NAME}`);
     spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
     mounted = false;
     flushTree(staged);
     const probe = spawnSync(join(staged, "Contents", "MacOS", MAC_APP_EXECUTABLE), ["--version"], { stdio: "ignore" });
-    if (probe.status !== 0) fail("io", `downloaded ${basename(sourceBundle)} did not start`);
+    if (probe.status !== 0) fail("io", `downloaded ${MAC_APP_NAME} did not start`);
     const backup = join(targetDir, `.${basename(target)}.${process.pid}.old`);
     rmSync(backup, { recursive: true, force: true });
     if (existsSync(target)) renameSync(target, backup);
@@ -754,13 +740,6 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
       throw error;
     }
     rmSync(backup, { recursive: true, force: true });
-    if (legacy !== undefined && legacy !== target && existsSync(legacy)) {
-      try {
-        rmSync(legacy, { recursive: true, force: true });
-      } catch (error) {
-        warn(`could not remove old ${legacy}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
     mkdirSync(OPT, { recursive: true });
     replaceFile(join(OPT, "hexu-ui-macos.json"), JSON.stringify({ tag, sha256: expected, path: target }) + "\n");
     return true;
@@ -1127,7 +1106,9 @@ async function status(directory: string, home: string[]): Promise<void> {
     daemon,
   };
   const unmanagedExecutable = binary === undefined ? unmanagedDaemonExecutable(directory) : null;
-  result(statusReport, formatStatusText(statusReport, { prefix: PREFIX, uiDisplay, unmanagedExecutable }));
+  const link = homeLink();
+  const shared = isLink(link) && linkedHome() === directory ? link : null;
+  result(statusReport, formatStatusText(statusReport, { prefix: PREFIX, uiDisplay, unmanagedExecutable, homeLink: shared }));
   if (binary === undefined) note("install it with: hexu install");
   else if (!daemon?.running) note("start the daemon with: hexu start");
 }
@@ -1223,13 +1204,32 @@ function syncActiveReleasePlugins(paseoHome: string, tagOverride?: string): Sync
   return sync;
 }
 
-async function run({ command, args, words }: Invocation): Promise<void> {
+/** Links `~/.hexu/paseo` to the Paseo home, unless the command or `PASEO_HOME` names one. */
+function shareHome({ command, args }: Invocation): void {
+  const starts = command === "install" || command === "start" || command === "restart";
+  const fixes = command === "migrate" && (args.fix === "true" || args.apply === "true") && args["dry-run"] !== "true";
+  if (!(starts || fixes) || args.home !== undefined || process.env.PASEO_HOME) return;
+  try {
+    if (linkHome()) note(`linked ${homeLink()} to ~/.paseo, shared with upstream Paseo`);
+  } catch (error) {
+    if (error instanceof HexuError) throw error;
+    // `~/.paseo` is used without the link too.
+    warn(`cannot create ${homeLink()}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function run(invocation: Invocation): Promise<void> {
+  const { command, args, words } = invocation;
+  shareHome(invocation);
   const directory = daemonHome(args.home);
   const home = ["--home", directory];
   switch (command) {
     case "pair": {
       // Paseo reads the terminal width from stdout to decide whether the QR fits.
-      const child = spawnSync(installedPaseo() ?? "hexud", pairArgs(args, outputFormat()), { stdio: "inherit" });
+      const child = spawnSync(installedPaseo() ?? "hexud", pairArgs(args, outputFormat()), {
+        stdio: "inherit",
+        env: { ...process.env, PASEO_HOME: directory },
+      });
       if ((child.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") fail("not_found", "Paseo is not installed", "run: hexu install");
       if (child.error) throw child.error;
       if (child.status !== 0) process.exit(child.status ?? 1);
@@ -1421,7 +1421,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     }
     case "remove": {
       const changed = await locked(async () => remove());
-      result({ path: OPT, changed }, changed ? `removed ${OPT}; ~/.paseo and hexu stay` : `nothing to remove in ${OPT}`);
+      result({ path: OPT, changed }, changed ? `removed ${OPT}; ~/.paseo, ~/.hexu and hexu stay` : `nothing to remove in ${OPT}`);
       return;
     }
     case "status":
@@ -1434,7 +1434,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const dryRun = args["dry-run"] === "true";
       const includeDaemon = args["include-daemon"] === "true";
       const installService = args["install-service"] === "true";
-      const ctx = defaultMigrateContext(PREFIX, directory, SELF, VERSION);
+      const ctx = defaultMigrateContext(PREFIX, directory);
       ctx.withLock = lockedSync;
       const migrateReport = await runMigrate(ctx, { fix, yes, dryRun, includeDaemon, installService });
       emitMigrateReport(migrateReport);

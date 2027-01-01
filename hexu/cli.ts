@@ -87,7 +87,7 @@ const INCLUDE_DAEMON: Arg = {
 const INSTALL_SERVICE: Arg = {
   name: "--install-service",
   type: "boolean",
-  description: "create and enable paseo.service in the user systemd directory when no Paseo user service exists (Linux)",
+  description: "create and enable hexu.service in the user systemd directory when no Paseo user service exists (Linux)",
 };
 const SSH_LIST: Arg = {
   name: "--list",
@@ -848,7 +848,7 @@ export function schema(path: string[], version?: string): unknown {
     clispec: "0.2",
     name: "hexu",
     version,
-    description: "Installs the native Paseo of hexu and runs its daemon.",
+    description: "Installs hexud, the native Paseo daemon of hexu, and runs it.",
     output: { tty: "text", piped: "json" },
     command_layout: "flat",
     global_args: GLOBAL,
@@ -913,7 +913,7 @@ export function help(path: string[], prefix: string): string {
       .join("\n\n");
   }
   return [
-    "hexu installs the native Paseo of hexu and runs its daemon.",
+    "hexu installs hexud, its native Paseo daemon, and runs it.",
     "USAGE\n  hexu <command> [options]",
     `EXAMPLES\n${table([
       ["hexu install", "install the latest release"],

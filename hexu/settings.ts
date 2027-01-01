@@ -4,12 +4,9 @@ import { cpus, homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fail } from "./errors.ts";
 import { replaceFile } from "./files.ts";
+import { hexuHome } from "./paseo-home.ts";
 
-export const CONFIG = join(
-  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-  "hexu",
-  "config.json",
-);
+export const CONFIG = join(hexuHome(), "config.json");
 const MIN_MEMORY = 256 * 1024 ** 2;
 const MIN_WORKSPACE_MEMORY = 16 * 1024 ** 2;
 const MIN_WORKSPACE_TASKS = 16;

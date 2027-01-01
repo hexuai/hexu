@@ -6,8 +6,7 @@ import { fail } from "./errors.ts";
 import { flushDir, flushFile } from "./files.ts";
 
 export const MAC_APP_NAME = "hexu.app";
-export const LEGACY_MAC_APP_NAME = "hexu.app";
-export const MAC_APP_EXECUTABLE = "hexu";
+export const MAC_APP_EXECUTABLE = "hexu-ui";
 
 export type UpdateTarget = "hexu" | "hexud" | "hexu-ui";
 
@@ -434,18 +433,6 @@ export function detectInstalledUi(opts: DetectUiOptions): InstalledUi | undefine
     const dirs = opts.macApplicationsDirs ?? ["/Applications", join(opts.homeDir, "Applications")];
     const record = readMacRecord(opt);
     if (record.path && existsSync(record.path)) {
-      if (basename(record.path) === LEGACY_MAC_APP_NAME) {
-        const migrated = join(dirname(record.path), MAC_APP_NAME);
-        if (existsSync(migrated)) {
-          return {
-            kind: "macos-app",
-            path: migrated,
-            asset: "hexu-ui-macos.dmg",
-            tag: undefined,
-            sha256: undefined,
-          };
-        }
-      }
       return {
         kind: "macos-app",
         path: record.path,
@@ -454,21 +441,8 @@ export function detectInstalledUi(opts: DetectUiOptions): InstalledUi | undefine
         sha256: record.sha256,
       };
     }
-    for (const appName of [MAC_APP_NAME, LEGACY_MAC_APP_NAME]) {
-      for (const dir of dirs) {
-        const bundle = join(dir, appName);
-        if (existsSync(bundle)) {
-          return {
-            kind: "macos-app",
-            path: bundle,
-            asset: "hexu-ui-macos.dmg",
-            tag: record.path === bundle ? record.tag : undefined,
-            sha256: record.path === bundle ? record.sha256 : undefined,
-          };
-        }
-      }
-    }
-    return undefined;
+    const bundle = dirs.map((dir) => join(dir, MAC_APP_NAME)).find((path) => existsSync(path));
+    return bundle === undefined ? undefined : { kind: "macos-app", path: bundle, asset: "hexu-ui-macos.dmg" };
   }
 
   return undefined;
@@ -496,37 +470,11 @@ export function macAppTarget(
   existing?: InstalledUi,
   systemApplicationsDir = "/Applications",
 ): string {
-  if (existing?.kind === "macos-app") {
-    if (basename(existing.path) === LEGACY_MAC_APP_NAME) {
-      return join(dirname(existing.path), MAC_APP_NAME);
-    }
-    return existing.path;
-  }
+  if (existing?.kind === "macos-app") return existing.path;
   if (isWritableDir(systemApplicationsDir)) {
     return join(systemApplicationsDir, MAC_APP_NAME);
   }
   return join(homeDir, "Applications", MAC_APP_NAME);
-}
-
-/** Finds the macOS `.app` bundle inside a mounted DMG (`hexu.app`, or legacy `hexu-ui.app`). */
-export function findMacDmgBundle(mountDir: string): string | undefined {
-  for (const name of [MAC_APP_NAME, LEGACY_MAC_APP_NAME]) {
-    const bundle = join(mountDir, name);
-    if (existsSync(bundle)) return bundle;
-  }
-  return undefined;
-}
-
-/** Returns the legacy `hexu-ui.app` path to remove after `target` is installed, if any. */
-export function legacyMacAppPath(target: string, existing?: InstalledUi): string | undefined {
-  if (existing?.kind === "macos-app" && existing.path !== target && basename(existing.path) === LEGACY_MAC_APP_NAME) {
-    return existing.path;
-  }
-  if (basename(target) === MAC_APP_NAME) {
-    const sibling = join(dirname(target), LEGACY_MAC_APP_NAME);
-    if (existsSync(sibling)) return sibling;
-  }
-  return undefined;
 }
 
 /** Computes a Windows `.cmd` launcher body owned by `hexu`. */

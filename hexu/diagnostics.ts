@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { result } from "./cli.ts";
 import { fail } from "./errors.ts";
+import { linkedHome } from "./paseo-home.ts";
 import { sha256File } from "./updates.ts";
 
 const SKILL_ROOTS = [
@@ -75,7 +76,9 @@ export function outdatedSkills(release: string, home: string, codex?: string, co
   return issues;
 }
 
-export function daemonHome(value = process.env.PASEO_HOME || "~/.paseo"): string {
+/** The folder that `--home`, `PASEO_HOME` or the link of hexu names, in this order. */
+export function daemonHome(value = process.env.PASEO_HOME || undefined): string {
+  if (value === undefined) return linkedHome();
   if (value === "~") return homedir();
   return resolve(value.startsWith("~/") ? join(homedir(), value.slice(2)) : value);
 }

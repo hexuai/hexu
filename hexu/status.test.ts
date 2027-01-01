@@ -28,7 +28,7 @@ import {
 import { STANDARD_PASEO_NOTICE } from "../native/hexu-ui/standard-paseo.ts";
 import type { StatusReport } from "./status.ts";
 
-test("hexu and hexu read the same plain-text Standard Paseo warning", () => {
+test("hexu and hexu-ui read the same plain-text Standard Paseo warning", () => {
   const source = readFileSync(new URL("../native/hexu-ui/standard-paseo.ts", import.meta.url), "utf8");
   const parts = source.split("`");
   expect(parts).toHaveLength(3);
@@ -397,6 +397,10 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
     expect(text).toContain("runtime: 1/2 providers available, relay connected");
     expect(text).toContain("limits: memory 512M of 16.0G, swap 0, 4 cores, 4096 tasks, 2 workspaces (128M) (hexu-100)");
     expect(text).toContain("service: paseo.service (systemd, enabled, active)");
+    expect(text).toContain("home: /home/me/.paseo\n");
+    expect(formatStatusText(report, { prefix: "/home/me/.local", homeLink: "/home/me/.hexu/paseo" })).toContain(
+      "home: /home/me/.paseo (linked as /home/me/.hexu/paseo)\n",
+    );
     expect(text).not.toContain(STANDARD_PASEO_NOTICE);
     const format = (executable: string | null, running = true) =>
       formatStatusText({ ...report, daemon: { ...detail, executable, running } }, { prefix: "/home/me/.local" });
@@ -479,7 +483,7 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
     mkdirSync(unitDir, { recursive: true });
     writeFileSync(join(unitDir, "paseo.service"), "[Unit]\nDescription=Paseo\n");
 
-    const svc = detectServiceStatus({
+    const detectLinux = () => detectServiceStatus({
       platform: "linux",
       homeDir: root,
       xdgConfigHome: xdg,
@@ -489,12 +493,15 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
         stdout: args.includes("is-enabled") ? "enabled\n" : "inactive\n",
       }),
     });
-    expect(svc).toEqual({
+    expect(detectLinux()).toEqual({
       manager: "systemd",
       unit: "paseo.service",
       enabled: "enabled",
       active: "inactive",
     });
+    // paseo.service is reported only while there is no hexu.service.
+    writeFileSync(join(unitDir, "hexu.service"), "[Unit]\nDescription=hexu daemon\n");
+    expect(detectLinux()?.unit).toBe("hexu.service");
 
     const macDir = join(root, "Library", "LaunchAgents");
     mkdirSync(macDir, { recursive: true });
@@ -506,6 +513,8 @@ describe("buildDaemonStatusDetail, service detection, and text formatting", () =
       enabled: "configured",
       active: null,
     });
+    writeFileSync(join(macDir, "ai.hexu.service.plist"), "<plist/>");
+    expect(detectServiceStatus({ platform: "darwin", homeDir: root })?.unit).toBe("ai.hexu.service.plist");
   });
 
   test("readReleaseVersion reads package.json and hexu schema status exposes new fields", () => {

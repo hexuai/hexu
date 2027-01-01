@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { replaceFile } from "./files.ts";
+import { hexuHome } from "./paseo-home.ts";
 
 const MODULES = new Set([
   "cli", "computer-use", "crash", "daemon", "diagnostics", "errors", "events",
-  "files", "index", "migrate", "plugins", "settings", "ssh", "status", "term",
+  "files", "index", "migrate", "paseo-home", "plugins", "settings", "ssh", "status", "term",
   "updates", "version", "ws-client",
 ]);
 const ERROR_NAMES = new Set([
@@ -18,14 +18,8 @@ const MOST_STACK = 8192;
 
 function crashDir(): string | undefined {
   if (process.env.NODE_ENV === "test") return;
-  const xdg = process.env.XDG_STATE_HOME ?? "";
-  const local = process.env.LOCALAPPDATA ?? "";
-  const home = homedir();
-  const state = isAbsolute(xdg) ? xdg
-    : process.platform === "win32" && isAbsolute(local) ? local
-    : isAbsolute(home) ? join(home, ".local", "state")
-    : undefined;
-  return state && join(state, "hexu-ui", "crashes", "hexu");
+  const dir = hexuHome();
+  return isAbsolute(dir) ? join(dir, "ui", "crashes", "hexu") : undefined;
 }
 
 type Failure = "exception" | "rejection";

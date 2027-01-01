@@ -523,7 +523,12 @@ export function readReleaseVersion(releaseDir: string | null): string | null {
   }
 }
 
-/** Detects a configured user service (`paseo.service` on Linux or LaunchAgent on macOS), read-only. */
+export const HEXU_UNIT = "hexu.service";
+/** The unit of upstream Paseo. It is reported only while there is no `hexu.service`. */
+export const PASEO_UNIT = "paseo.service";
+const LAUNCH_AGENT = "ai.hexu.service.plist";
+
+/** Detects a configured user service (systemd unit on Linux or LaunchAgent on macOS), read-only. */
 export function detectServiceStatus(opts?: {
   platform?: NodeJS.Platform;
   homeDir?: string;
@@ -542,34 +547,31 @@ export function detectServiceStatus(opts?: {
     });
 
   if (platform === "linux") {
-    const candidates = [
-      join(configHome, "systemd", "user", "paseo.service"),
-      "/etc/systemd/user/paseo.service",
-      "/usr/lib/systemd/user/paseo.service",
-      "/lib/systemd/user/paseo.service",
-    ];
-    const unitPath = candidates.find((p) => existsSync(p));
-    if (!unitPath) return null;
+    const dirs = [join(configHome, "systemd", "user"), "/etc/systemd/user", "/usr/lib/systemd/user", "/lib/systemd/user"];
+    const unit = [HEXU_UNIT, PASEO_UNIT].find((name) => dirs.some((dir) => existsSync(join(dir, name))));
+    if (!unit) return null;
     const hasSystemd = opts?.systemdRunning ?? existsSync("/run/systemd/system");
     if (!hasSystemd) {
-      return { manager: "systemd", unit: "paseo.service", enabled: null, active: null };
+      return { manager: "systemd", unit, enabled: null, active: null };
     }
     const firstWord = (text: string): string | null => {
       const line = text.trim().split("\n")[0]?.trim() ?? "";
       return /^[a-z0-9-]+$/i.test(line) ? line : null;
     };
-    const enabledRes = runCmd("systemctl", ["--user", "is-enabled", "paseo.service"]);
-    const activeRes = runCmd("systemctl", ["--user", "is-active", "paseo.service"]);
+    const enabledRes = runCmd("systemctl", ["--user", "is-enabled", unit]);
+    const activeRes = runCmd("systemctl", ["--user", "is-active", unit]);
     const enabled = firstWord(enabledRes.stdout);
     const active = firstWord(activeRes.stdout);
-    return { manager: "systemd", unit: "paseo.service", enabled, active };
+    return { manager: "systemd", unit, enabled, active };
   }
 
   if (platform === "darwin") {
     const dir = join(home, "Library", "LaunchAgents");
     if (!existsSync(dir)) return null;
     try {
-      const match = readdirSync(dir).find((name) => name.toLowerCase().includes("paseo") && name.endsWith(".plist"));
+      const names = readdirSync(dir);
+      const match = names.find((name) => name === LAUNCH_AGENT)
+        ?? names.find((name) => name.toLowerCase().includes("paseo") && name.endsWith(".plist"));
       if (!match) return null;
       return { manager: "launchd", unit: match, enabled: "configured", active: null };
     } catch {
@@ -710,7 +712,7 @@ export function installationMismatch(prefix: string, executable: string | null, 
 /** Formats human-readable `hexu status` output for interactive terminals. */
 export function formatStatusText(
   report: StatusReport,
-  opts: { prefix: string; uiDisplay?: string | null; unmanagedExecutable?: string | null },
+  opts: { prefix: string; uiDisplay?: string | null; unmanagedExecutable?: string | null; homeLink?: string | null },
 ): string {
   const lines: string[] = [
     `hexu: ${report.hexu_version}`,
@@ -723,7 +725,7 @@ export function formatStatusText(
   if (shownUi !== null) {
     lines.push(`hexu-ui: ${report.hexu_ui_tag ? report.hexu_ui_tag + " in " : ""}${shownUi}`);
   }
-  lines.push(`home: ${report.home}`);
+  lines.push(`home: ${report.home}${opts.homeLink ? ` (linked as ${opts.homeLink})` : ""}`);
 
   const d = report.daemon;
   if (d !== null) {

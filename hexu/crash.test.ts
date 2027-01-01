@@ -6,7 +6,7 @@ import { join } from "node:path";
 function inTempState(run: (state: string, crashes: string) => void): void {
   const state = mkdtempSync(join(tmpdir(), "hexu-crash-test-"));
   try {
-    run(state, join(state, "hexu-ui", "crashes", "hexu"));
+    run(state, join(state, "ui", "crashes", "hexu"));
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
@@ -24,7 +24,7 @@ function child(state: string, code: string, environment = "production"): ReturnT
       error.stack = [error.toString(), ...Array(15).fill(frame), " ".repeat(20000)].join("\\n");
       ${code}
     `],
-    { cwd: import.meta.dir, env: { ...process.env, XDG_STATE_HOME: state, NODE_ENV: environment } },
+    { cwd: import.meta.dir, env: { ...process.env, HEXU_HOME: state, NODE_ENV: environment } },
   );
 }
 
