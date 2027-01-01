@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/logo.png" alt="hexu" width="76" height="76"></p>
 <h1 align="center">hexu</h1>
 
-<p align="center"><strong>A blazingly fast home for all your coding agents</strong><br>Native Rust desktop UI (<code>hexu-ui</code>), CLI (<code>hexu</code>), and multi-host background service (<code>hexu-server</code>) for Linux, macOS, and Windows.<br>UI ready in <strong>133.3 ms</strong> vs. 1,512.8 ms for Electron on <a href="#performance">the same Linux VM</a>.</p>
+<p align="center"><strong>A blazingly fast home for all your coding agents</strong><br>Native Rust desktop UI (<code>hexu-ui</code>), CLI (<code>hexu</code>), and multi-host background service (<code>hexu-server</code>) for Linux, macOS, and Windows.</p>
 
 <div align="center">
 
