@@ -400,101 +400,306 @@ fn bytes(n: u64) -> String {
         format!("{n} B")
     }
 }
-fn runtime(d: &Json) -> Vec<String> {
-    let state = match d.s("status") {
-        "healthy" => d["health_latency_ms"]
-            .as_u64()
-            .map_or("running (healthy)".into(), |v| {
-                format!("running (healthy, {v}ms)")
-            }),
-        "unresponsive" => format!("running (unresponsive: {})", d.s("health_error")),
-        _ => "running (not ready)".into(),
-    };
-    let worker = d["worker_pid"]
-        .as_u64()
-        .filter(|n| d["pid"] != *n)
-        .map_or(String::new(), |n| format!(" (worker {n})"));
-    let listen = d["listen"]
-        .as_str()
-        .map_or("not ready".into(), |s| format!("listening on {s}"));
-    let mut lines = vec![format!(
-        "daemon: {state}, PID {}{worker}, {listen}",
-        d["pid"]
-    )];
-    let meta = [d.s("server_id"), d.s("hostname")]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if !meta.is_empty() || d["version"].is_string() {
-        lines.push(format!(
-            "version: {}{}",
-            d["version"].as_str().unwrap_or("unknown"),
-            if meta.is_empty() {
-                String::new()
-            } else {
-                format!(" ({meta})")
-            }
-        ))
+#[derive(Clone, Copy)]
+struct Style {
+    color: bool,
+}
+
+impl Style {
+    fn detect() -> Self {
+        let color = io::stdout().is_terminal()
+            && env::var_os("NO_COLOR").is_none()
+            && env::var("TERM").as_deref() != Ok("dumb");
+        Self { color }
+    }
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+    fn bold(&self, text: &str) -> String {
+        self.paint("1", text)
+    }
+    fn dim(&self, text: &str) -> String {
+        self.paint("2", text)
+    }
+    fn green(&self, text: &str) -> String {
+        self.paint("32", text)
+    }
+    fn yellow(&self, text: &str) -> String {
+        self.paint("33", text)
+    }
+    fn red(&self, text: &str) -> String {
+        self.paint("31", text)
+    }
+}
+
+fn short_path(path: &Path) -> String {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        if rest.as_os_str().is_empty() {
+            return "~".into();
+        }
+        return format!("~/{}", rest.display());
+    }
+    path.display().to_string()
+}
+
+fn kv(s: Style, key: &str, val: &str) -> String {
+    let padded = format!("{key:<10}");
+    format!("  {}  {val}", s.dim(&padded))
+}
+
+fn runtime_rows(
+    s: Style,
+    p: &Paths,
+    d: &Json,
+    installed_tag: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![];
+    let mut host = vec![];
+    if !d.s("hostname").is_empty() {
+        host.push(s.bold(d.s("hostname")));
+    }
+    if !d.s("server_id").is_empty() {
+        host.push(s.dim(d.s("server_id")));
+    }
+    if let Some(v) = d["version"].as_str() {
+        host.push(format!("v{v}"));
+    }
+    if !host.is_empty() {
+        rows.push(("Host".into(), host.join(&s.dim(" · "))));
+    }
+
+    let mut proc_parts = vec![format!("PID {}", d["pid"])];
+    if let Some(w) = d["worker_pid"].as_u64().filter(|n| d["pid"] != *n) {
+        proc_parts.push(format!("worker {w}"));
     }
     if let Some(n) = d["uptime_seconds"].as_u64() {
-        let since =
-            DateTime::parse_from_rfc3339(d.s("started_at"))
-                .ok()
-                .map_or(String::new(), |t| {
-                    format!(
-                        " (since {})",
+        let since = DateTime::parse_from_rfc3339(d.s("started_at"))
+            .ok()
+            .map_or(String::new(), |t| {
+                format!(
+                    " {}",
+                    s.dim(&format!(
+                        "(since {})",
                         t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
-                    )
-                });
-        lines.push(format!("uptime: {}{since}", uptime(n)))
+                    ))
+                )
+            });
+        proc_parts.push(format!("up {}{since}", uptime(n)));
     }
-    let mut part = vec![];
-    if let Some(n) = d["rss_bytes"].as_u64() {
-        part.push(format!("RSS {}", bytes(n)))
-    }
-    if let Some(n) = d["swap_bytes"].as_u64().filter(|n| *n > 0) {
-        part.push(format!("swap {}", bytes(n)))
-    }
-    if let Some(n) = d["cpu_seconds"].as_f64() {
-        part.push(format!(
-            "CPU {}",
-            if n < 60. {
-                format!("{n:.1}s")
-            } else {
-                uptime(n as u64)
-            }
-        ))
-    }
-    if let Some(n) = d["threads"].as_u64() {
-        part.push(format!("{n} thread{}", if n == 1 { "" } else { "s" }))
-    }
-    if let Some(n) = d["open_fds"].as_u64() {
-        part.push(format!("{n} FDs"))
-    }
-    if !part.is_empty() {
-        lines.push(format!("resources: {}", part.join(", ")))
-    }
-    if let Some(exe) = d["executable"].as_str() {
-        lines.push(format!("executable: {exe}"))
-    }
-    part.clear();
+    rows.push(("Process".into(), proc_parts.join(&s.dim(" · "))));
+
+    let mut rt = vec![];
     if let Some(n) = d["providers_total"].as_u64() {
-        part.push(format!(
-            "{}/{n} providers available",
-            d["providers_available"]
-        ))
+        rt.push(format!("{}/{n} providers", d["providers_available"]));
     }
     if let Some(state) = d["relay_state"].as_str() {
-        part.push(format!("relay {state}"))
+        let label = format!("relay {state}");
+        rt.push(if state == "connected" {
+            s.green(&label)
+        } else {
+            s.yellow(&label)
+        });
     }
-    if !part.is_empty() {
-        lines.push(format!("runtime: {}", part.join(", ")))
+    if !rt.is_empty() {
+        rows.push(("Runtime".into(), rt.join(&s.dim(" · "))));
     }
+
+    let mut res = vec![];
+    if let Some(n) = d["rss_bytes"].as_u64() {
+        res.push(format!("{} RSS", bytes(n)));
+    }
+    if let Some(n) = d["swap_bytes"].as_u64().filter(|n| *n > 0) {
+        res.push(format!("{} swap", bytes(n)));
+    }
+    if let Some(n) = d["cpu_seconds"].as_f64() {
+        let cpu = if n < 60. {
+            format!("{n:.1}s")
+        } else {
+            uptime(n as u64)
+        };
+        res.push(format!("{cpu} CPU"));
+    }
+    if let Some(n) = d["threads"].as_u64() {
+        res.push(format!("{n} thread{}", if n == 1 { "" } else { "s" }));
+    }
+    if let Some(n) = d["open_fds"].as_u64() {
+        res.push(format!("{n} FDs"));
+    }
+    if !res.is_empty() {
+        rows.push(("Resources".into(), res.join(&s.dim(" · "))));
+    }
+
     if d["limits"].is_object() {
-        lines.push(format!("limits: {}", daemon::limits_text(&d["limits"])))
+        rows.push(("Limits".into(), daemon::limits_text(&d["limits"])));
     }
-    lines
+
+    if let Some(exe) = d["executable"].as_str() {
+        let exe_path = Path::new(exe);
+        let running_rel = release_of(p, exe_path);
+        let active_rel = p.current();
+        let mut val = s.dim(&short_path(exe_path));
+        if running_rel.is_some() && active_rel.is_some() && running_rel != active_rel {
+            let note = match installed_tag {
+                Some(t) => format!(" (older than installed {t}; run tp restart)"),
+                None => " (older than installed release; run tp restart)".into(),
+            };
+            val.push_str(&s.yellow(&note));
+        }
+        rows.push(("Binary".into(), val));
+    }
+    rows
+}
+
+fn format_status(
+    s: Style,
+    p: &Paths,
+    cfg: &settings::DaemonConfig,
+    path: Option<&Path>,
+    tag: Option<&str>,
+    version: Option<&str>,
+    target: Option<&Path>,
+    ui: Option<(&Path, Option<&str>)>,
+    service: &Json,
+    d: Option<&Json>,
+) -> String {
+    let mut out = vec![];
+    let header = match d {
+        Some(j) if j.yes("running") => {
+            let listen = j["listen"].as_str().unwrap_or(&cfg.endpoint);
+            match j.s("status") {
+                "healthy" => {
+                    let lat = j["health_latency_ms"]
+                        .as_u64()
+                        .map_or(String::new(), |v| format!(" ({v}ms)"));
+                    format!(
+                        "{} {}  {}{}{}",
+                        s.green("●"),
+                        s.bold("TurboPaseo"),
+                        s.green("healthy"),
+                        s.dim(&lat),
+                        s.dim(&format!(" · {listen}"))
+                    )
+                }
+                "unresponsive" => format!(
+                    "{} {}  {}{}",
+                    s.red("●"),
+                    s.bold("TurboPaseo"),
+                    s.red(&format!("unresponsive: {}", j.s("health_error"))),
+                    s.dim(&format!(" · {listen}"))
+                ),
+                _ => format!(
+                    "{} {}  {}{}",
+                    s.yellow("●"),
+                    s.bold("TurboPaseo"),
+                    s.yellow("starting"),
+                    s.dim(&format!(" · {listen}"))
+                ),
+            }
+        }
+        Some(_) => format!(
+            "{} {}  {}{}",
+            s.dim("○"),
+            s.bold("TurboPaseo"),
+            s.dim("stopped"),
+            s.dim(&format!(" · {}", cfg.endpoint))
+        ),
+        None => format!(
+            "{} {}  {}",
+            s.yellow("○"),
+            s.bold("TurboPaseo"),
+            s.yellow("not installed")
+        ),
+    };
+    out.push(header);
+
+    out.push(String::new());
+    out.push(s.bold("Daemon"));
+    match d {
+        Some(j) if j.yes("running") => {
+            for (k, v) in runtime_rows(s, p, j, tag) {
+                out.push(kv(s, &k, &v));
+            }
+        }
+        Some(_) => {
+            out.push(kv(s, "Endpoint", &cfg.endpoint));
+        }
+        None => {
+            out.push(kv(s, "Endpoint", &cfg.endpoint));
+        }
+    }
+    if service.is_object() {
+        let meta = ["manager", "enabled", "active"]
+            .iter()
+            .filter_map(|k| service[*k].as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let val = format!("{} {}", service.s("unit"), s.dim(&format!("({meta})")));
+        out.push(kv(s, "Service", &val));
+    }
+    out.push(kv(s, "Home", &short_path(&p.home)));
+
+    let notice = match d {
+        Some(j) if j.yes("running") => warning(j["executable"].as_str().map(Path::new)),
+        None => unmanaged(p),
+        _ => None,
+    };
+    if let Some(w) = notice {
+        out.push(kv(s, "Note", &s.yellow(&w)));
+    }
+
+    out.push(String::new());
+    out.push(s.bold("Installed"));
+    out.push(kv(s, "tp", VERSION));
+    if let Some(path) = path {
+        let t = tag.unwrap_or("unknown");
+        let label = version
+            .filter(|v| !t.contains(*v))
+            .map_or(String::new(), |v| format!(" ({v})"));
+        out.push(kv(
+            s,
+            "paseo-tp",
+            &format!("{t}{label}  {}", s.dim(&short_path(path))),
+        ));
+    } else {
+        out.push(kv(
+            s,
+            "paseo-tp",
+            &format!(
+                "{}  {}",
+                s.yellow("not installed"),
+                s.dim(&short_path(&p.prefix))
+            ),
+        ));
+    }
+    if let Some((ui_path, ui_tag)) = ui {
+        let display = if fs::read_link(p.link("tpui")).ok().as_deref() == Some(ui_path) {
+            p.link("tpui")
+        } else {
+            ui_path.to_path_buf()
+        };
+        let val = match ui_tag {
+            Some(t) => format!("{t}  {}", s.dim(&short_path(&display))),
+            None => s.dim(&short_path(&display)),
+        };
+        out.push(kv(s, "tpui", &val));
+    }
+    let link = p.link("paseo-tp");
+    let link_val = match target {
+        Some(t) => format!("{} -> {}", short_path(&link), short_path(t)),
+        None => format!("{} -> {}", short_path(&link), s.yellow("missing")),
+    };
+    out.push(kv(s, "Link", &s.dim(&link_val)));
+
+    out.join("\n")
 }
 
 fn doctor(c: &Cli, p: &Paths, cfg: settings::DaemonConfig) -> Result {
@@ -774,64 +979,18 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     let ui = updates::installed_ui(p);
     let service = service::status(|| d.as_ref().and_then(|daemon| daemon["running"].as_bool()));
     let link = p.link("paseo-tp");
-    let mut lines = vec![format!("tp: {VERSION}")];
-    if let Some(path) = &path {
-        let t = tag.as_deref().unwrap_or("unknown");
-        let label = version
-            .as_ref()
-            .filter(|v| !t.contains(*v))
-            .map_or(String::new(), |v| format!(" ({v})"));
-        lines.push(format!("paseo-tp: {t}{label} in {}", path.display()))
-    } else {
-        lines.push(format!("paseo-tp: not installed in {}", p.prefix.display()))
-    }
-    lines.push(format!(
-        "link: {} -> {}",
-        link.display(),
-        target
-            .as_ref()
-            .map_or("missing".into(), |p| p.display().to_string())
-    ));
-    if let Some(ui) = &ui {
-        let display = if fs::read_link(p.link("tpui")).ok().as_ref() == Some(&ui.path) {
-            p.link("tpui")
-        } else {
-            ui.path.clone()
-        };
-        lines.push(format!(
-            "tpui: {}{}",
-            ui.tag
-                .as_ref()
-                .map_or(String::new(), |t| format!("{t} in ")),
-            display.display()
-        ))
-    }
-    lines.push(format!("home: {}", p.home.display()));
-    match &d {
-        Some(j) if j.yes("running") => {
-            lines.extend(runtime(j));
-            lines.extend(warning(j["executable"].as_str().map(Path::new)))
-        }
-        Some(_) => lines.push(format!(
-            "daemon: stopped (configured endpoint {})",
-            cfg.endpoint
-        )),
-        None => {
-            lines.push(format!("endpoint: {}", cfg.endpoint));
-            lines.extend(unmanaged(p))
-        }
-    }
-    if service.is_object() {
-        lines.push(format!(
-            "service: {} ({})",
-            service.s("unit"),
-            ["manager", "enabled", "active"]
-                .iter()
-                .filter_map(|k| service[*k].as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-    }
+    let text = format_status(
+        Style::detect(),
+        p,
+        &cfg,
+        path.as_deref(),
+        tag.as_deref(),
+        version.as_deref(),
+        target.as_deref(),
+        ui.as_ref().map(|u| (u.path.as_path(), u.tag.as_deref())),
+        &service,
+        d.as_ref(),
+    );
     c.emit(
         json!({
             "tp_version": VERSION,
@@ -847,7 +1006,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
             "service": service,
             "daemon": d,
         }),
-        lines.join("\n"),
+        text,
     )?;
     if bin.is_none() {
         c.note("install it with: tp install")
@@ -859,6 +1018,22 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_paths() -> Paths {
+        Paths {
+            prefix: PathBuf::from("/opt"),
+            opt: PathBuf::from("/opt/turbopaseo"),
+            bin: PathBuf::from("/usr/local/bin"),
+            home: PathBuf::from("/home/tester/.paseo"),
+        }
+    }
+    fn test_cfg() -> settings::DaemonConfig {
+        settings::DaemonConfig {
+            data: Json::Null,
+            endpoint: "127.0.0.1:6767".into(),
+            log: PathBuf::from("/home/tester/.paseo/daemon.log"),
+            issue: None,
+        }
+    }
     #[test]
     fn health_urls() {
         assert_eq!(url("[::]:6767").unwrap(), "http://[::1]:6767/api/health");
@@ -873,5 +1048,105 @@ mod tests {
                 .contains("Unavailable on Standard Paseo")
         );
         assert!(warning(Some(Path::new("/opt/turbopaseo/bin/paseo"))).is_none())
+    }
+    #[test]
+    fn format_running_plain() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let d = json!({
+            "running": true,
+            "status": "healthy",
+            "health_latency_ms": 1,
+            "listen": "127.0.0.1:6767",
+            "hostname": "speedy3.lan",
+            "server_id": "srv_abc",
+            "version": "0.23.2",
+            "pid": 16357,
+            "worker_pid": 1950397,
+            "uptime_seconds": 3665,
+            "providers_available": 11,
+            "providers_total": 11,
+            "relay_state": "connected",
+            "rss_bytes": 1_800_000_000u64,
+            "swap_bytes": 867_000_000u64,
+            "cpu_seconds": 2668.0,
+            "threads": 37,
+            "open_fds": 162,
+            "executable": "/opt/turbopaseo/paseo-0.23.0-porffor-linux-x64/paseo-daemon",
+        });
+        let svc = json!({
+            "unit": "paseo.service",
+            "manager": "systemd",
+            "enabled": "enabled",
+            "active": "inactive",
+        });
+        let ui = (
+            Path::new("/opt/turbopaseo/paseo-0.23.2/tpui"),
+            Some("tpui-v1.1.14"),
+        );
+        let out = format_status(
+            Style { color: false },
+            &p,
+            &cfg,
+            Some(Path::new("/opt/turbopaseo/paseo-0.23.2")),
+            Some("v0.23.2-tp-11"),
+            Some("0.23.2"),
+            Some(Path::new("/opt/turbopaseo/current/paseo-tp")),
+            Some(ui),
+            &svc,
+            Some(&d),
+        );
+        assert!(out.starts_with("● TurboPaseo  healthy (1ms) · 127.0.0.1:6767\n"));
+        assert!(out.contains("\nDaemon\n"));
+        assert!(out.contains("Host        speedy3.lan · srv_abc · v0.23.2"));
+        assert!(out.contains("Process     PID 16357 · worker 1950397 · up 1h 1m 5s"));
+        assert!(out.contains("Runtime     11/11 providers · relay connected"));
+        assert!(out.contains("Resources   "));
+        assert!(out.contains("Service     paseo.service (systemd · enabled · inactive)"));
+        assert!(out.contains("\nInstalled\n"));
+        assert!(out.contains("paseo-tp    v0.23.2-tp-11  /opt/turbopaseo/paseo-0.23.2"));
+        assert!(out.contains("tpui        tpui-v1.1.14  /opt/turbopaseo/paseo-0.23.2/tpui"));
+        assert!(!out.contains("\x1b["));
+    }
+    #[test]
+    fn format_stopped_and_color() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let d = json!({ "running": false });
+        let out = format_status(
+            Style { color: true },
+            &p,
+            &cfg,
+            Some(Path::new("/opt/turbopaseo/paseo-0.23.2")),
+            Some("v0.23.2-tp-11"),
+            Some("0.23.2"),
+            None,
+            None,
+            &Json::Null,
+            Some(&d),
+        );
+        assert!(out.contains("\x1b["));
+        assert!(out.contains("stopped"));
+        assert!(out.contains("Endpoint"));
+        assert!(out.contains("missing"));
+    }
+    #[test]
+    fn format_not_installed() {
+        let p = test_paths();
+        let cfg = test_cfg();
+        let out = format_status(
+            Style { color: false },
+            &p,
+            &cfg,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &Json::Null,
+            None,
+        );
+        assert!(out.starts_with("○ TurboPaseo  not installed\n"));
+        assert!(out.contains("paseo-tp    not installed  /opt"));
     }
 }

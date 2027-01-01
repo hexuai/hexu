@@ -371,7 +371,7 @@ def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
     assert stopped["daemon"]["pid"] is None
     assert stopped["daemon"]["uptime_seconds"] is None
     stopped_text = run("-o", "text", "status")
-    assert stopped_text.returncode == 0 and "daemon: stopped" in stopped_text.stdout, stopped_text
+    assert stopped_text.returncode == 0 and "TurboPaseo  stopped" in stopped_text.stdout, stopped_text
 
     # 2. Running healthy daemon with local /api/health endpoint
     class HealthHandler(BaseHTTPRequestHandler):
@@ -425,8 +425,8 @@ def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
             assert isinstance(d["executable"], str) and len(d["executable"]) > 0, d
         healthy_text = run("-o", "text", "status")
         assert healthy_text.returncode == 0, healthy_text
-        assert "daemon: running (healthy" in healthy_text.stdout, healthy_text.stdout
-        assert "uptime:" in healthy_text.stdout, healthy_text.stdout
+        assert "TurboPaseo  healthy" in healthy_text.stdout, healthy_text.stdout
+        assert "Process" in healthy_text.stdout and "up " in healthy_text.stdout, healthy_text.stdout
 
         # 3. Running unresponsive daemon (stalled socket must time out quickly without hanging)
         stalled = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -465,7 +465,7 @@ def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
             assert unresp["daemon"]["status"] == "unresponsive", unresp
             assert unresp["daemon"]["health_error"], unresp
             unresp_text = run("-o", "text", "status")
-            assert "daemon: running (unresponsive" in unresp_text.stdout, unresp_text.stdout
+            assert "TurboPaseo  unresponsive" in unresp_text.stdout, unresp_text.stdout
         finally:
             for conn in accepted:
                 conn.close()
