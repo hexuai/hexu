@@ -48,6 +48,7 @@ Each direction allows 1 to 16,384 bytes. Read memory again after evaluation, sin
 
 - An initial `{}` returns `gen` and one entry in `screens` with `id`, `title` and `tree`. Nodes can be `vstack`, `hstack`, `text`, `button` or `input`. The preview rejects effects, extra surfaces, arbitrary styles, more than 128 nodes and nesting beyond eight edges.
 - A click sends `{"event":{"kind":"press","id":"increment","gen":0}}`. The counter increments only for the current generation. Its next tree shows `Count: 1`. An input change uses `"kind":"input"` with `id`, `value` and `gen`. The two tiny guests match the exact compact press encoding shown here, including key order. Use the shared Rust example for general JSON decoding.
+- For discovery, `{"method":"hexu.manifest"}` returns `output.methods` containing `counter.add` and `output.tools` containing `counter_add`. The tool's `method` is `counter.add` and its `inputSchema` matches the package action. The [shared guest](../../examples/plugins/wasm-poc/README.md) embeds this schema without filesystem access.
 - The Node tool receives `{"method":"counter.add","input":{"count":39,"by":3}}` and returns `{"output":{"count":42}}` or an `error` string. It rejects unknown methods, invalid operands and overflow.
 
 ## Isolation and scope
@@ -72,6 +73,8 @@ Wall times are medians of three serial builds per example with downloads and com
 | Rust UI | 0.16, 0.15, 0.14 | 0.15 s | 26,311 | 4,290 | 9,473 | 2,220 |
 | Rust UI + tool | 3.19, 3.06, 3.15 | 3.15 s | 82,645 | 64,371 | 32,136 | 28,035 |
 | Native Linux UI | 15.27, 15.23, 16.26 | 15.27 s | 1,041,200 | 1,041,200 | 528,681 | 528,681 |
+
+The timing tables use the pinned sources above, before tool discovery. With discovery, the shared guest measured 87,445 bytes raw, 68,207 stripped, 33,486 compressed raw and 29,248 compressed after stripping. In a separate VM check, the [server host](https://github.com/maci0/hexu-paseo/blob/250785042c284bcfedc96808a034a414c0c2d280/packages/server/src/server/plugins/wasm-server-host.ts) loaded the guest without the package action fallback. Both the discovered tool and the RPC returned 42 for 39 plus 3. The earlier guest still worked through `managerActions`.
 
 Use `wasm-strip` 1.0.34 and `gzip -9nc`. The native builder already strips its output. The tagged builder produces an ELF shared object on Linux. Windows DLL and macOS dylib builds require separate targets and were not timed. The plugin is a library, so there is no equivalent native plugin executable. Do not multiply the Linux measurement to predict other OS build costs. The Wasm workflow distributes one Linux-built file per guest to all three Node jobs.
 

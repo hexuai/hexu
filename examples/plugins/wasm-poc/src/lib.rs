@@ -31,6 +31,20 @@ pub extern "C" fn hexu_eval_v1(len: usize) -> u64 {
 }
 
 fn tool(request: &Value) -> Value {
+    if request["method"] == "hexu.manifest" {
+        // Embed the package schema at build time. Discovery needs no filesystem import.
+        let package: Value =
+            serde_json::from_slice(include_bytes!("../paseo-plugin.json")).unwrap();
+        return json!({"output": {
+            "methods": ["counter.add"],
+            "tools": [{
+                "name": "counter_add",
+                "description": "Add counts.",
+                "method": "counter.add",
+                "inputSchema": package["managerActions"]["counter.add"]["input"]
+            }]
+        }});
+    }
     if request["method"] != "counter.add" {
         return json!({"error": "Unknown method"});
     }
