@@ -239,3 +239,17 @@ fn unrelated_config_and_unmanaged_plugins_are_never_overwritten() {
     f.fails(&["plugin", "add", "repo"], 4, "conflict");
     assert_eq!(read(f.path("test home/config.json")), "{");
 }
+
+#[test]
+fn literal_local_names_survive_refresh_and_control_codes_are_rejected() {
+    let f = Fixture::new();
+    plugin(&f, ".", "gust");
+    fs::rename(f.path("repo"), f.path("gust#dev")).unwrap();
+    f.data(&["plugin", "add", "gust#dev"]);
+    f.data(&["plugin", "update", "gust"]);
+    f.put(
+        "gust#dev/hexu-plugin.json",
+        r#"{"id":"gust","name":"\u001b[31m"}"#,
+    );
+    f.fails(&["plugin", "discover", "gust#dev"], 2, "usage");
+}

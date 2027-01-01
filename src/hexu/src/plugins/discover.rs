@@ -109,12 +109,18 @@ fn remote_url(value: &str) -> Result<String> {
 
 impl Repo {
     pub fn open(input: &str, subdir: Option<&str>) -> Result<Self> {
-        let (url, reference) = input
-            .split_once('#')
-            .map_or((input, None), |(u, r)| (u, Some(r)));
-        let (location, query) = url
-            .split_once('?')
-            .map_or((url, None), |(u, q)| (u, Some(q)));
+        // Literal local paths can contain '#' and the Windows verbatim prefix uses '?'.
+        let (location, query, reference) = if expand(input).is_dir() {
+            (input, None, None)
+        } else {
+            let (url, reference) = input
+                .split_once('#')
+                .map_or((input, None), |(u, r)| (u, Some(r)));
+            let (location, query) = url
+                .split_once('?')
+                .map_or((url, None), |(u, q)| (u, Some(q)));
+            (location, query, reference)
+        };
         let decoded;
         let path = if let Some(q) = query {
             if subdir.is_some() || q.contains('&') || !q.starts_with("path=") {
@@ -254,9 +260,11 @@ fn inspect(
     let id = m.s("id");
     check_id(id)?;
     for key in ["name", "description", "version"] {
-        if m.get(key)
-            .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
-        {
+        if m.get(key).is_some_and(|v| {
+            v.as_str().is_none_or(|s| {
+                s.trim().is_empty() || key == "name" && s.chars().any(char::is_control)
+            })
+        }) {
             return Err(usage(format!("invalid {key} in {rel}/{file}")));
         }
     }
