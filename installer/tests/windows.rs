@@ -37,13 +37,13 @@ fn main() {
 }
 "##;
 
-fn github(program: &[u8]) -> MockGitHub {
+fn github(program: &[u8], gateway_tag: &str) -> MockGitHub {
     MockGitHub::serving(&[
         (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe", program),
         (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe", program),
         (
             SERVER_REPO,
-            "hexu-server-v0.24.0-1",
+            gateway_tag,
             "hexu-server-windows-x64.exe",
             program,
         ),
@@ -63,6 +63,48 @@ fn output(command: &mut Command) -> String {
 
 fn registry(key: &str, value: &[&str]) -> String {
     output(Command::new("reg").args(["query", key]).args(value))
+}
+
+#[test]
+fn windows_setup_keeps_the_newer_gateway_and_its_rollback_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("Hexu Setup");
+    let opt = prefix.join("opt/hexu");
+    let active = opt.join("paseo-active");
+    let settings = tmp.path().join("daemon/plugins/example/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let saved = b"{\"saved\":true}\n";
+    fs::write(&settings, saved).unwrap();
+    fs::create_dir_all(&active).unwrap();
+    let program = compile_program(tmp.path(), FAKE);
+    let gateway = active.join("hexu-server.exe");
+    fs::write(&gateway, &program).unwrap();
+    let gateway_tag = "hexu-server-v0.24.0-1";
+    fs::write(active.join(".hexu-tag"), format!("{gateway_tag}\n")).unwrap();
+    fs::write(opt.join("release"), format!("{gateway_tag}\n")).unwrap();
+    fs::write(opt.join("current"), "paseo-active\n").unwrap();
+    fs::write(opt.join("previous"), "paseo-previous\n").unwrap();
+
+    let server = github(&program, "hexu-server-v0.23.3-1");
+    let stdout = output(Command::new(env!("CARGO_BIN_EXE_hexu-installer"))
+        .args(["--yes", "--headless", "--no-launch", "--dir"])
+        .arg(&prefix)
+        .stdin(Stdio::null())
+        .env("HEXU_GITHUB", server.base_url())
+        .env_remove("HEXU_INSTALLER_API_BASE")
+        .env("HEXU_INSTALLER_NO_SYSTEM", "1")
+        .env("HEXU_FAKE_LOG", tmp.path().join("calls.log"))
+        .env("PASEO_HOME", tmp.path().join("daemon"))
+        .env("USERPROFILE", tmp.path()));
+
+    assert!(stdout.contains(&format!("Keeping {gateway_tag}")), "{stdout}");
+    assert!(stdout.contains(&format!("hexu-server: {gateway_tag}")), "{stdout}");
+    assert_eq!(fs::read_to_string(opt.join("current")).unwrap(), "paseo-active\n");
+    assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-previous\n");
+    assert_eq!(fs::read_to_string(opt.join("release")).unwrap().trim(), gateway_tag);
+    assert_eq!(fs::read(gateway).unwrap(), program);
+    assert_eq!(fs::read(active.join("hexu-ui.exe")).unwrap(), program);
+    assert_eq!(fs::read(settings).unwrap(), saved);
 }
 
 #[test]
@@ -116,7 +158,9 @@ fn installs_and_reinstalls_on_windows() {
     // A `paseo` of another installation stays as it is.
     fs::write(bin.join("paseo.cmd"), "@echo upstream\r\n").unwrap();
 
-    let server = github(&compile_program(tmp.path(), FAKE));
+    let program = compile_program(tmp.path(), FAKE);
+    let gateway_tag = "hexu-server-v0.24.0-1";
+    let server = github(&program, gateway_tag);
     let install = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hexu-installer"));
         command

@@ -233,7 +233,7 @@ fn rejects_tampered_sha256_without_installing_corrupt_binary() {
 
 #[cfg(unix)]
 #[test]
-fn handles_partial_availability_when_daemon_release_is_missing() {
+fn handles_partial_availability_when_only_the_gateway_checksum_is_published() {
     let tmp = tempfile::tempdir().unwrap();
     let cli_log = tmp.path().join("cli.log");
     let cli_asset = net::hexu_asset();
@@ -242,6 +242,10 @@ fn handles_partial_availability_when_daemon_release_is_missing() {
     let mut files = HashMap::new();
     add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, fake_hexu_cli(&cli_log));
     add_asset(&mut files, UI_REPO, "hexu-ui-v1.2.0", ui_asset, fake_hexu_ui());
+    let gateway_tag = "hexu-server-v1.0.5";
+    let gateway_asset = format!("hexu-server-{}", net::host());
+    add_asset(&mut files, SERVER_REPO, gateway_tag, &gateway_asset, b"pending".to_vec());
+    files.remove(&format!("/{SERVER_REPO}/releases/download/{gateway_tag}/{gateway_asset}"));
 
     let releases = HashMap::from([
         (
@@ -254,7 +258,10 @@ fn handles_partial_availability_when_daemon_release_is_missing() {
         ),
         (SERVER_REPO.to_owned(), json!([])),
     ]);
-    let latest = HashMap::from([(UI_REPO.to_owned(), "hexu-ui-v1.2.0".to_owned())]);
+    let latest = HashMap::from([
+        (UI_REPO.to_owned(), "hexu-ui-v1.2.0".to_owned()),
+        (SERVER_REPO.to_owned(), gateway_tag.to_owned()),
+    ]);
     let server = MockGitHub::start(releases, latest, files);
 
     let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"])
@@ -277,6 +284,50 @@ fn handles_partial_availability_when_daemon_release_is_missing() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_the_active_gateway_when_only_an_older_build_or_no_build_is_published() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = fake_hexu_cli(&tmp.path().join("cli.log"));
+    let ui = fake_hexu_ui();
+    let old_gateway = fake_hexu_server_standalone();
+    let cli_asset = net::hexu_asset();
+    let (ui_asset, ui_stored) = net::ui_asset().unwrap();
+    let gateway_asset = format!("hexu-server-{}", net::host());
+    let assets: [(&str, &str, &str, &[u8]); 3] = [
+        (CLI_REPO, "hexu-v1.0.0", &cli_asset, &cli),
+        (UI_REPO, "hexu-ui-v1.2.0", ui_asset, &ui),
+        (SERVER_REPO, "hexu-server-v1.0.0", &gateway_asset, &old_gateway),
+    ];
+
+    let opt = tmp.path().join("prefix/opt/hexu");
+    let active = opt.join("paseo-installed");
+    fs::create_dir_all(&active).unwrap();
+    fs::write(active.join("hexu-server"), "installed gateway").unwrap();
+    fs::write(active.join(".hexu-tag"), "hexu-server-v1.0.4\n").unwrap();
+    fs::write(opt.join("release"), "hexu-server-v1.0.4\n").unwrap();
+    fs::write(opt.join("previous"), "paseo-previous\n").unwrap();
+    std::os::unix::fs::symlink("paseo-installed", opt.join("current")).unwrap();
+
+    for published in [&assets[..], &assets[..2], &assets[..1]] {
+        let server = MockGitHub::serving(published);
+        let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("hexu-server: hexu-server-v1.0.4"), "{stdout}");
+        assert!(stdout.contains("hexu-ui:     hexu-ui-v1.2.0"), "{stdout}");
+        assert!(!stderr.contains("No daemon release is published"), "{stderr}");
+        assert_eq!(fs::read_link(opt.join("current")).unwrap(), PathBuf::from("paseo-installed"));
+        assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-previous\n");
+        assert_eq!(fs::read_to_string(opt.join("release")).unwrap(), "hexu-server-v1.0.4\n");
+        assert_eq!(fs::read_to_string(active.join("hexu-server")).unwrap(), "installed gateway");
+        assert_eq!(fs::read(active.join(ui_stored)).unwrap(), ui);
+    }
 }
 
 #[cfg(unix)]
