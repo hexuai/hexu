@@ -73,7 +73,7 @@ export default function contribute(server: PluginServerContext) {
       if ((notice.scope === "workspace" ? placement.workspace : placement.project) !== notice.owner) return;
       await bridge.notify(notice, placement, () => ref.send(
         safety + " Board " + notice.board + ": " + notice.count + " new.",
-        { activeTurnBehavior: "queue" }));
+        { activeTurnBehavior: "steer" }));
     } catch {
       console.warn("Shared Board notification unavailable.");
     } finally {
