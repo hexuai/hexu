@@ -26,9 +26,11 @@ jobs:
         with:
           repository: maci0/hexu-cli
           ref: 6bd403032026cb790b82a10d2c6df8ee22096b60
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            .github/actions/cross-rust
-            scripts
+            /.github/actions/cross-rust/
+            /scripts/ci-cross-rust.sh
+            /scripts/ci-verify-cross.sh
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
