@@ -504,12 +504,45 @@ impl Fill {
     }
 }
 
-struct MeshJob {
+struct MeshBatch {
+    texture_id: epaint::TextureId,
+    /// Effective scissor in physical pixels (widened to full screen when all vertices fit in clip).
+    eff_clip: Pixels,
+    /// Tight visible pixel bounds across all merged meshes in this batch.
+    seen: Pixels,
+    /// Active occluders strictly after the last mesh merged into this batch.
+    occ_range: Range<usize>,
     base_vertex: i32,
     first_index: u32,
     index_count: u32,
-    occluders: Range<usize>,
+    /// True when this batch is a large low-index mesh eligible for `subtract_occluders` scissor-splitting.
+    wants_split: bool,
     sw_runs: Range<usize>,
+}
+
+enum RenderOp {
+    MeshBatch(usize),
+    Callback(usize),
+    Clear(usize),
+}
+
+struct DraftMember {
+    job_idx: usize,
+    mesh_idx: usize,
+    seen: Pixels,
+    next: usize,
+}
+
+struct DraftBatch {
+    texture_id: epaint::TextureId,
+    eff_clip: Pixels,
+    seen: Pixels,
+    occ_range: Range<usize>,
+    head: usize,
+    tail: usize,
+    count: u32,
+    wants_split: bool,
+    pinned: bool,
 }
 
 /// Renderer for a egui based GUI.
@@ -546,9 +579,9 @@ pub struct Renderer {
     dynamic_capacity: wgpu::BufferAddress,
     dynamic_vertex_bytes: u64,
     dynamic_index_bytes: u64,
-    mesh_jobs: Vec<MeshJob>,
-    mesh_occluders: Vec<Pixels>,
-    /// Precomputed back-to-front occluders for full-frame `render()` (`within == None`).
+    mesh_batches: Vec<MeshBatch>,
+    render_ops: Vec<RenderOp>,
+    /// Precomputed back-to-front occluders for `render()` / `render_again()`.
     frame_occluders: Vec<Pixels>,
     frame_job_occ_ranges: Vec<Range<usize>>,
     /// Software-rasterizer solid/textured run splits for dynamic meshes.
@@ -559,10 +592,12 @@ pub struct Renderer {
     culled_verts: Vec<Vertex>,
     culled_idxs: Vec<u32>,
     culled_ranges: Vec<Option<(Range<usize>, Range<usize>)>>,
-    mesh_occ_ranges_scratch: Vec<Range<usize>>,
     active_occs_scratch: Vec<Pixels>,
     cb_occs_scratch: Vec<Pixels>,
     own_occs_scratch: Vec<Pixels>,
+    draft_batches: Vec<DraftBatch>,
+    draft_members: Vec<DraftMember>,
+    rebase_idxs_scratch: Vec<u32>,
 
     uniform_buffer: wgpu::Buffer,
     previous_uniform_buffer_content: UniformBuffer,
@@ -985,8 +1020,8 @@ impl Renderer {
             dynamic_capacity: DYNAMIC_BUFFER_START_CAPACITY,
             dynamic_vertex_bytes: 0,
             dynamic_index_bytes: 0,
-            mesh_jobs: Vec::with_capacity(64),
-            mesh_occluders: Vec::with_capacity(32),
+            mesh_batches: Vec::with_capacity(64),
+            render_ops: Vec::with_capacity(64),
             frame_occluders: Vec::with_capacity(64),
             frame_job_occ_ranges: Vec::with_capacity(64),
             sw_runs: Vec::with_capacity(32),
@@ -994,10 +1029,12 @@ impl Renderer {
             culled_verts: Vec::with_capacity(256),
             culled_idxs: Vec::with_capacity(512),
             culled_ranges: Vec::with_capacity(64),
-            mesh_occ_ranges_scratch: Vec::with_capacity(64),
             active_occs_scratch: Vec::with_capacity(occlude::MAX_OCCLUDERS),
             cb_occs_scratch: Vec::with_capacity(8),
             own_occs_scratch: Vec::with_capacity(8),
+            draft_batches: Vec::with_capacity(64),
+            draft_members: Vec::with_capacity(128),
+            rebase_idxs_scratch: Vec::with_capacity(256),
             uniform_buffer,
             // Buffers on wgpu are zero initialized, so this is indeed its current state!
             previous_uniform_buffer_content: UniformBuffer::zeroed(),
@@ -1153,100 +1190,7 @@ impl Renderer {
 
         RENDER_SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            let RenderScratch {
-                occluders,
-                job_occ_ranges,
-                active,
-                cb_occs,
-                strips,
-            } = &mut *scratch;
-
-            let (occ_slice, range_slice): (&[Pixels], &[Range<usize>]) =
-                if within.is_none() && self.frame_job_occ_ranges.len() == paint_jobs.len() {
-                    (&self.frame_occluders, &self.frame_job_occ_ranges)
-                } else {
-                    occluders.clear();
-                    active.clear();
-                    job_occ_ranges.clear();
-                    job_occ_ranges.resize(paint_jobs.len(), 0..0);
-
-                    let mut mesh_idx = self.mesh_jobs.len();
-                    for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in
-                        paint_jobs.iter().enumerate().rev()
-                    {
-                        let skipped = within.is_some_and(|(jobs, lim)| {
-                            damage::is_empty(damage::overlap(jobs[i], lim))
-                        });
-                        if skipped {
-                            if let Primitive::Mesh(_) = primitive {
-                                mesh_idx = mesh_idx.saturating_sub(1);
-                            }
-                            continue;
-                        }
-                        let rect =
-                            ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
-                        let clip_px = rect.pixels();
-
-                        match primitive {
-                            Primitive::Mesh(_) => {
-                                mesh_idx = mesh_idx
-                                    .checked_sub(1)
-                                    .expect("You must call .update_buffers() before .render()");
-                                if rect.width == 0 || rect.height == 0 {
-                                    continue;
-                                }
-                                if !active.is_empty() {
-                                    let start = occluders.len();
-                                    occluders.extend_from_slice(active);
-                                    job_occ_ranges[i] = start..occluders.len();
-                                }
-                                let job = &self.mesh_jobs[mesh_idx];
-                                for &occ in &self.mesh_occluders[job.occluders.clone()] {
-                                    let clipped = damage::overlap(occ, clip_px);
-                                    occlude::push_occluder(active, clipped);
-                                }
-                            }
-                            Primitive::Callback(callback) => {
-                                let Some(cbfn) = callback.callback.downcast_ref::<Callback>() else {
-                                    continue;
-                                };
-                                if rect.width == 0 || rect.height == 0 {
-                                    continue;
-                                }
-                                if cbfn.0.keeps_egui_pipeline() {
-                                    if !active.is_empty() {
-                                        let start = occluders.len();
-                                        occluders.extend_from_slice(active);
-                                        job_occ_ranges[i] = start..occluders.len();
-                                    }
-                                    let info = PaintCallbackInfo {
-                                        viewport: callback.rect,
-                                        clip_rect: match limit {
-                                            Some(lim) => {
-                                                clip_rect.intersect(points(lim, pixels_per_point))
-                                            }
-                                            None => *clip_rect,
-                                        },
-                                        pixels_per_point,
-                                        screen_size_px: size_in_pixels,
-                                    };
-                                    cb_occs.clear();
-                                    cbfn.0.occluders(&info, cb_occs);
-                                    for &occ in cb_occs.iter() {
-                                        let clipped = damage::overlap(occ, clip_px);
-                                        occlude::push_occluder(active, clipped);
-                                    }
-                                } else {
-                                    active.clear();
-                                }
-                            }
-                            Primitive::Clear(_) => {
-                                active.clear();
-                            }
-                        }
-                    }
-                    (occluders.as_slice(), job_occ_ranges.as_slice())
-                };
+            let RenderScratch { strips, .. } = &mut *scratch;
 
             let solid_sw = (self.software_rasterizer && !greyscale)
                 .then_some(self.sw_solid_pipeline.as_ref())
@@ -1266,53 +1210,36 @@ impl Renderer {
                 occluders: &[],
             };
 
-            let mut mesh_iter = self.mesh_jobs.iter();
-            for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in paint_jobs.iter().enumerate() {
-                if let Some((jobs, lim)) = within
-                    && damage::is_empty(damage::overlap(jobs[i], lim))
-                {
-                    if let Primitive::Mesh(_) = primitive {
-                        mesh_iter.next();
-                    }
-                    continue;
-                }
-
-                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
-                if rect.width == 0 || rect.height == 0 {
-                    if let Primitive::Mesh(_) = primitive {
-                        mesh_iter
-                            .next()
-                            .expect("You must call .update_buffers() before .render()");
-                    }
-                    continue;
-                }
-
-                let occs: &[Pixels] = range_slice
-                    .get(i)
-                    .map_or(&[], |r| &occ_slice[r.clone()]);
-
-                match primitive {
-                    Primitive::Mesh(mesh) => {
-                        let job = mesh_iter
-                            .next()
-                            .expect("You must call .update_buffers() before .render()");
-                        if job.index_count == 0 {
+            for op in &self.render_ops {
+                match *op {
+                    RenderOp::MeshBatch(batch_idx) => {
+                        let batch = &self.mesh_batches[batch_idx];
+                        if batch.index_count == 0 {
                             continue;
                         }
-                        let Some(Texture { bind_group, .. }) = self.textures.get(&mesh.texture_id) else {
-                            log::warn!("Missing texture: {:?}", mesh.texture_id);
+                        let (clip_px, seen_px) = if let Some((_, lim)) = within {
+                            let seen_in_lim = damage::overlap(batch.seen, lim);
+                            if damage::is_empty(seen_in_lim) {
+                                continue;
+                            }
+                            let c = damage::overlap(batch.eff_clip, lim);
+                            if damage::is_empty(c) {
+                                continue;
+                            }
+                            (c, seen_in_lim)
+                        } else {
+                            (batch.eff_clip, batch.seen)
+                        };
+                        let Some(Texture { bind_group, .. }) = self.textures.get(&batch.texture_id) else {
+                            log::warn!("Missing texture: {:?}", batch.texture_id);
                             continue;
                         };
-                        let clip_px = rect.pixels();
-                        if !occs.is_empty() && occlude::is_fully_occluded(clip_px, occs) {
+                        let occs: &[Pixels] = &self.frame_occluders[batch.occ_range.clone()];
+                        if !occs.is_empty() && occlude::is_fully_occluded(seen_px, occs) {
                             continue;
                         }
-                        let sw_split = self.software_rasterizer
-                            && !occs.is_empty()
-                            && (i64::from(rect.width) * i64::from(rect.height)) >= 120_000
-                            && job.index_count <= 256;
-                        if sw_split {
-                            occlude::subtract_occluders(clip_px, clip_px, occs, strips);
+                        if batch.wants_split && !occs.is_empty() {
+                            occlude::subtract_occluders(clip_px, seen_px, occs, strips);
                             if strips.is_empty() {
                                 continue;
                             }
@@ -1334,37 +1261,55 @@ impl Renderer {
                                 wgpu::IndexFormat::Uint32,
                             );
                         }
-                        if state.is_software_rasterizer() && !job.sw_runs.is_empty() {
-                            state.set_bind_group_1(render_pass, mesh.texture_id, bind_group);
+                        if state.is_software_rasterizer() && !batch.sw_runs.is_empty() {
+                            state.set_bind_group_1(render_pass, batch.texture_id, bind_group);
                             for &strip in strips.iter() {
                                 let [l, t, r, b] = strip.map(|v| v as u32);
                                 state.set_scissor(render_pass, [l, t, r - l, b - t]);
-                                for run in &self.sw_runs[job.sw_runs.clone()] {
+                                for run in &self.sw_runs[batch.sw_runs.clone()] {
                                     if run.solid {
                                         state.ensure_solid_sw(render_pass);
                                     } else {
                                         state.ensure_textured(render_pass);
                                     }
-                                    let idx_r = (job.first_index + run.indices.start)
-                                        ..(job.first_index + run.indices.end);
-                                    render_pass.draw_indexed(idx_r, job.base_vertex, 0..1);
+                                    let idx_r = (batch.first_index + run.indices.start)
+                                        ..(batch.first_index + run.indices.end);
+                                    render_pass.draw_indexed(idx_r, batch.base_vertex, 0..1);
                                 }
                             }
                         } else {
                             state.ensure_textured(render_pass);
-                            state.set_bind_group_1(render_pass, mesh.texture_id, bind_group);
-                            let range = job.first_index..(job.first_index + job.index_count);
+                            state.set_bind_group_1(render_pass, batch.texture_id, bind_group);
+                            let range = batch.first_index..(batch.first_index + batch.index_count);
                             for &strip in strips.iter() {
                                 let [l, t, r, b] = strip.map(|v| v as u32);
                                 state.set_scissor(render_pass, [l, t, r - l, b - t]);
-                                render_pass.draw_indexed(range.clone(), job.base_vertex, 0..1);
+                                render_pass.draw_indexed(range.clone(), batch.base_vertex, 0..1);
                             }
                         }
                     }
-                    Primitive::Callback(callback) => {
+                    RenderOp::Callback(i) => {
+                        if let Some((jobs, lim)) = within
+                            && damage::is_empty(damage::overlap(jobs[i], lim))
+                        {
+                            continue;
+                        }
+                        let epaint::ClippedPrimitive { clip_rect, primitive } = &paint_jobs[i];
+                        let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels)
+                            .within(limit);
+                        if rect.width == 0 || rect.height == 0 {
+                            continue;
+                        }
+                        let Primitive::Callback(callback) = primitive else {
+                            continue;
+                        };
                         let Some(cbfn) = callback.callback.downcast_ref::<Callback>() else {
                             continue;
                         };
+                        let occs: &[Pixels] = self
+                            .frame_job_occ_ranges
+                            .get(i)
+                            .map_or(&[], |r| &self.frame_occluders[r.clone()]);
 
                         let info = PaintCallbackInfo {
                             viewport: callback.rect,
@@ -1409,7 +1354,16 @@ impl Renderer {
                             }
                         }
                     }
-                    Primitive::Clear(clear_rect) => {
+                    RenderOp::Clear(i) => {
+                        if let Some((jobs, lim)) = within
+                            && damage::is_empty(damage::overlap(jobs[i], lim))
+                        {
+                            continue;
+                        }
+                        let epaint::ClippedPrimitive { clip_rect, primitive } = &paint_jobs[i];
+                        let Primitive::Clear(clear_rect) = primitive else {
+                            continue;
+                        };
                         let rect = ScissorRect::new(
                             &clip_rect.intersect(*clear_rect),
                             pixels_per_point,
@@ -1796,7 +1750,7 @@ impl Renderer {
         let max_scan_indices = if self.software_rasterizer {
             1536
         } else {
-            48
+            1024
         };
 
         if uniform_buffer_content.greyscale > 0.0 && self.pipeline.is_none() {
@@ -1862,8 +1816,8 @@ impl Renderer {
             }
         }
 
-        self.mesh_jobs.clear();
-        self.mesh_occluders.clear();
+        self.mesh_batches.clear();
+        self.render_ops.clear();
         self.frame_occluders.clear();
         self.frame_job_occ_ranges.clear();
         self.frame_job_occ_ranges.resize(paint_jobs.len(), 0..0);
@@ -1872,8 +1826,8 @@ impl Renderer {
         self.culled_idxs.clear();
         self.culled_ranges.clear();
         self.culled_ranges.resize(mesh_count, None);
-        self.mesh_occ_ranges_scratch.clear();
-        self.mesh_occ_ranges_scratch.resize(mesh_count, 0..0);
+        self.draft_batches.clear();
+        self.draft_members.clear();
 
         {
             profiling::scope!("cull_geometry");
@@ -1899,7 +1853,7 @@ impl Renderer {
                         let should_scan = mesh.texture_id == epaint::TextureId::Managed(0)
                             && mesh.indices.len() >= 6
                             && (self.software_rasterizer
-                                || mesh.indices.len() <= 96
+                                || mesh.indices.len() <= 1280
                                 || !self.active_occs_scratch.is_empty());
                         if should_scan {
                             self.culled_ranges[mesh_idx] = occlude::cull_mesh_geometry_into(
@@ -1916,10 +1870,6 @@ impl Renderer {
                                 &mut self.culled_idxs,
                             );
                         }
-                        let occ_start = self.mesh_occluders.len();
-                        self.mesh_occluders.extend_from_slice(&self.own_occs_scratch);
-                        self.mesh_occ_ranges_scratch[mesh_idx] =
-                            occ_start..self.mesh_occluders.len();
                         for &occ in &self.own_occs_scratch {
                             occlude::push_occluder(&mut self.active_occs_scratch, occ);
                         }
@@ -1963,21 +1913,173 @@ impl Renderer {
             }
         }
 
+        // Batch contiguous dynamic meshes sharing (texture_id, effective scissor) while skipping
+        // fully-occluded/empty meshes and preserving exact painter's order on overlapping bounds.
+        let full_px: Pixels = [0, 0, size_in_pixels[0] as i32, size_in_pixels[1] as i32];
+        let split_idx_cap = if self.software_rasterizer { 256 } else { 64 };
         let mut vertex_count = 0usize;
         let mut index_count = 0usize;
         {
+            profiling::scope!("batch_dynamic_meshes");
             let mut m = 0usize;
-            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
-                if let Primitive::Mesh(mesh) = primitive {
-                    let (v_len, i_len) = match &self.culled_ranges[m] {
-                        Some((vr, ir)) => (vr.len(), ir.len()),
-                        None => (mesh.vertices.len(), mesh.indices.len()),
-                    };
-                    vertex_count += v_len;
-                    index_count += i_len;
-                    m += 1;
+            let mut run_start = 0usize;
+            let mut flush_run = |draft_batches: &[DraftBatch],
+                                 render_ops: &mut Vec<RenderOp>,
+                                 run_start: &mut usize| {
+                for b in *run_start..draft_batches.len() {
+                    render_ops.push(RenderOp::MeshBatch(b));
+                }
+                *run_start = draft_batches.len();
+            };
+
+            for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in
+                paint_jobs.iter().enumerate()
+            {
+                match primitive {
+                    Primitive::Mesh(mesh) => {
+                        let mesh_idx = m;
+                        m += 1;
+                        let rect = ScissorRect::new(clip_rect, scale, size_in_pixels);
+                        if rect.width == 0 || rect.height == 0 {
+                            continue;
+                        }
+                        let (verts, idxs, was_culled): (&[Vertex], &[u32], bool) =
+                            match &self.culled_ranges[mesh_idx] {
+                                Some((vr, ir)) => (
+                                    &self.culled_verts[vr.clone()],
+                                    &self.culled_idxs[ir.clone()],
+                                    true,
+                                ),
+                                None => (mesh.vertices.as_slice(), mesh.indices.as_slice(), false),
+                            };
+                        if idxs.is_empty() {
+                            continue;
+                        }
+                        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+                        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                        if was_culled {
+                            for &idx in idxs {
+                                let p = verts[idx as usize].pos;
+                                min_x = min_x.min(p.x);
+                                min_y = min_y.min(p.y);
+                                max_x = max_x.max(p.x);
+                                max_y = max_y.max(p.y);
+                            }
+                        } else {
+                            for v in verts {
+                                let p = v.pos;
+                                min_x = min_x.min(p.x);
+                                min_y = min_y.min(p.y);
+                                max_x = max_x.max(p.x);
+                                max_y = max_y.max(p.y);
+                            }
+                        }
+                        let area_px: Pixels = [
+                            (min_x * scale).floor() as i32,
+                            (min_y * scale).floor() as i32,
+                            (max_x * scale).ceil() as i32,
+                            (max_y * scale).ceil() as i32,
+                        ];
+                        let clip_px = rect.pixels();
+                        let seen = damage::overlap(area_px, clip_px);
+                        if damage::is_empty(seen) {
+                            continue;
+                        }
+                        let occ_range = self.frame_job_occ_ranges[i].clone();
+                        let occs = &self.frame_occluders[occ_range.clone()];
+                        if !occs.is_empty() && occlude::is_fully_occluded(seen, occs) {
+                            continue;
+                        }
+                        vertex_count += verts.len();
+                        index_count += idxs.len();
+
+                        let eff_clip = if damage::overlap(area_px, clip_px) == area_px {
+                            full_px
+                        } else {
+                            clip_px
+                        };
+                        let seen_area =
+                            i64::from(seen[2] - seen[0]) * i64::from(seen[3] - seen[1]);
+                        let wants_split =
+                            !occs.is_empty() && seen_area >= 120_000 && idxs.len() <= split_idx_cap;
+                        let sw_candidate = self.software_rasterizer
+                            && mesh.texture_id == epaint::TextureId::Managed(0)
+                            && idxs.len() <= 2048;
+                        let pinned = wants_split || sw_candidate;
+
+                        let mut target = None;
+                        if !pinned {
+                            for b in (run_start..self.draft_batches.len()).rev() {
+                                let db = &self.draft_batches[b];
+                                if !db.pinned
+                                    && db.texture_id == mesh.texture_id
+                                    && db.eff_clip == eff_clip
+                                {
+                                    target = Some(b);
+                                    break;
+                                }
+                                if !damage::is_empty(damage::overlap(db.seen, seen)) {
+                                    let mut hit = false;
+                                    let mut cur = db.head;
+                                    while cur != usize::MAX {
+                                        let m_node = &self.draft_members[cur];
+                                        if !damage::is_empty(damage::overlap(m_node.seen, seen)) {
+                                            hit = true;
+                                            break;
+                                        }
+                                        cur = m_node.next;
+                                    }
+                                    if hit {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        let node_idx = self.draft_members.len();
+                        self.draft_members.push(DraftMember {
+                            job_idx: i,
+                            mesh_idx,
+                            seen,
+                            next: usize::MAX,
+                        });
+                        if let Some(b) = target {
+                            let db = &mut self.draft_batches[b];
+                            self.draft_members[db.tail].next = node_idx;
+                            db.tail = node_idx;
+                            db.count += 1;
+                            db.seen = [
+                                db.seen[0].min(seen[0]),
+                                db.seen[1].min(seen[1]),
+                                db.seen[2].max(seen[2]),
+                                db.seen[3].max(seen[3]),
+                            ];
+                            db.occ_range = occ_range;
+                        } else {
+                            self.draft_batches.push(DraftBatch {
+                                texture_id: mesh.texture_id,
+                                eff_clip,
+                                seen,
+                                occ_range,
+                                head: node_idx,
+                                tail: node_idx,
+                                count: 1,
+                                wants_split,
+                                pinned,
+                            });
+                        }
+                    }
+                    Primitive::Callback(_) => {
+                        flush_run(&self.draft_batches, &mut self.render_ops, &mut run_start);
+                        self.render_ops.push(RenderOp::Callback(i));
+                    }
+                    Primitive::Clear(_) => {
+                        flush_run(&self.draft_batches, &mut self.render_ops, &mut run_start);
+                        self.render_ops.push(RenderOp::Clear(i));
+                    }
                 }
             }
+            flush_run(&self.draft_batches, &mut self.render_ops, &mut run_start);
         }
 
         self.dynamic_vertex_bytes = (core::mem::size_of::<Vertex>() * vertex_count) as u64;
@@ -2009,11 +2111,23 @@ impl Renderer {
             let mut index_byte_offset = self.dynamic_vertex_bytes as usize;
             let mut base_vertex = 0i32;
             let mut first_index = 0u32;
-            let mut m = 0usize;
 
-            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
-                if let Primitive::Mesh(mesh) = primitive {
-                    let (verts, idxs): (&[Vertex], &[u32]) = match &self.culled_ranges[m] {
+            for db in &self.draft_batches {
+                let batch_base_vertex = base_vertex;
+                let batch_first_index = first_index;
+                let mut local_vert_offset = 0u32;
+                let mut batch_index_count = 0u32;
+                let mut sw_runs = 0..0;
+                let single_member = db.count == 1;
+
+                let mut cur = db.head;
+                while cur != usize::MAX {
+                    let DraftMember { job_idx, mesh_idx, next, .. } = self.draft_members[cur];
+                    cur = next;
+                    let Primitive::Mesh(mesh) = &paint_jobs[job_idx].primitive else {
+                        unreachable!()
+                    };
+                    let (verts, idxs): (&[Vertex], &[u32]) = match &self.culled_ranges[mesh_idx] {
                         Some((vr, ir)) => (
                             &self.culled_verts[vr.clone()],
                             &self.culled_idxs[ir.clone()],
@@ -2028,11 +2142,21 @@ impl Renderer {
                             .copy_from_slice(bytemuck::cast_slice(verts));
                     }
                     if i_bytes > 0 {
-                        staging
-                            .slice(index_byte_offset..index_byte_offset + i_bytes)
-                            .copy_from_slice(bytemuck::cast_slice(idxs));
+                        if local_vert_offset == 0 {
+                            staging
+                                .slice(index_byte_offset..index_byte_offset + i_bytes)
+                                .copy_from_slice(bytemuck::cast_slice(idxs));
+                        } else {
+                            self.rebase_idxs_scratch.clear();
+                            self.rebase_idxs_scratch
+                                .extend(idxs.iter().map(|&idx| idx + local_vert_offset));
+                            staging
+                                .slice(index_byte_offset..index_byte_offset + i_bytes)
+                                .copy_from_slice(bytemuck::cast_slice(&self.rebase_idxs_scratch));
+                        }
                     }
-                    let sw_runs = if self.software_rasterizer
+                    if single_member
+                        && self.software_rasterizer
                         && mesh.texture_id == epaint::TextureId::Managed(0)
                         && !idxs.is_empty()
                         && idxs.len() <= 2048
@@ -2046,37 +2170,30 @@ impl Renderer {
                             &mut self.sw_runs,
                         );
                         if self.sw_runs[start..].iter().any(|r| r.solid) {
-                            start..self.sw_runs.len()
+                            sw_runs = start..self.sw_runs.len();
                         } else {
                             self.sw_runs.truncate(start);
-                            0..0
                         }
-                    } else {
-                        0..0
-                    };
-                    self.mesh_jobs.push(MeshJob {
-                        base_vertex,
-                        first_index,
-                        index_count: idxs.len() as u32,
-                        occluders: self.mesh_occ_ranges_scratch[m].clone(),
-                        sw_runs,
-                    });
+                    }
                     vertex_byte_offset += v_bytes;
                     index_byte_offset += i_bytes;
-                    base_vertex += verts.len() as i32;
-                    first_index += idxs.len() as u32;
-                    m += 1;
+                    local_vert_offset += verts.len() as u32;
+                    batch_index_count += idxs.len() as u32;
                 }
-            }
-        } else {
-            for m in 0..mesh_count {
-                self.mesh_jobs.push(MeshJob {
-                    base_vertex: 0,
-                    first_index: 0,
-                    index_count: 0,
-                    occluders: self.mesh_occ_ranges_scratch[m].clone(),
-                    sw_runs: 0..0,
+
+                self.mesh_batches.push(MeshBatch {
+                    texture_id: db.texture_id,
+                    eff_clip: db.eff_clip,
+                    seen: db.seen,
+                    occ_range: db.occ_range.clone(),
+                    base_vertex: batch_base_vertex,
+                    first_index: batch_first_index,
+                    index_count: batch_index_count,
+                    wants_split: db.wants_split,
+                    sw_runs,
                 });
+                base_vertex += local_vert_offset as i32;
+                first_index += batch_index_count;
             }
         }
 

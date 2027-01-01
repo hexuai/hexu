@@ -311,6 +311,11 @@ fn page_key(state: &AppState) -> u64 {
     state.config.show_fps_hud.hash(&mut h);
     state.config.show_cpu_use.hash(&mut h);
     state.config.vsync.hash(&mut h);
+    state.schedules.items.len().hash(&mut h);
+    state.schedules.loaded.hash(&mut h);
+    state.schedules.loading.hash(&mut h);
+    state.schedules.error.is_some().hash(&mut h);
+    state.schedules.editor.is_some().hash(&mut h);
     h.finish()
 }
 
@@ -367,11 +372,38 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 } else {
                     page_fill
                 };
+                let composer_key = {
+                    use std::hash::{Hash as _, Hasher as _};
+                    let mut h = widgets::FxHasher::default();
+                    state.selected_agent_id.hash(&mut h);
+                    state.selected_workspace_id.hash(&mut h);
+                    (state.active_view as u8).hash(&mut h);
+                    state.is_split().hash(&mut h);
+                    state.split_layout.as_ref().map(|s| s.active_pane).hash(&mut h);
+                    (state.explorer.active_tab as u8).hash(&mut h);
+                    state.show_right_explorer.hash(&mut h);
+                    state.schedules.items.len().hash(&mut h);
+                    state.yolo_mode.hash(&mut h);
+                    state.dictation.is_active().hash(&mut h);
+                    state.agents_version.hash(&mut h);
+                    state.workspaces_version.hash(&mut h);
+                    state.config.ui_font_size.to_bits().hash(&mut h);
+                    (state.config.content_width as u8).hash(&mut h);
+                    (state.config.density as u8).hash(&mut h);
+                    std::mem::discriminant(&state.connection).hash(&mut h);
+                    if let Some(id) = state.selected_agent_id.as_deref()
+                        && let Some(d) = state.drafts.get(id)
+                    {
+                        d.text.len().hash(&mut h);
+                        d.images.len().hash(&mut h);
+                    }
+                    h.finish()
+                };
                 let composer = egui::Panel::bottom("paseo_composer_panel")
                     .frame(egui::Frame::new().fill(composer_fill))
                     .show_separator_line(false)
                     .show(ui, |ui| {
-                        pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
+                        pane::show_with_key(ui, Pane::Composer, composer_key, ui.max_rect(), |ui| {
                             composer::show_composer(ui, state);
                             0.0
                         })
@@ -426,7 +458,31 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                     } else {
                         0
                     };
-                    pane::show_with_key(ui, Pane::Conversation, find_key, view, |ui| {
+                    let conv_key = {
+                        use std::hash::{Hash as _, Hasher as _};
+                        let mut h = widgets::FxHasher::default();
+                        find_key.hash(&mut h);
+                        state.find.open.hash(&mut h);
+                        state.selected_agent_id.hash(&mut h);
+                        state.selected_workspace_id.hash(&mut h);
+                        state.is_split().hash(&mut h);
+                        state.split_layout.as_ref().map(|s| s.active_pane).hash(&mut h);
+                        state.agents_version.hash(&mut h);
+                        state.workspaces_version.hash(&mut h);
+                        if let Some(id) = state.selected_agent_id.as_deref()
+                            && let Some(tl) = state.timelines.get(id)
+                        {
+                            tl.rows.len().hash(&mut h);
+                        }
+                        overview::is_open(state).hash(&mut h);
+                        (state.config.content_width as u8).hash(&mut h);
+                        (state.config.density as u8).hash(&mut h);
+                        state.config.content_font_size.to_bits().hash(&mut h);
+                        state.config.code_font_size.to_bits().hash(&mut h);
+                        (state.config.chat_display as u8).hash(&mut h);
+                        h.finish()
+                    };
+                    pane::show_with_key(ui, Pane::Conversation, conv_key, view, |ui| {
                         if state.is_split() {
                             split::show_split_view(ui, state, opts);
                             return 0.0;

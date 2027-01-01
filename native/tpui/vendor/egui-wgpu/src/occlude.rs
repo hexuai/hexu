@@ -61,8 +61,24 @@ pub fn is_fully_occluded(rect: Pixels, occluders: &[Pixels]) -> bool {
 }
 
 #[inline]
+fn is_flat_untextured_vertex(v: &Vertex) -> bool {
+    (v.uv.x.to_bits() | v.uv.y.to_bits()) == 0 && v.color.a() > 0
+}
+
+#[inline]
+fn is_flat_untextured_tri(v0: &Vertex, v1: &Vertex, v2: &Vertex) -> bool {
+    if !is_flat_untextured_vertex(v0) {
+        return false;
+    }
+    let c0 = v0.color;
+    c0 == v1.color
+        && c0 == v2.color
+        && (v1.uv.x.to_bits() | v1.uv.y.to_bits() | v2.uv.x.to_bits() | v2.uv.y.to_bits()) == 0
+}
+
+#[inline]
 fn is_solid_vertex(v: &Vertex) -> bool {
-    v.color.a() == 255 && (v.uv.x.to_bits() | v.uv.y.to_bits()) == 0
+    (v.uv.x.to_bits() | v.uv.y.to_bits()) == 0 && v.color.a() == 255
 }
 
 #[inline]
@@ -311,6 +327,7 @@ struct FoundShape {
     color: Color32,
     kind: ShapeKind,
     occ: Pixels,
+    is_opaque: bool,
 }
 
 enum Replacement {
@@ -341,7 +358,7 @@ pub struct CullScratch {
     mid: Vec<Pos2>,
 }
 
-fn find_opaque_shapes(
+fn find_flat_shapes(
     vertices: &[Vertex],
     indices: &[u32],
     scale: f32,
@@ -355,23 +372,24 @@ fn find_opaque_shapes(
     while t + 1 < total_tris {
         let [i0, i1, i2] = tris[t];
         let v0 = &vertices[i0 as usize];
-        if !is_solid_vertex(v0) {
+        if !is_flat_untextured_vertex(v0) {
             t += 1;
             continue;
         }
         let v1 = &vertices[i1 as usize];
         let v2 = &vertices[i2 as usize];
-        if !is_solid_tri(v0, v1, v2) {
+        if !is_flat_untextured_tri(v0, v1, v2) {
             t += 1;
             continue;
         }
         let base = t * 3;
         let color = v0.color;
+        let is_opaque = color.a() == 255;
         let anchor = i0;
         let [n0, n1, n2] = tris[t + 1];
         if n0 == anchor
             && n1 == i2
-            && is_solid_tri(
+            && is_flat_untextured_tri(
                 &vertices[n0 as usize],
                 &vertices[n1 as usize],
                 &vertices[n2 as usize],
@@ -383,7 +401,7 @@ fn find_opaque_shapes(
                 let [e0, e1, e2] = tris[end];
                 if e0 == anchor
                     && e1 == tris[end - 1][2]
-                    && is_solid_tri(
+                    && is_flat_untextured_tri(
                         &vertices[e0 as usize],
                         &vertices[e1 as usize],
                         &vertices[e2 as usize],
@@ -404,6 +422,7 @@ fn find_opaque_shapes(
                         color,
                         kind: ShapeKind::Quad(rect),
                         occ,
+                        is_opaque,
                     });
                     t = end;
                     continue;
@@ -416,6 +435,7 @@ fn find_opaque_shapes(
                     color,
                     kind: ShapeKind::Fan,
                     occ,
+                    is_opaque,
                 });
                 t = end;
                 continue;
@@ -423,7 +443,7 @@ fn find_opaque_shapes(
             t = end;
             continue;
         }
-        if is_solid_tri(
+        if is_flat_untextured_tri(
             &vertices[n0 as usize],
             &vertices[n1 as usize],
             &vertices[n2 as usize],
@@ -436,6 +456,7 @@ fn find_opaque_shapes(
                 color,
                 kind: ShapeKind::Quad(rect),
                 occ,
+                is_opaque,
             });
             t += 2;
             continue;
@@ -706,7 +727,7 @@ pub fn cull_mesh_geometry_into(
     {
         return None;
     }
-    find_opaque_shapes(vertices, indices, scale, max_indices, &mut scratch.shapes);
+    find_flat_shapes(vertices, indices, scale, max_indices, &mut scratch.shapes);
     if scratch.shapes.is_empty() {
         return None;
     }
@@ -784,16 +805,18 @@ pub fn cull_mesh_geometry_into(
                 }
             }
         }
-        let clipped_occ = overlap(shape_occ, clip_px);
-        if rect_area(clipped_occ) >= OCCLUDER_MIN_AREA_PX {
-            push_occluder(out_occs, clipped_occ);
-            let before_len = scratch.active_px.len();
-            push_occluder(&mut scratch.active_px, clipped_occ);
-            if scratch.active_px.len() != before_len || scratch.active_px.contains(&clipped_occ) {
-                scratch.active_logical.clear();
-                scratch
-                    .active_logical
-                    .extend(scratch.active_px.iter().map(|&p| to_logical(p)));
+        if scratch.shapes[i].is_opaque {
+            let clipped_occ = overlap(shape_occ, clip_px);
+            if rect_area(clipped_occ) >= OCCLUDER_MIN_AREA_PX {
+                push_occluder(out_occs, clipped_occ);
+                let before_len = scratch.active_px.len();
+                push_occluder(&mut scratch.active_px, clipped_occ);
+                if scratch.active_px.len() != before_len || scratch.active_px.contains(&clipped_occ) {
+                    scratch.active_logical.clear();
+                    scratch
+                        .active_logical
+                        .extend(scratch.active_px.iter().map(|&p| to_logical(p)));
+                }
             }
         }
     }

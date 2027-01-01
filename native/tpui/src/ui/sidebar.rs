@@ -111,6 +111,43 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     let controls = full_width || !state.zen_panels.flying();
     let has_graph = !motion::is_calm() || state.zen_panels.flying();
     let normal_left = ui.available_rect_before_wrap().left();
+    let sidebar_key = if full_width {
+        0
+    } else {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        controls.hash(&mut h);
+        has_graph.hash(&mut h);
+        (state.active_view as u8).hash(&mut h);
+        state.selected_workspace_id.hash(&mut h);
+        state.selected_agent_id.hash(&mut h);
+        state.workspaces_version.hash(&mut h);
+        state.agents_version.hash(&mut h);
+        state.provider_subagents_version.hash(&mut h);
+        state.project_icons_version.hash(&mut h);
+        state.command_center.open.hash(&mut h);
+        state.tools_open.hash(&mut h);
+        state.filter_open_tabs.hash(&mut h);
+        state.sidebar_filter.hash(&mut h);
+        (state.sidebar_grouping as u8).hash(&mut h);
+        (state.config.sidebar_sort as u8).hash(&mut h);
+        (state.config.sidebar_trailing as u8).hash(&mut h);
+        state.config.sidebar_show_agents.hash(&mut h);
+        state.config.better_paseo.sidebar_tasks_card.hash(&mut h);
+        state.config.use_better_paseo_sidebar_tasks_card().hash(&mut h);
+        (state.config.density as u8).hash(&mut h);
+        state.config.ui_font_size.to_bits().hash(&mut h);
+        state.open_tabs.len().hash(&mut h);
+        state.tab_groups.groups.len().hash(&mut h);
+        state.schedules.items.len().hash(&mut h);
+        state.update_toast.covers.to_bits().hash(&mut h);
+        state.update_ready.hash(&mut h);
+        state.yolo_mode.hash(&mut h);
+        std::mem::discriminant(&state.connection).hash(&mut h);
+        state.vibe.active.hash(&mut h);
+        super::vibe::orb_listening(state).hash(&mut h);
+        h.finish()
+    };
     let mut body = |ui: &mut Ui| {
         let home_dx = normal_left - ui.max_rect().left();
         if !full_width {
@@ -281,7 +318,6 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .default_size(width)
             .show_separator_line(false)
             .frame(frame);
-        let sidebar_key = u64::from(controls) | (u64::from(has_graph) << 1);
         FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show_dock(ui, fit::DockEdge::Left, width, frame, visibility, |ui| {
                 pane::show_sliding(ui, Pane::Sidebar, sidebar_key, ui.max_rect(), |ui| {
