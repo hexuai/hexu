@@ -189,7 +189,8 @@ fn installs_and_reinstalls_on_windows() {
     install();
     let first = release();
     assert!(opt.join(&first).join("hexu-server.exe").is_file());
-    for launcher in ["hexud.cmd", "hexu-ui.cmd"] {
+    assert!(!bin.join("hexud.cmd").exists());
+    for launcher in ["hexu-server.cmd", "hexu-ui.cmd"] {
         assert_eq!(
             output(Command::new(bin.join(launcher)).arg("--version")).trim(),
             "fake 0.24.0",

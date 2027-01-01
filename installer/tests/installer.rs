@@ -164,7 +164,8 @@ fn end_to_end_installs_cli_ui_and_daemon_with_sha256_verification() {
     );
 
     assert!(bin_dir.join("hexu").is_file());
-    assert!(bin_dir.join("hexud").symlink_metadata().is_ok());
+    assert!(bin_dir.join("hexu-server").symlink_metadata().is_ok());
+    assert!(bin_dir.join("hexud").symlink_metadata().is_err());
     assert!(bin_dir.join("hexu-ui").symlink_metadata().is_ok());
     // Foreign paseo stays untouched.
     assert_eq!(fs::read_to_string(bin_dir.join("paseo")).unwrap(), "upstream paseo");
@@ -270,7 +271,7 @@ fn handles_partial_availability_when_daemon_release_is_missing() {
     assert!(prefix.join("bin/hexu").is_file());
     assert!(prefix.join("bin/hexu-ui").symlink_metadata().is_ok());
     assert!(prefix.join("opt/hexu/hexu-ui").join(ui_stored).is_file());
-    assert!(!prefix.join("bin/hexud").exists());
+    assert!(!prefix.join("bin/hexu-server").exists());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("No daemon release is published"),
         "stderr: {}",
@@ -331,7 +332,10 @@ fn supports_future_hexu_server_standalone_asset_and_cancellation() {
     assert_eq!(err.kind, "cancelled");
     assert!(!config.prefix.exists());
 
-    // Live run via CLI succeeds with hexu-server.
+    // Live run via CLI succeeds with hexu-server. An earlier launcher of hexu follows it.
+    let prefix = tmp.path().join("prefix");
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    std::os::unix::fs::symlink(prefix.join("opt/hexu/current/hexud"), prefix.join("bin/hexud")).unwrap();
     let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"])
         .output()
         .unwrap();
@@ -341,8 +345,13 @@ fn supports_future_hexu_server_standalone_asset_and_cancellation() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let prefix = tmp.path().join("prefix");
-    assert!(prefix.join("bin/hexud").symlink_metadata().is_ok());
+    for name in ["hexu-server", "hexud"] {
+        assert_eq!(
+            fs::read_link(prefix.join("bin").join(name)).unwrap(),
+            prefix.join("opt/hexu/current/hexu-server"),
+            "{name}"
+        );
+    }
     assert!(prefix.join("opt/hexu/current/hexu-server").is_file());
     let _ = PathBuf::from(&prefix);
     let _ = (Component::ALL, StepStatus::Pending, ProgressEvent::ClearTransfer);
