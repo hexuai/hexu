@@ -21,15 +21,15 @@ hexu ssh devbox --bootstrap  # install or start remote server if needed
 
 ## Pairing mobile devices (`hexu pair`)
 
-Run `hexu status` on the host to check the daemon, then run
-[`hexu pair --relay`](../guides/daemon.md#pair-another-device) to connect from a
-phone without changing the host's listener. Scan the QR code or paste the
-complete pairing link in the mobile app.
+Run `hexu status` on the host to check the daemon. To connect through the relay,
+run [`hexu pair --relay`](../guides/daemon.md#pair-another-device). This enables
+relay without changing the host's listener. If relay is already enabled, run
+`hexu pair`. Scan the QR code or paste the complete pairing link in the mobile
+app. Keep both private.
 
-**Keep the QR code and link private. Either grants daemon access.** For a direct
-connection, use an existing WebSocket address the phone can reach, such as
-`wss://hexu.example.com/ws`. The default `127.0.0.1:6767` listener is local to
-the host. On a physical phone, `127.0.0.1` points to the phone.
+For a direct connection, enter an existing WebSocket address the phone can
+reach, such as `wss://hexu.example.com/ws`. The default `127.0.0.1:6767` listener is
+local to the host. On a physical phone, `127.0.0.1` points to the phone.
 
 ## Scriptable terminals and events
 
