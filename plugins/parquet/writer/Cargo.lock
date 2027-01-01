@@ -157,6 +157,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hexu-parquet"
+version = "0.1.0"
+dependencies = [
+ "parquet",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -201,6 +211,7 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
+ "cc",
  "pkg-config",
  "sqlite-wasm-rs",
  "vcpkg",
@@ -264,16 +275,6 @@ dependencies = [
  "seq-macro",
  "twox-hash",
  "zstd",
-]
-
-[[package]]
-name = "hexu-parquet"
-version = "0.1.0"
-dependencies = [
- "parquet",
- "rusqlite",
- "serde",
- "serde_json",
 ]
 
 [[package]]
