@@ -39,8 +39,8 @@ jobs:
       - run: cargo check --locked --all-targets --target x86_64-pc-windows-gnu
 
   windows:
-    name: Check Windows MSVC
-    runs-on: windows-latest
+    name: Test on Windows MSVC
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -50,4 +50,7 @@ jobs:
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-      - run: cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+      - run: cargo test --locked
+        env:
+          # The runner is thrown away, so the installer may change its `Path` and registry.
+          HEXU_TEST_WINDOWS_SYSTEM: "1"

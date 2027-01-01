@@ -1,3 +1,8 @@
+#[cfg(unix)]
+mod common;
+
+#[cfg(unix)]
+use common::{MockGitHub, add_asset};
 use hexu_installer::win_system::merge_windows_path;
 #[cfg(unix)]
 use hexu_installer::{
@@ -6,150 +11,13 @@ use hexu_installer::{
     run_install,
 };
 #[cfg(unix)]
-use serde_json::{Value, json};
+use serde_json::json;
 #[cfg(unix)]
-use sha2::{Digest, Sha256};
-#[cfg(unix)]
-use std::{
-    collections::HashMap,
-    fs,
-    io::{Read, Write},
-    net::{SocketAddr, TcpListener},
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{collections::HashMap, fs, path::PathBuf, sync::atomic::AtomicBool};
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 const INSTALLER_BIN: &str = env!("CARGO_BIN_EXE_hexu-installer");
-
-#[cfg(unix)]
-struct MockGitHub {
-    addr: SocketAddr,
-    stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
-}
-
-#[cfg(unix)]
-impl MockGitHub {
-    fn start(
-        releases_by_repo: HashMap<String, Value>,
-        latest_by_repo: HashMap<String, String>,
-        files: HashMap<String, Vec<u8>>,
-    ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_srv = Arc::clone(&stop);
-        let api_bodies: HashMap<String, Vec<u8>> = releases_by_repo
-            .into_iter()
-            .map(|(repo, val)| (repo, val.to_string().into_bytes()))
-            .collect();
-
-        let handle = thread::spawn(move || {
-            while !stop_srv.load(Ordering::Relaxed) {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                };
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut req = [0u8; 4096];
-                let n = stream.read(&mut req).unwrap_or(0);
-                let line = std::str::from_utf8(&req[..n])
-                    .unwrap_or("")
-                    .lines()
-                    .next()
-                    .unwrap_or("");
-                let path = line.split_whitespace().nth(1).unwrap_or("");
-
-                if let Some(rest) = path.strip_prefix("/repos/")
-                    && let Some((repo, _)) = rest.split_once("/releases")
-                    && let Some(api_body) = api_bodies.get(repo)
-                {
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        api_body.len()
-                    );
-                    let _ = stream.write_all(header.as_bytes());
-                    let _ = stream.write_all(api_body);
-                } else if let Some(rest) = path.strip_prefix('/')
-                    && let Some(repo) = rest.strip_suffix("/releases/latest")
-                {
-                    if let Some(tag) = latest_by_repo.get(repo) {
-                        let resp = format!(
-                            "HTTP/1.1 302 Found\r\nLocation: http://{addr}/{repo}/releases/tag/{tag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        );
-                        let _ = stream.write_all(resp.as_bytes());
-                    } else {
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        );
-                    }
-                } else if let Some(body) = files.get(path) {
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(header.as_bytes());
-                    let _ = stream.write_all(body);
-                } else {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                }
-            }
-        });
-
-        Self {
-            addr,
-            stop,
-            handle: Some(handle),
-        }
-    }
-
-    fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-}
-
-#[cfg(unix)]
-impl Drop for MockGitHub {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = std::net::TcpStream::connect(self.addr);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-#[cfg(unix)]
-fn sha256_hex(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
-}
-
-#[cfg(unix)]
-fn add_asset(
-    files: &mut HashMap<String, Vec<u8>>,
-    repo: &str,
-    tag: &str,
-    name: &str,
-    body: Vec<u8>,
-) {
-    let sum = sha256_hex(&body);
-    files.insert(format!("/{repo}/releases/download/{tag}/{name}"), body);
-    files.insert(
-        format!("/{repo}/releases/download/{tag}/{name}.sha256"),
-        format!("{sum}  {name}\n").into_bytes(),
-    );
-}
 
 #[cfg(unix)]
 fn fake_hexu_cli(marker_log: &std::path::Path) -> Vec<u8> {

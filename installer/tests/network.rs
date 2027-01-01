@@ -1,6 +1,5 @@
 //! Downloads against a server whose certificate comes from a private authority, as a company proxy
 //! that inspects TLS presents one, and through a SOCKS proxy.
-#![cfg(unix)]
 #![allow(deprecated, reason = "the ring provider, as hexu itself installs")]
 
 use hexu_installer::net::Net;
