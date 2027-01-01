@@ -37,6 +37,8 @@ sets up an ADB port forward. Use the URL and port from that guide.
 
 - **No camera in the simulator or emulator.** Choose a saved QR image or paste
   the pairing link.
+- **A QR code contains an incomplete link.** Scan a new code or paste the
+  complete pairing link from `hexu pair`.
 - **Local Network access is denied.** Allow local network access for Hexu in
   your device settings and retry the direct connection.
 - **The connection opens an empty workspace list.** Confirm the address is the
