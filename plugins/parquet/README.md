@@ -1,18 +1,22 @@
 # Parquet recorder
 
-Records daemon events to local Parquet (DuckDB/Polars/pandas/Spark). Bundled disabled by default; enable after installing the writer binary.
+Records daemon events to local Parquet (DuckDB/Polars/pandas/Spark). Bundled, disabled by default.
 
 > [!WARNING]
 > Stores full conversations (prompts/answers/tool calls/outputs/paths/secrets) unencrypted indefinitely, readable only by daemon user.
 
 ## Install
 
-Bundled with hexu (disabled by default). Requires Linux/macOS, Rust, and a compatible daemon (0.23.2+). On the daemon host from the repo root:
+`hexu-server` 1.0.1+ ships the writer. Enable the plugin:
+```sh
+hexud plugin enable parquet
+```
+Stock Paseo (0.23.2+) and `hexu-server` 1.0.0 need the writer built with Rust on the daemon host, from the repo root:
 ```sh
 cargo install --locked --path plugins/parquet/writer --root ~/.local
-hexu plugin add "$PWD/plugins/parquet" --enable
+hexu plugin add "$PWD/plugins/parquet" --enable   # stock Paseo only
 ```
-Runs `~/.local/bin/hexu-parquet` (fallback: `~/.local/bin/paseo-parquet`; override: daemon env `HEXU_PARQUET_WRITER` or `PASEO_PARQUET_WRITER`). Disable/remove stops recording; files stay.
+Writer used: daemon env `HEXU_PARQUET_WRITER` (set by `hexu-server` unless you set it or `PASEO_PARQUET_WRITER`), then `PASEO_PARQUET_WRITER`, `~/.local/bin/hexu-parquet`, `~/.local/bin/paseo-parquet`. Disable/remove stops recording; files stay.
 
 ## Read the files
 

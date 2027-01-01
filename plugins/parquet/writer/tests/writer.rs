@@ -72,8 +72,9 @@ fn every_line_becomes_a_row_and_a_broken_one_stops_nothing() {
     assert!(output.status.success(), "{errors}");
     assert_eq!(errors.lines().count(), 2, "{errors}");
     assert_eq!(rows(&dir.0), [(1_798_675_200_001, text.to_owned()), (1_798_675_200_003, large)]);
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     for entry in std::fs::read_dir(&dir.0).unwrap() {
+        use std::os::unix::fs::PermissionsExt;
         let entry = entry.unwrap();
         assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", entry.path());
     }

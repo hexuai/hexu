@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
     io::{self, BufRead},
-    os::unix::fs::OpenOptionsExt,
     sync::mpsc::{RecvTimeoutError, sync_channel},
     time::{Duration, Instant},
 };
@@ -59,8 +58,13 @@ struct Event {
     payload: String,
 }
 
+/// Only the user can read the file. On Windows the access rules of the folder decide that.
 fn create_private(path: &str) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 fn open_queue() -> Result<Connection> {
@@ -148,6 +152,8 @@ fn write_file(db: &mut Connection) -> Result<bool> {
     writer.close()?;
     file.sync_all()?;
     std::fs::rename(TEMPORARY, name)?;
+    // Windows cannot open a folder as a file.
+    #[cfg(unix)]
     File::open(".")?.sync_all()?;
     db.execute("DELETE FROM pending WHERE seq <= ?", params![last])?;
     Ok(true)
