@@ -102,6 +102,10 @@ pub fn is_server_tag(s: &str) -> bool {
     s.starts_with("hexu-server-v") || s.starts_with('v')
 }
 
+pub fn is_ui_tag(s: &str) -> bool {
+    s.starts_with("hexu-ui-v") || s.starts_with('v')
+}
+
 pub fn tag_rank(s: &str) -> (bool, Vec<u64>) {
     (
         is_hexu_tag(s) || s.starts_with("hexu-ui-v") || s.starts_with("hexu-server-v"),
@@ -146,7 +150,7 @@ fn select_from_list<'a>(list: &'a [Json], asset: &str, track: &str) -> Option<&'
             safe_tag(tag)
                 && match track {
                     "hexu" => is_hexu_tag(tag),
-                    "ui" => tag.starts_with('v') || tag.starts_with("hexu-ui-v"),
+                    "ui" => is_ui_tag(tag),
                     _ => is_server_tag(tag),
                 }
         })
@@ -442,8 +446,9 @@ impl Net {
         });
         if ui.is_none()
             && let Some((asset, _)) = ui_asset()
-            && let Some(tag) = ui_latest.as_deref()
+            && let Some(tag) = ui_latest.as_deref().filter(|tag| is_ui_tag(tag))
             && self.optional_checksum(UI_REPO, tag, asset)?.is_some()
+            && self.asset_exists(UI_REPO, tag, asset)?
         {
             ui = Some(ReleaseTarget {
                 repo: UI_REPO.to_owned(),

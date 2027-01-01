@@ -515,7 +515,7 @@ fn activate_release(
     Ok(daemon_bin)
 }
 
-fn active_gateway(opt_dir: &Path) -> Option<(PathBuf, Option<String>)> {
+fn active_release_dir(opt_dir: &Path) -> Option<PathBuf> {
     let current = opt_dir.join("current");
     #[cfg(windows)]
     let release = PathBuf::from(fs_ops::read_tag(current)?);
@@ -526,16 +526,101 @@ fn active_gateway(opt_dir: &Path) -> Option<(PathBuf, Option<String>)> {
     }
     #[cfg(windows)]
     let current = opt_dir.join(release);
+    Some(current)
+}
+
+fn active_gateway(opt_dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let current = active_release_dir(opt_dir)?;
     let binary = fs_ops::release_bin(&current)?;
     let tag = fs_ops::read_tag(current.join(".hexu-tag"))
         .or_else(|| fs_ops::read_tag(opt_dir.join("release")));
     Some((binary, tag))
 }
 
+struct DesktopApp {
+    executable: PathBuf,
+    stored: &'static str,
+    tag: Option<String>,
+    downloaded: bool,
+}
+
+impl DesktopApp {
+    fn place(&self, dir: &Path) -> Result<PathBuf> {
+        let dest = dir.join(self.stored);
+        if self.downloaded {
+            fs_ops::replace_executable(&self.executable, &dest)?;
+        } else {
+            // The current app also belongs to the release kept for rollback.
+            fs::copy(&self.executable, &dest)?;
+        }
+        let receipt = dir.join(".hexu-ui-tag");
+        if let Some(tag) = &self.tag {
+            fs_ops::write_private(&receipt, format!("{tag}\n"))?;
+        } else if receipt.exists() {
+            fs::remove_file(receipt)?;
+        }
+        Ok(dest)
+    }
+}
+
+fn prepare_desktop(
+    net: Net,
+    target: Option<ReleaseTarget>,
+    opt_dir: &Path,
+    stage_dir: &Path,
+    cancelled: &AtomicBool,
+    on_event: &mut impl FnMut(ProgressEvent),
+) -> Result<Option<DesktopApp>> {
+    let stored = net::ui_asset()
+        .map(|(_, stored)| stored)
+        .filter(|stored| !stored.ends_with(".app"));
+    let installed = stored.and_then(|stored| {
+        let executable = active_release_dir(opt_dir)
+            .into_iter()
+            .chain([opt_dir.join("hexu-ui")])
+            .map(|dir| dir.join(stored))
+            .find(|exe| exe.is_file())?;
+        let tag = fs_ops::read_tag(executable.with_file_name(".hexu-ui-tag"))
+            .filter(|tag| net::safe_tag(tag) && net::is_ui_tag(tag));
+        Some(DesktopApp {
+            executable,
+            stored,
+            tag,
+            downloaded: false,
+        })
+    });
+    if let (Some(target), Some(stored)) = (target, stored)
+        && installed
+            .as_ref()
+            .and_then(|app| app.tag.as_deref())
+            .is_none_or(|tag| net::tag_rank(tag) <= net::tag_rank(&target.tag))
+    {
+        let executable = download_ui_staged(net, &target, stage_dir, stored, cancelled, on_event)?;
+        return Ok(Some(DesktopApp {
+            executable,
+            stored,
+            tag: Some(target.tag),
+            downloaded: true,
+        }));
+    }
+
+    let status = if let Some(app) = &installed {
+        StepStatus::Done(app.tag.as_ref().map_or_else(
+            || "Keeping installed desktop app".into(),
+            |tag| format!("Keeping {tag}"),
+        ))
+    } else {
+        StepStatus::Skipped("No desktop build for this platform".into())
+    };
+    on_event(ProgressEvent::Step { component: Component::Ui, status });
+    on_event(ProgressEvent::OverallPercent(0.60));
+    Ok(installed)
+}
+
 fn install_daemon_and_place_ui(
     net: Net,
     daemon_target: Option<&ReleaseTarget>,
-    staged_ui: Option<(&Path, &str, &str)>,
+    desktop: Option<&DesktopApp>,
     config: &InstallConfig,
     cancelled: &AtomicBool,
     warnings: &mut Vec<String>,
@@ -576,25 +661,14 @@ fn install_daemon_and_place_ui(
             .as_deref()
             .and_then(Path::parent)
             .map_or_else(|| opt_dir.join("hexu-ui"), Path::to_path_buf);
-        let ui_installed = if let Some((staged, stored, ui_tag)) = staged_ui {
-            fs_ops::mkdir(&ui_dir)?;
-            let ui_dest = ui_dir.join(stored);
-            fs_ops::replace_executable(staged, &ui_dest)?;
-            fs_ops::write_private(&ui_dir.join(".hexu-ui-tag"), format!("{ui_tag}\n"))?;
-            link_ui_launcher(&opt_dir, &bin_dir, &ui_dest, warnings)?;
-            Some(ui_dest)
-        } else {
-            let existing_ui = net::ui_asset()
-                .map(|(_, stored)| ui_dir.join(stored))
-                .filter(|ui| ui.is_file());
-            if existing_ui.is_some() {
-                on_event(ProgressEvent::Step {
-                    component: Component::Ui,
-                    status: StepStatus::Done("Keeping installed desktop app".into()),
-                });
-            }
-            existing_ui
+        let ui_installed = match desktop {
+            Some(app) if app.downloaded => Some(app.place(&ui_dir)?),
+            Some(app) => Some(app.executable.clone()),
+            None => None,
         };
+        if let Some(path) = &ui_installed {
+            link_ui_launcher(&opt_dir, &bin_dir, path, warnings)?;
+        }
         on_event(ProgressEvent::OverallPercent(0.85));
         return Ok((daemon_bin, daemon_tag, ui_installed));
     };
@@ -702,12 +776,8 @@ fn install_daemon_and_place_ui(
         ));
     };
 
-    let mut ui_rel_name = None;
-    if let Some((staged, stored, ui_tag)) = staged_ui {
-        let target = files.join(stored);
-        fs_ops::replace_executable(staged, &target)?;
-        fs_ops::write_private(&files.join(".hexu-ui-tag"), format!("{ui_tag}\n"))?;
-        ui_rel_name = Some(stored.to_owned());
+    if let Some(app) = desktop {
+        app.place(&files)?;
     }
 
     fs_ops::write_private(&files.join(".hexu-tag"), format!("{}\n", daemon_target.tag))?;
@@ -733,13 +803,13 @@ fn install_daemon_and_place_ui(
         warnings,
     )?;
 
-    let ui_installed = if let Some(stored) = ui_rel_name {
+    let ui_installed = if let Some(app) = desktop {
         let active_dir = if cfg!(windows) {
             final_dir.clone()
         } else {
             opt_dir.join("current")
         };
-        let ui_dest = active_dir.join(stored);
+        let ui_dest = active_dir.join(app.stored);
         link_ui_launcher(&opt_dir, &bin_dir, &ui_dest, warnings)?;
         Some(ui_dest)
     } else {
@@ -849,40 +919,18 @@ pub fn run_install(
 
     let mut warnings = Vec::new();
     let ui_stage_dir = tempfile::tempdir_in(&config.prefix)?;
-    let staged_ui = match (ui, net::ui_asset()) {
-        (Some(ui_target), Some((_, stored))) if !stored.ends_with(".app") => {
-            let staged_path = download_ui_staged(
-                net,
-                &ui_target,
-                ui_stage_dir.path(),
-                stored,
-                cancelled,
-                &mut on_event,
-            )?;
-            Some((staged_path, stored, ui_target.tag))
-        }
-        _ => {
-            on_event(ProgressEvent::Step {
-                component: Component::Ui,
-                status: StepStatus::Skipped("Not available for this platform".into()),
-            });
-            on_event(ProgressEvent::OverallPercent(0.60));
-            None
-        }
-    };
+    let desktop = prepare_desktop(net, ui, &opt_dir, ui_stage_dir.path(), cancelled, &mut on_event)?;
 
     let (daemon_exe, daemon_tag, ui_exe) = install_daemon_and_place_ui(
         net,
         daemon.as_ref(),
-        staged_ui
-            .as_ref()
-            .map(|(path, stored, tag)| (path.as_path(), *stored, tag.as_str())),
+        desktop.as_ref(),
         config,
         cancelled,
         &mut warnings,
         &mut on_event,
     )?;
-    let ui_tag = ui_exe.as_ref().and_then(|ui| fs_ops::read_tag(ui.with_file_name(".hexu-ui-tag")));
+    let ui_tag = desktop.and_then(|app| app.tag);
 
     check_cancelled(cancelled)?;
     on_event(ProgressEvent::Headline("Finishing setup".into()));

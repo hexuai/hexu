@@ -332,6 +332,68 @@ fn keeps_the_active_gateway_when_only_an_older_build_or_no_build_is_published() 
 
 #[cfg(unix)]
 #[test]
+fn a_gateway_update_carries_the_installed_desktop_when_its_build_is_older_or_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (desktop_has_checksum, desktop_has_payload) in [(true, true), (false, false), (true, false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = fake_hexu_cli(&tmp.path().join("cli.log"));
+        let cli_asset = net::hexu_asset();
+        let (ui_asset, ui_stored) = net::ui_asset().unwrap();
+        let gateway_asset = format!("hexu-server-{}", net::host());
+        let mut files = HashMap::new();
+        add_asset(&mut files, CLI_REPO, "hexu-v1.0.0", &cli_asset, cli);
+        add_asset(&mut files, SERVER_REPO, "hexu-server-v1.0.5", &gateway_asset, fake_hexu_server_standalone());
+        let mut latest = HashMap::from([
+            (CLI_REPO.to_owned(), "hexu-v1.0.0".to_owned()),
+            (SERVER_REPO.to_owned(), "hexu-server-v1.0.5".to_owned()),
+        ]);
+        if desktop_has_checksum {
+            let tag = "hexu-ui-v1.2.0";
+            latest.insert(UI_REPO.to_owned(), tag.to_owned());
+            add_asset(&mut files, UI_REPO, tag, ui_asset, fake_hexu_ui());
+            if !desktop_has_payload {
+                files.remove(&format!("/{UI_REPO}/releases/download/{tag}/{ui_asset}"));
+            }
+        }
+        let opt = tmp.path().join("prefix/opt/hexu");
+        let active = opt.join("paseo-installed");
+        fs::create_dir_all(&active).unwrap();
+        fs::write(active.join("hexu-server"), "installed gateway").unwrap();
+        fs::write(active.join(".hexu-tag"), "hexu-server-v1.0.4\n").unwrap();
+        fs::write(active.join(".hexu-ui-tag"), "hexu-ui-v1.3.0\n").unwrap();
+        let desktop = b"#!/bin/sh\necho hexu-ui 1.3.0\n";
+        let executable = active.join(ui_stored);
+        fs::write(&executable, desktop).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("paseo-installed", opt.join("current")).unwrap();
+
+        let server = MockGitHub::start(HashMap::new(), latest, files);
+        let out = installer_cmd(&tmp, &server.base_url(), &["--yes", "--no-launch"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("hexu-server: hexu-server-v1.0.5"), "{stdout}");
+        assert!(stdout.contains("hexu-ui:     hexu-ui-v1.3.0"), "{stdout}");
+        assert!(!stdout.contains("Downloading hexu-ui-"), "{stdout}");
+        assert_eq!(fs::read(opt.join("current").join(ui_stored)).unwrap(), desktop);
+        assert_eq!(fs::read(active.join(ui_stored)).unwrap(), desktop);
+        assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-installed\n");
+
+        if desktop_has_checksum && !desktop_has_payload {
+            let fresh = tmp.path().join("fresh-prefix");
+            let args = ["--yes", "--no-launch", "--dir", fresh.to_str().unwrap()];
+            let output = installer_cmd(&tmp, &server.base_url(), &args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(fresh.join("bin/hexu-server").is_file());
+            assert!(!fresh.join("bin/hexu-ui").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn supports_future_hexu_server_standalone_asset_and_cancellation() {
     let tmp = tempfile::tempdir().unwrap();
     let cli_log = tmp.path().join("cli.log");
