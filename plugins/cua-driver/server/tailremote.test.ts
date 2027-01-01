@@ -288,7 +288,7 @@ describe("TailRemoteManager inspect, caching, lifecycle, and log redaction", () 
     expect(x11Status).toEqual({
       supported: false,
       unsupportedReason:
-        "TailRemote on Linux requires a Wayland session; using Paseo VNC stream instead.",
+        "TailRemote on Linux requires a Wayland session; using the VNC stream instead.",
       installed: true,
       running: false,
       mode: null,
