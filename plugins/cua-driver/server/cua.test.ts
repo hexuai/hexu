@@ -468,6 +468,16 @@ describe("target resolution and agent.open.before injection", () => {
     });
     expect(openLocal?.appendSystemPrompt?.[0]).toContain("This computer");
 
+    const presetDisabled = applySessionOpenCua({
+      request: makeSessionOpenRequest({ metadata: { "cua-driver.enabled": false } }),
+      state,
+      resolution: resLocal,
+      local,
+      manifest: null,
+      privateDesktop: privateStopped,
+    });
+    expect(presetDisabled).toBeUndefined();
+
     // Private desktop injection uses container runtime exec stdio bridge.
     state.agentTargets["agent-1"] = "private-desktop";
     const privateRunning = makePrivateStatus({

@@ -220,6 +220,12 @@ export function buildMcpServerForResolution(input: {
   return null;
 }
 
+export function allowsSessionOpenCua(request: PluginSessionOpenRequest): boolean {
+  return request.purpose === "interactive"
+    && request.capabilities.mcpServers
+    && request.metadata?.["cua-driver.enabled"] !== false;
+}
+
 export function applySessionOpenCua(input: {
   request: PluginSessionOpenRequest;
   state: PersistedCuaState;
@@ -229,8 +235,7 @@ export function applySessionOpenCua(input: {
   privateDesktop: PrivateDesktopStatus;
 }): PluginSessionOpenRequest | undefined {
   const { request, state, resolution, local, manifest, privateDesktop } = input;
-  if (request.purpose !== "interactive") return undefined;
-  if (!request.capabilities.mcpServers) return undefined;
+  if (!allowsSessionOpenCua(request)) return undefined;
   if (resolution.requested === "off") return undefined;
 
   const mcpServer = buildMcpServerForResolution({

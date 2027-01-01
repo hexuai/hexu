@@ -9,10 +9,11 @@ import {
   type PreviewResult,
   type TailRemoteStatus,
 } from "./shared/contracts";
+import { ApprovalPause, PENDING_INPUT_MESSAGE } from "./server/approval-pause";
 import { CuaDriverManager } from "./server/driver";
 import { DesktopInput } from "./server/desktop-input";
 import { containerNameFor, PrivateDesktopManager } from "./server/private-desktop";
-import { applySessionOpenCua, resolveTarget } from "./server/resolve";
+import { allowsSessionOpenCua, applySessionOpenCua, resolveTarget } from "./server/resolve";
 import { ShmBridgeManager } from "./server/shm-bridge";
 import { CuaStore } from "./server/store";
 import { registerStatus } from "./server/status";
@@ -31,6 +32,47 @@ export default function contribute(server: PluginServerContext) {
   const vncStreams = new VncStreamManager();
   const { buildStatus, inspectTargets, notifyWatchers, puller, disposeStatus } =
     registerStatus(server, store, driver, privateDesktop, tailremote);
+
+  const approvalPause = new ApprovalPause();
+  let pauseUpdates: Promise<unknown> = Promise.resolve();
+  function syncPrivatePause() {
+    const update = pauseUpdates.then(async () => {
+      const { takeover } = await store.load();
+      const pending = approvalPause.paused;
+      shmBridges.setControlAllowed(takeover.paused && !pending);
+      return privateDesktop.setPaused(takeover.paused || pending);
+    });
+    pauseUpdates = update.catch((error) => console.error("Computer use:", error));
+    return update;
+  }
+
+  async function updateApprovalPause(update: () => void) {
+    const before = approvalPause.paused;
+    update();
+    if (before === approvalPause.paused) return;
+    if (approvalPause.paused) {
+      desktopInput.close();
+      vncStreams.closeControlStreams();
+      shmBridges.setControlAllowed(false);
+    }
+    try {
+      const failures = await syncPrivatePause();
+      if (failures.length) console.error("Computer use:", failures.join("; "));
+    } catch (error) {
+      console.error("Computer use:", error);
+    }
+  }
+
+  const pauseHooks = [
+    server.addHook("agent.permission.before", ({ agent, request }) =>
+      updateApprovalPause(() => approvalPause.request(agent.id, request.id))),
+    server.addHook("agent.permission.after", ({ agent, requestId }) =>
+      updateApprovalPause(() => approvalPause.resolve(agent.id, requestId))),
+    server.addHook("agent.close.after", ({ agent }) =>
+      updateApprovalPause(() => approvalPause.clear(agent.id))),
+    server.addHook("agent.archive.after", ({ agent }) =>
+      updateApprovalPause(() => approvalPause.clear(agent.id))),
+  ];
 
   server.handle(setTarget, async (input, { paseo }) => {
     await store.setTarget({
@@ -94,7 +136,7 @@ export default function contribute(server: PluginServerContext) {
         break;
       case "start_private":
         result = await privateDesktop.start(state.config, scope);
-        if (state.takeover.paused) await privateDesktop.setPaused(true);
+        if (state.takeover.paused || approvalPause.paused) await syncPrivatePause();
         break;
       case "stop_private":
         desktopInput.close(desktopName);
@@ -118,9 +160,8 @@ export default function contribute(server: PluginServerContext) {
       }
       case "take_control": {
         await store.setTakeover(true, account.label || account.id);
-        shmBridges.setControlAllowed(true);
         const [failures, local] = await Promise.all([
-          privateDesktop.setPaused(true),
+          syncPrivatePause(),
           driver.revokeAllSessions(state.config),
         ]);
         if (local.error) failures.push(`This computer: ${local.error}`);
@@ -134,7 +175,7 @@ export default function contribute(server: PluginServerContext) {
         vncStreams.closeControlStreams();
         shmBridges.setControlAllowed(false);
         await store.setTakeover(false, null);
-        const failures = await privateDesktop.setPaused(false);
+        const failures = await syncPrivatePause();
         result = failures.length
           ? { ok: false, message: `A desktop is still paused. ${failures.join("; ")}` }
           : { ok: true, message: "The agent has control again." };
@@ -230,10 +271,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(streamDesktop, async (input, { push, signal }) => {
     const state = await store.load();
     const mode = input.mode ?? "preview";
-    if (mode === "control" && !state.takeover.paused) {
+    if (mode === "control" && (!state.takeover.paused || approvalPause.paused)) {
       await push({
         type: "error",
-        message: "Take control before you use the agent's desktop.",
+        message: approvalPause.paused ? PENDING_INPUT_MESSAGE : "Take control before you use the agent's desktop.",
       });
       return () => {};
     }
@@ -250,13 +291,14 @@ export default function contribute(server: PluginServerContext) {
       const shm = await shmBridges.acquire({
         runtime: desktop.runtime,
         containerName: desktop.containerName,
-        controlAllowed: mode === "control" && state.takeover.paused,
+        controlAllowed: mode === "control" && state.takeover.paused && !approvalPause.paused,
       });
       if (signal.aborted) {
         shm?.release();
         return () => {};
       }
       if (shm) {
+        if (approvalPause.paused) shmBridges.setControlAllowed(false);
         await push({
           type: "ready",
           containerName: desktop.containerName,
@@ -291,7 +333,7 @@ export default function contribute(server: PluginServerContext) {
     }
     const error = vncStreams.write(decoded.streamId, decoded.payload, () => {
       const live = store.isPausedCached();
-      return live !== null ? live : paused;
+      return !approvalPause.paused && (live ?? paused);
     });
     return { ok: error === null, error };
   });
@@ -299,7 +341,10 @@ export default function contribute(server: PluginServerContext) {
   // One after the other, so that events arrive in order and a desktop gets one connection.
   let inputQueue: Promise<unknown> = Promise.resolve();
   server.handle(sendInput, (input) => {
+    const epoch = approvalPause.inputEpoch();
+    if (epoch === null) return { ok: false, error: PENDING_INPUT_MESSAGE };
     const sent = inputQueue.then(async () => {
+      if (!approvalPause.canSend(epoch)) return { ok: false, error: PENDING_INPUT_MESSAGE };
       const paused = store.isPausedCached();
       if (paused === false) {
         return { ok: false, error: "Take control before you use the agent's desktop." };
@@ -321,6 +366,10 @@ export default function contribute(server: PluginServerContext) {
         const error = await desktopInput.open(desktop.runtime, name);
         if (error !== null) return { ok: false, error: `The desktop takes no input: ${error}` };
       }
+      if (!approvalPause.canSend(epoch)) {
+        desktopInput.close(name);
+        return { ok: false, error: PENDING_INPUT_MESSAGE };
+      }
       const error = desktopInput.send(name, input.events);
       return { ok: error === null, error };
     });
@@ -329,7 +378,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   const removeHook = server.addHook("agent.open.before", async ({ request }) => {
-    if (request.purpose !== "interactive" || !request.capabilities.mcpServers) {
+    if (!allowsSessionOpenCua(request)) {
       return;
     }
     const state = await store.load();
@@ -366,6 +415,7 @@ export default function contribute(server: PluginServerContext) {
         15_000,
       );
       if (error) console.error("Computer use:", error);
+      if (approvalPause.paused) await syncPrivatePause();
     }
 
     const latestState = await store.load();
@@ -389,6 +439,8 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     removeHook();
+    for (const remove of pauseHooks) remove();
+    void updateApprovalPause(() => approvalPause.reset());
     disposeStatus();
     desktopInput.close();
     vncStreams.closeAll();
