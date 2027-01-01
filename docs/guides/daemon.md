@@ -1,6 +1,6 @@
 # Native daemon and `hexu`
 
-On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gateway](../architecture.md#managed-host) supervises bundled native `hexu-paseo`. **Running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) before [switching](#switch-between-hexu-and-paseo).** Both default to `~/.paseo` and port `6767`.
+On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gateway](../architecture.md#managed-host) supervises bundled native `hexu-paseo`. **Running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) before [switching](#switch-between-hexu-and-paseo).** Both default to port `6767` and share [one daemon home](#shared-paseo-home).
 
 [All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Existing daemon](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
@@ -8,7 +8,7 @@ On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gate
 
 Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
 - **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
-- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
+- **Windows x64:** use the [guided installer](../user/getting-started.md#windows-x64). To install from the command line, fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
@@ -158,7 +158,7 @@ Agents, sessions and workspaces remain in `~/.paseo`, which hexu names `~/.hexu/
 
 ### Scriptable terminals and events
 
-Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. Local state: `<PASEO_HOME>/hexu-term-state.json` (`0600`).
+Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. The CLI stores terminal metadata in `hexu-term-state.json` (`0600`) under the [selected daemon home](#shared-paseo-home) and looks up records for the connected host.
 
 ```sh
 hexu term run --label review
@@ -169,8 +169,8 @@ hexu term attach review
 
 `Ctrl+]` detaches leaving shell running. One-shot: `hexu term run --label checks -- bun test`, then `hexu term wait checks`.
 - `hexu term list [--workspace <id>] [--json]`: ID, label, status, exit code, cwd, workspace.
-- `hexu term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: default shell or cmd (no `--workspace`: cwd locally, `.` remotely).
-- `hexu term wait <id-or-label> [--timeout <sec>]`: block, propagate exit code.
+- `hexu term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: start the default shell or run a command. The current directory is resolved locally for a local daemon. For a remote daemon, pass an absolute `--cwd` on the remote host. Without `--workspace`, the daemon opens the workspace for that directory.
+- `hexu term wait <id-or-label> [--timeout <sec>]`: wait and return the exit code, or report an error if it is unknown. The CLI saves exit codes for local commands started with `hexu term run`. For a remote command, wait while it is running so the daemon can deliver the exit code.
 - `hexu term capture <id-or-label> [--lines <N>] [--raw]`: screen+scrollback (`-n`/`--lines`, `--raw` ANSI).
 - `hexu term send <id-or-label> <text...> [--literal]`: expands `Enter`, `Tab`, `C-c`, etc. unless `--literal`.
 - `hexu term attach <id-or-label>`: raw TTY, live resize, `Ctrl-]` detach, auto-reconnect across disconnects/restarts.

@@ -7,11 +7,16 @@ Manage coding agents’ local `SKILL.md` directories offline or from Git.
 ```sh
 hexu skills list --json
 hexu skills install hexu-ui-plugin  # bundled, into ~/.agents/skills
-hexu skills install --from ./skills --dir ~/.config/agents/skills
 hexu skills update --check          # preview
 hexu skills update
 hexu skills list                    # verify removal paths
 hexu skills remove hexu-ui-plugin
+```
+
+To install all skills from a local source directory into a custom destination:
+
+```sh
+hexu skills install --all --from ./skills --dir ~/.config/agents/skills
 ```
 
 See [bundled skills, Git sources, custom destinations and `--all`](../guides/daemon.md#manage-local-skills).
