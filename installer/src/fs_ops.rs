@@ -276,26 +276,10 @@ pub fn replace_executable(staged: &Path, target: &Path) -> Result {
         .sync_all()?;
     #[cfg(windows)]
     {
-        recover_executable(target)?;
-        let old = old_executable(target);
-        let ready = staged.with_extension("ready.exe");
-        rename_scanned(staged, &ready)?;
-        if target.try_exists()? {
-            if old.try_exists()? {
-                let _ = fs::remove_file(&old);
-            }
-            rename_scanned(target, &old)?;
+        swap(staged, target)?;
+        for old in set_aside(target) {
+            let _ = fs::remove_file(old);
         }
-        if let Err(err) = rename_scanned(&ready, target) {
-            if let Err(restore) = recover_executable(target) {
-                return Err(InstallerError::new(
-                    "io",
-                    format!("{err}; could not restore {}: {restore}", old.display()),
-                ));
-            }
-            return Err(err.into());
-        }
-        let _ = fs::remove_file(&old);
     }
     #[cfg(unix)]
     fs::rename(staged, target)?;
@@ -303,20 +287,60 @@ pub fn replace_executable(staged: &Path, target: &Path) -> Result {
     Ok(())
 }
 
+/// Windows neither overwrites nor deletes the only name of a running program. It does replace one of
+/// several names, so the old program gets a second one first and `target` always names a whole program.
+/// The same as `swap` in `src/files.rs` of hexu-cli.
 #[cfg(windows)]
-fn old_executable(target: &Path) -> PathBuf {
-    let mut old = target.as_os_str().to_owned();
-    old.push(".old");
-    old.into()
+fn swap(staged: &Path, target: &Path) -> io::Result<()> {
+    recover_executable(target)?;
+    if !target.try_exists()? {
+        return rename_scanned(staged, target);
+    }
+    let aside = set_aside(target)
+        .skip(1)
+        .find(|old| !old.exists() || fs::remove_file(old).is_ok())
+        .ok_or_else(|| {
+            io::Error::other(format!("too many old versions of {} still run", target.display()))
+        })?;
+    if fs::hard_link(target, &aside).is_ok() {
+        return rename_scanned(staged, target).inspect_err(|_| {
+            let _ = fs::remove_file(&aside);
+        });
+    }
+    // FAT has no second names. If this process ends between the two renames, `recover_executable` of
+    // the next installation or update brings the old program back.
+    rename_scanned(target, &aside)?;
+    rename_scanned(staged, target).map_err(|err| match rename_scanned(&aside, target) {
+        Ok(()) => err,
+        Err(restore) => {
+            io::Error::other(format!("{err}; could not restore {}: {restore}", aside.display()))
+        }
+    })
 }
 
+/// The names of replaced programs, which stay until the last process that runs them ends. Versions up
+/// to 1.0.2 used the first one. `hexu` and hexu-ui use and delete the same names.
+#[cfg(windows)]
+fn set_aside(target: &Path) -> impl Iterator<Item = PathBuf> {
+    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    std::iter::once(format!("{name}.old"))
+        .chain((0..10).map(move |n| format!(".{name}.{n}.old")))
+        .map(move |old| target.with_file_name(old))
+}
+
+/// Brings back the latest replaced program if an interrupted update left none at `target`.
 #[cfg(windows)]
 pub fn recover_executable(target: &Path) -> io::Result<()> {
-    let old = old_executable(target);
-    if !target.try_exists()? && old.try_exists()? {
-        rename_scanned(&old, target)?;
+    if target.try_exists()? {
+        return Ok(());
     }
-    Ok(())
+    let latest = set_aside(target)
+        .filter_map(|old| Some((old.metadata().ok()?.modified().ok()?, old)))
+        .max();
+    match latest {
+        Some((_, old)) => rename_scanned(&old, target),
+        None => Ok(()),
+    }
 }
 
 #[cfg(windows)]

@@ -93,6 +93,41 @@ fn registry(key: &str, value: &[&str]) -> String {
 }
 
 #[test]
+fn a_running_program_never_lacks_its_name() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let (target, staged) = (tmp.path().join("app.exe"), tmp.path().join("staged.exe"));
+    fs::copy(env::var_os("ComSpec").unwrap(), &target).unwrap();
+    let mut running = Command::new(&target)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let watch = s.spawn(|| {
+            let (mut looks, mut missing) = (0u32, 0u32);
+            while !done.load(Ordering::Relaxed) {
+                looks += 1;
+                let found = target.symlink_metadata();
+                missing += u32::from(found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+            }
+            (looks, missing)
+        });
+        for n in 0..200 {
+            fs::write(&staged, n.to_string()).unwrap();
+            hexu_installer::fs_ops::replace_executable(&staged, &target).unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        let (looks, missing) = watch.join().unwrap();
+        assert!(looks > 1000, "{looks} looks");
+        assert_eq!(missing, 0, "of {looks} looks");
+    });
+    drop(running.stdin.take());
+    running.wait().unwrap();
+}
+
+#[test]
 fn installs_and_reinstalls_on_windows() {
     let system = env::var_os("HEXU_TEST_WINDOWS_SYSTEM").is_some();
     let tmp = tempfile::tempdir().unwrap();
@@ -177,6 +212,16 @@ fn installs_and_reinstalls_on_windows() {
         running.try_wait().unwrap().is_none(),
         "the old hexu stopped early"
     );
+    // Once more, now with two old programs that run.
+    let mut newer = Command::new(bin.join("hexu.exe"))
+        .arg("--wait")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    install();
+    assert!(newer.try_wait().unwrap().is_none() && running.try_wait().unwrap().is_none());
+    drop(newer.stdin.take());
+    assert!(newer.wait().unwrap().success());
     drop(running.stdin.take());
     assert!(running.wait().unwrap().success());
     assert_eq!(
@@ -184,11 +229,23 @@ fn installs_and_reinstalls_on_windows() {
         "fake 0.24.0"
     );
 
+    // An update of an older version that was ended halfway has left only the old program.
+    fs::rename(bin.join("hexu.exe"), bin.join("hexu.exe.old")).unwrap();
+    let last = release();
+    install();
+    let mut programs: Vec<_> = fs::read_dir(&bin)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("hexu.exe"))
+        .collect();
+    programs.sort();
+    assert_eq!(programs, ["hexu.exe"]);
+
     let second = release();
     assert_ne!(first, second);
     assert_eq!(
         fs::read_to_string(opt.join("previous")).unwrap().trim(),
-        first
+        last
     );
     let calls = fs::read_to_string(&log).unwrap();
     assert!(calls.contains("plugins sync --home"), "{calls}");
