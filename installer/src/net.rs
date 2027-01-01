@@ -102,6 +102,10 @@ pub fn is_server_tag(s: &str) -> bool {
     s.starts_with("hexu-server-v") || s.starts_with('v')
 }
 
+pub fn is_ui_tag(s: &str) -> bool {
+    s.starts_with("hexu-ui-v") || s.starts_with('v')
+}
+
 pub fn tag_rank(s: &str) -> (bool, Vec<u64>) {
     (
         is_hexu_tag(s) || s.starts_with("hexu-ui-v") || s.starts_with("hexu-server-v"),
@@ -146,7 +150,7 @@ fn select_from_list<'a>(list: &'a [Json], asset: &str, track: &str) -> Option<&'
             safe_tag(tag)
                 && match track {
                     "hexu" => is_hexu_tag(tag),
-                    "ui" => tag.starts_with('v') || tag.starts_with("hexu-ui-v"),
+                    "ui" => is_ui_tag(tag),
                     _ => is_server_tag(tag),
                 }
         })
@@ -210,9 +214,19 @@ impl Net {
         redirect: bool,
         download: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
+        self.response(url, redirect, download, false)
+    }
+
+    fn response(
+        self,
+        url: &str,
+        redirect: bool,
+        download: bool,
+        headers_only: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut attempt = 1;
         loop {
-            match self.request(url, redirect, download) {
+            match self.request(url, redirect, download, headers_only) {
                 Err((_, true)) if attempt < ATTEMPTS => {
                     thread::sleep(Duration::from_secs(attempt.into()));
                     attempt += 1;
@@ -228,6 +242,7 @@ impl Net {
         url: &str,
         redirect: bool,
         download: bool,
+        headers_only: bool,
     ) -> std::result::Result<ureq::http::Response<ureq::Body>, (InstallerError, bool)> {
         let timeout = Duration::from_secs(self.timeout_secs);
         let proxy = trust::proxy(url).map_err(|err| (err, false))?;
@@ -253,8 +268,8 @@ impl Net {
             .timeout_per_read(Some(timeout))
             .build()
             .into();
-        let response = agent
-            .get(url)
+        let request = if headers_only { agent.head(url) } else { agent.get(url) };
+        let response = request
             .header("Connection", "close")
             .call()
             .map_err(|err| {
@@ -324,6 +339,14 @@ impl Net {
         match self.fetch_checksum(repo, tag, asset) {
             Err(err) if err.kind == "not_found" => Ok(None),
             other => other.map(Some),
+        }
+    }
+
+    fn asset_exists(self, repo: &str, tag: &str, asset: &str) -> Result<bool> {
+        match self.response(&release_url(repo, tag, asset), true, false, true) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind == "not_found" => Ok(false),
+            Err(err) => Err(err),
         }
     }
 
@@ -405,6 +428,7 @@ impl Net {
         if hexu.is_none()
             && let Some(tag) = cli_latest.as_deref()
             && self.optional_checksum(CLI_REPO, tag, &cli_name)?.is_some()
+            && self.asset_exists(CLI_REPO, tag, &cli_name)?
         {
             hexu = Some(ReleaseTarget {
                 repo: CLI_REPO.to_owned(),
@@ -423,8 +447,9 @@ impl Net {
         });
         if ui.is_none()
             && let Some((asset, _)) = ui_asset()
-            && let Some(tag) = ui_latest.as_deref()
+            && let Some(tag) = ui_latest.as_deref().filter(|tag| is_ui_tag(tag))
             && self.optional_checksum(UI_REPO, tag, asset)?.is_some()
+            && self.asset_exists(UI_REPO, tag, asset)?
         {
             ui = Some(ReleaseTarget {
                 repo: UI_REPO.to_owned(),
@@ -441,7 +466,9 @@ impl Net {
             && let Some(tag) = srv_latest.as_deref().filter(|t| is_server_tag(t))
         {
             for asset in &daemon_candidates {
-                if self.optional_checksum(SERVER_REPO, tag, asset)?.is_some() {
+                if self.optional_checksum(SERVER_REPO, tag, asset)?.is_some()
+                    && self.asset_exists(SERVER_REPO, tag, asset)?
+                {
                     daemon = Some(ReleaseTarget {
                         repo: SERVER_REPO.to_owned(),
                         tag: tag.to_owned(),

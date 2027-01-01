@@ -8,7 +8,8 @@ Explore the [architecture atlas](https://hexu.ai/architecture/) and [interactive
 
 ```mermaid
 flowchart LR
-    UI["hexu-ui (desktop, mobile, web)"]
+    UI["hexu-ui (desktop and browser)"]
+    Mobile["Hexu for Android and iOS"]
     CLI["hexu CLI"]
     Installer["Windows installer"]
     Relay["relay.paseo.sh"]
@@ -35,6 +36,8 @@ flowchart LR
     UI <-->|Loopback TCP transport| Gateway
     UI <-->|Local fast path or configured external listener| Paseo
     UI <-->|Paired relay| Relay
+    Mobile <-->|Reachable WebSocket| Gateway
+    Mobile <-->|Paired relay| Relay
     Relay <-->|Paseo protected stream| Paseo
     CLI -->|Installs and starts| Launcher
     CLI <-->|Host operations| Gateway
@@ -79,9 +82,9 @@ Upstream Paseo and external adapters can connect independently of the managed ga
 
 | Repository | Ownership | Releases |
 | --- | --- | --- |
-| [`hexuai/hexu`](https://github.com/hexuai/hexu) | Umbrella documentation, [first-party plugins](../plugins/) including `manager`, `cua-driver`, `visual-ask`, and `parquet`, plus [skills](../skills/) and [examples](../examples/plugins/). | Each executable repository owns its release. |
-| [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Rust `hexu` CLI and standalone Windows `installer/` crate (`hexu-installer.exe`). Installs and updates components, manages services and limits, connects hosts, and exposes automation commands. | `hexu-v*` |
-| [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app, iOS and Android clients, experimental web client, pinned `deps/ghostty/`, and self-contained `skills/`. | `hexu-ui-v*` |
+| [`hexuai/hexu`](https://github.com/hexuai/hexu) | Umbrella documentation, [first-party plugins](../plugins/) including `manager`, `cua-driver`, `visual-ask`, and `parquet`, plus [skills](../skills/) and [examples](../examples/plugins/). Also owns the Windows installer and desktop packaging. | `hexu-installer-v*`, `hexu-packages-v*` |
+| [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Rust `hexu` CLI. Installs and updates components, manages services and limits, connects hosts, and exposes automation commands. | `hexu-v*` |
+| [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app, experimental browser build, shared code for the [separate Android and iOS apps](user/mobile.md), pinned `deps/ghostty/`, and self-contained `skills/`. | `hexu-ui-v*` |
 | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio forwarding gateway, process `Backend` trait, self-extracting launcher, native build inputs, and release packaging. | `hexu-server-v*`, starting with the 1.0 gateway in `hexu-server-v1.0.0` |
 | [`hexuai/hexu-paseo`](https://github.com/hexuai/hexu-paseo/tree/0.23.3-hexu) | Paseo backend fork, its protocol and server packages. The server release bundles the sibling build and its [helpers](glossary.md#backends-and-helpers). | Backend revision `0.23.3-hexu`, independent of the gateway version |
 | [`hexuai/hexu.ai`](https://github.com/hexuai/hexu.ai) | Product website and published copy of the architecture atlas. | Website deploys separately. |

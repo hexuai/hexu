@@ -21,14 +21,13 @@
 
 ```sh
 curl -fsSL https://hexu.ai/install.sh | sh
-hexu start && hexu status
 ```
 
-Then open `hexu-ui` (`open -a hexu` on macOS). The setup wizard detects installed coding tools or imports existing sign-ins.
+Follow the shell setup instructions the installer prints. Open Hexu to connect to a daemon or set one up. For headless setup or a delayed download, see [Getting started](docs/user/getting-started.md#linux-x64-and-macos-13).
 
 ### Windows x64
 
-Download `hexu-installer-windows-x64.exe` from [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` from [`hexuai/hexu-cli` Releases](https://github.com/hexuai/hexu-cli/releases) and run `hexu install`.
+Download `hexu-installer-windows-x64.exe` and its `.sha256` file from [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases). Follow [Windows setup](docs/user/getting-started.md#windows-x64) to verify and run the installer.
 
 ### Service management
 
@@ -46,7 +45,7 @@ Keep `hexu-server` running across reboots:
 
 | Component | Repository | Role |
 | --- | --- | --- |
-| **`hexu-ui`** | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
+| **`hexu-ui`** | [`hexuai/hexu-ui`](https://github.com/hexuai/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), with an experimental browser build and shared code for the [separate mobile apps](docs/user/mobile.md). |
 | **`hexu` CLI** | [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
 | **`hexu-installer`** | [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
 | **`hexu-server`** | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |

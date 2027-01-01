@@ -1,6 +1,6 @@
 # Native daemon and `hexu`
 
-On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gateway](../architecture.md#managed-host) supervises bundled native `hexu-paseo`. **Running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) before [switching](#switch-between-hexu-and-paseo).** Both default to `~/.paseo` and port `6767`.
+On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gateway](../architecture.md#managed-host) supervises bundled native `hexu-paseo`. **Running upstream Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) before [switching](#switch-between-hexu-and-paseo).** Both default to port `6767` and share [one daemon home](#shared-paseo-home).
 
 [All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Existing daemon](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
@@ -8,13 +8,16 @@ On Linux x64, macOS and Windows x64, `hexu` manages `hexu-server`. Its [1.0 gate
 
 Existing upstream Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes:
 - **Linux x64 / macOS:** run the [quickstart installer](../../README.md#linux-and-macos); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
-- **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
+- **Windows x64:** use the [guided installer](../user/getting-started.md#windows-x64). To install from the command line, fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/hexuai/hexu-cli/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
 Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
 ### Installed files
 
-Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if changed):
+The default prefix is `~/.local`. A managed install's `<prefix>/bin/hexu`
+uses its own prefix, including after `hexu remove`. Set `HEXU_PREFIX` to
+target a different prefix explicitly.
+
 - Server bundle: `<prefix>/opt/hexu/paseo-<backend-version>-porffor-<host>/` contains `hexu-server` and the `hexu-paseo` executable and helpers.
 - Commands: `<prefix>/bin/hexu` manages the bundle. `<prefix>/bin/hexu-server` runs the active server release. An existing `<prefix>/bin/hexud`, its former name, keeps working, but new installs have none. The installer can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)
@@ -24,17 +27,20 @@ Static Linux resolves `/etc/hosts` and DNS only (no Avahi `.local`). Install Git
 
 ### Side-by-side trial
 
-Launcher on `main` detects existing Paseo homes (config/DB/PID/socket, no hexu markers), skips `paseo`, leaves existing commands/daemons/units untouched ([plugins](#bundled-plugins)). **Released installers may pull older launchers that write plugins to existing homes.** Use an unused prefix, home, and port in a separate shell (keep trial `bin` off `PATH`, Linux x64/macOS):
+On Linux x64 or macOS, open a separate terminal with the `hexu` CLI on your PATH. Install the server into a temporary prefix with its own state and daemon home. Managed startup reads `daemon.listen` from that home's `config.json`. Choose an unused port, such as 6770.
 
 ```sh
-unset HEXU_HOME
-export HEXU_PREFIX="$HOME/.local/hexu-trial" PASEO_HOME="$HOME/.paseo-trial" PASEO_LISTEN=127.0.0.1:6770
-curl -fsSL https://hexu.ai/install.sh | sh
-"$HEXU_PREFIX/bin/hexu" start
-"$HEXU_PREFIX/bin/hexu" status
+trial="$(mktemp -d)" || exit
+export HEXU_PREFIX="$trial/install" HEXU_HOME="$trial/state" PASEO_HOME="$trial/daemon"
+unset PASEO_LISTEN
+mkdir -p "$PASEO_HOME"
+printf '%s\n' '{"daemon":{"listen":"127.0.0.1:6770","relay":{"enabled":false}}}' > "$PASEO_HOME/config.json"
+hexu update --only-daemon
+hexu start
+hexu status
 ```
 
-Verify port 6770; [connect the app](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths apply). Cleanup: `"$HEXU_PREFIX/bin/hexu" stop`, close shell.
+Verify that `hexu status` reports port 6770. Open your existing desktop app and [connect](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws`. To end the trial, run `hexu stop` in the trial terminal before closing it. The temporary directory holds the trial data.
 
 ## Bundled plugins
 
@@ -89,6 +95,7 @@ Before switching, compare the installed backend’s `package.json` version with 
 
 - Paseo 0.23+ uses `paseo.db`. Added columns/tables remain compatible. Breaking changes cause older daemons to refuse startup (`DatabaseSchemaTooNewError`) without modifying data. Update the older daemon.
 - Earlier Paseo cannot see sessions migrated into `paseo.db`.
+- If upstream Paseo reports missing entry points for bundled Alias, [restore its original plugin entry](../migration.md#restore-the-original-alias-plugin).
 
 After fresh installation or `hexu migrate`, check `readlink -f "$(command -v paseo)"`. If `<prefix>/bin/paseo` targets the managed server, substitute upstream Paseo’s path below.
 
@@ -125,7 +132,7 @@ Audits: system packages/global installs/shims (Homebrew, Nix, Flatpak, Scoop, Ch
 
 Flags: `--dry-run` (inspect only, no prompts); `--fix`/`--apply` (apply user-owned fixes; no prompt in JSON/non-interactive); `--yes`/`-y` (skip confirmation); `--install-service` (with fixes on Linux, create/enable `hexu.service` in `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` if missing); `--move-home` (with fixes, move `~/.paseo` to `~/.hexu/server/paseo` and leave a link; daemon stopped); `--include-daemon` (allow switch/restart; unattended: `hexu migrate --fix --include-daemon --yes`).
 
-Generated units run chosen launcher/home with `PATH` = install `bin` + absolute user-manager/system dirs; enabled without starting unless daemon switch confirmed. macOS updates LaunchAgents; Windows Startup/Scheduled Tasks inspect-only.
+Generated systemd units run the chosen launcher and home with the install `bin` and absolute user and system directories on `PATH`. The daemon starts when you confirm the switch. macOS migration updates LaunchAgents. On Windows, `hexu migrate` prints the commands for the [sign-in task handoff](../migration.md#windows-sign-in-tasks).
 
 ### Migrate from TurboPaseo
 
@@ -156,9 +163,11 @@ Agents, sessions and workspaces remain in `~/.paseo`, which hexu names `~/.hexu/
 - `hexu doctor`: checks install, launchers, daemon target (foreign owner: compare executable vs prefix dir; **switching interrupts work**: stop via owning launcher/service, `hexu start` from target install on same home, re-run `hexu doctor`). Reports [outdated local skills](hexu-ui.md#skills) in `issues` (when release has files/checksums) and missing [Computer Use prereqs](../../plugins/cua-driver/README.md#set-up-the-daemon-host) (non-failing).
 - `hexu logs [-n N] [-f]`: default 100 lines (`--lines`, `--follow`; e.g. `hexu logs -n 50 -f`).
 
+When **Doctor** offers a Hexu repair command, copy it from the CLI output or from **Settings → Doctor**. A scoped repair keeps the inspected install prefix and daemon home in the command, including when you used `--home`. Run these commands in a Unix shell on Linux or macOS and in PowerShell on Windows. Scripts can read `findings[].fix_command` from `hexu doctor --json` when a scoped command is available.
+
 ### Scriptable terminals and events
 
-Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. Local state: `<PASEO_HOME>/hexu-term-state.json` (`0600`).
+Accept `--host <url>` or `PASEO_HOST` (WS URL, `host:port`, Unix socket), else local daemon; set `PASEO_PASSWORD` if needed. Target terminals by ID, unique prefix, or label. The CLI stores terminal metadata in `hexu-term-state.json` (`0600`) under the [selected daemon home](#shared-paseo-home) and looks up records for the connected host.
 
 ```sh
 hexu term run --label review
@@ -169,8 +178,8 @@ hexu term attach review
 
 `Ctrl+]` detaches leaving shell running. One-shot: `hexu term run --label checks -- bun test`, then `hexu term wait checks`.
 - `hexu term list [--workspace <id>] [--json]`: ID, label, status, exit code, cwd, workspace.
-- `hexu term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: default shell or cmd (no `--workspace`: cwd locally, `.` remotely).
-- `hexu term wait <id-or-label> [--timeout <sec>]`: block, propagate exit code.
+- `hexu term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: start the default shell or run a command. The current directory is resolved locally for a local daemon. For a remote daemon, pass an absolute `--cwd` on the remote host. Without `--workspace`, the daemon opens the workspace for that directory.
+- `hexu term wait <id-or-label> [--timeout <sec>]`: wait and return the exit code, or report an error if it is unknown. The CLI saves exit codes for local commands started with `hexu term run`. For a remote command, wait while it is running so the daemon can deliver the exit code.
 - `hexu term capture <id-or-label> [--lines <N>] [--raw]`: screen+scrollback (`-n`/`--lines`, `--raw` ANSI).
 - `hexu term send <id-or-label> <text...> [--literal]`: expands `Enter`, `Tab`, `C-c`, etc. unless `--literal`.
 - `hexu term attach <id-or-label>`: raw TTY, live resize, `Ctrl-]` detach, auto-reconnect across disconnects/restarts.
@@ -179,15 +188,16 @@ hexu term attach review
 
 ### Updates and rollback
 
-`hexu update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4 s timeout each): launcher (`hexu-v*`), UI (`hexu-ui-v*`), server bundle (`hexu-server-v*`). Check `hexu help update` for installed flags. Disk files update while running daemon keeps old release.
+`hexu update --check [--json]` previews launcher, desktop client and server updates for the current platform. See [release tracks](../releases/releases.md#release-tracks) for tag names and `hexu help update` for flags. Updating replaces files on disk. The running daemon uses its current release until you switch it.
 
 - `hexu install [local-build]`: latest or local build (e.g. `dist/hexu-server-linux-x64` + adjacent `.sha256`).
 - `hexu update`/`upgrade`: launcher, daemon, UI. `--apply` switches running local daemon from this install on daemon/plugin change ([may interrupt turns](#memory-and-cpu-limits)).
+- Server updates keep a newer installed desktop client and retain the current client while a compatible desktop build is pending. Use `hexu update --only-ui` to install the desktop client on its own.
 - Select one component with `--only-ui` (macOS `hexu-ui-macos.dmg`), `--only-hexu` (checks SHA-256 and `--version` before activation) or `--only-daemon` (also `--only daemon` or legacy `--only hexud`). Daemon updates include eligible bundled plugins.
 - `hexu releases`: retained, active, rollback releases.
 - `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
 - `hexu prune [--dry-run] [--keep <N>]`: preview/delete older releases (default keep 3, min 1).
-- `hexu remove`: remove release/links (stop daemon first; keeps launcher, `~/.hexu`, `~/.paseo`).
+- `hexu remove` or `hexu uninstall`: run `hexu stop` first, then remove managed releases and launchers. The `hexu` command, daemon home and saved settings stay in place. On macOS, the app in Applications also stays installed. Run `hexu install` with the same daemon home to reuse its saved data. If the daemon home is inside the managed release directory, removal stops to protect it.
 
 Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu status`. `hexu` <= v0.22.4-13: run `hexu update` twice. Linux x64 `install`/`update` accept `--appimage`. Verifies `transcribe.cpp` SHA-256 (Vulkan/CPU Linux+Windows, Metal Apple Silicon, CPU Intel Mac; version in `transcribe.json`).
 
@@ -206,10 +216,13 @@ Installation preserves external `bin/paseo`. An external `bin/hexu-server` stops
 
 ## Pair another device
 
-**Keep QR codes and links private. Either grants daemon access.** On the host, `hexu pair` invokes managed backend pairing. Scan with hexu or Paseo mobile, or copy the link.
+Follow the [pairing steps](../user/cli-and-hosts.md#pairing-mobile-devices-hexu-pair) to connect a client through the relay.
 
-- `--home <path>` selects another local home, `--host <endpoint>` a running daemon, `--relay` relay pairing.
-- Redirected output defaults to JSON. Offline offers activate at startup.
+- `--home <path>` selects another local daemon home. `--host <endpoint>` selects a running daemon. Use one or the other.
+- A local offer can be generated while the daemon is stopped. Start it before connecting.
+- Output is text in a terminal and JSON when redirected. Use `--output text` or `--json` to choose a format explicitly.
+
+For a direct connection, enter a [WebSocket address the client can reach](../user/cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
 
 ## Connect over SSH (`hexu ssh`)
 

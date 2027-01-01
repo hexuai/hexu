@@ -2,7 +2,7 @@
 
 Run coding agents across [backends](../reference/backends.md) and review work beside terminals or browsers. Native Rust (fastframe, egui, wgpu). Screenshots use demo data.
 
-[All docs](../README.md) · [Daemon](daemon.md) · [Mobile](https://github.com/hexuai/hexu-ui/tree/main/mobile)
+[All docs](../README.md) · [Daemon](daemon.md) · [Mobile apps](../user/mobile.md)
 
 - **Start:** [Install/build](#install-or-build) · [Wizard](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Compatibility](#daemon-compatibility) · [Runtimes](#local-daemon-control)
 - **Navigate:** [Workspaces](#workspaces-and-agents) · [Find](#finding-a-workspace) · [Sweep](#sweep) · [Import](#importing-sessions) · [Changes](#agents-and-changes)
@@ -14,7 +14,7 @@ Run coding agents across [backends](../reference/backends.md) and review work be
 
 ## Install or build
 
-[Download hexu](https://hexu.ai/#install). Verify `.sha256` against [UI releases](https://github.com/hexuai/hexu-ui/releases) for programs, or [package releases](https://github.com/hexuai/hexu/releases) for the AppImage, Flatpak and DMG. Check each [independent release](../releases/releases.md#release-tracks) in its own repository.
+[Download hexu](https://hexu.ai/#install). Verify the file using the `.sha256` from the same release. See [release tracks](../releases/releases.md#release-tracks) for the desktop binaries and packages.
 
 | Platform | Steps and requirements |
 | --- | --- |
@@ -46,7 +46,7 @@ hexu keeps the current and 3 previous versions in [`versions/hexu-ui`](daemon.md
 [Source build](https://github.com/hexuai/hexu-ui) (Rust 1.98+, Zig 0.17+):
 1. `make release` (or `make release HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
 2. Launch `./builds/hexu-ui/hexu-ui` (`hexu-ui.exe`); [connect](#connect-to-a-daemon).
-3. `make check` tests desktop and mobile.
+3. `make check` runs the desktop crate’s tests. The Android and iOS checkouts have their own test suites.
 
 Swift AppKit shell: [macOS builds](https://github.com/hexuai/hexu-ui/tree/main/macos).
 
@@ -58,11 +58,11 @@ Use `hexu://` from other apps. Linux and Windows installers preserve existing `p
 
 ## Setup wizard
 
-Opens on first launch. Reopen via **Settings → Setup wizard** or Command Center.
+The desktop wizard opens on first launch. Reopen it via **Settings → Setup wizard** or the Command Center. For the browser client, see [connecting to an existing backend](../user/getting-started.md#connect-to-an-existing-backend).
 
 1. Choose a [settings level](#find-a-setting). Permissions stay unchanged.
 2. **How do you use AI?** sets initial sidebar tools, CPU activity and FPS HUD. **Just getting started**, **Daily builder**, **Orchestrating a fleet** and **Daredevil** are available. Daredevil also enables experiments without arming YOLO. Adjust **Settings → Plugins** later. Rerunning preserves manual edits unless you select a preset.
-3. Keep the connection, **Install and start** locally, connect remotely or **Skip for now** (offline).
+3. Keep the connection, choose **Install and start** locally, or choose **Connect to another computer**. For another computer, paste its complete pairing link or enter its WebSocket address. Use **Skip for now** to set up a connection later.
 4. Review detected tools, paths and logins (`PATH`, Homebrew, winget, MSYS2). If none, check Node.js/npm and choose **Install and set up**. hexu verifies downloads and rescans. **Installation details** gives the manual command.
 5. **Reuse** copies file logins into private local Subscriptions profiles, preserving originals. Sign in again on expiry. Alternatively **Sign in fresh** (Keychain or older Subscriptions plugin) or **Skip**. Manage remote accounts in host [Subscriptions](#subscriptions).
 6. Preview layout, [**Feel**](#playful-or-calm), send shortcut and alerts. **Enable dictation** downloads a language/hardware-matched model. **Show advanced settings** selects provider, model and device.

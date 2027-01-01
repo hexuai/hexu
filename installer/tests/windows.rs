@@ -21,7 +21,8 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let first = args.first().map(String::as_str).unwrap_or("");
     if first == "--version" {
-        println!("fake 0.24.0");
+        let version = env::current_exe().unwrap().with_extension("version");
+        println!("{}", fs::read_to_string(version).unwrap_or_else(|_| "fake 0.24.0".into()));
     } else if first == "--wait" {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
     } else if let Some(dir) = first.strip_prefix("--unpack=") {
@@ -37,13 +38,13 @@ fn main() {
 }
 "##;
 
-fn github(program: &[u8]) -> MockGitHub {
+fn github(program: &[u8], gateway_tag: &str) -> MockGitHub {
     MockGitHub::serving(&[
         (CLI_REPO, "hexu-v1.0.0", "hexu-windows-x64.exe", program),
         (UI_REPO, "hexu-ui-v1.2.0", "hexu-ui-windows-x64.exe", program),
         (
             SERVER_REPO,
-            "hexu-server-v0.24.0-1",
+            gateway_tag,
             "hexu-server-windows-x64.exe",
             program,
         ),
@@ -63,6 +64,105 @@ fn output(command: &mut Command) -> String {
 
 fn registry(key: &str, value: &[&str]) -> String {
     output(Command::new("reg").args(["query", key]).args(value))
+}
+
+fn isolated_setup(home: &std::path::Path, prefix: &std::path::Path, github: &MockGitHub) -> String {
+    output(Command::new(env!("CARGO_BIN_EXE_hexu-installer"))
+        .args(["--yes", "--headless", "--no-launch", "--dir"])
+        .arg(prefix)
+        .stdin(Stdio::null())
+        .env("HEXU_GITHUB", github.base_url())
+        .env_remove("HEXU_INSTALLER_API_BASE")
+        .env("HEXU_INSTALLER_NO_SYSTEM", "1")
+        .env("HEXU_FAKE_LOG", home.join("calls.log"))
+        .env("PASEO_HOME", home.join("daemon"))
+        .env("USERPROFILE", home))
+}
+
+#[test]
+fn windows_setup_keeps_the_newer_gateway_and_its_rollback_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("Hexu Setup");
+    let opt = prefix.join("opt/hexu");
+    let active = opt.join("paseo-active");
+    let settings = tmp.path().join("daemon/plugins/example/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let saved = b"{\"saved\":true}\n";
+    fs::write(&settings, saved).unwrap();
+    fs::create_dir_all(&active).unwrap();
+    let program = compile_program(tmp.path(), FAKE);
+    let gateway = active.join("hexu-server.exe");
+    fs::write(&gateway, &program).unwrap();
+    let gateway_tag = "hexu-server-v0.24.0-1";
+    fs::write(active.join(".hexu-tag"), format!("{gateway_tag}\n")).unwrap();
+    fs::write(opt.join("release"), format!("{gateway_tag}\n")).unwrap();
+    fs::write(opt.join("current"), "paseo-active\n").unwrap();
+    fs::write(opt.join("previous"), "paseo-previous\n").unwrap();
+
+    let server = github(&program, "hexu-server-v0.23.3-1");
+    let stdout = isolated_setup(tmp.path(), &prefix, &server);
+
+    assert!(stdout.contains(&format!("Keeping {gateway_tag}")), "{stdout}");
+    assert!(stdout.contains(&format!("hexu-server: {gateway_tag}")), "{stdout}");
+    assert_eq!(fs::read_to_string(opt.join("current")).unwrap(), "paseo-active\n");
+    assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-previous\n");
+    assert_eq!(fs::read_to_string(opt.join("release")).unwrap().trim(), gateway_tag);
+    assert_eq!(fs::read(gateway).unwrap(), program);
+    assert_eq!(fs::read(active.join("hexu-ui.exe")).unwrap(), program);
+    assert_eq!(fs::read(settings).unwrap(), saved);
+}
+
+#[test]
+fn windows_gateway_update_keeps_the_newer_desktop_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("Hexu Setup");
+    let opt = prefix.join("opt/hexu");
+    let active = opt.join("paseo-active");
+    fs::create_dir_all(&active).unwrap();
+    let program = compile_program(tmp.path(), FAKE);
+    let mut desktop = program.clone();
+    desktop.extend_from_slice(b"installed desktop");
+    fs::write(active.join("hexu-server.exe"), &program).unwrap();
+    fs::write(active.join("hexu-ui.exe"), &desktop).unwrap();
+    fs::write(active.join(".hexu-tag"), "hexu-server-v1.0.4\n").unwrap();
+    fs::write(active.join(".hexu-ui-tag"), "hexu-ui-v1.3.0\n").unwrap();
+    fs::write(opt.join("current"), "paseo-active\n").unwrap();
+
+    let server = github(&program, "hexu-server-v1.0.5");
+    let stdout = isolated_setup(tmp.path(), &prefix, &server);
+    assert!(stdout.contains("hexu-server: hexu-server-v1.0.5"), "{stdout}");
+    assert!(stdout.contains("hexu-ui:     hexu-ui-v1.3.0"), "{stdout}");
+    assert!(!stdout.contains("Downloading hexu-ui-"), "{stdout}");
+    let current = fs::read_to_string(opt.join("current")).unwrap();
+    let new_ui = opt.join(current.trim()).join("hexu-ui.exe");
+    assert_eq!(fs::read(&new_ui).unwrap(), desktop);
+    assert_eq!(fs::read(active.join("hexu-ui.exe")).unwrap(), desktop);
+    assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-active\n");
+    let launcher = hexu_installer::fs_ops::launcher_target(&opt, &prefix.join("bin"), "hexu-ui").unwrap();
+    assert_eq!(fs::canonicalize(launcher).unwrap(), fs::canonicalize(new_ui).unwrap());
+}
+
+#[test]
+fn windows_setup_keeps_a_newer_cli_in_the_selected_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("Hexu Setup");
+    let bin = prefix.join("bin");
+    let cli = bin.join("hexu.exe");
+    fs::create_dir_all(&bin).unwrap();
+    let program = compile_program(tmp.path(), FAKE);
+    let mut installed = program.clone();
+    installed.extend_from_slice(b"installed CLI");
+    fs::write(&cli, &installed).unwrap();
+    fs::write(cli.with_extension("version"), "hexu-v1.1.16-2").unwrap();
+
+    let server = github(&program, "hexu-server-v1.0.5");
+    let stdout = isolated_setup(tmp.path(), &prefix, &server);
+    assert!(stdout.contains("Keeping hexu-v1.1.16-2"), "{stdout}");
+    assert!(stdout.contains("Installed hexu hexu-v1.1.16-2"), "{stdout}");
+    assert!(stdout.contains("hexu-server: hexu-server-v1.0.5"), "{stdout}");
+    assert!(stdout.contains("hexu-ui:     hexu-ui-v1.2.0"), "{stdout}");
+    assert!(!stdout.contains("Downloading hexu-windows-x64.exe"), "{stdout}");
+    assert_eq!(fs::read(cli).unwrap(), installed);
 }
 
 #[test]
@@ -116,7 +216,9 @@ fn installs_and_reinstalls_on_windows() {
     // A `paseo` of another installation stays as it is.
     fs::write(bin.join("paseo.cmd"), "@echo upstream\r\n").unwrap();
 
-    let server = github(&compile_program(tmp.path(), FAKE));
+    let program = compile_program(tmp.path(), FAKE);
+    let gateway_tag = "hexu-server-v0.24.0-1";
+    let server = github(&program, gateway_tag);
     let install = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hexu-installer"));
         command

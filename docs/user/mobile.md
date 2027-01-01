@@ -1,0 +1,49 @@
+# Connect the mobile apps
+
+Use an installed build of Hexu for Android or iOS to open agents and workspaces
+from an existing Hexu host. The apps have separate source checkouts and build
+against shared code in [`hexu-ui`](https://github.com/hexuai/hexu-ui). Use the
+build and signing instructions in the corresponding app checkout.
+
+## Pair through the relay
+
+1. On the host, [generate a pairing QR code or link](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
+2. In the mobile app, scan the QR code, choose its saved image, or paste the
+   complete pairing link into **Daemon URL or pairing link**. Keep the code and
+   link private.
+3. Tap **Connect**. Android builds with a shared workspace also offer **Open
+   workspace**. Open a known agent or conversation to confirm the host.
+
+See [pairing options](../guides/daemon.md#pair-another-device) to select a
+specific daemon home or endpoint from the CLI.
+
+## Connect directly
+
+Enter a WebSocket address the device can reach, such as
+`wss://hexu.example.com/ws`. Enter the daemon password if prompted, then tap
+**Connect**. The default `127.0.0.1:6767` listener is local to the host. On a
+physical phone, `127.0.0.1` refers to the phone itself.
+
+The apps remember a direct address without a query after a successful
+connection. Pairing links and query-bearing addresses stay in the current
+app session. Editing the address field changes the next attempt. A failed or
+cancelled attempt leaves your saved address available for the next launch.
+If **Open workspace** cannot connect on Android, the address stays in the
+form for another attempt. Re-enter the password if the host requires one.
+
+An iOS Simulator on the daemon’s Mac can use `ws://127.0.0.1:6767/ws`. An
+Android emulator can use a loopback URL when its app checkout’s test guide
+sets up an ADB port forward. Use the URL and port from that guide.
+
+## Troubleshoot a connection
+
+- **No camera in the simulator or emulator.** Choose a saved QR image or paste
+  the pairing link.
+- **A QR code contains an incomplete link.** Scan a new code or paste the
+  complete pairing link from `hexu pair`.
+- **Local Network access is denied.** Allow local network access for Hexu in
+  your device settings and retry the direct connection.
+- **The connection opens an empty workspace list.** Confirm the address is the
+  intended host and that it has an active workspace for your account.
+
+For daemon setup, see [Getting started](getting-started.md).

@@ -1,6 +1,6 @@
 # Getting started
 
-Install and verify hexu in under five minutes. Already running a daemon? [Connect directly](#connect-to-an-existing-backend) or [isolate a trial](../guides/daemon.md#side-by-side-trial) with separate `HEXU_PREFIX`, `PASEO_HOME` and `PASEO_LISTEN`.
+Install and verify hexu. If you already run a daemon, [connect directly](#connect-to-an-existing-backend) or [start a trial in a separate home](../guides/daemon.md#side-by-side-trial).
 
 ## Install hexu
 
@@ -14,22 +14,44 @@ Install `hexu`, `hexu-server` and `hexu-ui`.
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
-If the installer reports no server release for your system, it installs the rest. Run `hexu install` when one ships.
+Follow the printed shell setup commands before running `hexu`. For a custom install, put its `bin` directory on your `PATH` so your shell selects that install's `hexu` command.
 
-Start and check the local daemon.
+If the installer reports that a server build is unavailable, use the desktop app to [connect to an existing backend](#connect-to-an-existing-backend), or run the printed retry command once a build ships.
+
+If you installed a local server, open Hexu and follow the setup wizard. For terminal-only setup, start the daemon and check its status.
 
 ```sh
 hexu start
 hexu status
 ```
 
-Launch `hexu-ui` (`open -a hexu` on macOS). [Desktop-only packages](../guides/hexu-ui.md#install-or-build) include AppImage, Flatpak and universal macOS DMG.
+Launch `hexu-ui` on Linux, or open Hexu from Applications on macOS. [Desktop-only packages](../guides/hexu-ui.md#install-or-build) include AppImage, Flatpak and universal macOS DMG.
 
 ### Windows x64
 
-[Download](../../README.md#windows-x64) `hexu-installer-windows-x64.exe` and its `.sha256`. Run the installer to update user `PATH`, register Start Menu shortcuts and `hexu://` links, and launch `hexu-ui`.
+Download `hexu-installer-windows-x64.exe` and its `.sha256` file from the same [installer release](https://github.com/hexuai/hexu/releases). In PowerShell, open the download folder and compare the hashes before running the installer.
 
-For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional `--dir <path>` and `--no-launch`, or [install directly with `hexu-windows-x64.exe`](../guides/daemon.md#installation).
+```powershell
+$file = '.\hexu-installer-windows-x64.exe'
+$expected = ((Get-Content -LiteralPath "${file}.sha256" -Raw -ErrorAction Stop).Trim() -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+$actual -eq $expected
+```
+
+If the comparison returns `True`, run the installer. Setup adds Hexu to your user `PATH` and Start menu and registers `hexu://` links. Use **Launch hexu** when setup finishes. If the hashes differ, download both files again from the same release.
+
+For the standalone desktop app, use `hexu-ui-windows-x64.exe` and its `.sha256` file in the same check. If the hashes match, open the app directly.
+
+To install from PowerShell without opening Hexu afterward, run this from the
+folder containing the installer.
+
+```powershell
+.\hexu-installer-windows-x64.exe --yes --headless --no-launch
+```
+
+Use `--dir` with a quoted folder path to choose a different location. Open a
+new terminal to use the `hexu` command. See [CLI-only installation](../guides/daemon.md#installation)
+if you already have the CLI binary.
 
 ## First launch: setup wizard
 
@@ -44,12 +66,23 @@ For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional
 - **Certificate `is not trusted`**. For TLS inspection, add your organization’s root certificate to the system store or set `SSL_CERT_FILE` to its path. Retry.
 - **`GitHub is limiting requests`, HTTP 403/429**. Retry after a few minutes.
 - **`127.0.0.1:6767` busy**. Usually Paseo or TurboPaseo. Preview with `hexu migrate --dry-run`, quit the old daemon or stop its service (`systemctl --user stop paseo.service`).
-- **Headless, container or no systemd**. Run `hexu start`, then [`hexu pair`](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
-- **Windows launch or replacement failure**. Wait for antivirus scanning or allow the file. Close running hexu programs and select **Retry**.
+- **Headless, container or no systemd**. Run `hexu start`, then follow [the relay or direct connection steps](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
+- **Windows install folder is unwritable**. Select **Change folder** on the error screen, choose a folder you can write to, and review it before selecting **Install**.
+- **Windows file replacement failure**. Close running Hexu programs and select **Retry**. If antivirus is scanning the file, wait for it to finish.
+- **Windows setup reports warnings**. Select **Copy details** to see the full list. If Windows could not update your user PATH, add the installation’s `bin` folder to it and open a new terminal.
+- **Hexu does not open after installation**. Check the launch error, then select **Launch hexu** again or open it later from the Start menu.
 
 ## Connect to an existing backend
 
-Choose **Connect** in `hexu-ui` or run `hexu-ui --url ws://<host>:<port>/ws`. Local or remote `hexu-server`, [custom backends](../reference/backends.md) and Paseo require no migration.
+In the desktop setup wizard, choose **Connect to another computer**. In the browser client, open **Setup wizard** from the Command Center, then choose **Enter a server address or pairing link** on the connection step. You can also connect later in **Settings → Connection**. Paste the daemon's pairing link or enter its `ws://` or `wss://` address. If Hexu says the relay address is missing its key, copy the complete pairing link from the host and try again.
+For the default listener on this computer, you can also run:
+
+```sh
+hexu-ui --url ws://127.0.0.1:6767/ws
+```
+
+For another computer, use its configured endpoint, [connect over SSH](cli-and-hosts.md#remote-hosts-over-ssh-hexu-ssh), or [pair a phone](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
+Local or remote `hexu-server`, [custom backends](../reference/backends.md) and Paseo require no migration.
 
 `~/.hexu` (`HEXU_HOME`) holds launcher and UI state. Backend data lives under `~/.hexu/server/<backend>`. For [Paseo](../reference/paseo-compatibility.md), `~/.hexu/server/paseo` and `~/.paseo` are one folder.
 

@@ -44,7 +44,7 @@ Use the regular Paseo app, including the full upstream iOS and Android app, as a
 | Plugin UI | The apps load compatible Paseo client bundles, including React Native UI from `index.client.tsx`. The daemon runs server RPCs. Native hexu pages, compiled Manager actions, Hive, and the hexu Resources UI are desktop client features. |
 | Paths | The Paseo client can be remote. It does not need the daemon's data directory or the hexu desktop settings directory mounted on the phone. |
 
-See the shared [connection offer schema](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/protocol/src/connection-offer.ts), [protected relay transport](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/relay/src/secure-channel.ts), and [device admission and protocol negotiation](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/server/src/server/websocket-server.ts). The separate [native hexu mobile client](https://github.com/hexuai/hexu-ui/blob/main/mobile/README.md) has its own feature set.
+See the shared [connection offer schema](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/protocol/src/connection-offer.ts), [protected relay transport](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/relay/src/secure-channel.ts), and [device admission and protocol negotiation](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/packages/server/src/server/websocket-server.ts). See the [Hexu mobile connection guide](../user/mobile.md) for Android and iOS setup.
 
 ## Plugins, CLI, and storage
 

@@ -118,7 +118,7 @@ enum ButtonId {
     Launch,
     Close,
     Retry,
-    CopyError,
+    CopyDetails,
 }
 
 #[derive(Clone, Copy)]
@@ -156,7 +156,6 @@ enum View {
     Error {
         message: String,
         hint: Option<String>,
-        copied: bool,
     },
 }
 
@@ -185,6 +184,8 @@ struct AppState {
     cancelled: Arc<AtomicBool>,
     worker_shared: Arc<Mutex<SharedWorkerState>>,
     exit_code: i32,
+    launch_error: Option<String>,
+    details_copied: bool,
 }
 
 impl AppState {
@@ -218,6 +219,8 @@ impl AppState {
                 finished: None,
             })),
             exit_code: 0,
+            launch_error: None,
+            details_copied: false,
         }
     }
 
@@ -229,6 +232,24 @@ impl AppState {
         self.buttons.clear();
         let footer_y = LOGICAL_H - 64.0;
         let btn_h = 38.0;
+        let show_details = match &self.view {
+            View::Done(outcome) => !outcome.warnings.is_empty() || self.launch_error.is_some(),
+            View::Error { .. } => true,
+            _ => false,
+        };
+        if show_details {
+            self.buttons.push(Button {
+                id: ButtonId::CopyDetails,
+                label: if self.details_copied { "Copied" } else { "Copy details" }.into(),
+                rect: RectLogical {
+                    x: 24.0,
+                    y: footer_y,
+                    w: 118.0,
+                    h: btn_h,
+                },
+                style: ButtonStyle::Secondary,
+            });
+        }
         match &self.view {
             View::Welcome => {
                 self.buttons.push(Button {
@@ -317,14 +338,14 @@ impl AppState {
                     });
                 }
             }
-            View::Error { copied, .. } => {
+            View::Error { .. } => {
                 self.buttons.push(Button {
-                    id: ButtonId::CopyError,
-                    label: if *copied { "Copied" } else { "Copy details" }.into(),
+                    id: ButtonId::ChangeDir,
+                    label: "Change folder".into(),
                     rect: RectLogical {
-                        x: 24.0,
+                        x: 152.0,
                         y: footer_y,
-                        w: 118.0,
+                        w: 128.0,
                         h: btn_h,
                     },
                     style: ButtonStyle::Secondary,
@@ -377,6 +398,8 @@ impl AppState {
 
     fn start_install(&mut self) {
         self.view = View::Installing;
+        self.launch_error = None;
+        self.details_copied = false;
         self.headline = "Checking latest releases".into();
         self.transfer_text.clear();
         self.target_progress = 0.03;
@@ -488,7 +511,6 @@ impl AppState {
                 self.view = View::Error {
                     message,
                     hint,
-                    copied: false,
                 };
                 self.focused = Some(ButtonId::Retry);
             }
@@ -504,6 +526,12 @@ impl AppState {
             ButtonId::ChangeDir => {
                 if let Some(chosen) = browse_for_folder(self.hwnd) {
                     self.install_dir = chosen;
+                    if matches!(self.view, View::Error { .. }) {
+                        self.view = View::Welcome;
+                        self.hovered = None;
+                        self.focused = self.default_focus();
+                        self.rebuild_buttons();
+                    }
                     unsafe {
                         InvalidateRect(self.hwnd, ptr::null(), 0);
                     }
@@ -525,35 +553,47 @@ impl AppState {
                 }
             }
             ButtonId::Launch => {
-                if let View::Done(outcome) = &self.view
-                    && let Some(ui_exe) = &outcome.ui_exe
-                {
-                    let _ = launch_ui(ui_exe);
-                }
-                unsafe {
-                    DestroyWindow(self.hwnd);
+                let View::Done(outcome) = &self.view else {
+                    return;
+                };
+                let Some(ui_exe) = &outcome.ui_exe else {
+                    return;
+                };
+                match launch_ui(ui_exe, &outcome.prefix) {
+                    Ok(()) => unsafe {
+                        DestroyWindow(self.hwnd);
+                    },
+                    Err(err) => {
+                        self.launch_error = Some(format!("{err}. Select Launch hexu to try again."));
+                        self.details_copied = false;
+                        self.rebuild_buttons();
+                        unsafe {
+                            InvalidateRect(self.hwnd, ptr::null(), 0);
+                        }
+                    }
                 }
             }
             ButtonId::Close => unsafe {
                 DestroyWindow(self.hwnd);
             },
-            ButtonId::CopyError => {
-                if let View::Error {
-                    message,
-                    hint,
-                    copied,
-                } = &mut self.view
-                {
-                    let full = match hint {
-                        Some(h) => format!("{message}\n{h}"),
+            ButtonId::CopyDetails => {
+                let full = match &self.view {
+                    View::Error { message, hint } => match hint {
+                        Some(hint) => format!("{message}\n{hint}"),
                         None => message.clone(),
-                    };
-                    if copy_to_clipboard(self.hwnd, &full) {
-                        *copied = true;
-                        self.rebuild_buttons();
-                        unsafe {
-                            InvalidateRect(self.hwnd, ptr::null(), 0);
-                        }
+                    },
+                    View::Done(outcome) => self.launch_error.iter()
+                        .chain(&outcome.warnings)
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => return,
+                };
+                if copy_to_clipboard(self.hwnd, &full) {
+                    self.details_copied = true;
+                    self.rebuild_buttons();
+                    unsafe {
+                        InvalidateRect(self.hwnd, ptr::null(), 0);
                     }
                 }
             }
@@ -1060,7 +1100,12 @@ unsafe fn paint_scene(g: *mut GpGraphics, state: &AppState) {
         let subtitle = match &state.view {
             View::Welcome => "A blazingly fast home for all your coding agents",
             View::Installing => "Downloading and verifying release assets",
-            View::Done(_) => "Ready to launch",
+            View::Done(outcome)
+                if outcome.ui_exe.is_some() && !state.args.no_launch && state.launch_error.is_none() =>
+            {
+                "Ready to launch"
+            }
+            View::Done(_) => "Installation complete",
             View::Error { .. } => "Installation stopped",
         };
         draw_text(
@@ -1092,7 +1137,7 @@ unsafe fn paint_scene(g: *mut GpGraphics, state: &AppState) {
         match &state.view {
             View::Welcome => paint_welcome_card(g, state, card),
             View::Installing => paint_installing_card(g, state, card),
-            View::Done(outcome) => paint_done_card(g, outcome, card),
+            View::Done(outcome) => paint_done_card(g, outcome, state.launch_error.as_deref(), card),
             View::Error { message, hint, .. } => paint_error_card(g, message, hint.as_deref(), card),
         }
 
@@ -1387,7 +1432,12 @@ unsafe fn paint_installing_card(g: *mut GpGraphics, state: &AppState, card: Rect
     }
 }
 
-unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: RectLogical) {
+unsafe fn paint_done_card(
+    g: *mut GpGraphics,
+    outcome: &InstallOutcome,
+    launch_error: Option<&str>,
+    card: RectLogical,
+) {
     unsafe {
         let pad = 22.0;
         let x = card.x + pad;
@@ -1434,9 +1484,9 @@ unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: Re
 
         let rows = super::done_summary_rows(outcome);
 
-        let max_rows = if outcome.warnings.is_empty() { 5 } else { 4 };
+        let max_rows = 5 - usize::from(launch_error.is_some());
         for (i, (k, v)) in rows.iter().take(max_rows).enumerate() {
-            let ry = card.y + 88.0 + (i as f32) * 24.0;
+            let ry = card.y + 88.0 + (i as f32) * 22.0;
             draw_text(
                 g,
                 k,
@@ -1471,13 +1521,36 @@ unsafe fn paint_done_card(g: *mut GpGraphics, outcome: &InstallOutcome, card: Re
             );
         }
 
-        if let Some(warn) = outcome.warnings.first() {
+        if let Some(error) = launch_error {
             draw_text(
                 g,
-                warn,
+                error,
                 RectLogical {
                     x,
-                    y: card.y + 220.0,
+                    y: card.y + 180.0,
+                    w: inner_w,
+                    h: 44.0,
+                },
+                11.5,
+                false,
+                COL_RED,
+                StringAlignmentNear,
+                false,
+                false,
+            );
+        }
+        if let Some(warn) = outcome.warnings.first() {
+            let warning = if outcome.warnings.len() > 1 {
+                format!("{} warnings. {warn}", outcome.warnings.len())
+            } else {
+                warn.clone()
+            };
+            draw_text(
+                g,
+                &warning,
+                RectLogical {
+                    x,
+                    y: card.y + 224.0,
                     w: inner_w,
                     h: 34.0,
                 },

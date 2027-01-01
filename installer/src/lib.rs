@@ -46,10 +46,13 @@ impl Args {
                 "-h" | "--help" => args.show_help = true,
                 "-V" | "--version" => args.show_version = true,
                 "--dir" => {
-                    let value = it.next().ok_or_else(|| {
-                        InstallerError::new("usage", "--dir requires a directory path")
-                            .hint("example: hexu-installer --dir C:\\Users\\you\\.local")
-                    })?;
+                    let value = it
+                        .next()
+                        .filter(|value| !value.as_ref().starts_with('-'))
+                        .ok_or_else(|| {
+                            InstallerError::new("usage", "--dir requires a directory path")
+                                .hint("example: hexu-installer --dir C:\\Users\\you\\.local")
+                        })?;
                     let value = value.as_ref().trim();
                     if value.is_empty() {
                         return Err(InstallerError::new("usage", "--dir cannot be empty"));
@@ -145,14 +148,7 @@ pub fn done_summary_rows(outcome: &InstallOutcome) -> Vec<(&'static str, String)
     if let Some(tag) = &outcome.daemon_tag {
         rows.push(("hexu-server", tag.clone()));
     }
-    rows.push((
-        "User PATH",
-        if outcome.path_updated {
-            "Added (open a new terminal to use hexu)".into()
-        } else {
-            "Already configured".into()
-        },
-    ));
+    rows.push(("User PATH", outcome.user_path.description().into()));
     if outcome.shortcut_path.is_some() {
         rows.push(("Start Menu", "Shortcut created".into()));
     }
@@ -219,6 +215,25 @@ impl InstallConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserPathStatus {
+    Added,
+    AlreadyPresent,
+    Skipped,
+    Failed,
+}
+
+impl UserPathStatus {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Added => "Added. Open a new terminal to use hexu.",
+            Self::AlreadyPresent => "Already configured",
+            Self::Skipped => "Skipped",
+            Self::Failed => "Could not update PATH",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct InstallOutcome {
     pub prefix: PathBuf,
@@ -229,7 +244,7 @@ pub struct InstallOutcome {
     pub ui_tag: Option<String>,
     pub daemon_exe: Option<PathBuf>,
     pub daemon_tag: Option<String>,
-    pub path_updated: bool,
+    pub user_path: UserPathStatus,
     pub shortcut_path: Option<PathBuf>,
     pub url_handlers_registered: bool,
     pub warnings: Vec<String>,
@@ -268,7 +283,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result {
     }
 }
 
-fn probe_version(program: &Path) -> bool {
+fn version_output(program: &Path, timeout_secs: u64) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.arg("--version");
     for key in [
@@ -282,7 +297,21 @@ fn probe_version(program: &Path) -> bool {
     ] {
         cmd.env_remove(key);
     }
-    fs_ops::run_command(&mut cmd, 30).is_ok_and(|out| out.status.success())
+    let output = fs_ops::run_command(&mut cmd, timeout_secs).ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn probe_version(program: &Path) -> bool {
+    version_output(program, 30).is_some()
+}
+
+fn installed_cli_tag(program: &Path) -> Option<String> {
+    if !program.is_file() {
+        return None;
+    }
+    let version = version_output(program, 5)?;
+    let tag = format!("hexu-v{}", version.strip_prefix("hexu-v").unwrap_or(&version));
+    net::is_hexu_tag(&tag).then_some(tag)
 }
 
 fn emit_download_progress(
@@ -317,12 +346,30 @@ fn emit_download_progress(
 
 fn install_cli(
     net: Net,
-    target: &ReleaseTarget,
+    target: Option<ReleaseTarget>,
     bin_dir: &Path,
     cancelled: &AtomicBool,
     on_event: &mut impl FnMut(ProgressEvent),
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, String)> {
     check_cancelled(cancelled)?;
+    let dest = bin_dir.join(format!("hexu{EXE}"));
+    if let Some(tag) = installed_cli_tag(&dest)
+        && target.as_ref().is_none_or(|target| net::tag_rank(&tag) > net::tag_rank(&target.tag))
+    {
+        on_event(ProgressEvent::Step {
+            component: Component::Cli,
+            status: StepStatus::Done(format!("Keeping {tag}")),
+        });
+        on_event(ProgressEvent::OverallPercent(0.30));
+        return Ok((dest, tag));
+    }
+    let target = target.ok_or_else(|| {
+        InstallerError::new(
+            "not_found",
+            format!("no release found for {}", net::hexu_asset()),
+        )
+        .hint("check https://github.com/hexuai/hexu-cli/releases and retry later")
+    })?;
     on_event(ProgressEvent::Headline(format!(
         "Downloading {}",
         target.asset
@@ -365,14 +412,13 @@ fn install_cli(
         .hint("antivirus software may be blocking it: allow it or wait a moment, then retry (hexu needs 64-bit Windows)"));
     }
 
-    let dest = bin_dir.join(format!("hexu{EXE}"));
     fs_ops::replace_executable(&staged, &dest)?;
     on_event(ProgressEvent::Step {
         component: Component::Cli,
         status: StepStatus::Done(target.tag.clone()),
     });
     on_event(ProgressEvent::OverallPercent(0.30));
-    Ok(dest)
+    Ok((dest, target.tag))
 }
 
 fn download_ui_staged(
@@ -500,10 +546,112 @@ fn activate_release(
     Ok(daemon_bin)
 }
 
+fn active_release_dir(opt_dir: &Path) -> Option<PathBuf> {
+    let current = opt_dir.join("current");
+    #[cfg(windows)]
+    let release = PathBuf::from(fs_ops::read_tag(current)?);
+    #[cfg(unix)]
+    let release = fs::read_link(&current).ok()?;
+    if release.file_name() != Some(release.as_os_str()) {
+        return None;
+    }
+    #[cfg(windows)]
+    let current = opt_dir.join(release);
+    Some(current)
+}
+
+fn active_gateway(opt_dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let current = active_release_dir(opt_dir)?;
+    let binary = fs_ops::release_bin(&current)?;
+    let tag = fs_ops::read_tag(current.join(".hexu-tag"))
+        .or_else(|| fs_ops::read_tag(opt_dir.join("release")));
+    Some((binary, tag))
+}
+
+struct DesktopApp {
+    executable: PathBuf,
+    stored: &'static str,
+    tag: Option<String>,
+    downloaded: bool,
+}
+
+impl DesktopApp {
+    fn place(&self, dir: &Path) -> Result<PathBuf> {
+        let dest = dir.join(self.stored);
+        if self.downloaded {
+            fs_ops::replace_executable(&self.executable, &dest)?;
+        } else {
+            // The current app also belongs to the release kept for rollback.
+            fs::copy(&self.executable, &dest)?;
+        }
+        let receipt = dir.join(".hexu-ui-tag");
+        if let Some(tag) = &self.tag {
+            fs_ops::write_private(&receipt, format!("{tag}\n"))?;
+        } else if receipt.exists() {
+            fs::remove_file(receipt)?;
+        }
+        Ok(dest)
+    }
+}
+
+fn prepare_desktop(
+    net: Net,
+    target: Option<ReleaseTarget>,
+    opt_dir: &Path,
+    stage_dir: &Path,
+    cancelled: &AtomicBool,
+    on_event: &mut impl FnMut(ProgressEvent),
+) -> Result<Option<DesktopApp>> {
+    let stored = net::ui_asset()
+        .map(|(_, stored)| stored)
+        .filter(|stored| !stored.ends_with(".app"));
+    let installed = stored.and_then(|stored| {
+        let executable = active_release_dir(opt_dir)
+            .into_iter()
+            .chain([opt_dir.join("hexu-ui")])
+            .map(|dir| dir.join(stored))
+            .find(|exe| exe.is_file())?;
+        let tag = fs_ops::read_tag(executable.with_file_name(".hexu-ui-tag"))
+            .filter(|tag| net::safe_tag(tag) && net::is_ui_tag(tag));
+        Some(DesktopApp {
+            executable,
+            stored,
+            tag,
+            downloaded: false,
+        })
+    });
+    if let (Some(target), Some(stored)) = (target, stored)
+        && installed
+            .as_ref()
+            .and_then(|app| app.tag.as_deref())
+            .is_none_or(|tag| net::tag_rank(tag) <= net::tag_rank(&target.tag))
+    {
+        let executable = download_ui_staged(net, &target, stage_dir, stored, cancelled, on_event)?;
+        return Ok(Some(DesktopApp {
+            executable,
+            stored,
+            tag: Some(target.tag),
+            downloaded: true,
+        }));
+    }
+
+    let status = if let Some(app) = &installed {
+        StepStatus::Done(app.tag.as_ref().map_or_else(
+            || "Keeping installed desktop app".into(),
+            |tag| format!("Keeping {tag}"),
+        ))
+    } else {
+        StepStatus::Skipped("No desktop build for this platform".into())
+    };
+    on_event(ProgressEvent::Step { component: Component::Ui, status });
+    on_event(ProgressEvent::OverallPercent(0.60));
+    Ok(installed)
+}
+
 fn install_daemon_and_place_ui(
     net: Net,
     daemon_target: Option<&ReleaseTarget>,
-    staged_ui: Option<(&Path, &str, &str)>,
+    desktop: Option<&DesktopApp>,
     config: &InstallConfig,
     cancelled: &AtomicBool,
     warnings: &mut Vec<String>,
@@ -512,31 +660,50 @@ fn install_daemon_and_place_ui(
     let opt_dir = config.opt_dir();
     let bin_dir = config.bin_dir();
     fs_ops::mkdir(&opt_dir)?;
+    check_cancelled(cancelled)?;
 
-    let Some(daemon_target) = daemon_target else {
+    let kept = active_gateway(&opt_dir).filter(|(_, tag)| {
+        daemon_target.is_none_or(|target| {
+            tag.as_deref().is_some_and(|installed| {
+                net::safe_tag(installed)
+                    && net::is_server_tag(installed)
+                    && net::tag_rank(installed) > net::tag_rank(&target.tag)
+            })
+        })
+    });
+    let (Some(daemon_target), None) = (daemon_target, &kept) else {
+        let (daemon_bin, daemon_tag, status) = if let Some((binary, tag)) = kept {
+            let detail = tag.as_ref().map_or_else(
+                || "Keeping installed gateway".into(),
+                |tag| format!("Keeping {tag}"),
+            );
+            (Some(binary), tag, StepStatus::Done(detail))
+        } else {
+            warnings.push(
+                "No daemon release is published for this platform yet. Run `hexu install` when a build is available.".into(),
+            );
+            (None, None, StepStatus::Skipped("No build for this platform".into()))
+        };
         on_event(ProgressEvent::Step {
             component: Component::Daemon,
-            status: StepStatus::Skipped("Not published yet".into()),
+            status,
         });
-        warnings.push(
-            "No daemon release is published for this platform yet. Installed hexu and hexu-ui; run `hexu install` once a daemon release is published.".into(),
-        );
-        let ui_installed = if let Some((staged, stored, ui_tag)) = staged_ui {
-            let ui_dir = opt_dir.join("hexu-ui");
-            fs_ops::mkdir(&ui_dir)?;
-            let ui_dest = ui_dir.join(stored);
-            fs_ops::replace_executable(staged, &ui_dest)?;
-            fs_ops::write_private(&ui_dir.join(".hexu-ui-tag"), format!("{ui_tag}\n"))?;
-            link_ui_launcher(&opt_dir, &bin_dir, &ui_dest, warnings)?;
-            Some(ui_dest)
-        } else {
-            None
+        let ui_dir = daemon_bin
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| opt_dir.join("hexu-ui"), Path::to_path_buf);
+        let ui_installed = match desktop {
+            Some(app) if app.downloaded => Some(app.place(&ui_dir)?),
+            Some(app) => Some(app.executable.clone()),
+            None => None,
         };
+        if let Some(path) = &ui_installed {
+            link_ui_launcher(&opt_dir, &bin_dir, path, warnings)?;
+        }
         on_event(ProgressEvent::OverallPercent(0.85));
-        return Ok((None, None, ui_installed));
+        return Ok((daemon_bin, daemon_tag, ui_installed));
     };
 
-    check_cancelled(cancelled)?;
     if fs_ops::is_foreign_launcher(&opt_dir, &bin_dir, "hexu-server") {
         return Err(InstallerError::new(
             "conflict",
@@ -640,12 +807,8 @@ fn install_daemon_and_place_ui(
         ));
     };
 
-    let mut ui_rel_name = None;
-    if let Some((staged, stored, ui_tag)) = staged_ui {
-        let target = files.join(stored);
-        fs_ops::replace_executable(staged, &target)?;
-        fs_ops::write_private(&files.join(".hexu-ui-tag"), format!("{ui_tag}\n"))?;
-        ui_rel_name = Some(stored.to_owned());
+    if let Some(app) = desktop {
+        app.place(&files)?;
     }
 
     fs_ops::write_private(&files.join(".hexu-tag"), format!("{}\n", daemon_target.tag))?;
@@ -671,13 +834,13 @@ fn install_daemon_and_place_ui(
         warnings,
     )?;
 
-    let ui_installed = if let Some(stored) = ui_rel_name {
+    let ui_installed = if let Some(app) = desktop {
         let active_dir = if cfg!(windows) {
             final_dir.clone()
         } else {
             opt_dir.join("current")
         };
-        let ui_dest = active_dir.join(stored);
+        let ui_dest = active_dir.join(app.stored);
         link_ui_launcher(&opt_dir, &bin_dir, &ui_dest, warnings)?;
         Some(ui_dest)
     } else {
@@ -775,52 +938,22 @@ pub fn run_install(
     let DiscoveredReleases { hexu, ui, daemon } = net.discover_releases()?;
     check_cancelled(cancelled)?;
 
-    let cli_target = hexu.ok_or_else(|| {
-        InstallerError::new(
-            "not_found",
-            format!("no release found for {}", net::hexu_asset()),
-        )
-        .hint("check https://github.com/hexuai/hexu-cli/releases and retry later")
-    })?;
-
-    let hexu_exe = install_cli(net, &cli_target, &bin_dir, cancelled, &mut on_event)?;
+    let (hexu_exe, hexu_tag) = install_cli(net, hexu, &bin_dir, cancelled, &mut on_event)?;
 
     let mut warnings = Vec::new();
     let ui_stage_dir = tempfile::tempdir_in(&config.prefix)?;
-    let staged_ui = match (ui, net::ui_asset()) {
-        (Some(ui_target), Some((_, stored))) if !stored.ends_with(".app") => {
-            let staged_path = download_ui_staged(
-                net,
-                &ui_target,
-                ui_stage_dir.path(),
-                stored,
-                cancelled,
-                &mut on_event,
-            )?;
-            Some((staged_path, stored, ui_target.tag))
-        }
-        _ => {
-            on_event(ProgressEvent::Step {
-                component: Component::Ui,
-                status: StepStatus::Skipped("Not available for this platform".into()),
-            });
-            on_event(ProgressEvent::OverallPercent(0.60));
-            None
-        }
-    };
+    let desktop = prepare_desktop(net, ui, &opt_dir, ui_stage_dir.path(), cancelled, &mut on_event)?;
 
     let (daemon_exe, daemon_tag, ui_exe) = install_daemon_and_place_ui(
         net,
         daemon.as_ref(),
-        staged_ui
-            .as_ref()
-            .map(|(path, stored, tag)| (path.as_path(), *stored, tag.as_str())),
+        desktop.as_ref(),
         config,
         cancelled,
         &mut warnings,
         &mut on_event,
     )?;
-    let ui_tag = staged_ui.map(|(_, _, tag)| tag);
+    let ui_tag = desktop.and_then(|app| app.tag);
 
     check_cancelled(cancelled)?;
     on_event(ProgressEvent::Headline("Finishing setup".into()));
@@ -844,11 +977,20 @@ pub fn run_install(
     // The link may be new, and hexu uses its own name for the home.
     let home = layout.rebase(&config.paseo_home);
 
-    let path_updated = match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
-        Ok(changed) => changed,
-        Err(err) => {
-            warnings.push(err.message);
-            false
+    let user_path = if config.skip_system_integration || !cfg!(windows) {
+        UserPathStatus::Skipped
+    } else {
+        match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
+            Ok(true) => UserPathStatus::Added,
+            Ok(false) => UserPathStatus::AlreadyPresent,
+            Err(err) => {
+                warnings.push(format!(
+                    "Could not add {} to your PATH. Add it manually or rerun the installer. {}",
+                    bin_dir.display(),
+                    err.message
+                ));
+                UserPathStatus::Failed
+            }
         }
     };
 
@@ -869,16 +1011,14 @@ pub fn run_install(
     drop(lock);
     seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
 
-    let summary = if path_updated {
-        "PATH and shortcuts updated".into()
-    } else if config.skip_system_integration || !cfg!(windows) {
-        "Configured".into()
+    let summary = if warnings.is_empty() {
+        "Setup complete"
     } else {
-        "Already on PATH".into()
+        "Completed with warnings"
     };
     on_event(ProgressEvent::Step {
         component: Component::Integration,
-        status: StepStatus::Done(summary),
+        status: StepStatus::Done(summary.into()),
     });
     on_event(ProgressEvent::Headline("hexu is installed".into()));
     on_event(ProgressEvent::OverallPercent(1.0));
@@ -887,21 +1027,22 @@ pub fn run_install(
         prefix: config.prefix.clone(),
         bin_dir,
         hexu_exe,
-        hexu_tag: cli_target.tag,
+        hexu_tag,
         ui_exe,
         ui_tag,
         daemon_exe,
         daemon_tag,
-        path_updated,
+        user_path,
         shortcut_path,
         url_handlers_registered,
         warnings,
     })
 }
 
-pub fn launch_ui(ui_exe: &Path) -> Result {
+pub fn launch_ui(ui_exe: &Path, prefix: &Path) -> Result {
     let mut cmd = Command::new(ui_exe);
-    cmd.stdin(Stdio::null())
+    cmd.env("HEXU_PREFIX", prefix)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
@@ -978,6 +1119,7 @@ pub fn run_headless(args: &Args) -> i32 {
             if let Some(daemon_tag) = &outcome.daemon_tag {
                 println!("  hexu-server: {daemon_tag}");
             }
+            println!("  User PATH:   {}", outcome.user_path.description());
             for warning in &outcome.warnings {
                 eprintln!("warning: {warning}");
             }
@@ -995,7 +1137,7 @@ pub fn run_headless(args: &Args) -> i32 {
                     true
                 };
                 if should_launch {
-                    if let Err(err) = launch_ui(ui_exe) {
+                    if let Err(err) = launch_ui(ui_exe, &outcome.prefix) {
                         eprintln!("warning: {err}");
                     }
                 }
@@ -1026,6 +1168,11 @@ mod tests {
         assert!(eq.headless);
 
         assert!(Args::parse(["--dir"]).is_err());
+        assert!(Args::parse(["--dir", "--no-launch"]).is_err());
+        assert_eq!(
+            Args::parse(["--dir=--scratch"]).unwrap().dir,
+            Some(PathBuf::from("--scratch"))
+        );
         assert!(Args::parse(["--dir="]).is_err());
         assert!(Args::parse(["--unknown"]).is_err());
     }
@@ -1073,12 +1220,21 @@ mod tests {
             ui_tag: Some("hexu-ui-v1.2.0".into()),
             daemon_exe: Some(PathBuf::from(r"C:\Users\Alex\.local\opt\hexu\hexu-server.exe")),
             daemon_tag: Some("hexu-server-v0.24.0".into()),
-            path_updated: true,
+            user_path: UserPathStatus::Added,
             shortcut_path: Some(PathBuf::from(r"C:\Users\Alex\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\hexu.lnk")),
             url_handlers_registered: true,
             warnings: Vec::new(),
         };
         let rows = done_summary_rows(&outcome);
+        for (status, expected) in [
+            (UserPathStatus::Added, "Added. Open a new terminal to use hexu."),
+            (UserPathStatus::AlreadyPresent, "Already configured"),
+            (UserPathStatus::Skipped, "Skipped"),
+            (UserPathStatus::Failed, "Could not update PATH"),
+        ] {
+            let outcome = InstallOutcome { user_path: status, ..outcome.clone() };
+            assert!(done_summary_rows(&outcome).contains(&("User PATH", expected.into())));
+        }
         assert!(
             rows.iter()
                 .any(|(k, v)| *k == "hexu-server" && v == "hexu-server-v0.24.0"),

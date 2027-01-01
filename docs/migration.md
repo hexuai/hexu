@@ -120,7 +120,7 @@ hexu --version
 hexu-ui --version
 ```
 
-The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/server/paseo` to an existing `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and universal macOS DMG) are consolidated in [hexuai/hexu Releases](https://github.com/hexuai/hexu/releases) and linked directly from [hexu.ai](https://hexu.ai), while raw component binaries live in `hexuai/hexu-cli`, `hexuai/hexu-ui`, and `hexuai/hexu-server`.
+The installer installs `hexu`, `hexu-ui`, and `hexu-server` with precompiled built-in plugins. It links `~/.hexu/server/paseo` to an existing `~/.paseo`. For standalone downloads, see [release tracks](releases/releases.md#release-tracks).
 
 ### Windows
 
@@ -248,14 +248,30 @@ hexu service install
 hexu start
 ```
 
-### Windows
+### Windows sign-in tasks
 
-Stop any running legacy `paseo` daemon (`paseo stop`), then register and start the Hexu service:
+Run `hexu migrate --dry-run` to inspect enabled sign-in tasks that launch Paseo. Apply the reported `schtasks.exe /Change ... /Disable` command in PowerShell for the task you are replacing. If task inspection is unavailable, find the sign-in task in Task Scheduler by checking its **Actions** tab, then disable it there. Keep the task for rollback.
+
+Stop the legacy daemon, register the Hexu sign-in task, and start Hexu:
 
 ```powershell
+paseo daemon stop
 hexu service install
 hexu start
 ```
+
+If the `hexu` task already exists, use `hexu service enable` in place of `hexu service install`. To restore Paseo, stop Hexu with `hexu stop`, disable its sign-in task with `hexu service disable`, then use the `/Enable` command shown in the migration report or enable the previous task in Task Scheduler. Start Paseo with `paseo daemon start`.
+
+#### Restore the original Alias plugin
+
+After switching to upstream Paseo, Doctor may report missing entry points for Hexu’s bundled `alias` plugin. Upstream Paseo 0.23.3 loads the original `paseo-alias` source, which has TypeScript entry points and uses the legacy settings file.
+
+1. Stop the daemon using the shared home. Find the home in `hexu status` and make a copy of its `config.json`.
+2. Use the original `paseo-alias` checkout with `index.server.ts` and `index.client.tsx`. If you need a source copy, extract [Alias v0.2.1](https://github.com/maci0/paseo-alias/tree/v0.2.1) outside the shared `plugins` directory.
+3. In `config.json`, set `plugins.alias.enabled` to `false` and add or restore a `paseo-alias` entry under `plugins`. Set its `source` to `directory`, its `path` to the absolute checkout path, and its `enabled` field to `true`. Keep the other plugin entries and `pluginsEnabled` value. On Windows, use forward slashes in the JSON path or escape each backslash.
+4. Start upstream Paseo on the shared home. Run `paseo plugin ls paseo-alias` and check that its status is `running`. Alias reads `plugin-settings/paseo-alias/aliases.json` in place. Keep that file and `plugin-settings/alias/aliases.json` where they are. Use the configuration change for this handoff because upstream Paseo can delete settings when you remove a plugin.
+
+To switch back, stop Paseo and restore the two Alias entries from the saved configuration before starting Hexu. Keep any unrelated configuration changes made since the backup.
 
 ---
 
@@ -273,7 +289,7 @@ Confirm:
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
 3. Bundled plugins start cleanly with zero runtime native compilation (`~/.hexu/server/paseo/native-plugins` stays empty).
 4. Open Manager chat and confirm your saved memories from `~/.hexu/server/paseo/plugin-data/manager/memory.json` are present.
-5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
+5. Check the [installed gateway release](releases/releases.md#release-tracks) in `hexu status`. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
 
 ---
 
