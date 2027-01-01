@@ -14,7 +14,10 @@ Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-u
 
 ### Installed files
 
-Default prefix `~/.local` (keep `HEXU_PREFIX` set for later `hexu` calls if changed):
+The default prefix is `~/.local`. A managed install's `<prefix>/bin/hexu`
+uses its own prefix, including after `hexu remove`. Set `HEXU_PREFIX` to
+target a different prefix explicitly.
+
 - Server bundle: `<prefix>/opt/hexu/paseo-<backend-version>-porffor-<host>/` contains `hexu-server` and the `hexu-paseo` executable and helpers.
 - Commands: `<prefix>/bin/hexu` manages the bundle. `<prefix>/bin/hexu-server` runs the active server release. An existing `<prefix>/bin/hexud`, its former name, keeps working, but new installs have none. The installer can add `bin/paseo` on fresh or migrated homes (`.cmd` on Windows).
 - Linux/Windows UI: `<prefix>/bin/hexu-ui` + `hexu.desktop` (Linux), `<prefix>/bin/hexu-ui.cmd` (Windows)

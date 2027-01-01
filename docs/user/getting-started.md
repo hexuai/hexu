@@ -14,7 +14,7 @@ Install `hexu`, `hexu-server` and `hexu-ui`.
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
-Follow the printed shell setup commands before running `hexu`. For a custom install, keep the same `HEXU_PREFIX` in shells where you use it.
+Follow the printed shell setup commands before running `hexu`. For a custom install, put its `bin` directory on your `PATH` so your shell selects that install's `hexu` command.
 
 If the installer reports that a server build is unavailable, use the desktop app to [connect to an existing backend](#connect-to-an-existing-backend), or run the printed retry command once a build ships.
 
