@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { Entry } from "../shared/types";
-import type { Binding, Guest, Tree } from "./drivers";
+import type { Binding, Folder, Guest, Tree } from "./drivers";
 
 export interface Session {
   provider: string;
@@ -27,16 +27,17 @@ export interface Session {
   env: Record<string, string>;
 }
 export interface Saved extends Entry {
-  version: 1;
+  version: 1 | 2;
   boot: string;
   tree?: Tree;
   session?: Session;
   machine?: Binding;
+  snapshot?: { sha256: string; labels: Record<string, string>; createdAt: number; folders: Folder[] };
   guest?: Guest;
   checkpointPath: string;
 }
 export function summary(r: Saved): Entry {
-  const { version, boot, tree, session, machine, guest, checkpointPath, ...entry } = r;
+  const { version, boot, tree, session, machine, snapshot, guest, checkpointPath, ...entry } = r;
   return entry;
 }
 function directory(path: string) {
@@ -107,7 +108,8 @@ export class Store {
     const file = join(path, "manifest.json");
     if (!lstatSync(file).isFile()) throw Error("Invalid checkpoint");
     const r = JSON.parse(readFileSync(file, "utf8")) as Saved;
-    if (r.version !== 1 || r.agentId !== id || r.checkpointPath !== path) throw Error("Unknown checkpoint");
+    if ((r.version !== 1 && r.version !== 2) || r.agentId !== id || r.checkpointPath !== path)
+      throw Error("Unknown checkpoint");
     return r;
   }
   all() {

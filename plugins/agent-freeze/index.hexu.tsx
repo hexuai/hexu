@@ -78,6 +78,9 @@ function FreezePage() {
                 {r.timestamp} · {preview(r.treePids)}
               </Text>
               {r.reason ? <Text>{r.reason}</Text> : null}
+              {r.kind === "microvm-snapshot" ? (
+                <Text>Restoring a stopped machine replaces its disks with the saved image.</Text>
+              ) : null}
               <Row style={{ gap: 8 }}>
                 {r.status === "frozen" || r.status === "checkpointed" ? (
                   <Button
@@ -109,6 +112,9 @@ function FreezePage() {
               <Text muted>
                 {a.driver} · {preview(a.treePids)}
               </Text>
+              {a.disk === "microvm-snapshot" ? (
+                <Text>Stop external writes first. Disk restore can replay writes to shared folders.</Text>
+              ) : null}
               <Row style={{ gap: 8 }}>
                 {a.canPause !== false ? (
                   <Button

@@ -17,7 +17,7 @@ Pause a tagged agent or save it to disk. Live connections can time out. A sessio
 | windows-win32 | Suspend owned descendants through process handles. Optional `trim` requests working set eviction. |
 | macos-posix | Stop owned processes individually. Check creation times before signaling. |
 | linux-criu | Save an isolated Linux process image. Restore into a fresh PID namespace. |
-| microvm | Pause and resume a dedicated named machine. A portable snapshot also saves a separate checkpoint file. |
+| microvm | Pause a dedicated machine or restore a stopped machine from a portable snapshot. |
 
 **Memory** keeps RAM on the host for native agents. The driver stops parents first, repeats discovery until stable and resumes children first. PID reuse, changed membership or reboot can make a memory record stale. A VM pause uses the runtime's own recovery storage.
 
@@ -25,7 +25,13 @@ Pause a tagged agent or save it to disk. Live connections can time out. A sessio
 
 **CRIU image** requires Linux user and PID namespaces, ptrace access, CRIU, unshare, nsenter and setsid. Launch a file-backed, independently reconnectable worker with `hexu-agent-freeze launch PROGRAM ARGS...` in its tagged agent environment. Redirect output and errors to persistent files. The launcher disconnects stdin. This path uses namespace capabilities, never host root. The feature probe cannot guarantee that CRIU supports every descriptor. The dump uses `--unprivileged --shell-job --tcp-close --ghost-limit 16M`. The application must reconnect TCP. External daemon pipes, PTYs, shared Unix sockets and arbitrary provider IPC cannot be reattached by this plugin. Use session recovery for ordinary interactive agents.
 
-**Dedicated machines** require a trusted agent-to-machine association. The agent's `agent-freeze.machine` metadata supplies `name`, `owner`, `branchable` and optional `socket` and `overlay`. The runtime listing must independently match the namespaced `hexu-` name, `hexu-ui` owner label and `hexu-agent-id` label. Workspace sharing alone never authorizes suspension. Keep the named runtime storage and overlay for resume. The plugin never destroys machines.
+Internal pipes work when the tree holds both ends. After restore the helper can report different host PIDs. The plugin checks the process names and parent-child relationships before removing the image.
+
+**Dedicated machines** require a trusted agent-to-machine association. The agent's `agent-freeze.machine` metadata supplies `name`, `owner`, `branchable` and optional `socket` and `overlay`. The runtime listing must independently match the namespaced `hexu-` name, `hexu-ui` owner label and `hexu-agent-id` label. Workspace sharing alone never authorizes suspension. Start the machine with `--branchable` for snapshots. Memory and older pause-based disk records need the original runtime storage and overlay.
+
+**Disk resume replaces the stopped machine and its disks.** Suspend writes `machine.checkpoint`, stops the source and labels it with the image digest. Resume verifies the image and binding, removes the matching stopped source if present, then recreates the named machine with its saved identity and labels. Keep the machine under exclusive control until resume completes. If creation fails, keep the checkpoint and retry after correcting the cause.
+
+Quiesce external writes before suspension. The source can run while the runtime packages the checkpoint. Restoring can replay those writes. Host folders stay outside the image. Keep them at the same paths with the same access modes. Only direct read-only and read-write directory mounts are supported.
 
 ## Linux guests
 
@@ -41,4 +47,4 @@ The daemon owns `plugin-data/agent-freeze/checkpoints/<agentId>/` under its data
 
 ## Verification
 
-In a disposable, non-root environment run `cargo test --locked --manifest-path server/Cargo.toml`, `cargo build --locked --manifest-path server/Cargo.toml` and `bun test tests`. Set `TEST_CGROUP` to an empty writable delegated leaf to require freezer coverage. For isolated Linux image checks, compile `cc tests/fixture.c -o server/target/debug/tree` and set `TEST_CRIU=1`.
+In a disposable, non-root environment run `cargo test --locked --manifest-path server/Cargo.toml`, `cargo build --locked --manifest-path server/Cargo.toml` and `bun test tests`. Set `TEST_CGROUP` to an empty writable delegated leaf to require freezer coverage. For isolated Linux image checks, compile `cc tests/fixture.c -o server/target/debug/tree` and run `TEST_CRIU=1 bun test tests`. The fixture checks seven processes across three levels with bidirectional pipes, open append files and in-memory counters.
