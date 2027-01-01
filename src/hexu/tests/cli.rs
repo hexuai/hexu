@@ -1504,12 +1504,26 @@ fn skills_hexu_embedded_catalog_install_update_and_remove() {
         "hexu-help",
         "hexu-plugin",
         "hexu-tidy",
+        "hexu-ui",
     ] {
         let row = skill_status(&listed, name)
             .unwrap_or_else(|| panic!("expected bundled skill {name}"));
         assert_eq!(row["status"], "available");
         assert_eq!(row["source"], "bundled");
     }
+
+    assert_eq!(
+        f.data(&["skills", "install", "hexu-ui", "--json"])["installed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        read(f.path(".agents/skills/hexu-ui/SKILL.md")),
+        include_str!("../../../native/hexu-ui/skills/hexu-ui/SKILL.md")
+    );
+    assert!(f.path(".agents/skills/hexu-ui/.hexu-managed-files.json").is_file());
 
     assert_eq!(
         f.data(&["skills", "install", "hexu", "--json"])["installed"]

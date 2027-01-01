@@ -1,7 +1,7 @@
 //! Local copies of the skills shipped by hexu-ui and the active hexu release.
 
 use super::catalog::{
-    CORE_SKILL_FILES, LEGACY_SKILL_ALIASES, MANIFESTS, is_manifest_file, is_release_skill,
+    LEGACY_SKILL_ALIASES, MANIFESTS, is_manifest_file, is_release_skill,
 };
 use super::{HOME_ROOTS, ROOTS, SKILL_FILES, exchange};
 use crate::display::home_relative;
@@ -94,16 +94,6 @@ impl Check {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => check.errors.push(format!("{}: {e}", bundle.display())),
-        }
-        let mut core = BTreeMap::<String, Files>::new();
-        for (path, bytes) in CORE_SKILL_FILES {
-            let (name, file) = path.split_once('/').unwrap();
-            core.entry(name.into())
-                .or_default()
-                .insert(file.into(), bytes.to_vec());
-        }
-        for (name, files) in core {
-            catalog.entry(name).or_insert(files);
         }
         for &(legacy, canonical) in LEGACY_SKILL_ALIASES {
             if !catalog.contains_key(legacy)

@@ -1,5 +1,9 @@
 /// The files of the bundled skills, by their path in a skills directory.
-pub(crate) const SKILL_FILES: [(&str, &[u8]); 7] = [
+pub(crate) const SKILL_FILES: [(&str, &[u8]); 8] = [
+    (
+        "hexu-ui/SKILL.md",
+        include_bytes!("../../skills/hexu-ui/SKILL.md"),
+    ),
     (
         "hexu-ui-tabbar/SKILL.md",
         include_bytes!("../../skills/hexu-ui-tabbar/SKILL.md"),
@@ -52,35 +56,6 @@ pub(crate) const ROOTS: &[&str] = &[
     ".kiro/skills",
     ".copilot/skills",
     ".microagent/skills",
-];
-
-/// Core Hexu orchestration, help, and plugin skills shipped in the repository root.
-#[allow(dead_code)]
-pub(crate) const CORE_SKILL_FILES: [(&str, &[u8]); 6] = [
-    (
-        "hexu/SKILL.md",
-        include_bytes!("../../../../skills/hexu/SKILL.md"),
-    ),
-    (
-        "hexu-advisor/SKILL.md",
-        include_bytes!("../../../../skills/hexu-advisor/SKILL.md"),
-    ),
-    (
-        "hexu-committee/SKILL.md",
-        include_bytes!("../../../../skills/hexu-committee/SKILL.md"),
-    ),
-    (
-        "hexu-handoff/SKILL.md",
-        include_bytes!("../../../../skills/hexu-handoff/SKILL.md"),
-    ),
-    (
-        "hexu-help/SKILL.md",
-        include_bytes!("../../../../skills/hexu-help/SKILL.md"),
-    ),
-    (
-        "hexu-plugin/SKILL.md",
-        include_bytes!("../../../../skills/hexu-plugin/SKILL.md"),
-    ),
 ];
 
 /// Renamed bundled skills mapped from their legacy name to their current canonical name.

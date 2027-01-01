@@ -3779,6 +3779,7 @@ mod tests {
             "hexu-help",
             "hexu-plugin",
             "hexu-tidy",
+            "hexu-ui",
             "hexu-ui-plugin",
             "paseo",
             "paseo-advisor",
@@ -3808,15 +3809,25 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&home);
-        let hexu = home.join(".agents/skills/hexu");
+        let bundle = home.join("release/skills");
+        let advisor_src = bundle.join("hexu-advisor");
+        let hexu_ui = home.join(".agents/skills/hexu-ui");
+        let advisor = home.join(".agents/skills/hexu-advisor");
         let legacy_tidy = home.join(".claude/skills/paseo-tidy");
         let unrelated = home.join(".agents/skills/custom-third-party");
-        for dir in [&hexu, &legacy_tidy, &unrelated] {
+        for dir in [&advisor_src, &hexu_ui, &advisor, &legacy_tidy, &unrelated] {
             fs::create_dir_all(dir).unwrap();
         }
-        fs::write(hexu.join("SKILL.md"), "old hexu").unwrap();
+        fs::write(advisor_src.join("SKILL.md"), "current advisor").unwrap();
+        fs::write(hexu_ui.join("SKILL.md"), "old hexu-ui").unwrap();
         fs::write(
-            hexu.join(".hexu-managed-files.json"),
+            hexu_ui.join(".hexu-managed-files.json"),
+            r#"{"version":1,"files":{"SKILL.md":"old"}}"#,
+        )
+        .unwrap();
+        fs::write(advisor.join("SKILL.md"), "old advisor").unwrap();
+        fs::write(
+            advisor.join(".hexu-managed-files.json"),
             r#"{"version":1,"files":{"SKILL.md":"old"}}"#,
         )
         .unwrap();
@@ -3829,22 +3840,34 @@ mod tests {
         .unwrap();
         fs::write(unrelated.join("SKILL.md"), "third party").unwrap();
 
-        let check = bundled::Check::scan(&home, &home.join("no-release"));
-        assert_eq!(check.installed, 2);
-        assert_eq!(check.outdated_count(), 2);
+        let check = bundled::Check::scan(&home, &bundle);
+        assert_eq!(check.installed, 3);
+        assert_eq!(check.outdated_count(), 3);
         let after = check.update();
         assert!(after.errors.is_empty(), "{:?}", after.errors);
-        assert_eq!(after.updated, 2);
+        assert_eq!(after.updated, 3);
         assert!(after.outdated.is_empty());
 
         assert_eq!(
-            fs::read(hexu.join("SKILL.md")).unwrap(),
-            include_bytes!("../../../skills/hexu/SKILL.md")
+            fs::read(hexu_ui.join("SKILL.md")).unwrap(),
+            include_bytes!("../skills/hexu-ui/SKILL.md")
         );
-        let hexu_manifest: Value =
-            serde_json::from_slice(&fs::read(hexu.join(".hexu-managed-files.json")).unwrap())
+        let hexu_ui_manifest: Value =
+            serde_json::from_slice(&fs::read(hexu_ui.join(".hexu-managed-files.json")).unwrap())
                 .unwrap();
-        assert_eq!(hexu_manifest["files"]["SKILL.md"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            hexu_ui_manifest["files"]["SKILL.md"].as_str().unwrap().len(),
+            64
+        );
+
+        assert_eq!(fs::read(advisor.join("SKILL.md")).unwrap(), b"current advisor");
+        let advisor_manifest: Value =
+            serde_json::from_slice(&fs::read(advisor.join(".hexu-managed-files.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            advisor_manifest["files"]["SKILL.md"].as_str().unwrap().len(),
+            64
+        );
 
         assert_eq!(
             fs::read(legacy_tidy.join("SKILL.md")).unwrap(),

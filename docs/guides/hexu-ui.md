@@ -188,6 +188,7 @@ For offline installation and scripted updates, see [manage local skills](daemon.
 **Settings → Skills**: **Install hexu skills** (local Linux/macOS) and **Install built-in skills** (daemon).
 
 - [hexu](../../skills/hexu/SKILL.md), [hexu-advisor](../../skills/hexu-advisor/SKILL.md), [hexu-committee](../../skills/hexu-committee/SKILL.md), [hexu-handoff](../../skills/hexu-handoff/SKILL.md), [hexu-help](../../skills/hexu-help/SKILL.md), [hexu-plugin](../../skills/hexu-plugin/SKILL.md): core Hexu orchestration, help, and plugin skills (with `paseo` / `paseo-*` backwards compatibility).
+- [hexu-ui](../../native/hexu-ui/skills/hexu-ui/SKILL.md): desktop guide covering Manager actions, Visual Ask, Computer Use, split panes, embedded browser, Arena, Hive, Kanban, themes, and shortcuts.
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
 - [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt Paseo plugin UIs (Bun, Node.js, repo checkout).
 - [hexu-tidy](../../native/hexu-ui/skills/hexu-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun; keeps existing `paseo-tidy` installs updatable).
