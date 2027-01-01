@@ -381,7 +381,17 @@ if (process.env.TEST_CRIU)
     console.log("dumped", before, "bytes", saved.size, "gone", saved.treePids);
     await until(() => worker.exitCode !== null || worker.signalCode !== null);
     expect(last()).toEqual(before);
-    await new Service(new Store(join(dir, "data"))).resume(client(), tag);
+    // A retry must ignore the previous log and wait even if CRIU takes
+    // longer than three seconds to start restoring descendants.
+    writeFileSync(join(store.path(tag), "restore.log"), "Restore finished successfully. Tasks resumed.\n");
+    const path = process.env.PATH!;
+    writeFileSync(join(dir, "criu"), '#!/bin/sh\nPATH=${PATH#*:}\nsleep 3.2\nexec criu "$@"\n', { mode: 0o700 });
+    process.env.PATH = dir + ":" + path;
+    try {
+      await new Service(new Store(join(dir, "data"))).resume(client(), tag);
+    } finally {
+      process.env.PATH = path;
+    }
     await until(() => last().every(([, n], i) => n > before[i][1] + 1));
     const after = last();
     console.log("restored", after);

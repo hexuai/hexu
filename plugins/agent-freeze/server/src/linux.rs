@@ -1,9 +1,11 @@
 use super::*;
 use std::{
     fs,
+    io::{Read, Seek, SeekFrom},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Instant,
 };
 
 fn group(pid: u32) -> Option<PathBuf> {
@@ -248,6 +250,20 @@ pub fn dump(tree: &[Member], dir: &str) -> Result<()> {
     Ok(())
 }
 
+fn restore_finished(log: &Path) -> Result<bool> {
+    let mut file = match fs::File::open(log) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    // Large trees produce verbose logs. The completion line precedes final stats.
+    let offset = file.metadata()?.len().saturating_sub(8192);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    Ok(String::from_utf8_lossy(&tail).contains("Restore finished successfully"))
+}
+
 // Keep namespace PID 1 alive until the last dump helper exits. Its environment
 // must not carry the agent tag or it would be mistaken for the agent root.
 pub fn namespace(args: &[String]) -> Result<()> {
@@ -279,8 +295,15 @@ exit $rc"#,
         return Err(cmd.exec().into());
     }
     let path = args.get(2).context("Missing image path")?;
+    let log = Path::new(path).join("restore.log");
+    match fs::remove_file(&log) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
     let mut child = cmd
         .args([
+            "--kill-child",
             "criu",
             "restore",
             "--no-default-config",
@@ -298,19 +321,23 @@ exit $rc"#,
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    for _ in 0..150 {
+    // Foreground CRIU keeps PID 1 alive. Wait for the whole restore, leaving
+    // time for cleanup before the caller's 120 second command deadline.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
         ensure!(
             child.try_wait()?.is_none(),
             "CRIU restore failed. Inspect restore.log"
         );
-        if fs::read_to_string(Path::new(path).join("restore.log"))
-            .unwrap_or_default()
-            .contains("Restore finished successfully")
-        {
-            return Ok(());
+        match restore_finished(&log) {
+            Ok(true) => return Ok(()),
+            Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
+            result => {
+                child.kill()?;
+                child.wait()?;
+                result?;
+                bail!("CRIU restore timed out. Inspect restore.log")
+            }
         }
-        thread::sleep(Duration::from_millis(20));
     }
-    // Foreground CRIU keeps the namespace alive. The caller checks the restored tree.
-    Ok(())
 }
