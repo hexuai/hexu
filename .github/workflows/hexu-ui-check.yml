@@ -43,7 +43,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             cargo: cargo xwin
     name: check (${{ matrix.name }})
-    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event.pull_request.head.repo.full_name == github.repository || matrix.name == 'windows' && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     # A build without a cache takes over half an hour on the self-hosted runners.
     timeout-minutes: 60
     env:
@@ -56,7 +56,7 @@ jobs:
         working-directory: /
         run: |
           folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
-          if [ "$GITHUB_WORKSPACE" != "$folder" ]; then
+          if [ "$GITHUB_WORKSPACE" != "$folder" ] && ! mountpoint -q "$folder"; then
             mkdir -p "$folder"
             sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
           fi
@@ -70,11 +70,17 @@ jobs:
       - name: Install Linux system libraries
         if: matrix.name == 'linux'
         run: |
-          sudo rm -f /var/lib/man-db/auto-update # it would index the manuals again
-          (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          apt_pid=
+          if ! dpkg -s pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo rm -f /var/lib/man-db/auto-update # it would index the manuals again
+            (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
+            apt_pid=$!
+          fi
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-          wait $! || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          if [ -n "$apt_pid" ]; then
+            wait "$apt_pid" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          fi
       - uses: ./.github/actions/cargo-cache
         with:
           crate: hexu-ui

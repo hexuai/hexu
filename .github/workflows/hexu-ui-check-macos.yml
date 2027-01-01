@@ -95,7 +95,7 @@ jobs:
   sdk-free-build:
     name: Check ${{ inputs.sdk_free_product != 'native' && inputs.sdk_free_product || 'hexu-ui' }} on Linux for macOS (${{ matrix.cpu }})
     if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product != 'native'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     continue-on-error: true
     strategy:
@@ -106,6 +106,8 @@ jobs:
       PRODUCT: ${{ inputs.sdk_free_product || 'hexu-ui' }}
       TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      # Avoid OOM SIGKILL during aarch64-apple-darwin fat LTO linking on self-hosted runners.
+      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:

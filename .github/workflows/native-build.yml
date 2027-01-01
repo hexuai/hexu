@@ -128,7 +128,7 @@ jobs:
     name: Package hexu-ui for ${{ matrix.label }}
     needs: plan
     if: ${{ !inputs.macos && needs.plan.outputs.hexu-ui == 'true' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -245,25 +245,37 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           # The build of hexu-ui runs meanwhile.
           cat > "$RUNNER_TEMP/flatpak.sh" <<'EOF'
-          sudo apt-get update &&
-            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers &&
-            flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
+          set -e
+          if ! dpkg -s squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers
+          fi
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          if ! flatpak info --user org.freedesktop.Platform//26.08 >/dev/null 2>&1 || ! flatpak info --user org.freedesktop.Sdk//26.08 >/dev/null 2>&1; then
             flatpak install --user -y --noninteractive flathub \
               org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-          echo $? > "$RUNNER_TEMP/flatpak.status"
+          fi
+          echo 0 > "$RUNNER_TEMP/flatpak.status"
           EOF
-          nohup bash "$RUNNER_TEMP/flatpak.sh" > "$RUNNER_TEMP/flatpak.log" 2>&1 &
+          nohup bash -c 'bash "$RUNNER_TEMP/flatpak.sh" || echo $? > "$RUNNER_TEMP/flatpak.status"' > "$RUNNER_TEMP/flatpak.log" 2>&1 &
       - name: Install what records the profile of hexu-ui (Linux)
         if: ${{ runner.os == 'Linux' && !inputs.quick }}
         run: |
           rustup component add llvm-tools
-          cd "$RUNNER_TEMP"
-          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
-          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
-          unzip -q bun.zip
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          bun_zip="$tools_dir/bun-v1.5.0-linux-x64.zip"
+          bun_sha256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+          if ! [[ -f "$bun_zip" ]] || ! printf '%s  %s\n' "$bun_sha256" "$bun_zip" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/bun.XXXXXX")
+            curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o "$tmp"
+            printf '%s  %s\n' "$bun_sha256" "$tmp" | sha256sum --check
+            mv -f "$tmp" "$bun_zip"
+          fi
+          unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Prepare the Flatpak runtime
         if: runner.os == 'Linux'
@@ -478,7 +490,7 @@ jobs:
   hexu-ui-tests:
     name: Test the optimized hexu-ui
     if: ${{ !inputs.macos && !inputs.quick && !inputs.hexu_ui_only }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -486,15 +498,24 @@ jobs:
           persist-credentials: false
       - name: Install Rust and system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers
+          if ! dpkg -s build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers
+          fi
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          cd "$RUNNER_TEMP"
-          curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o zig.tar.xz
-          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a zig.tar.xz | sha256sum -c -
-          tar -xf zig.tar.xz
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          archive="$tools_dir/zig-x86_64-linux-0.17.1.tar.xz"
+          zig_sha256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$zig_sha256" "$archive" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/zig.XXXXXX")
+            curl -fsSL --retry 3 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$tmp"
+            printf '%s  %s\n' "$zig_sha256" "$tmp" | sha256sum --check
+            mv -f "$tmp" "$archive"
+          fi
+          tar -xf "$archive" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
       - uses: ./.github/actions/zig-cache
         with:
@@ -527,7 +548,7 @@ jobs:
     needs: plan
     if: ${{ !inputs.macos && !inputs.hexu_ui_only && needs.plan.outputs.porffor == 'true' }}
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.host == 'linux-x64' && vars.HEXU_SORTIE_RUNNER == '1' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -554,7 +575,7 @@ jobs:
         working-directory: /
         run: |
           folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
-          if [ "$GITHUB_WORKSPACE" != "$folder" ]; then
+          if [ "$GITHUB_WORKSPACE" != "$folder" ] && ! mountpoint -q "$folder"; then
             mkdir -p "$folder"
             sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
           fi
@@ -573,8 +594,10 @@ jobs:
           case "$RUNNER_OS" in
             Linux)
               rustup target add x86_64-unknown-linux-musl
-              sudo apt-get update
-              sudo apt-get install -y musl-tools
+              if ! command -v musl-gcc >/dev/null; then
+                sudo apt-get update
+                sudo apt-get install -y musl-tools
+              fi
               echo HEXU_RUST_TARGET=x86_64-unknown-linux-musl >> "$GITHUB_ENV"
               ;;
             Windows) rustup target add x86_64-pc-windows-msvc ;;

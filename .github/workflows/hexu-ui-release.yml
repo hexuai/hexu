@@ -20,7 +20,7 @@ env:
 jobs:
   hexu-ui:
     name: Package hexu-ui for ${{ matrix.label }}
-    runs-on: ${{ matrix.host == 'windows-x64' && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -28,7 +28,6 @@ jobs:
         include:
           - host: linux-x64
             label: Linux x64
-            runner: ubuntu-24.04
             zig: x86_64-linux
             zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
             rust_targets: x86_64-unknown-linux-gnu
@@ -115,13 +114,17 @@ jobs:
       - name: Install packaging tools (Linux)
         if: matrix.host == 'linux-x64'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb weston
+          if ! dpkg -s squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb weston >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb weston
+          fi
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+          if ! flatpak info --user org.freedesktop.Platform//26.08 >/dev/null 2>&1 || ! flatpak info --user org.freedesktop.Sdk//26.08 >/dev/null 2>&1; then
+            flatpak install --user -y --noninteractive flathub \
+              org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+          fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.host == 'linux-x64' && github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
         with:
@@ -131,10 +134,17 @@ jobs:
         if: matrix.host == 'linux-x64'
         run: |
           rustup component add llvm-tools
-          cd "$RUNNER_TEMP"
-          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
-          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
-          unzip -q bun.zip
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          bun_zip="$tools_dir/bun-v1.5.0-linux-x64.zip"
+          bun_sha256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+          if ! [[ -f "$bun_zip" ]] || ! printf '%s  %s\n' "$bun_sha256" "$bun_zip" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/bun.XXXXXX")
+            curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o "$tmp"
+            printf '%s  %s\n' "$bun_sha256" "$tmp" | sha256sum --check
+            mv -f "$tmp" "$bun_zip"
+          fi
+          unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Build and verify the Linux binary, AppImage and Flatpak
         if: matrix.host == 'linux-x64'
@@ -197,7 +207,7 @@ jobs:
 
   hexu-ui-macos:
     name: Cross-build hexu-ui for macOS (${{ matrix.cpu }})
-    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     continue-on-error: true
     strategy:
@@ -239,7 +249,7 @@ jobs:
   package-macos:
     name: Package the universal macOS disk image on Linux
     needs: [hexu-ui-macos]
-    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     continue-on-error: true
     steps:
@@ -254,8 +264,10 @@ jobs:
       - name: Create and verify the disk image
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev
+          if ! dpkg -s cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev
+          fi
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           bash native/hexu-ui/macos/package-cross.sh dist/hexu-ui-macos.dmg \
             slices/aarch64-apple-darwin slices/x86_64-apple-darwin

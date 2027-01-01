@@ -42,3 +42,44 @@ runs:
         restore-keys: |
           ${{ steps.key.outputs.same_version }}
           ${{ steps.key.outputs.prefix }}
+    - name: Set up Gust Zig cache
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      env:
+        GUST_VERSION: '0.9.1'
+        GUST_SHA256: e19bc2940f017bca637401de6fe6b3514f2b0f3f93359ec0dd535a0065b4a361
+      run: |
+        set -euo pipefail
+        tools_dir="$HOME/.cache/hexu-ci-tools"
+        gust_dir="$tools_dir/gust-$GUST_VERSION"
+        gust_bin="$gust_dir/gust"
+        mkdir -p "$gust_dir" "$RUNNER_TEMP/gust-zig-bin" "$HOME/.cache/gust"
+        if ! [[ -x "$gust_bin" ]] || ! printf '%s  %s\n' "$GUST_SHA256" "$gust_bin" | sha256sum --check --status; then
+          tmp=$(mktemp "$gust_dir/gust.XXXXXX")
+          curl -fsSL --retry 3 \
+            "https://github.com/ywy50/gust/releases/download/v$GUST_VERSION/gust_${GUST_VERSION}_linux_amd64" \
+            -o "$tmp"
+          printf '%s  %s\n' "$GUST_SHA256" "$tmp" | sha256sum --check
+          chmod +x "$tmp"
+          mv -f "$tmp" "$gust_bin"
+        fi
+        real_zig="${GUST_ZIG:-$(command -v zig)}"
+        ln -sf "$gust_bin" "$RUNNER_TEMP/gust-zig-bin/gust"
+        cat > "$RUNNER_TEMP/gust-zig-bin/zig" <<EOF
+        #!/bin/sh
+        case "\${1:-}" in
+          build|build-exe|build-lib|build-obj|test|run)
+            exec '$gust_bin' --local zig "\$@"
+            ;;
+          *)
+            exec '$real_zig' "\$@"
+            ;;
+        esac
+        EOF
+        chmod +x "$RUNNER_TEMP/gust-zig-bin/zig"
+        GUST_CACHE_DIR="$HOME/.cache/gust" "$gust_bin" cache prune --max-size 10G >/dev/null 2>&1 || true
+        {
+          printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+          printf 'GUST_ZIG=%s\n' "$real_zig"
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$RUNNER_TEMP/gust-zig-bin" >> "$GITHUB_PATH"

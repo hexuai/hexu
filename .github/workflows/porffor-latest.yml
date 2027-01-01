@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   update:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -26,9 +26,11 @@ jobs:
           node-version: '24.22.3'
       - name: Install native build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
-            libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          if ! dpkg -s build-essential pkg-config libuv1-dev libssl-dev libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
+              libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          fi
       - name: Pin the latest release and run the smoke checks
         run: make porffor-latest
       - name: Open a pull request
