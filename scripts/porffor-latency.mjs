@@ -9,9 +9,13 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
-import { DaemonClient } from "../paseo/packages/client/dist/daemon-client.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const paseoDir = path.resolve(process.env.HEXU_PASEO_DIR || path.join(root, "../hexu-paseo"));
+const { DaemonClient } = await import(pathToFileURL(path.join(paseoDir, "packages/client/dist/daemon-client.js")).href);
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

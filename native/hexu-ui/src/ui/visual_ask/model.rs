@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-pub const PLUGIN_ID: &str = "paseo-visual-ask";
+pub const PLUGIN_ID: &str = "visual-ask";
 
 /// Supported Visual Ask widget kinds. Unknown variants from newer daemons deserialize to `Unknown`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

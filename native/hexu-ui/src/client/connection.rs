@@ -16,7 +16,7 @@ use super::streams::handle_inbound_frame;
 use super::tp::handle_inbound_tp_ref;
 use super::uploads::{
     PendingFileUpload, PreparedUploadOutcome, prepare_upload_on_worker,
-    spawn_read_dropped_local_images, stream_prepared_upload,
+    spawn_inspect_dropped_sidebar_folders, spawn_read_dropped_local_images, stream_prepared_upload,
 };
 use super::{
     CONNECTION_DROPPED, DaemonEvent, UiCommand, deliver, next_req_id, now_millis, shown_address,
@@ -515,6 +515,13 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         paths,
                                         in_new_workspace,
                                         in_report,
+                                        event_tx.clone(),
+                                        egui_ctx.clone(),
+                                    );
+                                }
+                                UiCommand::InspectDroppedSidebarFolders { paths } => {
+                                    spawn_inspect_dropped_sidebar_folders(
+                                        paths,
                                         event_tx.clone(),
                                         egui_ctx.clone(),
                                     );
@@ -1767,6 +1774,9 @@ fn handle_offline_command(
                 event_tx.clone(),
                 egui_ctx.clone(),
             );
+        }
+        UiCommand::InspectDroppedSidebarFolders { paths } => {
+            spawn_inspect_dropped_sidebar_folders(paths, event_tx.clone(), egui_ctx.clone());
         }
         UiCommand::PlayFor(band) => requests.band = band,
         UiCommand::Presence(presence) => requests.presence = presence,

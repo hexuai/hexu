@@ -182,7 +182,7 @@ impl AppState {
     }
 
     /// Appends the user's message in the frame of the key press, before the daemon confirms it.
-    /// Expands `paseo-alias` slash commands and handles `/alias add|remove|list`.
+    /// Expands `alias` slash commands and handles `/alias add|remove|list`.
     pub fn send_composer_message(&mut self) {
         self.send_composer_message_as(self.config.send_behavior);
     }
@@ -255,7 +255,7 @@ impl AppState {
         if self.use_builtin_daybreak()
             && let Some(args) = text.strip_prefix("/daybreak")
             && (args.is_empty() || args.starts_with(char::is_whitespace))
-            && self.has_plugin("paseo-daybreak")
+            && self.has_plugin("daybreak")
             && let Some(agent_id) = self.selected_agent_id.clone()
         {
             let value = match args.trim().to_ascii_lowercase().as_str() {
@@ -268,7 +268,7 @@ impl AppState {
         }
 
         if self.use_builtin_aliases()
-            && self.has_plugin("paseo-alias")
+            && self.has_plugin("alias")
             && let Some(command) = crate::plugins::parse_alias_command(&text)
         {
             let change = match command {
@@ -738,7 +738,7 @@ impl AppState {
     /// The commands that built-in plugin interfaces add to the message box of an agent.
     pub fn builtin_slash_commands(&self, provider: Option<&str>) -> Vec<crate::answers::SlashCommand> {
         let ui = &self.config.builtin_plugin_uis;
-        let daybreak = provider == Some("codex") && self.use_builtin_daybreak() && self.has_plugin("paseo-daybreak");
+        let daybreak = provider == Some("codex") && self.use_builtin_daybreak() && self.has_plugin("daybreak");
         let all = [
             (ui.use_yolo(), "yolo", "[off|log]", "Approve requests of agents without asking"),
             (daybreak, "daybreak", "[on|off]", "Turn Daybreak on or off for this chat"),

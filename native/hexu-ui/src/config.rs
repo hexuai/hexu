@@ -901,13 +901,13 @@ impl BuiltinPluginUisConfig {
 
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
-            plugin_id,
-            "paseo-subscriptions"
-                | "paseo-alias"
-                | "paseo-cleanup"
-                | "paseo-yolo"
+            crate::plugins::canonical_plugin_id(plugin_id),
+            "subscriptions"
+                | "alias"
+                | "cleanup"
+                | "yolo"
                 | "better-paseo"
-                | "paseo-daybreak"
+                | "daybreak"
                 | "nested-workspaces"
                 | "hive"
                 | "quick-terminal"
@@ -921,18 +921,18 @@ impl BuiltinPluginUisConfig {
                 | "hexu-ui-sweep"
                 | "hexu-ui-import-sessions"
                 | "hexu-ui-bug-reports"
-                | "paseo-visual-ask"
+                | "visual-ask"
         )
     }
 
     pub fn uses_builtin_for(&self, plugin_id: &str) -> bool {
-        match plugin_id {
-            "paseo-subscriptions" => self.use_subscriptions(),
-            "paseo-alias" => self.use_aliases(),
-            "paseo-cleanup" => self.use_cleanup(),
-            "paseo-yolo" => self.use_yolo(),
+        match crate::plugins::canonical_plugin_id(plugin_id) {
+            "subscriptions" => self.use_subscriptions(),
+            "alias" => self.use_aliases(),
+            "cleanup" => self.use_cleanup(),
+            "yolo" => self.use_yolo(),
             "better-paseo" => self.use_better_paseo(),
-            "paseo-daybreak" => self.use_daybreak(),
+            "daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
             "hive" => self.use_spydr(),
             "quick-terminal" => self.enabled && self.quick_terminal,
@@ -946,19 +946,19 @@ impl BuiltinPluginUisConfig {
             "hexu-ui-sweep" => self.use_sweep(),
             "hexu-ui-import-sessions" => self.use_import_sessions(),
             "hexu-ui-bug-reports" => self.use_bug_reports(),
-            "paseo-visual-ask" => self.use_visual_ask(),
+            "visual-ask" => self.use_visual_ask(),
             _ => false,
         }
     }
 
     pub fn set_builtin_for(&mut self, plugin_id: &str, enabled: bool) -> bool {
-        match plugin_id {
-            "paseo-subscriptions" => self.subscriptions = enabled,
-            "paseo-alias" => self.aliases = enabled,
-            "paseo-cleanup" => self.cleanup = enabled,
-            "paseo-yolo" => self.yolo = enabled,
+        match crate::plugins::canonical_plugin_id(plugin_id) {
+            "subscriptions" => self.subscriptions = enabled,
+            "alias" => self.aliases = enabled,
+            "cleanup" => self.cleanup = enabled,
+            "yolo" => self.yolo = enabled,
             "better-paseo" => self.better_paseo = enabled,
-            "paseo-daybreak" => self.daybreak = enabled,
+            "daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
             "hive" => self.spydr = enabled,
             "quick-terminal" => self.quick_terminal = enabled,
@@ -972,7 +972,7 @@ impl BuiltinPluginUisConfig {
             "hexu-ui-sweep" => self.sweep = enabled,
             "hexu-ui-import-sessions" => self.import_sessions = enabled,
             "hexu-ui-bug-reports" => self.bug_reports = enabled,
-            "paseo-visual-ask" => self.visual_ask = enabled,
+            "visual-ask" => self.visual_ask = enabled,
             _ => return false,
         }
         true
@@ -1198,11 +1198,11 @@ impl OnboardingPreset {
             ("better-paseo", true),
             ("quick-terminal", true),
             ("nested-workspaces", true),
-            ("paseo-daybreak", true),
+            ("daybreak", true),
             ("hexu-ui-schedules", standard),
             ("hexu-ui-skills", standard),
-            ("paseo-subscriptions", standard),
-            ("paseo-alias", standard),
+            ("subscriptions", standard),
+            ("alias", standard),
             ("hexu-ui-resources", standard),
             ("paseo-statistics", power),
             ("hexu-ui-agent-graph", power),
@@ -1210,11 +1210,11 @@ impl OnboardingPreset {
             ("hive", power),
             ("hexu-ui-map", power),
             ("hexu-ui-sweep", power),
-            ("paseo-cleanup", power),
-            ("paseo-yolo", power),
+            ("cleanup", power),
+            ("yolo", power),
             ("hexu-ui-import-sessions", power),
             ("hexu-ui-bug-reports", power),
-            ("paseo-visual-ask", power),
+            ("visual-ask", power),
         ]
     }
 }
@@ -1810,11 +1810,26 @@ impl AppConfig {
         }
     }
 
+    pub fn is_plugin_ui_disabled(&self, plugin_id: &str) -> bool {
+        let canonical = crate::plugins::canonical_plugin_id(plugin_id);
+        self.disabled_plugin_uis.contains(canonical)
+            || crate::plugins::legacy_plugin_id(canonical)
+                .is_some_and(|legacy| self.disabled_plugin_uis.contains(legacy))
+    }
+
+    fn clear_disabled_plugin_ui(&mut self, plugin_id: &str) {
+        let canonical = crate::plugins::canonical_plugin_id(plugin_id);
+        self.disabled_plugin_uis.remove(canonical);
+        if let Some(legacy) = crate::plugins::legacy_plugin_id(canonical) {
+            self.disabled_plugin_uis.remove(legacy);
+        }
+    }
+
     /// Whether `plugin_id`'s compiled client UI components should load and render.
     /// Returns `false` when compiled plugins are off, the plugin's UI is disabled, or a built-in UI is active for it.
     pub fn uses_compiled_plugin_ui(&self, plugin_id: &str) -> bool {
         self.experimental_aot_plugins
-            && !self.disabled_plugin_uis.contains(plugin_id)
+            && !self.is_plugin_ui_disabled(plugin_id)
             && !self.builtin_plugin_uis.uses_builtin_for(plugin_id)
     }
 
@@ -1822,7 +1837,7 @@ impl AppConfig {
     pub fn plugin_ui_mode(&self, plugin_id: &str) -> PluginUiMode {
         if self.builtin_plugin_uis.uses_builtin_for(plugin_id) {
             PluginUiMode::BuiltIn
-        } else if self.disabled_plugin_uis.contains(plugin_id) {
+        } else if self.is_plugin_ui_disabled(plugin_id) {
             PluginUiMode::Off
         } else {
             PluginUiMode::Plugin
@@ -1831,8 +1846,9 @@ impl AppConfig {
 
     /// Sets the client UI mode for `plugin_id` without changing its daemon enabled state.
     pub fn set_plugin_ui_mode(&mut self, plugin_id: &str, mode: PluginUiMode) {
+        let canonical = crate::plugins::canonical_plugin_id(plugin_id);
         match mode {
-            PluginUiMode::BuiltIn if BuiltinPluginUisConfig::has_builtin(plugin_id) => {
+            PluginUiMode::BuiltIn if BuiltinPluginUisConfig::has_builtin(canonical) => {
                 if !self.builtin_plugin_uis.enabled {
                     // The switch for all of them kept the others off, so they stay off.
                     self.builtin_plugin_uis = BuiltinPluginUisConfig {
@@ -1859,16 +1875,17 @@ impl AppConfig {
                         visual_ask: false,
                     };
                 }
-                self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
-                self.disabled_plugin_uis.remove(plugin_id);
+                self.builtin_plugin_uis.set_builtin_for(canonical, true);
+                self.clear_disabled_plugin_ui(canonical);
             }
             PluginUiMode::BuiltIn | PluginUiMode::Off => {
-                self.disabled_plugin_uis.insert(plugin_id.to_owned());
-                self.builtin_plugin_uis.set_builtin_for(plugin_id, false);
+                self.clear_disabled_plugin_ui(canonical);
+                self.disabled_plugin_uis.insert(canonical.to_owned());
+                self.builtin_plugin_uis.set_builtin_for(canonical, false);
             }
             PluginUiMode::Plugin => {
-                self.disabled_plugin_uis.remove(plugin_id);
-                self.builtin_plugin_uis.set_builtin_for(plugin_id, false);
+                self.clear_disabled_plugin_ui(canonical);
+                self.builtin_plugin_uis.set_builtin_for(canonical, false);
             }
         }
     }
@@ -2562,7 +2579,11 @@ fn is_absolute_for_platform(path: &std::path::Path, is_windows: bool) -> bool {
 fn absolute_dir_var(raw: Option<&std::ffi::OsStr>, is_windows: bool, ignore_subs: bool) -> Option<PathBuf> {
     let raw = raw?;
     if let Some(text) = raw.to_str()
-        && (text.trim().is_empty() || (ignore_subs && text.contains("paseo-subscriptions")))
+        && (text.trim().is_empty()
+            || (ignore_subs
+                && (text.contains("paseo-subscriptions")
+                    || text.contains("subscriptions/data/homes")
+                    || text.contains("subscriptions\\data\\homes"))))
     {
         return None;
     }

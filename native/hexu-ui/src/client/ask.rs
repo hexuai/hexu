@@ -15,9 +15,9 @@ impl Ask {
                 return crate::protocol::build_set_daemon_config(request_id, &json!({"pluginsEnabled": true}));
             }
             Self::InstallManager(path) => json!({"type": "plugin.directory.install.request", "path": path}),
-            Self::Daybreak { agent_id, value, .. } => {
+            Self::Daybreak { plugin_id, agent_id, value, .. } => {
                 return crate::protocol::build_plugin_rpc_invoke(
-                    request_id, "paseo-daybreak", "daybreak.toggle", json!({ "agentId": agent_id, "value": value }),
+                    request_id, plugin_id, "daybreak.toggle", json!({ "agentId": agent_id, "value": value }),
                 );
             }
             Self::Queue { agent_id } => json!({

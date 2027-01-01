@@ -11,6 +11,45 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 const NO_UPLOADS: &str = "The daemon of this host takes no files";
+const REMOTE_SIDEBAR_DROP_WARNING: &str =
+    "Local folders can only create workspaces on the local host";
+const NOT_CONNECTED_SIDEBAR_DROP: &str = "Not connected to the daemon";
+
+/// Trim trailing separators while keeping absolute drive roots and the POSIX root.
+pub(crate) fn normalize_dir_str(path: &str) -> &str {
+    let windows = cfg!(windows) || has_windows_root(path);
+    let trimmed = path.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
+    if trimmed.is_empty() && !path.is_empty() {
+        &path[..1]
+    } else if is_drive_prefix(trimmed) && path.len() > trimmed.len() {
+        &path[..3]
+    } else {
+        trimmed
+    }
+}
+
+fn is_drive_prefix(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':'] if drive.is_ascii_alphabetic())
+}
+
+fn has_windows_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        || path.starts_with(r"\\")
+}
+
+pub(crate) fn same_directory(a: &str, b: &str) -> bool {
+    let a = normalize_dir_str(a);
+    let b = normalize_dir_str(b);
+    let slash = |byte| if byte == b'\\' { b'/' } else { byte };
+    a == b
+        || ((has_windows_root(a) || has_windows_root(b))
+            && a.bytes().map(slash).eq(b.bytes().map(slash)))
+}
+
+pub(crate) fn normalize_dropped_dir_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    normalize_dir_str(&raw).to_owned()
+}
 
 #[derive(Clone, Debug)]
 pub struct UserImage {
@@ -583,6 +622,117 @@ impl AppState {
         }
     }
 
+    /// Current pointer position during an OS drag-and-drop operation.
+    pub(crate) fn dnd_pointer_pos(&self, ctx: &egui::Context) -> Option<egui::Pos2> {
+        self.wayland_dnd_pos.or_else(|| self.desktop_drag_pos.get(ctx))
+    }
+
+    /// Whether `pos` falls inside the visible workspaces sidebar drop zone.
+    pub(crate) fn is_pos_in_sidebar_drop(&self, pos: Option<egui::Pos2>) -> bool {
+        match (self.sidebar_drop_rect, pos) {
+            (Some(rect), Some(pos)) => rect.contains(pos),
+            _ => false,
+        }
+    }
+
+    /// Handles OS file paths dropped onto the workspaces sidebar.
+    pub(crate) fn handle_sidebar_dropped_paths(&mut self, paths: &[std::path::PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.is_remote_host() {
+            self.show_toast(Toast::warning(REMOTE_SIDEBAR_DROP_WARNING));
+            return;
+        }
+        if !matches!(self.connection, super::ConnectionState::Connected(_)) {
+            self.show_toast(Toast::warning(NOT_CONNECTED_SIDEBAR_DROP));
+            return;
+        }
+        if self.client.is_some() {
+            // Keep all local filesystem inspection off the UI thread.
+            self.send_cmd(UiCommand::InspectDroppedSidebarFolders {
+                paths: paths.to_vec(),
+            });
+        } else {
+            #[cfg(test)]
+            self.handle_sidebar_dropped_directories(
+                paths.iter().filter(|path| path.is_dir()).cloned().collect(),
+            );
+            #[cfg(not(test))]
+            self.show_toast(Toast::warning(NOT_CONNECTED_SIDEBAR_DROP));
+        }
+    }
+
+    /// Queues confirmed directory paths dropped onto the workspaces sidebar for confirmation.
+    pub(crate) fn handle_sidebar_dropped_directories(
+        &mut self,
+        directories: Vec<std::path::PathBuf>,
+    ) {
+        if directories.is_empty() {
+            self.show_toast(Toast::warning("Drop a folder to create a workspace"));
+            return;
+        }
+        let mut added = false;
+        for dir in directories {
+            let norm = normalize_dropped_dir_path(&dir);
+            let already_queued = self
+                .drop_workspace_confirm
+                .iter()
+                .any(|existing| normalize_dropped_dir_path(existing) == norm);
+            if !already_queued {
+                self.drop_workspace_confirm
+                    .push_back(std::path::PathBuf::from(norm));
+                added = true;
+            }
+        }
+        if added {
+            self.changes.everything();
+        }
+    }
+
+    /// Sends a workspace creation request for a folder confirmed from sidebar drag-and-drop.
+    pub(crate) fn create_workspace_from_dropped_folder(&mut self, path: std::path::PathBuf) {
+        if self.is_remote_host() {
+            self.show_toast(Toast::warning(REMOTE_SIDEBAR_DROP_WARNING));
+            return;
+        }
+        if !matches!(self.connection, super::ConnectionState::Connected(_)) {
+            self.show_toast(Toast::warning(NOT_CONNECTED_SIDEBAR_DROP));
+            return;
+        }
+        let dir = normalize_dropped_dir_path(&path);
+        let project_id = self
+            .project_by_root
+            .get(dir.as_str())
+            .or_else(|| {
+                self.project_by_root.iter().filter_map(|(root, id)| {
+                    // The index trims forward slashes, including from a drive root.
+                    let root = self.projects.get(id).map_or(root.as_str(), |project| {
+                        project.project_root_path.as_str()
+                    });
+                    same_directory(root, &dir).then_some(id)
+                }).min()
+            })
+            .cloned();
+        let command = UiCommand::CreateWorkspace(crate::protocol::CreateWorkspaceParams {
+            source: crate::protocol::WorkspaceSource::Directory {
+                path: dir,
+                project_id,
+            },
+            title: None,
+            agent: None,
+            idempotency_key: Some(crate::browser::new_uuid_v4()),
+        });
+        if self.try_send_cmd(command) {
+            self.pending_drop_workspace_creates =
+                self.pending_drop_workspace_creates.saturating_add(1);
+        } else {
+            self.show_toast(
+                Toast::failed("Workspace not created").detail(NOT_CONNECTED_SIDEBAR_DROP),
+            );
+        }
+    }
+
     /// Drains native Wayland drag-and-drop events (zero cost when idle).
     pub fn drain_wayland_dnd_events(
         &mut self,
@@ -597,12 +747,31 @@ impl AppState {
         for ev in events {
             let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
             match ev {
-                crate::wayland_dnd::WaylandDndEvent::Hovering(h) => {
-                    self.wayland_dnd_hovering = h;
+                crate::wayland_dnd::WaylandDndEvent::Hovering { hovering, pos } => {
+                    let was_in_sidebar = self.is_pos_in_sidebar_drop(self.wayland_dnd_pos);
+                    self.wayland_dnd_hovering = hovering;
+                    self.wayland_dnd_pos = if hovering { pos } else { None };
+                    let now_in_sidebar =
+                        hovering && self.is_pos_in_sidebar_drop(self.wayland_dnd_pos);
+                    if was_in_sidebar != now_in_sidebar {
+                        ctx.request_repaint();
+                    }
                 }
-                crate::wayland_dnd::WaylandDndEvent::DroppedPaths(paths) => {
+                crate::wayland_dnd::WaylandDndEvent::Motion(pos) => {
+                    let was_in_sidebar = self.is_pos_in_sidebar_drop(self.wayland_dnd_pos);
+                    self.wayland_dnd_pos = Some(pos);
+                    let now_in_sidebar = self.is_pos_in_sidebar_drop(self.wayland_dnd_pos);
+                    if was_in_sidebar != now_in_sidebar {
+                        ctx.request_repaint();
+                    }
+                }
+                crate::wayland_dnd::WaylandDndEvent::DroppedPaths { paths, pos } => {
+                    let drop_pos = pos.or(self.wayland_dnd_pos);
                     self.wayland_dnd_hovering = false;
-                    if let Some(target) = board_target.clone() {
+                    self.wayland_dnd_pos = None;
+                    if self.is_pos_in_sidebar_drop(drop_pos) {
+                        self.handle_sidebar_dropped_paths(&paths);
+                    } else if let Some(target) = board_target.clone() {
                         self.stage_board_attachments(ctx, target, move || paths.into_iter()
                             .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
                     } else {
@@ -611,6 +780,7 @@ impl AppState {
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
                     self.wayland_dnd_hovering = false;
+                    self.wayland_dnd_pos = None;
                     if let Some(target) = board_target.clone() {
                         let ext = match mime.as_str() {
                             "image/jpeg" => "jpg",
@@ -631,6 +801,7 @@ impl AppState {
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
                     self.wayland_dnd_hovering = false;
+                    self.wayland_dnd_pos = None;
                     if let Some(terminal_id) = terminal_target.clone() {
                         self.paste_text_into_terminal(&terminal_id, text.trim());
                         self.show_toast(Toast::done("Inserted the text into the terminal"));

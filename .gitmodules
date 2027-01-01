@@ -1,24 +1,20 @@
-[submodule "paseo"]
-	path = paseo
-	url = https://github.com/maci0/hexu-paseo.git
-	branch = 0.23.2-tp
 [submodule "plugins/paseo-alias"]
-	path = plugins/paseo-alias
+	path = plugins/alias
 	url = https://github.com/maci0/paseo-alias.git
 	branch = main
 [submodule "plugins/paseo-subscriptions"]
-	path = plugins/paseo-subscriptions
+	path = plugins/subscriptions
 	url = https://github.com/maci0/paseo-subscriptions.git
 	branch = main
 [submodule "plugins/paseo-cleanup"]
-	path = plugins/paseo-cleanup
+	path = plugins/cleanup
 	url = https://github.com/maci0/paseo-cleanup.git
 	branch = main
 [submodule "plugins/paseo-daybreak"]
-	path = plugins/paseo-daybreak
+	path = plugins/daybreak
 	url = https://github.com/maci0/paseo-daybreak.git
 	branch = main
 [submodule "plugins/paseo-yolo"]
-	path = plugins/paseo-yolo
+	path = plugins/yolo
 	url = https://github.com/maci0/paseo-yolo.git
 	branch = main

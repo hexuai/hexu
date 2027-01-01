@@ -289,6 +289,7 @@ pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<
         || state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
+        || !state.drop_workspace_confirm.is_empty()
         || state.loss_question.is_some()
         || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
@@ -497,12 +498,110 @@ fn handle_clipboard_events_full(
     }
 }
 
+fn paint_sidebar_drop_overlay(ctx: &egui::Context, state: &AppState, sidebar_rect: Rect) {
+    let p = state.palette;
+    let is_remote = state.is_remote_host();
+    let (icon, accent, border, title, subtitle) = if is_remote {
+        (
+            Icon::FolderOpen,
+            p.status_warning,
+            p.status_warning,
+            "Local host required",
+            "Local folders only create workspaces on the local host",
+        )
+    } else {
+        (
+            Icon::FolderPlus,
+            p.accent_bright,
+            p.border_accent,
+            "Drop folder to create workspace",
+            "You will be asked to confirm before creating",
+        )
+    };
+    egui::Area::new(egui::Id::unique("paseo_sidebar_drop_overlay"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(sidebar_rect.min)
+        .default_size(sidebar_rect.size())
+        .fade_in(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(sidebar_rect.size());
+            ui.set_max_size(sidebar_rect.size());
+            let highlight = sidebar_rect.shrink(4.0);
+            if highlight.is_positive() {
+                let tint = p
+                    .surface_sidebar
+                    .lerp_to_gamma(accent, 0.14)
+                    .gamma_multiply(0.92);
+                ui.painter().rect(
+                    highlight,
+                    CornerRadius::same(10),
+                    tint,
+                    Stroke::new(2.0, border),
+                    StrokeKind::Inside,
+                );
+            }
+            let card_w = (sidebar_rect.width() - 24.0)
+                .min(300.0)
+                .max((sidebar_rect.width() - 12.0).min(180.0))
+                .max(80.0);
+            let card_h = 136.0_f32.min((sidebar_rect.height() - 16.0).max(80.0));
+            let card_rect = Rect::from_center_size(
+                sidebar_rect.center().round(),
+                Vec2::new(card_w, card_h),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                egui::Frame::new()
+                    .fill(p.surface1)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(14, 14))
+                    .show(ui, |ui| {
+                        ui.set_width((card_w - 28.0).max(40.0));
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+                            paint_icon(ui, icon, icon_rect.center(), 24.0, accent);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title)
+                                        .font(ui_font(Weight::Medium, 14.0))
+                                        .color(p.foreground),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(subtitle)
+                                        .font(ui_font(Weight::Regular, 12.0))
+                                        .color(p.foreground_muted),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+            });
+        });
+}
+
 pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
     let terminal_target = state.active_terminal_id(Some(ctx));
     let board_target = state.board_attachment_target(ctx, false);
+    let queued_before = state.drop_workspace_confirm.len();
     state.drain_wayland_dnd_events(terminal_target.clone(), ctx, board_target.clone());
     let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
-    if hovering {
+    let dnd_pos = state.dnd_pointer_pos(ctx);
+    let sidebar_hover_rect = hovering
+        .then(|| {
+            state
+                .sidebar_drop_rect
+                .filter(|rect| dnd_pos.is_some_and(|pos| rect.contains(pos)))
+        })
+        .flatten();
+    if let Some(sidebar_rect) = sidebar_hover_rect {
+        paint_sidebar_drop_overlay(ctx, state, sidebar_rect);
+    } else if hovering {
         let p = state.palette;
         let is_remote = state.is_remote_host();
         let (icon, title, subtitle) = if board_target.is_some() {
@@ -567,14 +666,35 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
             });
     }
 
+    for drop in std::mem::take(&mut state.positioned_file_drops) {
+        route_file_drop(ctx, state, drop.paths, drop.pos, &board_target, &terminal_target);
+    }
     let dropped: Vec<_> = ctx.input(|i| {
-        let files = i.raw.dropped_files.iter();
-        files.map(|f| f.path().to_owned()).collect()
+        i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect()
     });
-    if let Some(target) = board_target && !dropped.is_empty() {
-        state.stage_board_attachments(ctx, target, move || dropped.into_iter()
-            .map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect());
+    if !dropped.is_empty() {
+        route_file_drop(ctx, state, dropped, dnd_pos, &board_target, &terminal_target);
+    }
+    if state.drop_workspace_confirm.len() != queued_before {
+        ctx.request_repaint();
+    }
+}
+
+fn route_file_drop(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    paths: Vec<std::path::PathBuf>,
+    pos: Option<Pos2>,
+    board_target: &Option<crate::board::ComposerTarget>,
+    terminal_target: &Option<String>,
+) {
+    if state.is_pos_in_sidebar_drop(pos) {
+        state.handle_sidebar_dropped_paths(&paths);
+    } else if let Some(target) = board_target.clone() {
+        state.stage_board_attachments(ctx, target, move || {
+            paths.into_iter().map(|path| Ok(crate::board::AttachmentSource::Path(path))).collect()
+        });
     } else {
-        state.handle_dropped_paths_for_target(&dropped, terminal_target);
+        state.handle_dropped_paths_for_target(&paths, terminal_target.clone());
     }
 }

@@ -87,7 +87,7 @@ struct BuiltinUi {
 
 const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
-        id: "paseo-subscriptions",
+        id: "subscriptions",
         name: "Subscriptions",
         summary: "Track account usage and switch accounts from the message box.",
         adds: &[
@@ -98,7 +98,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: false,
     },
     BuiltinUi {
-        id: "paseo-alias",
+        id: "alias",
         name: "Aliases",
         summary: "Create slash commands and expand them into prompts.",
         adds: &[
@@ -109,7 +109,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: false,
     },
     BuiltinUi {
-        id: "paseo-cleanup",
+        id: "cleanup",
         name: "Cleanup",
         summary: "End stuck subagents and archive what was quiet for a week.",
         adds: &[(Place::Page, "Page with stuck subagents and stale agents, workspaces and projects")],
@@ -117,7 +117,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: false,
     },
     BuiltinUi {
-        id: "paseo-daybreak",
+        id: "daybreak",
         name: "Daybreak",
         summary: "Add the Daybreak switch and /daybreak command to Codex chats.",
         adds: &[
@@ -152,7 +152,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
-        id: "paseo-yolo",
+        id: "yolo",
         name: "YOLO mode",
         summary: "Auto-approve agent permission requests in this app.",
         adds: &[
@@ -278,7 +278,8 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
 ];
 
 fn builtin_ui(plugin_id: &str) -> Option<&'static BuiltinUi> {
-    BUILTIN_UIS.iter().find(|ui| ui.id == plugin_id)
+    let canonical = crate::plugins::canonical_plugin_id(plugin_id);
+    BUILTIN_UIS.iter().find(|ui| ui.id == canonical)
 }
 
 /// What clicks opened, for as long as the window is open.

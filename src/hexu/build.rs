@@ -61,24 +61,30 @@ fn collect_skill_root(root: &Path, files: &mut BTreeMap<String, PathBuf>) {
 
 fn resolve_paseo_skills_root() -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=HEXU_PASEO_DIR");
-    if let Some(dir) = env::var_os("HEXU_PASEO_DIR").filter(|v| !v.is_empty()) {
-        let base = PathBuf::from(dir);
-        let nested = base.join("skills");
-        if nested.is_dir() {
-            return Some(nested);
+    let root = match env::var_os("HEXU_PASEO_DIR").filter(|value| !value.is_empty()) {
+        Some(dir) => {
+            let base = PathBuf::from(dir);
+            let nested = base.join("skills");
+            if nested.is_dir() {
+                return Some(nested);
+            }
+            if base.is_dir() {
+                return Some(base);
+            }
+            nested
         }
-        if base.is_dir() {
-            return Some(base);
-        }
-        return None;
+        None => PathBuf::from("../../../hexu-paseo/skills"),
+    };
+    if root.is_dir() {
+        return Some(root);
     }
-    for candidate in ["../../paseo/skills", "../../../hexu-paseo/skills"] {
-        let path = PathBuf::from(candidate);
-        if path.is_dir() {
-            return Some(path);
+    if let Some(parent) = root.parent() {
+        if parent.exists() {
+            println!("cargo:rerun-if-changed={}", parent.display());
+        } else {
+            println!("cargo:rerun-if-changed={}", root.display());
         }
     }
-    println!("cargo:rerun-if-changed=../../paseo");
     None
 }
 

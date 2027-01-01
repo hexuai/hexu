@@ -42,10 +42,12 @@ pub fn error_text(error: &impl std::fmt::Display) -> String {
     }
 }
 
-/// Shortens a path under `$HOME` to `~/…`.
+/// Shortens paths under the user's home folder to `~/…`.
 pub fn home_relative(path: &std::path::Path) -> String {
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()));
+    if let Some(home) = home
         && let Ok(rest) = path.strip_prefix(&home)
     {
         if rest.as_os_str().is_empty() {

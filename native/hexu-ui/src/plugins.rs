@@ -1,4 +1,4 @@
-//! Native data models and logic for `paseo-subscriptions`, `paseo-alias`, and `paseo-cleanup`.
+//! Native data models and logic for `subscriptions`, `alias`, and `cleanup`.
 
 #![allow(dead_code)]
 
@@ -43,9 +43,44 @@ pub struct PluginListItem {
     pub error: Option<String>,
 }
 
+/// Canonicalizes legacy `paseo-*` bundled plugin IDs to their unprefixed IDs.
+pub fn canonical_plugin_id(id: &str) -> &str {
+    match id {
+        "paseo-alias" => "alias",
+        "paseo-cleanup" => "cleanup",
+        "paseo-daybreak" => "daybreak",
+        "paseo-manager" => "manager",
+        "paseo-parquet" => "parquet",
+        "paseo-subscriptions" => "subscriptions",
+        "paseo-visual-ask" => "visual-ask",
+        "paseo-yolo" => "yolo",
+        other => other,
+    }
+}
+
+/// Returns the legacy `paseo-*` ID for a canonical bundled plugin ID, if any.
+pub fn legacy_plugin_id(canonical: &str) -> Option<&'static str> {
+    match canonical {
+        "alias" => Some("paseo-alias"),
+        "cleanup" => Some("paseo-cleanup"),
+        "daybreak" => Some("paseo-daybreak"),
+        "manager" => Some("paseo-manager"),
+        "parquet" => Some("paseo-parquet"),
+        "subscriptions" => Some("paseo-subscriptions"),
+        "visual-ask" => Some("paseo-visual-ask"),
+        "yolo" => Some("paseo-yolo"),
+        _ => None,
+    }
+}
+
+/// Returns true when `a` and `b` name the same plugin (accounting for legacy `paseo-` prefixes).
+pub fn same_plugin_id(a: &str, b: &str) -> bool {
+    canonical_plugin_id(a) == canonical_plugin_id(b)
+}
+
 impl PluginListItem {
     pub fn is_running(&self, id: &str) -> bool {
-        self.id == id && self.enabled && self.status == "running"
+        same_plugin_id(&self.id, id) && self.enabled && self.status == "running"
     }
 }
 
@@ -866,13 +901,19 @@ pub fn daybreak_state(agent: &crate::protocol::AgentSnapshot) -> DaybreakState<'
     }
 }
 
-/// The user's home, also inside a home that paseo-subscriptions manages below it.
+/// The user's home, also inside a home that subscriptions manages below it.
 pub(crate) fn real_user_home() -> std::path::PathBuf {
     let home = std::env::home_dir().unwrap_or_default();
-    match home.to_str().and_then(|home| home.split_once("/.paseo/paseo-subscriptions/")) {
-        Some((prefix, _)) if !prefix.is_empty() => std::path::PathBuf::from(prefix),
-        _ => home,
+    if let Some(s) = home.to_str() {
+        for marker in ["/.paseo/subscriptions/", "/.paseo/paseo-subscriptions/"] {
+            if let Some((prefix, _)) = s.split_once(marker)
+                && !prefix.is_empty()
+            {
+                return std::path::PathBuf::from(prefix);
+            }
+        }
     }
+    home
 }
 
 #[cfg(test)]

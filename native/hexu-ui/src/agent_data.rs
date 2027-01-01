@@ -517,26 +517,34 @@ struct Account {
 /// Each subscription account gets a home or data folder, depending on the provider, with links to shared
 /// files.
 fn homes_of_accounts(paseo: &Path) -> Homes {
-    let plugin = paseo.join("paseo-subscriptions");
-    let accounts = plugin.join("data/homes");
     let mut homes = Vec::new();
-    for (name, account, ..) in entries_of(&accounts) {
-        let inside = homes_in(&account);
-        let provider = name.rsplit_once('-').map_or(&*name, |(provider, _)| provider);
-        let known = inside.iter().find(|(known, _)| *known == provider);
-        let provider = known.map_or("paseo", |(known, _)| *known);
-        homes.extend(inside);
-        homes.push((provider, account));
+    for folder_name in ["subscriptions", "paseo-subscriptions"] {
+        let plugin = paseo.join(folder_name);
+        let accounts = plugin.join("data/homes");
+        let has_dir = plugin.exists();
+        if !has_dir && folder_name == "paseo-subscriptions" {
+            continue;
+        }
+        for (name, account, ..) in entries_of(&accounts) {
+            let inside = homes_in(&account);
+            let provider = name.rsplit_once('-').map_or(&*name, |(provider, _)| provider);
+            let known = inside.iter().find(|(known, _)| *known == provider);
+            let provider = known.map_or("paseo", |(known, _)| *known);
+            homes.extend(inside);
+            homes.push((provider, account));
+        }
+        // Those of Claude Code are elsewhere.
+        let state = std::fs::read(plugin.join("data/state.json")).unwrap_or_default();
+        let state: Accounts = serde_json::from_slice(&state).unwrap_or_default();
+        for Account { family, home } in state.accounts {
+            let provider = ["claude", "codex"].into_iter().find(|provider| *provider == family);
+            let home = home.filter(|home| home.is_absolute() && !home.starts_with(&accounts));
+            homes.extend(provider.zip(home));
+        }
+        if has_dir {
+            homes.extend([plugin.join("data"), accounts, plugin].map(|folder| ("paseo", folder)));
+        }
     }
-    // Those of Claude Code are elsewhere.
-    let state = std::fs::read(plugin.join("data/state.json")).unwrap_or_default();
-    let state: Accounts = serde_json::from_slice(&state).unwrap_or_default();
-    for Account { family, home } in state.accounts {
-        let provider = ["claude", "codex"].into_iter().find(|provider| *provider == family);
-        let home = home.filter(|home| home.is_absolute() && !home.starts_with(&accounts));
-        homes.extend(provider.zip(home));
-    }
-    homes.extend([plugin.join("data"), accounts, plugin].map(|folder| ("paseo", folder)));
     homes
 }
 

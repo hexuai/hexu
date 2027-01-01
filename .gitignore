@@ -12,9 +12,11 @@ __pycache__/
 /pkg/
 /src/*
 !/src/hexu/
+!/src/installer/
 *.pkg.tar*
 
 # Local work
+/.deps/
 /.scratch/
 /work/
 .env

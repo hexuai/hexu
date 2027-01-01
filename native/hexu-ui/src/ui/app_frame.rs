@@ -4,8 +4,9 @@ use crate::state::{ActiveView, AppState};
 use crate::theme;
 use crate::toast::Toast;
 use crate::ui::dialogs::{
-    show_detach_confirm_modal, show_goal_clear_confirm_modal, show_lan_pairing_incoming,
-    show_loss_question, show_remove_host_confirm_modal, show_yolo_confirm_modal,
+    show_detach_confirm_modal, show_drop_workspace_confirm_modal, show_goal_clear_confirm_modal,
+    show_lan_pairing_incoming, show_loss_question, show_remove_host_confirm_modal,
+    show_yolo_confirm_modal,
 };
 use crate::ui::input::{
     handle_clipboard_events, handle_file_drag_drop, handle_space_hold, hold_preview_wheel,
@@ -148,7 +149,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
-    if std::mem::take(&mut state.changed_while_hidden) {
+    if std::mem::take(&mut state.changed_while_hidden) || !state.positioned_file_drops.is_empty() {
         had_events = true;
         state.changes.everything();
     }
@@ -176,6 +177,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
+        state.sidebar_drop_rect = None;
         state.deliver_space_transcript(&ctx);
         arena::release(&ctx);
         let _frame_guard = widgets::begin_frame_guard(&ctx);
@@ -235,6 +237,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     if let Some(mut wizard) = state.setup.take() {
+        state.sidebar_drop_rect = None;
         state.deliver_space_transcript(&ctx);
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
@@ -438,6 +441,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     let shell_right = ui.available_rect_before_wrap().right();
     let chrome = state.zen_panels.visibility();
+    state.sidebar_drop_rect = None;
     let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
     let sidebar_open = sidebar_available && chrome > 0.0;
     if !sidebar_open && !(phone && state.show_left_sidebar) {
@@ -602,6 +606,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     show_goal_clear_confirm_modal(&ctx, state);
+    show_drop_workspace_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
     let sortie_modal = state.confirm_sortie(&ctx);
     let visual_ask_modal = visual_ask::show_modal(&ctx, state);
@@ -615,6 +620,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.goal_clear_confirm.is_some()
+        || !state.drop_workspace_confirm.is_empty()
         || state.command_center.open
         || state.daemon_control.has_modal()
         || browser::is_dialog_open(state);

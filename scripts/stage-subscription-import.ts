@@ -1,5 +1,5 @@
-// Only the bundled copy advertises local handoff support. Keep the upstream checkout unchanged.
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+// Only the bundled copy advertises local handoff support and unprefixed data paths. Keep the upstream checkout unchanged.
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 function extend(file: string, edits: [string, string][]) {
@@ -7,6 +7,15 @@ function extend(file: string, edits: [string, string][]) {
   for (const [anchor, addition] of edits) {
     if (source.split(anchor).length !== 2) throw new Error("Check the bundled Subscriptions import contract in " + file);
     source = source.replace(anchor, () => anchor + addition);
+  }
+  writeFileSync(file, source);
+}
+
+function replaceExact(file: string, replacements: [string, string][]) {
+  let source = readFileSync(file, "utf8");
+  for (const [target, replacement] of replacements) {
+    if (source.split(target).length !== 2) throw new Error("Check the bundled Subscriptions path contract in " + file);
+    source = source.replace(target, () => replacement);
   }
   writeFileSync(file, source);
 }
@@ -21,6 +30,45 @@ export function stageSubscriptionImport(root: string) {
     ["browserSignIn: this.browserSignIn,", "\n      localSignInImport: true,"],
     ["async importAccount(input: string): Promise<string> {", handoff],
   ]);
+  const pathsFile = join(root, "server/storage/paths.ts");
+  if (existsSync(pathsFile)) {
+    replaceExact(pathsFile, [
+      [
+        'import { lstat, realpath } from "node:fs/promises";',
+        'import { existsSync } from "node:fs";\nimport { lstat, realpath } from "node:fs/promises";',
+      ],
+      [
+        'export function paseoBin(): string | null {\n  return process.env.ZEROSUB_LAUNCHER_DIR?.trim() ? null : join(paseoHome(), "paseo-subscriptions", "bin");\n}\n\n/** Registry and per-account credential homes. */\nexport function dataDir(): string {\n  return join(paseoHome(), "paseo-subscriptions", "data");\n}',
+        [
+          "function subscriptionsRoot(): string {",
+          "  const home = paseoHome();",
+          '  const preferred = join(home, "subscriptions");',
+          '  const legacy = join(home, "paseo-subscriptions");',
+          '  if (existsSync(join(preferred, "data")) || !existsSync(join(legacy, "data"))) return preferred;',
+          "  return legacy;",
+          "}",
+          "",
+          "export function paseoBin(): string | null {",
+          '  return process.env.ZEROSUB_LAUNCHER_DIR?.trim() ? null : join(subscriptionsRoot(), "bin");',
+          "}",
+          "",
+          "/** Registry and per-account credential homes. */",
+          "export function dataDir(): string {",
+          '  return join(subscriptionsRoot(), "data");',
+          "}",
+        ].join("\n"),
+      ],
+    ]);
+  }
+  const serverEntry = join(root, "index.server.ts");
+  if (existsSync(serverEntry)) {
+    replaceExact(serverEntry, [
+      [
+        'if (lstatSync(join(paseoHome(), "paseo-subscriptions", ".migrating"), { throwIfNoEntry: false })) {',
+        'if (lstatSync(join(paseoHome(), "subscriptions", ".migrating"), { throwIfNoEntry: false }) || lstatSync(join(paseoHome(), "paseo-subscriptions", ".migrating"), { throwIfNoEntry: false })) {',
+      ],
+    ]);
+  }
 }
 
 // Reuse the plugin's account transaction, identity checks, duplicate policy and unfinished-home cleanup.

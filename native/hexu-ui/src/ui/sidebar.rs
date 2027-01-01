@@ -342,7 +342,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         }
     };
     if full_width {
+        let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
         body(ui);
+        if visible.is_positive() {
+            state.sidebar_drop_rect = Some(visible);
+        }
     } else {
         let id = "paseo_left_sidebar";
         let frame = egui::Frame::new()
@@ -352,13 +356,17 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .default_size(width)
             .show_separator_line(false)
             .frame(frame);
-        FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
+        let dock_rect = FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show_dock(ui, fit::DockEdge::Left, width, frame, visibility, |ui| {
                 pane::show_sliding(ui, Pane::Sidebar, sidebar_key, ui.max_rect(), |ui| {
                     body(ui);
                     0.0
                 })
             });
+        let visible = dock_rect.intersect(ui.clip_rect());
+        if visible.is_positive() {
+            state.sidebar_drop_rect = Some(visible);
+        }
     }
 }
 
@@ -1612,16 +1620,16 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Spydr => "hive",
         Page::Processes => "hexu-ui-resources",
         Page::Skills => "hexu-ui-skills",
-        Page::Subscriptions => "paseo-subscriptions",
-        Page::Aliases => "paseo-alias",
-        Page::Cleanup => "paseo-cleanup",
-        Page::Yolo => "paseo-yolo",
+        Page::Subscriptions => "subscriptions",
+        Page::Aliases => "alias",
+        Page::Cleanup => "cleanup",
+        Page::Yolo => "yolo",
         Page::Statistics => "paseo-statistics",
         Page::Map => "hexu-ui-map",
         Page::Sweep => "hexu-ui-sweep",
         Page::ImportSessions => "hexu-ui-import-sessions",
         Page::BugReports => "hexu-ui-bug-reports",
-        Page::VisualAsk => "paseo-visual-ask",
+        Page::VisualAsk => "visual-ask",
     }
 }
 
@@ -2204,16 +2212,16 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
         let (builtin, plugin) = match page {
             Page::Tasks => (state.use_builtin_better_paseo(), Some("better-paseo")),
             Page::Subscriptions => (
-                state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")),
-                Some("paseo-subscriptions"),
+                state.use_builtin_subscriptions() && (loading || state.has_plugin("subscriptions")),
+                Some("subscriptions"),
             ),
             Page::Aliases => (
-                state.use_builtin_aliases() && (loading || state.has_plugin("paseo-alias")),
-                Some("paseo-alias"),
+                state.use_builtin_aliases() && (loading || state.has_plugin("alias")),
+                Some("alias"),
             ),
             Page::Cleanup => (
-                state.use_builtin_cleanup() && (loading || state.has_plugin("paseo-cleanup")),
-                Some("paseo-cleanup"),
+                state.use_builtin_cleanup() && (loading || state.has_plugin("cleanup")),
+                Some("cleanup"),
             ),
             Page::Processes => (state.config.builtin_plugin_uis.use_resources(), None),
             _ => (page.is_available(state), None),
@@ -2314,8 +2322,8 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
             .filter(|(plugin_id, _)| {
                 state.lists_compiled(plugin_id)
                     && !matches!(
-                        *plugin_id,
-                        "better-paseo" | "paseo-subscriptions" | "paseo-alias" | "paseo-cleanup"
+                        crate::plugins::canonical_plugin_id(plugin_id),
+                        "better-paseo" | "subscriptions" | "alias" | "cleanup"
                     )
             })
             .filter_map(|(plugin_id, out)| {

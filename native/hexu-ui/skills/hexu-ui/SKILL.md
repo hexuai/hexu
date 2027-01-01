@@ -7,7 +7,7 @@ description: Work effectively with hexu-ui desktop features including Manager ac
 
 ## Manager surface and actions
 
-When `paseo-manager` is enabled, Manager runs as a persistent chat pinned above the sidebar (Shift-click opens beside the current view; `Ctrl+Space` dictates with UI attachments; instant commands handle unambiguous UI actions directly; inspect timing with `hexu-ui --manager-log`).
+When the `manager` plugin (legacy ID `paseo-manager`) is enabled, Manager runs as a persistent chat pinned above the sidebar (Shift-click opens beside the current view; `Ctrl+Space` dictates with UI attachments; instant commands handle unambiguous UI actions directly; inspect timing with `hexu-ui --manager-log`).
 
 Window actions require one connected `hexu-ui` window replying on `manager.ui.actions.watch`. Key tool families:
 
@@ -25,7 +25,7 @@ Manager safety rules:
 
 ## Visual Ask
 
-When `paseo-visual-ask` is enabled, interactive agents receive the `visual_ask` tool to render native interactive prompts in `hexu-ui` and receive structured replies (`visual_ask.watch` / `visual_ask.reply`):
+When the `visual-ask` plugin (legacy ID `paseo-visual-ask`) is enabled, interactive agents receive the `visual_ask` tool to render native interactive prompts in `hexu-ui` and receive structured replies (`visual_ask.watch` / `visual_ask.reply`):
 
 1. `annotator`: circle, arrow, box, or numbered pins on a screenshot or preview (normalized `[0.0..=1.0]` coordinates).
 2. `nudger`: draggable-edge card preview with synced layout/spacing token sliders.
