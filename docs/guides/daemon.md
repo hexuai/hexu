@@ -183,10 +183,11 @@ hexu term attach review
 
 ### Updates and rollback
 
-`hexu update --check [--json]` previews [three tracks](../releases/releases.md#release-tracks) (4 s timeout each): launcher (`hexu-v*`), UI (`hexu-ui-v*`), server bundle (`hexu-server-v*`). Check `hexu help update` for installed flags. Disk files update while running daemon keeps old release.
+`hexu update --check [--json]` previews launcher, desktop client and server updates for the current platform. See [release tracks](../releases/releases.md#release-tracks) for tag names and `hexu help update` for flags. Updating replaces files on disk. The running daemon uses its current release until you switch it.
 
 - `hexu install [local-build]`: latest or local build (e.g. `dist/hexu-server-linux-x64` + adjacent `.sha256`).
 - `hexu update`/`upgrade`: launcher, daemon, UI. `--apply` switches running local daemon from this install on daemon/plugin change ([may interrupt turns](#memory-and-cpu-limits)).
+- Server updates keep a newer installed desktop client and retain the current client while a compatible desktop build is pending. Use `hexu update --only-ui` to install the desktop client on its own.
 - Select one component with `--only-ui` (macOS `hexu-ui-macos.dmg`), `--only-hexu` (checks SHA-256 and `--version` before activation) or `--only-daemon` (also `--only daemon` or legacy `--only hexud`). Daemon updates include eligible bundled plugins.
 - `hexu releases`: retained, active, rollback releases.
 - `hexu rollback [tag]`: select previous/named (`hexu restart` to switch); `--only hexu`/`--only hexu-ui` rolls back that program only.
@@ -210,9 +211,7 @@ Installation preserves external `bin/paseo`. An external `bin/hexu-server` stops
 
 ## Pair another device
 
-For relay pairing, run `hexu pair --relay` on the host to enable relay and print
-its QR code and link. Once relay is enabled, `hexu pair` prints the offer.
-Scan the code or paste the link in the client. Keep both private.
+Follow the [pairing steps](../user/cli-and-hosts.md#pairing-mobile-devices-hexu-pair) to connect a client through the relay.
 
 - `--home <path>` selects another local daemon home. `--host <endpoint>` selects a running daemon. Use one or the other.
 - A local offer can be generated while the daemon is stopped. Start it before connecting.

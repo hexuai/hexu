@@ -7,7 +7,7 @@
 - [`hexu start` or `hexu restart`](../guides/daemon.md#commands) with saved limits. Use `hexu reload` to switch workers without interrupting agents or terminals. `hexu stop` ends both.
 - [Check health](../guides/daemon.md#diagnostics) with `hexu status`, diagnose with `hexu doctor`, tail with `hexu logs [-n N] [-f]` (100 lines by default).
 - Manage the user service (systemd `hexu.service`, LaunchAgent or Scheduled Task) with `hexu service` followed by `install`, `status` or `remove`.
-- [Preview updates](../guides/daemon.md#updates-and-rollback) with `hexu update --check`. Drop `--check` to install. Use `hexu reload` or `hexu restart` to switch a running daemon. Select one track with `--only ui|daemon|hexu`. See [automatic rollback and recovery](../guides/daemon.md#earlier-versions-and-automatic-rollback).
+- [Preview updates](../guides/daemon.md#updates-and-rollback) with `hexu update --check`. Drop `--check` to install. Use `hexu reload` or `hexu restart` to switch a running daemon. Select one component with `--only-ui`, `--only-daemon` or `--only-hexu`. See [automatic rollback and recovery](../guides/daemon.md#earlier-versions-and-automatic-rollback).
 
 ## Remote hosts over SSH (`hexu ssh`)
 
@@ -23,8 +23,10 @@ hexu ssh devbox --bootstrap  # install or start remote server if needed
 
 On the host, run `hexu status`, then run `hexu pair --relay` to enable relay and
 print the QR code and link. If relay is already enabled, use `hexu pair`.
-See the [mobile guide](mobile.md) to scan or paste the link, or to enter a direct
-WebSocket address on the device.
+Keep both private. Scan the code or paste the complete link into the client.
+For a direct connection, enter a WebSocket address the client can reach. See
+the [mobile guide](mobile.md) for device-specific steps and
+[pairing options](../guides/daemon.md#pair-another-device) for CLI flags.
 
 ## Scriptable terminals and events
 
