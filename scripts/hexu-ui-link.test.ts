@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addressesOf, choose, scriptOf, sectionsOf } from "./hexu-ui-link.ts";
+import { addressesOf, choose, isHexuUiOutput, scriptOf, sectionsOf } from "./hexu-ui-link.ts";
 
 const map = `             VMA              LMA     Size Align Out     In      Symbol
           1000             1000     9010     8 .rodata
@@ -43,4 +43,12 @@ SECTIONS {
   }
 } INSERT BEFORE .text;
 `);
+});
+
+test("matches Cargo's underscored hexu_ui deps binary as well as hexu-ui", () => {
+  expect(isHexuUiOutput("target/x86_64-unknown-linux-gnu/release/deps/hexu_ui-0123456789abcdef")).toBe(true);
+  expect(isHexuUiOutput("target/x86_64-unknown-linux-gnu/release/hexu-ui")).toBe(true);
+  expect(isHexuUiOutput("target/release/deps/hexu-ui-deadbeef")).toBe(true);
+  expect(isHexuUiOutput("target/release/build/hexu-ui-1234abcd/build_script_build-abcdef")).toBe(false);
+  expect(isHexuUiOutput("target/release/deps/libhexu_ui-abcdef.rlib")).toBe(false);
 });
