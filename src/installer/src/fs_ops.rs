@@ -12,7 +12,7 @@ use std::{
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 #[allow(dead_code)]
-#[path = "../../../../native/hexu-ui/install/paseo_home.rs"]
+#[path = "../../../native/hexu-ui/install/paseo_home.rs"]
 pub mod paseo_home;
 
 pub const EXE: &str = env::consts::EXE_SUFFIX;

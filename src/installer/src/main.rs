@@ -1,4 +1,4 @@
-use hexu::installer::{self, Args};
+use hexu_installer::{self as installer, Args};
 use std::{env, process};
 
 #[cfg(windows)]

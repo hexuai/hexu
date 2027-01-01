@@ -4,7 +4,7 @@ use super::fs_ops::Result;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-#[path = "../../../../native/hexu-ui/install/url_handlers.rs"]
+#[path = "../../../native/hexu-ui/install/url_handlers.rs"]
 mod url_handlers;
 
 /// Normalizes a Windows PATH entry for case-insensitive duplicate detection.

@@ -1,4 +1,4 @@
-use hexu::installer::{
+use hexu_installer::{
     Component, InstallConfig, ProgressEvent, StepStatus,
     net::{self, REPO},
     run_install,

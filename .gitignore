@@ -12,6 +12,7 @@ __pycache__/
 /pkg/
 /src/*
 !/src/hexu/
+!/src/installer/
 *.pkg.tar*
 
 # Local work

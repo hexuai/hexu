@@ -79,9 +79,10 @@ jobs:
           if [[ "$HOST_NAME" == windows-x64 ]]; then
             target=x86_64-pc-windows-msvc
             (cd src/hexu && cargo xwin build --release --locked --target "$target")
+            cargo xwin build --manifest-path src/installer/Cargo.toml --release --locked --target "$target"
             mkdir -p dist
             cp "src/hexu/target/$target/release/hexu.exe" dist/hexu-windows-x64.exe
-            cp "src/hexu/target/$target/release/hexu-installer.exe" dist/hexu-installer-windows-x64.exe
+            cp "src/installer/target/$target/release/hexu-installer.exe" dist/hexu-installer-windows-x64.exe
             bash scripts/ci-verify-cross.sh "$target" dist/hexu-windows-x64.exe
             bash scripts/ci-verify-cross.sh "$target" dist/hexu-installer-windows-x64.exe gui
             (
