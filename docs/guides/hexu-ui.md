@@ -14,7 +14,7 @@ Run coding agents across [backends](../reference/backends.md) and review work be
 
 ## Install or build
 
-[Download hexu](https://hexu.ai/#install). Verify `.sha256` against [UI releases](https://github.com/hexuai/hexu-ui/releases). Check each [independent release](../releases/releases.md#release-tracks) in its own repository.
+[Download hexu](https://hexu.ai/#install). Verify `.sha256` against [UI releases](https://github.com/hexuai/hexu-ui/releases) for programs, or [package releases](https://github.com/hexuai/hexu/releases) for the AppImage, Flatpak and DMG. Check each [independent release](../releases/releases.md#release-tracks) in its own repository.
 
 | Platform | Steps and requirements |
 | --- | --- |
