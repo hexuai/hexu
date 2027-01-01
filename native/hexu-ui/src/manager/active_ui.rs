@@ -338,21 +338,35 @@ impl DictationContext {
     pub(crate) fn capture(state: &AppState, selection: Option<&str>) -> Self {
         let ui = ActiveUiContext::capture(state);
         let mut context = Self::default();
-        let active_title = ui
-            .active_tab
-            .as_ref()
-            .map_or(ui.active_view, |tab| &tab.title);
+        let visual_ask_open = state.active_view == ActiveView::VisualAsk
+            || state.visual_ask.has_modal();
+        let active_title = if visual_ask_open {
+            format!("Visual Ask · {}", state.visual_ask.active_session().kind.label())
+        } else {
+            ui.active_tab
+                .as_ref()
+                .map_or_else(|| ui.active_view.to_owned(), |tab| tab.title.clone())
+        };
+        let mut active_payload = json!({
+            "activeView": ui.active_view,
+            "selectedWorkspace": ui.selected_workspace,
+            "selectedAgent": ui.selected_agent,
+            "activeTab": ui.active_tab,
+            "focusedPane": ui.focused_pane,
+            "modes": ui.modes,
+        });
+        if visual_ask_open
+            && let Some(obj) = active_payload.as_object_mut()
+        {
+            obj.insert(
+                "visualAsk".to_owned(),
+                state.visual_ask.ui_context_snapshot(&state.providers),
+            );
+        }
         context.add(
             Attachment::Active,
-            format!("Active: {}", shorten(active_title, 32)),
-            json!({
-                "activeView": ui.active_view,
-                "selectedWorkspace": ui.selected_workspace,
-                "selectedAgent": ui.selected_agent,
-                "activeTab": ui.active_tab,
-                "focusedPane": ui.focused_pane,
-                "modes": ui.modes,
-            }),
+            format!("Active: {}", shorten(&active_title, 32)),
+            active_payload,
         );
         if let Some(selection) = selection.filter(|s| !s.trim().is_empty()) {
             let mut chars = selection.char_indices();

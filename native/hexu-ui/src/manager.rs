@@ -535,6 +535,8 @@ pub struct ManagerUiStateSnapshot {
     pub manager_name: String,
     #[serde(skip_serializing_if = "Option::is_none", rename = "hive")]
     pub spydr: Option<ManagerSpydrSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual_ask: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1361,6 +1363,8 @@ fn build_ui_state(state: &AppState, include_spydr: bool) -> ManagerUiStateSnapsh
         manager_pinned: state.config.manager_pinned,
         manager_name: state.manager_display_name().to_owned(),
         spydr: include_spydr.then(|| build_spydr_snapshot(state)),
+        visual_ask: (state.active_view == ActiveView::VisualAsk || state.visual_ask.has_modal())
+            .then(|| state.visual_ask.ui_context_snapshot(&state.providers)),
     }
 }
 

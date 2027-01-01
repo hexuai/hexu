@@ -11,15 +11,21 @@ pub mod sketchpad;
 mod tests;
 pub mod tradeoff;
 
+use crate::bug_reports::needs::{self, AgentChoice};
 use crate::client::{PluginNews, UiCommand};
+use crate::display::{model_name, provider_name};
 use crate::icons::Icon;
 use crate::pane::Pane;
+use crate::protocol::ProviderSnapshotEntry;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono};
 use crate::toast::Toast;
+use crate::ui::manager_dictation;
+use crate::ui::new_workspace::provider_menu;
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::widgets::{
-    ButtonKind, TextButton, Tone, badge, dialog_backdrop, page, page_header, tool_chip,
+    ButtonKind, SelectStyle, TextButton, Tone, badge, dialog_backdrop, model_menu,
+    model_menu_width, page, page_header, select, tool_chip,
 };
 use egui::{CornerRadius, Key, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -28,6 +34,7 @@ use model::{
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc;
 
 /// Subscription ID namespace reserved for Visual Ask (`visual_ask.watch`).
 pub const WATCH_SUB_BASE: u64 = 900_000;
@@ -45,6 +52,11 @@ pub struct VisualAskState {
     pub playground_sessions: Vec<VisualAskSession>,
     pub last_playground_json: Option<String>,
     pub pending_queue: VecDeque<VisualAskSession>,
+    pub selected_agent: AgentChoice,
+    pub show_context_preview: bool,
+    most_used: Vec<AgentChoice>,
+    most_used_rx: Option<mpsc::Receiver<Vec<AgentChoice>>>,
+    most_used_loaded: bool,
     watch_sub: Option<u64>,
     next_sub: u64,
     next_call: u64,
@@ -62,6 +74,11 @@ impl Default for VisualAskState {
                 .collect(),
             last_playground_json: None,
             pending_queue: VecDeque::new(),
+            selected_agent: AgentChoice::default(),
+            show_context_preview: false,
+            most_used: Vec::new(),
+            most_used_rx: None,
+            most_used_loaded: false,
             watch_sub: None,
             next_sub: WATCH_SUB_BASE,
             next_call: 1,
@@ -81,6 +98,145 @@ impl VisualAskState {
 
     pub fn is_watch_sub(&self, sub: u64) -> bool {
         self.watch_sub == Some(sub)
+    }
+
+    pub fn set_most_used(&mut self, used: Vec<AgentChoice>) {
+        self.most_used = used;
+        self.most_used_loaded = true;
+        self.most_used_rx = None;
+        self.bump();
+    }
+
+    pub fn poll_most_used(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.most_used_rx
+            && let Ok(used) = rx.try_recv()
+        {
+            self.most_used = used;
+            self.most_used_rx = None;
+            self.most_used_loaded = true;
+            self.bump();
+            return;
+        }
+        if self.most_used_loaded || self.most_used_rx.is_some() || cfg!(test) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(dir) = crate::session::state_dir() else {
+                self.most_used_loaded = true;
+                return;
+            };
+            let (tx, rx) = mpsc::channel();
+            let wake = ctx.clone();
+            self.most_used_rx = Some(rx);
+            std::thread::spawn(move || {
+                let used = needs::most_used(&dir);
+                let _ = tx.send(used);
+                wake.request_repaint();
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.most_used_loaded = true;
+        }
+    }
+
+    /// Resolves the active provider + model for Visual Ask dictation/context:
+    /// uses the user's explicit selection if set, otherwise the most frequently used
+    /// available model from usage statistics, falling back to the first available provider.
+    pub fn resolved_model(
+        &self,
+        providers: &[ProviderSnapshotEntry],
+    ) -> Option<(AgentChoice, bool)> {
+        if let Some(choice) = needs::choose(&self.selected_agent, &self.most_used, providers) {
+            let is_most_used = self.selected_agent.provider.is_empty();
+            return Some((choice, is_most_used));
+        }
+        let first = providers
+            .iter()
+            .find(|entry| crate::arena::available(entry))?;
+        let model = first
+            .models
+            .as_deref()
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|m| m.is_default == Some(true) && m.is_selectable != Some(false))
+                    .or_else(|| models.iter().find(|m| m.is_selectable != Some(false)))
+            })
+            .map(|m| m.id.clone());
+        Some((
+            AgentChoice {
+                provider: first.provider.clone(),
+                model,
+                thinking: None,
+            },
+            false,
+        ))
+    }
+
+    pub fn active_session(&self) -> &VisualAskSession {
+        if let Some(live) = self.pending_queue.front() {
+            return live;
+        }
+        let kind = self.playground_kind;
+        self.playground_sessions
+            .iter()
+            .find(|s| s.kind == kind)
+            .unwrap_or(&self.playground_sessions[0])
+    }
+
+    /// Concise 1-line summary of the active Visual Ask UI state for display in the Playground.
+    pub fn ui_context_summary(&self) -> String {
+        let session = self.active_session();
+        let detail = match &session.widget {
+            WidgetState::Annotator(s) => format!(
+                "{} mark{}",
+                s.entries.len(),
+                if s.entries.len() == 1 { "" } else { "s" }
+            ),
+            WidgetState::Nudger(s) => format!("{} tokens · {}", s.tokens.len(), s.accent_hex),
+            WidgetState::Tradeoff(s) => format!("({:.2}, {:.2})", s.x, s.y),
+            WidgetState::AbPicker(s) => format!("variant {}", s.selected_id),
+            WidgetState::Sketchpad(s) => format!(
+                "{} nodes · {} links",
+                s.nodes.len(),
+                s.edges.len()
+            ),
+            WidgetState::PriorityBoard(s) => format!("{} columns", s.columns.len()),
+            WidgetState::MotionCurve(s) => format!("{}ms · {}", s.duration_ms, s.preset),
+            WidgetState::Unknown(_) => "custom".to_owned(),
+        };
+        format!("{} · {detail}", session.kind.label())
+    }
+
+    /// Structured snapshot of the live Visual Ask UI attached to dictation and Manager context
+    /// so the model knows exactly what is currently rendered and edited in Visual Ask.
+    pub fn ui_context_snapshot(&self, providers: &[ProviderSnapshotEntry]) -> Value {
+        let session = self.active_session();
+        let mode = if self.has_modal() {
+            "live_prompt"
+        } else {
+            "playground"
+        };
+        let selected_model = self.resolved_model(providers).map(|(choice, is_most_used)| {
+            json!({
+                "provider": choice.provider,
+                "model": choice.model,
+                "thinking": choice.thinking,
+                "isMostUsedDefault": is_most_used,
+            })
+        });
+        json!({
+            "mode": mode,
+            "widget": session.kind.key(),
+            "label": session.kind.label(),
+            "title": session.title,
+            "prompt": session.prompt,
+            "uiState": session.widget.to_response_json(),
+            "selectedModel": selected_model,
+        })
     }
 
     pub fn reset_playground_active(&mut self) {
@@ -304,9 +460,195 @@ pub fn render_widget(ui: &mut Ui, p: &Palette, session: &mut VisualAskSession) -
     }
 }
 
+fn show_dictation_and_model_bar(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let shortcut = manager_dictation::shortcut_label();
+    let resolved = state.visual_ask.resolved_model(&state.providers);
+    let summary = state.visual_ask.ui_context_summary();
+    let has_override = !state.visual_ask.selected_agent.provider.is_empty();
+
+    let bar_frame = egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12));
+
+    let mut trigger_dictation = false;
+
+    bar_frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            ui.label(
+                egui::RichText::new("Voice dictation & model")
+                    .font(ui_font(Weight::SemiBold, 13.0))
+                    .color(p.foreground),
+            );
+            badge(ui, p, Tone::Neutral, shortcut);
+
+            if let Some((choice, is_most_used)) = resolved.as_ref() {
+                if *is_most_used {
+                    badge(ui, p, Tone::Accent, "Most used");
+                }
+                let prov_label = provider_name(&state.providers, &choice.provider);
+                let prov_style = SelectStyle {
+                    width: Some(132.0),
+                    ..SelectStyle::default()
+                };
+                let mut picked_provider = None;
+                select(ui, p, "visual_ask_provider", &prov_label, prov_style, |ui| {
+                    picked_provider = provider_menu(ui, p, &state.providers, &choice.provider);
+                });
+                if let Some(next_provider) = picked_provider
+                    && next_provider != choice.provider
+                {
+                    let default_model = state
+                        .providers
+                        .iter()
+                        .find(|entry| entry.provider == next_provider)
+                        .and_then(|entry| entry.models.as_deref())
+                        .and_then(|models| {
+                            models
+                                .iter()
+                                .find(|m| m.is_default == Some(true) && m.is_selectable != Some(false))
+                                .or_else(|| models.iter().find(|m| m.is_selectable != Some(false)))
+                        })
+                        .map(|m| m.id.clone());
+                    state.visual_ask.selected_agent = AgentChoice {
+                        provider: next_provider,
+                        model: default_model,
+                        thinking: None,
+                    };
+                    state.visual_ask.bump();
+                }
+
+                if let Some(provider_entry) = state
+                    .providers
+                    .iter()
+                    .find(|entry| entry.provider == choice.provider)
+                    && let Some(models) = provider_entry.models.as_deref().filter(|m| !m.is_empty())
+                {
+                    let current_label = choice
+                        .model
+                        .as_deref()
+                        .map(|id| {
+                            models
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| m.label.clone())
+                                .unwrap_or_else(|| {
+                                    model_name(&state.providers, &choice.provider, id).into_owned()
+                                })
+                        })
+                        .unwrap_or_else(|| "Provider default".to_owned());
+                    let menu_w = model_menu_width(ui, &provider_entry.provider, models, true);
+                    let model_style = SelectStyle {
+                        width: Some(180.0),
+                        menu_width: menu_w,
+                        ..SelectStyle::default()
+                    };
+                    let mut picked_model = None;
+                    select(ui, p, "visual_ask_model", &current_label, model_style, |ui| {
+                        picked_model = model_menu(
+                            ui,
+                            p,
+                            &provider_entry.provider,
+                            models,
+                            choice.model.as_deref(),
+                            true,
+                            0.0,
+                        );
+                    });
+                    if let Some(next_model) = picked_model
+                        && next_model != choice.model
+                    {
+                        state.visual_ask.selected_agent = AgentChoice {
+                            provider: choice.provider.clone(),
+                            model: next_model,
+                            thinking: None,
+                        };
+                        state.visual_ask.bump();
+                    }
+                }
+
+                if has_override
+                    && TextButton::new(ButtonKind::Ghost, "Use most used")
+                        .show(ui, p)
+                        .clicked()
+                {
+                    state.visual_ask.selected_agent = AgentChoice::default();
+                    state.visual_ask.bump();
+                }
+            } else {
+                badge(ui, p, Tone::Neutral, "Connect a provider to pick a model");
+            }
+
+            if TextButton::new(ButtonKind::Secondary, "Dictate")
+                .icon(Icon::MicVocal)
+                .show(ui, p)
+                .clicked()
+            {
+                trigger_dictation = true;
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Hold {shortcut} (or click Dictate) to speak edits to the active widget, for example \"move pin 1 to the CTA\" or \"tighten card padding to 12px\". Visual Ask attaches a live snapshot of what is currently on screen so the model sees every mark, token, node, and column.",
+            ))
+            .font(ui_font(Weight::Regular, 12.0))
+            .color(p.foreground_muted),
+        );
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Live UI context attached · {summary}"))
+                    .font(ui_font(Weight::Medium, 11.5))
+                    .color(p.foreground_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if state.visual_ask.show_context_preview {
+                    "Hide context"
+                } else {
+                    "Inspect context"
+                };
+                if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
+                    state.visual_ask.show_context_preview = !state.visual_ask.show_context_preview;
+                    state.visual_ask.bump();
+                }
+            });
+        });
+
+        if state.visual_ask.show_context_preview {
+            let snap = state.visual_ask.ui_context_snapshot(&state.providers);
+            let pretty = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| snap.to_string());
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(p.surface0)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(&pretty)
+                            .font(ui_mono(11.0))
+                            .color(p.foreground_muted),
+                    );
+                });
+        }
+    });
+
+    if trigger_dictation {
+        state.open_manager_dictation(ui.ctx());
+    }
+}
+
 /// Interactive Visual Ask Playground screen (reachable from Command Palette `"Visual Ask"`).
 pub fn show_playground(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
+    state.visual_ask.poll_most_used(ui.ctx());
     page(ui, "visual_ask_playground_scroll", PAGE_WIDTH, |ui| {
         page_header(
             ui,
@@ -324,6 +666,9 @@ pub fn show_playground(ui: &mut Ui, state: &mut AppState) {
                 badge(ui, &p, Tone::Accent, "7 native widgets");
             },
         );
+        ui.add_space(12.0);
+
+        show_dictation_and_model_bar(ui, state, &p);
         ui.add_space(12.0);
 
         // 7-widget tab switcher bar
