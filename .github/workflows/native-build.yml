@@ -259,35 +259,15 @@ jobs:
           key: hexu-ui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml', 'Makefile', 'scripts/hexu-ui-pgo.ts', 'scripts/hexu-ui-link.ts') }}
           restore-keys: |
             hexu-ui-release-${{ matrix.host }}-1.101.0-
-      # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: flatpak
-        if: runner.os == 'Linux' && runner.environment != 'self-hosted'
-        with:
-          path: ~/.local/share/flatpak/repo
-          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('native/hexu-ui/linux/ai.hexu.app.yml') }}
-          restore-keys: |
-            flatpak-runtime-${{ runner.arch }}-
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
         run: |
+          if ! dpkg -s squashfs-tools xvfb weston mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y squashfs-tools xvfb weston mesa-vulkan-drivers
+          fi
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          # The build of hexu-ui runs meanwhile.
-          cat > "$RUNNER_TEMP/flatpak.sh" <<'EOF'
-          set -e
-          if ! dpkg -s squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb weston mesa-vulkan-drivers
-          fi
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          if ! flatpak info --user org.freedesktop.Platform//26.08 >/dev/null 2>&1 || ! flatpak info --user org.freedesktop.Sdk//26.08 >/dev/null 2>&1; then
-            flatpak install --user -y --noninteractive flathub \
-              org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-          fi
-          echo 0 > "$RUNNER_TEMP/flatpak.status"
-          EOF
-          nohup bash -c 'bash "$RUNNER_TEMP/flatpak.sh" || echo $? > "$RUNNER_TEMP/flatpak.status"' > "$RUNNER_TEMP/flatpak.log" 2>&1 &
       - name: Install what records the profile of hexu-ui (Linux)
         if: ${{ runner.os == 'Linux' && !inputs.quick }}
         run: |
@@ -304,44 +284,20 @@ jobs:
           fi
           unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
-      - name: Prepare the Flatpak runtime
+      - name: Build and verify the Linux binary and AppImage
         if: runner.os == 'Linux'
         run: |
-          if ${{ inputs.quick }}; then make -j2 hexu-ui-dist; fi
-          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/flatpak.status" ]; do sleep 1; done'
-          tail -n 20 "$RUNNER_TEMP/flatpak.log"
-          test "$(cat "$RUNNER_TEMP/flatpak.status")" = 0
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.os == 'Linux' && runner.environment != 'self-hosted' && github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
-        with:
-          path: ~/.local/share/flatpak/repo
-          key: ${{ steps.flatpak.outputs.cache-primary-key }}
-      - name: Build and verify the AppImage and the Flatpak
-        if: runner.os == 'Linux'
-        run: |
-          # The check of updates needs another commit of the app. Each bundle takes a core for a minute.
-          cat > "$RUNNER_TEMP/new.sh" <<'EOF'
-          app=ai.hexu.app
-          mkdir "$RUNNER_TEMP/new"
-          until [ -e "builds/flatpak/repo/refs/heads/app/$app/x86_64/stable" ]; do sleep 1; done
-          flatpak build-export --subject=new "$RUNNER_TEMP/new/repo" builds/flatpak/app stable &&
-            flatpak build-bundle "$RUNNER_TEMP/new/repo" "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" $app stable
-          echo $? > "$RUNNER_TEMP/new.status"
-          EOF
-          nohup bash "$RUNNER_TEMP/new.sh" > "$RUNNER_TEMP/new.log" 2>&1 &
           if ${{ inputs.quick }}; then
-            make -j2 -o hexu-ui hexu-ui-appimage hexu-ui-flatpak
+            make -j2 hexu-ui-dist hexu-ui-appimage
           else
-            make -j2 hexu-ui-dist hexu-ui-appimage hexu-ui-flatpak HEXU_UI_PGO=1
+            make -j2 hexu-ui-dist hexu-ui-appimage HEXU_UI_PGO=1
           fi
           (cd dist && sha256sum -c ./*.sha256)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/hexu-ui/Cargo.toml | head -1)
-          # Both run on what a distribution with the oldest supported glibc has.
+          # All Linux packages run on what a distribution with the oldest supported glibc has.
           newest=$(objdump -T builds/hexu-ui/hexu-ui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
           test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage --version)" = "hexu-ui $version"
-          flatpak install --user -y --noninteractive dist/hexu-ui-*.flatpak
-          test "$(flatpak run ai.hexu.app --version)" = "hexu-ui $version"
           # What `hexu install` asks of the program, which says so without a display.
           mkdir "$RUNNER_TEMP/desktop"
           dist/hexu-ui-linux-x64 desktop-files "$RUNNER_TEMP/desktop"
@@ -362,27 +318,16 @@ jobs:
             test "$status" -eq 124
           }
           stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage
-          stays_up 102 dbus-run-session flatpak run ai.hexu.app
-      - name: Verify that the AppImage and the Flatpak update themselves
+      - name: Verify that the AppImage updates itself
         if: runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          app=ai.hexu.app
           cp dist/hexu-ui-linux-x64.AppImage "$RUNNER_TEMP/hexu-ui.AppImage"
           # A home of its own, as only one hexu-ui of a home updates at a time.
           xvfb-run -n 103 node scripts/hexu-ui-update-check.ts dist/hexu-ui-linux-x64.AppImage \
-            env HEXU_HOME="$RUNNER_TEMP/appimage-home" "$RUNNER_TEMP/hexu-ui.AppImage" & appimage=$!
-          before=$(flatpak info --user --show-commit $app)
-          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/new.status" ]; do sleep 1; done'
-          cat "$RUNNER_TEMP/new.log"
-          test "$(cat "$RUNNER_TEMP/new.status")" = 0
-          # The new version gets its variables from the session bus, so the check has to start that too,
-          # and it needs the bus after the old version has ended.
-          xvfb-run -n 104 node scripts/hexu-ui-update-check.ts \
-            "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
-          test "$(flatpak info --user --show-commit $app)" != "$before"
-          wait "$appimage"
+            env HEXU_HOME="$RUNNER_TEMP/appimage-home" "$RUNNER_TEMP/hexu-ui.AppImage"
       - name: Build and verify the disk image
         if: runner.os == 'macOS'
         run: |
@@ -464,6 +409,15 @@ jobs:
           path: dist/hexu-ui-*
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Linux'
+        with:
+          name: hexu-ui-flatpak-input
+          path: |
+            builds/hexu-ui/hexu-ui
+            builds/hexu-ui/hexu-ui-licenses.txt
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && runner.os != 'Linux' }}
         with:
           name: hexu-ui-${{ matrix.host }}-screenshot
@@ -485,6 +439,106 @@ jobs:
           path: *built
           key: ${{ steps.built.outputs.cache-primary-key }}
       - name: Note what passed
+        if: inputs.quick && runner.os != 'Linux'
+        shell: bash
+        run: echo "$GITHUB_SHA" > passed.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.quick && runner.os != 'Linux'
+        with:
+          path: passed.txt
+          key: passed-hexu-ui-${{ matrix.host }}-${{ needs.plan.outputs.hexu_ui_inputs }}
+          enableCrossOsArchive: true
+
+  hexu-ui-flatpak:
+    name: Package hexu-ui Flatpak (Linux x64)
+    needs: [plan, hexu-ui]
+    if: ${{ !inputs.macos && needs.plan.outputs.hexu-ui == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hexu-ui-flatpak-input
+          path: builds/hexu-ui
+      # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: flatpak
+        with:
+          path: ~/.local/share/flatpak/repo
+          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('native/hexu-ui/linux/ai.hexu.app.yml') }}
+          restore-keys: |
+            flatpak-runtime-${{ runner.arch }}-
+      - name: Install Flatpak tools and runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder mesa-vulkan-drivers xvfb
+          # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
+        with:
+          path: ~/.local/share/flatpak/repo
+          key: ${{ steps.flatpak.outputs.cache-primary-key }}
+      - name: Build and verify the Flatpak
+        run: |
+          chmod 755 builds/hexu-ui/hexu-ui
+          # The check of updates needs another commit of the app.
+          cat > "$RUNNER_TEMP/new.sh" <<'EOF'
+          app=ai.hexu.app
+          mkdir "$RUNNER_TEMP/new"
+          until [ -e "builds/flatpak/repo/refs/heads/app/$app/x86_64/stable" ]; do sleep 1; done
+          flatpak build-export --subject=new "$RUNNER_TEMP/new/repo" builds/flatpak/app stable &&
+            flatpak build-bundle "$RUNNER_TEMP/new/repo" "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" $app stable
+          echo $? > "$RUNNER_TEMP/new.status"
+          EOF
+          nohup bash "$RUNNER_TEMP/new.sh" > "$RUNNER_TEMP/new.log" 2>&1 &
+          make -o hexu-ui hexu-ui-flatpak
+          (cd dist && sha256sum -c ./*.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/hexu-ui/Cargo.toml | head -1)
+          flatpak install --user -y --noninteractive dist/hexu-ui-*.flatpak
+          test "$(flatpak run ai.hexu.app --version)" = "hexu-ui $version"
+          stays_up() {
+            local display="$1"
+            shift
+            local status=0
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -n "$display" bash -c '
+              sock="/tmp/.X11-unix/X${DISPLAY#:}"
+              for _ in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
+              test -S "$sock"
+              timeout 20 "$@" --url ws://127.0.0.1:1/ws
+            ' _ "$@" || status=$?
+            test "$status" -eq 124
+          }
+          stays_up 102 dbus-run-session flatpak run ai.hexu.app
+      - name: Verify that the Flatpak updates itself
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          app=ai.hexu.app
+          before=$(flatpak info --user --show-commit $app)
+          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/new.status" ]; do sleep 1; done'
+          cat "$RUNNER_TEMP/new.log"
+          test "$(cat "$RUNNER_TEMP/new.status")" = 0
+          # The new version gets its variables from the session bus, so the check has to start that too,
+          # and it needs the bus after the old version has ended.
+          xvfb-run -n 104 node scripts/hexu-ui-update-check.ts \
+            "$RUNNER_TEMP/new/hexu-ui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
+          test "$(flatpak info --user --show-commit $app)" != "$before"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: porffor-hexu-ui-linux-x64-flatpak
+          path: dist/hexu-ui-*.flatpak*
+          if-no-files-found: error
+      - name: Note what passed
         if: inputs.quick
         shell: bash
         run: echo "$GITHUB_SHA" > passed.txt
@@ -492,7 +546,7 @@ jobs:
         if: inputs.quick
         with:
           path: passed.txt
-          key: passed-hexu-ui-${{ matrix.host }}-${{ needs.plan.outputs.hexu_ui_inputs }}
+          key: passed-hexu-ui-linux-x64-${{ needs.plan.outputs.hexu_ui_inputs }}
           enableCrossOsArchive: true
 
   hexu-ui-macos:
