@@ -767,7 +767,7 @@ pub fn run_install(
 
     let opt_dir = config.opt_dir();
     let bin_dir = config.bin_dir();
-    let _lock = PrefixLock::acquire(&config.prefix.join("opt").join(".hexu.lock"), &opt_dir)?;
+    let lock = PrefixLock::acquire(&config.prefix.join("opt").join(".hexu.lock"), &opt_dir)?;
 
     let net = Net {
         timeout_secs: config.timeout_secs,
@@ -844,8 +844,6 @@ pub fn run_install(
     // The link may be new, and hexu uses its own name for the home.
     let home = layout.rebase(&config.paseo_home);
 
-    seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
-
     let path_updated = match win_system::register_user_path(&bin_dir, config.skip_system_integration) {
         Ok(changed) => changed,
         Err(err) => {
@@ -866,6 +864,10 @@ pub fn run_install(
             Err(err) => warnings.push(err.message),
         }
     }
+
+    // `hexu plugins sync` takes this lock itself, so release it once our own changes are done.
+    drop(lock);
+    seed_plugins_and_skills(&hexu_exe, config, &home, daemon_exe.is_some(), &mut warnings);
 
     let summary = if path_updated {
         "PATH and shortcuts updated".into()
