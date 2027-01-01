@@ -27,6 +27,12 @@ Pause a tagged agent or save it to disk. Live connections can time out. A sessio
 
 **Dedicated machines** require a trusted agent-to-machine association. The agent's `agent-freeze.machine` metadata supplies `name`, `owner`, `branchable` and optional `socket` and `overlay`. The runtime listing must independently match the namespaced `hexu-` name, `hexu-ui` owner label and `hexu-agent-id` label. Workspace sharing alone never authorizes suspension. Keep the named runtime storage and overlay for resume. The plugin never destroys machines.
 
+## Linux guests
+
+For WSL2 or an always-running dedicated Linux guest, install the same helper and CRIU on the guest PATH. The command must run as an ordinary guest user. Mount only that agent’s checkpoint directory at the corresponding path under a persistent guest directory. The plugin verifies a private mount token before dumping or restoring.
+
+Place an owner-controlled `guests.json` alongside `checkpoints/`. Map each agent ID to `{"distro":"Ubuntu","directory":"/images"}` for WSL2, or to `{"machine":{"name":"hexu-test","owner":"OWNER","branchable":false},"directory":"/images"}` for a dedicated machine. The latter uses guest processes instead of pausing the entire machine. Use the guest account’s numeric `uid` (default 1000) beside `machine`. Keep the VM running for inspection and restore. Guest images retain Linux constraints.
+
 ## Contract
 
 The five interactive tools register at session open, including Manager. Manager's bundle and prompt stay unchanged. Use `agent_freeze_capabilities`, `agent_freeze`, `agent_freeze_list`, `agent_resume` and `agent_checkpoint_delete`. Auto selects memory. Supply `kind` to require a particular disk engine. No tool accepts a PID, executable or image path.
@@ -35,4 +41,4 @@ The daemon owns `plugin-data/agent-freeze/checkpoints/<agentId>/` under its data
 
 ## Verification
 
-In a disposable, non-root environment run `cargo test --locked --manifest-path server/Cargo.toml`, `cargo build --locked --manifest-path server/Cargo.toml` and `bun test tests`. For isolated Linux image checks, compile `cc tests/fixture.c -o server/target/debug/tree` and set `TEST_CRIU=1`.
+In a disposable, non-root environment run `cargo test --locked --manifest-path server/Cargo.toml`, `cargo build --locked --manifest-path server/Cargo.toml` and `bun test tests`. Set `TEST_CGROUP` to an empty writable delegated leaf to require freezer coverage. For isolated Linux image checks, compile `cc tests/fixture.c -o server/target/debug/tree` and set `TEST_CRIU=1`.

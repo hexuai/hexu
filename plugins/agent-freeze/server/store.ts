@@ -1,5 +1,18 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
-  renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statfsSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Entry } from "../shared/types";
 import type { Binding, Guest, Tree } from "./drivers";
@@ -29,13 +42,18 @@ export function summary(r: Saved): Entry {
 function directory(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) throw Error("Unsafe state directory");
+  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()))
+    throw Error("Unsafe state directory");
   if (process.platform !== "win32") chmodSync(path, 0o700);
 }
 function flush(dir: string) {
   if (process.platform === "win32") return;
   const fd = openSync(dir, "r");
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 export class Store {
   root: string;
@@ -58,7 +76,11 @@ export class Store {
   }
   prepare(id: string, disk: boolean) {
     const path = this.path(id);
-    if (disk && process.platform === "linux" && [0x01021994, 0x858458f6].includes(statfsSync(this.root).type))
+    if (
+      disk &&
+      process.platform === "linux" &&
+      (path.startsWith("/tmp/") || [0x01021994, 0x858458f6].includes(statfsSync(this.root).type))
+    )
       throw Error("Use persistent storage for checkpoints");
     mkdirSync(path, { mode: 0o700 });
     flush(this.root);
@@ -69,7 +91,12 @@ export class Store {
     directory(path);
     const tmp = join(path, "manifest-" + process.pid + "-" + Date.now());
     const fd = openSync(tmp, "wx", 0o600);
-    try { writeFileSync(fd, JSON.stringify(r)); fsyncSync(fd); } finally { closeSync(fd); }
+    try {
+      writeFileSync(fd, JSON.stringify(r));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, join(path, "manifest.json"));
     flush(path);
   }
@@ -84,7 +111,9 @@ export class Store {
     return r;
   }
   all() {
-    return readdirSync(this.root).filter(id => !id.startsWith(".")).map(id => this.read(id)!);
+    return readdirSync(this.root)
+      .filter((id) => !id.startsWith("."))
+      .map((id) => this.read(id)!);
   }
   remove(id: string) {
     const path = this.path(id);

@@ -1,12 +1,24 @@
 export type Mode = "auto" | "suspend" | "checkpoint";
 export type Driver = "linux-cgroup" | "linux-criu" | "windows-win32" | "macos-posix" | "microvm" | "wsl2-criu";
-export type Kind = "memory" | "criu-image" | "durable-session" | "microvm-durable-session" | "microvm-guest-criu" | "microvm-snapshot";
+export type Kind =
+  | "memory"
+  | "criu-image"
+  | "durable-session"
+  | "microvm-durable-session"
+  | "microvm-guest-criu"
+  | "microvm-snapshot";
 export interface Capabilities {
   memory: Driver | null;
   disk: "process-image" | "session-durable";
   criu: string;
   freezer: string;
   diagnostic: string;
+  engines?: {
+    driver: Driver;
+    mode: "memory" | "disk";
+    kind: "process-image" | "session-durable";
+    detail: string;
+  }[];
 }
 export interface Entry {
   agentId: string;
@@ -29,4 +41,7 @@ export interface Target {
   driver: Driver;
   disk: Kind | null;
 }
-export interface Dashboard extends Capabilities { records: Entry[]; active: Target[] }
+export interface Dashboard extends Capabilities {
+  records: Entry[];
+  active: Target[];
+}
