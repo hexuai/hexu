@@ -17,8 +17,9 @@ use crate::pane::Pane;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono};
 use crate::toast::Toast;
+use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::widgets::{
-    ButtonKind, TextButton, Tone, badge, dialog_backdrop, tool_chip,
+    ButtonKind, TextButton, Tone, badge, dialog_backdrop, page, page_header, tool_chip,
 };
 use egui::{CornerRadius, Key, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -306,151 +307,132 @@ pub fn render_widget(ui: &mut Ui, p: &Palette, session: &mut VisualAskSession) -
 /// Interactive Visual Ask Playground screen (reachable from Command Palette `"Visual Ask"`).
 pub fn show_playground(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    egui::ScrollArea::vertical()
-        .id_salt("visual_ask_playground_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let max_w = ui.available_width().min(960.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(max_w, ui.available_height()),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Visual Ask Playground")
-                                .font(ui_font(Weight::SemiBold, 19.0))
-                                .color(p.foreground),
-                        );
-                        badge(ui, &p, Tone::Accent, "7 native widgets");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if TextButton::new(ButtonKind::Ghost, "Reset Sample")
-                                .icon(Icon::RotateCcw)
-                                .show(ui, &p)
-                                .clicked()
-                            {
-                                state.visual_ask.reset_playground_active();
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Try all 7 interactive visual prompts that coding agents can invoke with the visual_ask tool.",
-                        )
-                        .font(ui_font(Weight::Regular, 13.0))
-                        .color(p.foreground_muted),
-                    );
-                    ui.add_space(12.0);
+    page(ui, "visual_ask_playground_scroll", PAGE_WIDTH, |ui| {
+        page_header(
+            ui,
+            &p,
+            "Visual Ask Playground",
+            "Try all 7 interactive visual prompts that coding agents can invoke with the visual_ask tool.",
+            |ui| {
+                if TextButton::new(ButtonKind::Ghost, "Reset Sample")
+                    .icon(Icon::RotateCcw)
+                    .show(ui, &p)
+                    .clicked()
+                {
+                    state.visual_ask.reset_playground_active();
+                }
+                badge(ui, &p, Tone::Accent, "7 native widgets");
+            },
+        );
+        ui.add_space(12.0);
 
-                    // 7-widget tab switcher bar
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                        for (idx, kind) in VisualAskKind::ALL.into_iter().enumerate() {
-                            let on = state.visual_ask.playground_kind == kind;
-                            let label = format!("{}. {}", idx + 1, kind.short_label());
-                            let resp = tool_chip(ui, &p, None, &label, on, kind.subtitle());
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::Tab, true, on, kind.label())
-                            });
-                            if resp.clicked() {
-                                state.visual_ask.playground_kind = kind;
-                                state.visual_ask.bump();
-                            }
-                        }
-                    });
-
-                    ui.add_space(12.0);
-
-                    // Active widget card
-                    let card_frame = egui::Frame::new()
-                        .fill(p.surface0)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::same(16));
-
-                    let mut submitted_json: Option<Value> = None;
-                    let mut cancelled = false;
-                    let mut changed = false;
-
-                    card_frame.show(ui, |ui| {
-                        let session = state.visual_ask.active_playground_mut();
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(&session.title)
-                                    .font(ui_font(Weight::SemiBold, 15.0))
-                                    .color(p.foreground),
-                            );
-                            if session.is_playground {
-                                badge(ui, &p, Tone::Neutral, "Sample");
-                            }
-                        });
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(&session.prompt)
-                                .font(ui_font(Weight::Regular, 12.5))
-                                .color(p.foreground_muted),
-                        );
-                        ui.add_space(12.0);
-
-                        match render_widget(ui, &p, session) {
-                            WidgetAction::Submit(val) => submitted_json = Some(val),
-                            WidgetAction::Cancel => cancelled = true,
-                            WidgetAction::Changed => changed = true,
-                            WidgetAction::None => {}
-                        }
-                    });
-
-                    if changed {
-                        state.visual_ask.bump();
-                    }
-                    if let Some(val) = submitted_json {
-                        let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
-                        state.visual_ask.last_playground_json = Some(pretty);
-                        state.visual_ask.bump();
-                        state.show_toast(Toast::done("Captured Visual Ask payload"));
-                    } else if cancelled {
-                        state.visual_ask.reset_playground_active();
-                    }
-
-                    // Live structured response preview box
-                    if let Some(json_text) = state.visual_ask.last_playground_json.clone() {
-                        ui.add_space(12.0);
-                        let out_frame = egui::Frame::new()
-                            .fill(p.surface1)
-                            .stroke(Stroke::new(1.0, p.border_accent))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(12));
-                        out_frame.show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Structured JSON returned to agent")
-                                        .font(ui_font(Weight::SemiBold, 12.5))
-                                        .color(p.foreground),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if TextButton::new(ButtonKind::Ghost, "Copy JSON")
-                                        .icon(Icon::Copy)
-                                        .show(ui, &p)
-                                        .clicked()
-                                    {
-                                        ui.ctx().copy_text(json_text.clone());
-                                        state.show_toast(Toast::done("Copied JSON payload"));
-                                    }
-                                });
-                            });
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(&json_text)
-                                    .font(ui_mono(11.5))
-                                    .color(p.foreground_muted),
-                            );
-                        });
-                    }
-                    ui.add_space(20.0);
-                },
-            );
+        // 7-widget tab switcher bar
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (idx, kind) in VisualAskKind::ALL.into_iter().enumerate() {
+                let on = state.visual_ask.playground_kind == kind;
+                let label = format!("{}. {}", idx + 1, kind.short_label());
+                let resp = tool_chip(ui, &p, None, &label, on, kind.subtitle());
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, on, kind.label())
+                });
+                if resp.clicked() {
+                    state.visual_ask.playground_kind = kind;
+                    state.visual_ask.bump();
+                }
+            }
         });
+
+        ui.add_space(12.0);
+
+        // Active widget card
+        let card_frame = egui::Frame::new()
+            .fill(p.surface0)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16));
+
+        let mut submitted_json: Option<Value> = None;
+        let mut cancelled = false;
+        let mut changed = false;
+
+        card_frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let session = state.visual_ask.active_playground_mut();
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(&session.title)
+                        .font(ui_font(Weight::SemiBold, 15.0))
+                        .color(p.foreground),
+                );
+                if session.is_playground {
+                    badge(ui, &p, Tone::Neutral, "Sample");
+                }
+            });
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(&session.prompt)
+                    .font(ui_font(Weight::Regular, 12.5))
+                    .color(p.foreground_muted),
+            );
+            ui.add_space(12.0);
+
+            match render_widget(ui, &p, session) {
+                WidgetAction::Submit(val) => submitted_json = Some(val),
+                WidgetAction::Cancel => cancelled = true,
+                WidgetAction::Changed => changed = true,
+                WidgetAction::None => {}
+            }
+        });
+
+        if changed {
+            state.visual_ask.bump();
+        }
+        if let Some(val) = submitted_json {
+            let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            state.visual_ask.last_playground_json = Some(pretty);
+            state.visual_ask.bump();
+            state.show_toast(Toast::done("Captured Visual Ask payload"));
+        } else if cancelled {
+            state.visual_ask.reset_playground_active();
+        }
+
+        // Live structured response preview box
+        if let Some(json_text) = state.visual_ask.last_playground_json.clone() {
+            ui.add_space(12.0);
+            let out_frame = egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.border_accent))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12));
+            out_frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Structured JSON returned to agent")
+                            .font(ui_font(Weight::SemiBold, 12.5))
+                            .color(p.foreground),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if TextButton::new(ButtonKind::Ghost, "Copy JSON")
+                            .icon(Icon::Copy)
+                            .show(ui, &p)
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(json_text.clone());
+                            state.show_toast(Toast::done("Copied JSON payload"));
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(&json_text)
+                        .font(ui_mono(11.5))
+                        .color(p.foreground_muted),
+                );
+            });
+        }
+    });
 }
 
 /// Modal dialog displayed when a live coding agent sends a `visual_ask` prompt.

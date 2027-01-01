@@ -83,6 +83,45 @@ fn playground_switches_tabs_and_renders_all_widgets() {
 }
 
 #[test]
+fn playground_uses_centered_page_margins() {
+    let ctx = egui::Context::default();
+    let mut state = test_state(None);
+    let mut input = base_input();
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        Vec2::new(1280.0, 900.0),
+    ));
+    let (full, _) = run_frame(&ctx, input, |ui| {
+        show_playground(ui, &mut state);
+    });
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    for clipped in &full.shapes {
+        let r = clipped.shape.visual_bounding_rect();
+        if r.is_positive() && r.width() < 1200.0 {
+            min_x = min_x.min(r.min.x);
+            max_x = max_x.max(r.max.x);
+            min_y = min_y.min(r.min.y);
+        }
+    }
+    let left_margin = min_x;
+    let right_margin = 1280.0 - max_x;
+    assert!(
+        left_margin >= 180.0,
+        "expected centered left margin >= 180px on 1280px viewport, got {left_margin:.1}px"
+    );
+    assert!(
+        (left_margin - right_margin).abs() <= 24.0,
+        "expected balanced margins, got left={left_margin:.1}px right={right_margin:.1}px"
+    );
+    assert!(
+        min_y >= 20.0,
+        "expected top margin >= 20px, got {min_y:.1}px"
+    );
+}
+
+#[test]
 fn serde_forward_compat_unknown_variants_and_defaults() {
     let req: VisualAskRequest = serde_json::from_value(json!({
         "requestId": "req-future",
