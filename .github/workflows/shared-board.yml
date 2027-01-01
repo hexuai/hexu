@@ -1,0 +1,110 @@
+name: Shared Board
+
+on:
+  pull_request:
+    paths:
+      - plugins/shared-board/**
+      - .github/workflows/shared-board.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: board-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Board AOT (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: windows-2025, target: windows-x64 }
+          - { runner: macos-15, target: macos-arm64 }
+          - { runner: macos-15-intel, target: macos-x64 }
+    continue-on-error: ${{ startsWith(matrix.target, 'macos-') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu-server
+          ref: b291f22d222492808bb1673b99b591c4b315fb5e
+          path: .deps/hexu-server
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/hexu-paseo
+          ref: e51bdafef3ebd2d168dcfa5a6244b4d6a5300582
+          path: .deps/hexu-paseo
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: plugins/shared-board/transport/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.22.3"
+      - name: Test transport
+        working-directory: plugins/shared-board/transport
+        run: go test -mod=readonly ./...
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libuv1-dev libssl-dev libbrotli-dev libzstd-dev libsqlite3-dev
+          curl -fsSL --retry 3 https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o zig.tar.xz
+          echo '3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.tar.xz' | sha256sum -c -
+          tar xf zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - if: runner.os == 'macOS'
+        run: |
+          brew install libuv openssl@3 brotli zstd pkg-config
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          printf '%s\n' 'Name: zlib' 'Description: System zlib' 'Version: 1.2.12' 'Libs: -lz' > "$RUNNER_TEMP/pkgconfig/zlib.pc"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          install: >-
+            make unzip
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libuv
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-brotli
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-sqlite3
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          clang64=$(cygpath -m /clang64)
+          printf '%s\n%s\n' "$(cygpath -w /clang64/bin)" "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
+          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\nPKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" "$clang64" "$clang64" >> "$GITHUB_ENV"
+      - name: Compile staged client, server and helper
+        working-directory: .deps/hexu-server
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          PORFFOR_JOBS: "3"
+        run: |
+          set -eu
+          make porffor-deps
+          make porffor-build LINKED_LIB=
+          mkdir -p inputs cache
+          cp -R ../../plugins/shared-board inputs/
+          node scripts/stage-bundled-plugins.ts inputs release/plugins
+          node ../hexu-paseo/packages/server/scripts/build-plugin-runtime.mjs --outdir release/plugin-runtime --porffor-deps cache --revision "$(cat porffor-revision)"
+          node scripts/precompile-bundled-plugins.ts release inputs
+          ls -l release/aot-plugins release/plugin-runtime/prebuilt
+          node ../../plugins/shared-board/tests/artifacts.mjs release ${{ matrix.target }}
