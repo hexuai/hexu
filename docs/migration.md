@@ -99,7 +99,7 @@ hexu --version
 hexu-ui --version
 ```
 
-The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/paseo` to `~/.paseo`.
+The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/paseo` to `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and macOS DMG) are also available from [hexu.ai](https://hexu.ai) and [GitHub Releases](https://github.com/hexuai/hexu/releases).
 
 ### Windows
 
@@ -134,7 +134,7 @@ import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 cfg = json.loads(p.read_text())
 br = cfg.get("bugReports")
-if isinstance(br, dict) and br.get("repository") in ("maci0/turbopaseo", "maci0/paseo"):
+if isinstance(br, dict) and br.get("repository") in ("maci0/turbopaseo", "maci0/paseo", "maci0/hexu", "maci0/hexu-ui", "hexuai/hexu"):
     br["repository"] = "hexuai/hexu-ui"
     p.write_text(json.dumps(cfg, indent=2) + "\n")
     print("Updated bugReports.repository -> hexuai/hexu-ui")
@@ -252,7 +252,7 @@ Confirm:
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
 3. Bundled plugins start cleanly with zero runtime native compilation (`~/.paseo/native-plugins` stays empty).
 4. Open Manager chat and confirm your saved memories from `~/.paseo/plugin-data/manager/memory.json` are present.
-5. Note on `hexu-server-v1.0.0`: `hexu-server --version` reports the underlying Paseo backend version (for example `0.23.2`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
+5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.2+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
 
 ---
 
@@ -280,7 +280,7 @@ update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 ## Optional: Use the Hexu Community Plugin Registry
 
-Hexu maintains a SHA-pinned, screenshot-verified, security-audited community plugin registry at [hexuai.github.io/hexu-plugins](https://hexuai.github.io/hexu-plugins/) ([source](https://github.com/hexuai/hexu-plugins)).
+Hexu maintains a SHA-pinned, screenshot-verified, security-audited community plugin registry at [hexuai.github.io/hexu-plugins](https://hexuai.github.io/hexu-plugins/) ([source](https://github.com/hexuai/hexu-plugins)), with a themed catalog at [hexu.ai/plugins](https://hexu.ai/plugins/) supporting one-click `hexu://plugin/install/<owner>/<slug>` links.
 
 To point your local daemon at it, set `PASEO_PLUGIN_REGISTRY` in the daemon environment and restart:
 
