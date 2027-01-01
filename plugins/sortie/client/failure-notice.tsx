@@ -6,7 +6,7 @@ import { type Theme, useAnnouncement, Button } from "./controls";
 
 export function unreachable(error: unknown): Failure {
   return {
-    summary: "Could not get an answer from the selected Paseo host.",
+    summary: "Could not get an answer from the selected host.",
     details: error instanceof Error ? error.message : "",
   };
 }

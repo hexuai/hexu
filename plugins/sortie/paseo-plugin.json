@@ -1,7 +1,7 @@
 {
   "id": "sortie",
   "name": "Sortie",
-  "description": "Browse Sortie sessions and saved run logs on your Paseo host.",
+  "description": "Browse Sortie sessions and saved run logs on your host.",
   "media": [
     "assets/screenshot-sessions.png",
     "assets/screenshot-launch.png"

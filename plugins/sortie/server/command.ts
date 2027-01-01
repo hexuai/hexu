@@ -100,7 +100,7 @@ export async function run(args: string[], timeout: number, failed: string) {
         "Sortie was not found. Install it on this host and make it available on the daemon’s PATH."
       );
     if (failure.code === "EACCES")
-      throw new SortieError("The Paseo daemon is not allowed to run Sortie.");
+      throw new SortieError("The daemon is not allowed to run Sortie.");
     if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
       throw new SortieError(
         "Sortie returned more data than the plugin can display."

@@ -124,7 +124,7 @@ export function checkTailRemoteSupport(
     return {
       supported: false,
       unsupportedReason:
-        "TailRemote on macOS requires Apple Silicon (arm64); using Paseo VNC stream instead.",
+        "TailRemote on macOS requires Apple Silicon (arm64); using the VNC stream instead.",
     };
   }
 
@@ -135,7 +135,7 @@ export function checkTailRemoteSupport(
     return {
       supported: false,
       unsupportedReason:
-        "TailRemote on Windows requires x64; using Paseo VNC stream instead.",
+        "TailRemote on Windows requires x64; using the VNC stream instead.",
     };
   }
 
@@ -144,7 +144,7 @@ export function checkTailRemoteSupport(
       return {
         supported: false,
         unsupportedReason:
-          "TailRemote on Linux requires x64 or arm64; using Paseo VNC stream instead.",
+          "TailRemote on Linux requires x64 or arm64; using the VNC stream instead.",
       };
     }
     const waylandDisplay = env.WAYLAND_DISPLAY?.trim() ?? "";
@@ -155,13 +155,13 @@ export function checkTailRemoteSupport(
     return {
       supported: false,
       unsupportedReason:
-        "TailRemote on Linux requires a Wayland session; using Paseo VNC stream instead.",
+        "TailRemote on Linux requires a Wayland session; using the VNC stream instead.",
     };
   }
 
   return {
     supported: false,
-    unsupportedReason: `TailRemote is not supported on ${platform} (${arch}); using Paseo VNC stream instead.`,
+    unsupportedReason: `TailRemote is not supported on ${platform} (${arch}); using the VNC stream instead.`,
   };
 }
 

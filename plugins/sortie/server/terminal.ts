@@ -125,7 +125,7 @@ export async function openSortieTerminal(
           throw new SortieError(error.message);
         }
         throw new SortieError(
-          "Paseo could not start the terminal. Check the workspace and the daemon’s Sortie installation."
+          "The daemon could not start the terminal. Check the workspace and the host’s Sortie installation."
         );
       }
       return { title, error: null };

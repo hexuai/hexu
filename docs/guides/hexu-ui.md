@@ -362,7 +362,7 @@ Hive and the picker share weekly scores from `models.dev/models.json` without op
 
 ## Resources and cleanup
 
-The starred **Paseo** row stays at the top of the process list.
+The starred **Daemon** row stays at the top of the process list.
 
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
