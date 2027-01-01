@@ -1,0 +1,22 @@
+{
+  "id": "wasm-counter",
+  "name": "Wasm Counter",
+  "description": "Count presses and add two unsigned integers.",
+  "wasm": { "abi": 1, "module": "wasm_counter.wasm" },
+  "managerActions": {
+    "counter.add": {
+      "rpc": true,
+      "title": "Add to a count",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "count": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+          "by": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "required": ["count", "by"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
