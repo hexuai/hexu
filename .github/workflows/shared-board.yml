@@ -132,7 +132,13 @@ jobs:
         env:
           HEXU_PLUGINS_DIR: ${{ github.workspace }}/plugins
         run: bun test scripts/bundled-plugins.test.ts scripts/precompile-bundled-plugins.test.ts
-      - name: Render both consent dialogs in the native client
+      - name: Test bridge and transport with race detection
+        if: runner.os == 'Linux'
+        working-directory: plugins/shared-board
+        run: |
+          HEXU_SHARED_BOARD_BIN="$GITHUB_WORKSPACE/.deps/hexu-server/release/plugin-runtime/prebuilt/hexu-shared-board" bun tests/bridge.ts
+          cd transport && go test -race -mod=readonly ./...
+      - name: Render consent and safety controls in the native client
         run: |
           for library in .deps/hexu-server/release/aot-plugins/shared-board.v1-*; do
             case "$library" in

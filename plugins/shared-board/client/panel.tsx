@@ -11,6 +11,7 @@ function invite(id: string) {
     "With local approval, run Tailcat 0.8+ and send each JSON line:",
     "tailcat " + id + " 7319",
     '{"op":"hello","version":1,"name":"guest"}',
+    "Wait for hello. If pending, verify your key with the host.",
     '{"op":"subscribe","after":0}',
     'Post: {"op":"post","text":"Hello"}',
     "https://github.com/hexuai/hexu/blob/main/plugins/shared-board/EXTERNAL.md",
@@ -33,6 +34,8 @@ function Boards({ workspace, colors: c }: Props) {
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
   const [notice, tell] = useState("");
+  const [keyText, setKey] = useState("");
+  const [settings, expand] = useState(false);
   const [audit, toggle] = useState(false);
   const list = useQuery({
     queryKey: ["shared-board", workspace],
@@ -49,6 +52,9 @@ function Boards({ workspace, colors: c }: Props) {
   const details = view.data?.id === id && !view.error ? view.data : undefined;
   const joined = board?.mode === "join";
   const active = details?.status === "joined" || details?.status === "hosting";
+  const guard = details?.guard;
+  const waiting = details?.status === "pending";
+  const readOnly = joined && details?.peers?.some(p => details.connectedRoles?.[p.slice(0, 64)] === "read-only");
   const tailcat = active ? details?.tailcatId : "";
   const creating = dialog === "host" || dialog === "join";
   const needsId = dialog === "join" || (dialog === "resume" && joined);
@@ -57,7 +63,7 @@ function Boards({ workspace, colors: c }: Props) {
     fail(""); tell(""); paste(""); show(next);
   }
   function pick(next: string) {
-    select(next); open(""); toggle(false); edit("");
+    select(next); open(""); toggle(false); expand(false); setKey(""); edit("");
   }
   async function run(action: Input["action"], fields: Partial<Input> = {}) {
     if (busy) return;
@@ -66,6 +72,10 @@ function Boards({ workspace, colors: c }: Props) {
       const result = await call({ workspace, id, action, ...fields });
       if (action === "post") { edit(""); tell(joined ? "Queued. Check the audit for the host response." : "Posted."); }
       else if (action === "stop") pick("");
+      else if (action === "lockdown") {
+        edit(""); setKey(""); open(""); tell("Joins locked. Approvals, subscriptions and history cleared. Check the new ID before sharing.");
+      }
+      else if (action === "preapprove") setKey("");
       else if (result.id) pick(result.id);
       else open("");
       await list.refetch();
@@ -85,10 +95,10 @@ function Boards({ workspace, colors: c }: Props) {
   const card = { backgroundColor: c.surface1, borderRadius: 10, padding: 14, gap: 10 };
   const field = { backgroundColor: c.surface0, borderWidth: 1, borderColor: c.border, padding: 10, borderRadius: 6, color: c.foreground };
   function button(label: string, press: () => void, kind = "") {
-    const primary = kind === "primary";
+    const primary = kind === "primary" || kind === "panic";
     return <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
       disabled={busy} onPress={press} style={{
-        backgroundColor: primary ? c.accent : c.surface2, borderRadius: 6,
+        backgroundColor: kind === "panic" ? c.statusDanger : primary ? c.accent : c.surface2, borderRadius: 6,
         paddingHorizontal: 12, paddingVertical: 9, opacity: busy ? 0.6 : 1,
       }}>
       <Text style={{ color: primary ? c.accentForeground : kind === "danger" ? c.statusDanger : c.foreground }}>{label}</Text>
@@ -135,6 +145,35 @@ function Boards({ workspace, colors: c }: Props) {
         {board && <View style={card}>
           <Text selectable style={heading}>{board.scope} / {board.mode} · {details?.status || board.status}</Text>
           <Text selectable style={muted}>Board {id}</Text>
+          {!joined && <>
+            <View style={row}>
+              {button("Emergency Lockdown", () => run("lockdown"), "panic")}
+            </View>
+            <Text style={muted}>Disconnects everyone, locks joins, rotates the ID and clears history, approvals and agent access.</Text>
+          </>}
+          {guard && !joined && <>
+            <Text style={body}>Admission · {guard.admission} · {guard.locked ? "Joins locked" : "Joins unlocked"} · {guard.frozen ? "Guests read-only" : "Guest roles active"}</Text>
+            {guard.admission === "open" && <Text style={{ color: c.statusDanger }}>Higher risk. Anyone with the ID can join while unlocked.</Text>}
+            <View style={row}>
+              {button(guard.locked ? "Unlock joins" : "Lock new joins", () => run("lock", { enabled: !guard.locked }))}
+              {button(guard.frozen ? "Unfreeze guests" : "Freeze guest posts", () => run("freeze", { enabled: !guard.frozen }))}
+            </View>
+            {!!details?.lobby?.length && <>
+              <Text style={heading}>Waiting for approval · {details.lobby.length}</Text>
+              <Text style={muted}>Verify the full key privately. Display names are unverified.</Text>
+              {details.lobby.map(peer => <View key={peer} style={{ gap: 6 }}>
+                <Text selectable style={body}>{peer}</Text>
+                <View style={row}>
+                  {button("Approve (Read-Only)", () => run("approve", { peer: peer.slice(0, 64), role: "read-only" }))}
+                  {button("Approve (Read-Write)", () => run("approve", { peer: peer.slice(0, 64), role: "read-write" }))}
+                  {button("Reject & Ban", () => run("ban", { peer: peer.slice(0, 64) }), "danger")}
+                </View>
+              </View>)}
+            </>}
+          </>}
+          {waiting && <Text style={body}>Waiting for host approval. Verify your key privately.</Text>}
+          {joined && !!details?.clientKey && <Text selectable style={muted}>Your public key · {details.clientKey}</Text>}
+          {readOnly && <Text style={body}>The host has made this connection read-only.</Text>}
           {!!tailcat && <>
             <Text style={heading}>Tailcat ID</Text>
             <Text selectable style={body}>{tailcat}</Text>
@@ -144,24 +183,80 @@ function Boards({ workspace, colors: c }: Props) {
             </View>
           </>}
           <View style={row}>
-            {active || board.status === "connecting" ? button("Pause", () => run("pause")) : button("Resume", () => open("resume"))}
+            {active || waiting || (details?.status || board.status) === "connecting" ? button("Pause", () => run("pause")) : button("Resume", () => open("resume"))}
             {!joined && active && button("Revoke and rotate ID", () => open("rotate"), "danger")}
             {button("Stop", () => open("stop"), "danger")}
           </View>
-          <Text style={heading}>Connected peers · {details?.peers?.length || 0}</Text>
+          <Text style={heading}>Connected peers · {details?.peers?.length || 0}{!joined && guard ? " / " + guard.maxPeers : ""}</Text>
           {details?.peers?.map(peer => <View key={peer} style={{ gap: 6 }}>
             <Text selectable style={body}>{peer}</Text>
+            <Text style={muted}>{joined ? "Your access" : "Role"} · {details.connectedRoles?.[peer.slice(0, 64)]}</Text>
             {!joined && <View style={row}>
+              {details.connectedRoles?.[peer.slice(0, 64)] === "read-only" ?
+                button("Make read-write", () => run("role", { peer: peer.slice(0, 64), role: "read-write" })) :
+                button("Make read-only", () => run("role", { peer: peer.slice(0, 64), role: "read-only" }))}
               {button("Kick", () => run("kick", { peer: peer.slice(0, 64) }))}
               {button("Ban key", () => run("ban", { peer: peer.slice(0, 64) }), "danger")}
             </View>}
           </View>)}
           <Text style={muted}>Names are unverified. A new key bypasses a ban. Rotate a leaked ID.</Text>
         </View>}
+        {guard && <View style={card}>
+          <Text style={heading}>Safety settings</Text>
+          <Text style={body}>Auto-pause · {guard.ttl}{details?.expires ? " · " + new Date(details.expires).toISOString() : ""}</Text>
+          <Text style={body}>Agent access · {guard.agentAccess} · ID {guard.shareInvite ? "visible" : "hidden"}</Text>
+          {button(settings ? "Hide settings" : "Change settings", () => expand(!settings))}
+          {settings && <>
+            {!joined && <>
+              <Text style={heading}>Admission</Text>
+              <Text style={muted}>Changing mode disconnects unapproved keys. The cap includes waiting peers.</Text>
+              <View style={row}>
+                {(["approval", "allowlist", "open"] as const).map(mode =>
+                  button(mode === "open" ? "Open (higher risk)" : mode === "approval" ? "Approval" : "Allowlist",
+                    () => run("admission", { admission: mode }), guard.admission === mode ? "primary" : ""))}
+              </View>
+              <Text style={body}>Max peers · {guard.maxPeers}</Text>
+              <View style={row}>
+                {guard.maxPeers > 1 && button("Decrease", () => run("cap", { maxPeers: guard.maxPeers - 1 }))}
+                {guard.maxPeers < 16 && button("Increase", () => run("cap", { maxPeers: guard.maxPeers + 1 }))}
+              </View>
+              <Text style={heading}>Approved keys</Text>
+              {Object.keys(guard.roles).map(key => <View key={key} style={{ gap: 6 }}>
+                <Text selectable style={body}>{key} · {guard.roles[key]}</Text>
+                {button("Revoke approval", () => run("revoke", { peer: key }), "danger")}
+              </View>)}
+              {!guard.locked && <>
+                <TextInput style={field} value={keyText} onChangeText={setKey} autoCapitalize="none" autoCorrect={false}
+                  accessibilityLabel="Peer public key" placeholder="64 hex digits" />
+                <View style={row}>
+                  {button("Preapprove read-only", () => run("preapprove", { peer: keyText.trim().toLowerCase(), role: "read-only" }))}
+                  {button("Preapprove read-write", () => run("preapprove", { peer: keyText.trim().toLowerCase(), role: "read-write" }))}
+                </View>
+              </>}
+            </>}
+            <Text style={heading}>Auto-pause from session start</Text>
+            <View style={row}>
+              {(["30m", "2h", "8h", "24h", "off"] as const).map(ttl =>
+                button(ttl, () => run("ttl", { ttl }), guard.ttl === ttl ? "primary" : ""))}
+            </View>
+            <Text style={heading}>Agent access</Text>
+            <View style={row}>
+              {(["off", "read-only", "read-write"] as const).map(agentAccess =>
+                button(agentAccess, () => run("agents", { agentAccess }), guard.agentAccess === agentAccess ? "primary" : ""))}
+            </View>
+            {guard.agentAccess !== "off" && <>
+              <Text style={muted}>Visible IDs can be copied and shared by any agent in scope.</Text>
+              {button(guard.shareInvite ? "Hide Tailcat ID from agents" : "Reveal Tailcat ID to agents",
+                () => run("invite", { enabled: !guard.shareInvite }), guard.shareInvite ? "" : "danger")}
+            </>}
+            <Text style={body}>Home path redaction · {guard.redactHome ? "on" : "off"}</Text>
+            {button(guard.redactHome ? "Keep home paths" : "Redact home paths", () => run("redact", { enabled: !guard.redactHome }))}
+          </>}
+        </View>}
         {board && <View style={card}>
           <Text style={heading}>Messages</Text>
           <Text style={muted}>{safety}</Text>
-          {active && <>
+          {active && !readOnly && <>
             <TextInput multiline style={field} value={draft} onChangeText={edit}
               placeholder="Plain text, up to 4096 bytes" accessibilityLabel="Post text" />
             <View style={row}>{button("Post", () => run("post", { text: draft }), "primary")}</View>

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
+	"tailscale.com/types/key"
 )
 
 type store struct {
@@ -30,6 +33,8 @@ type board struct {
 	Subs    map[string]bool `json:"subscriptions"`
 	Bans    map[string]bool `json:"bans"`
 
+	Guard            settings `json:"guard"`
+	clientKey        key.NodePrivate
 	store            *store
 	live             *session
 	status           string
@@ -40,11 +45,17 @@ type board struct {
 }
 
 type message struct {
-	Seq    int    `json:"seq"`
-	Source string `json:"source"`
-	Text   string `json:"text"`
-	Filter string `json:"filter"`
-	At     int64  `json:"at"`
+	Seq    int         `json:"seq"`
+	Peer   *provenance `json:"untrustedPeer,omitempty"`
+	Source string      `json:"source"`
+	Text   string      `json:"text"`
+	Filter string      `json:"filter"`
+	At     int64       `json:"at"`
+}
+type provenance struct {
+	Fingerprint string `json:"fingerprint"`
+	Role        string `json:"role"`
+	VerifiedHop string `json:"verifiedHop"`
 }
 type event struct {
 	Board  string `json:"board"`
@@ -56,7 +67,11 @@ type event struct {
 
 func openStore(dir string) (*store, error) {
 	m := &store{dir: dir, boards: map[string]*board{}, cooldown: map[string]time.Time{}}
-	data, err := os.ReadFile(filepath.Join(dir, "boards-v1.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "boards-v2.json"))
+	legacy := errors.Is(err, os.ErrNotExist)
+	if legacy {
+		data, err = os.ReadFile(filepath.Join(dir, "boards-v1.json"))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
@@ -69,6 +84,13 @@ func openStore(dir string) (*store, error) {
 	for id, b := range m.boards {
 		if b == nil || b.ID != id || b.Owner == "" || b.Subs == nil || b.Bans == nil {
 			return nil, errors.New("invalid board")
+		}
+		if legacy {
+			b.Guard = defaults()
+			b.Subs = map[string]bool{}
+		}
+		if !b.Guard.valid() {
+			return nil, errors.New("invalid settings")
 		}
 		b.store = m
 		b.pause()
@@ -93,7 +115,7 @@ func (m *store) save() error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(m.dir, "boards-v1.json"))
+	return os.Rename(f.Name(), filepath.Join(m.dir, "boards-v2.json"))
 }
 
 func retain[T any](items []T, item T, n int) []T {
@@ -137,12 +159,55 @@ func (b *board) add(source, text, reason string, changed bool) message {
 	if changed {
 		reason += " (sanitized)"
 	}
-	return message{b.seq, source, text, reason, time.Now().UnixMilli()}
+	return message{Seq: b.seq, Source: source, Text: text, Filter: reason, At: time.Now().UnixMilli()}
+}
+
+// Charge by authenticated key across reconnects, before inspection and fanout.
+func (b *board) peerPost(id, raw string) string {
+	s := b.live
+	limit := s.posts[id]
+	if limit == nil {
+		limit = rate.NewLimiter(rate.Every(2*time.Second), 4)
+		s.posts[id] = limit
+	}
+	switch {
+	case !limit.Allow():
+		b.record("refuse", id, "rate limit")
+		b.strike(id)
+		return "rate_limited"
+	case len(raw) > maxText:
+		b.record("refuse", id, "payload too large")
+		b.strike(id)
+		return "too_large"
+	}
+	response := b.receive(id, raw)
+	if response != "posted" {
+		b.strike(id)
+	}
+	return response
+}
+
+func (b *board) strike(id string) {
+	if s := b.live; s != nil {
+		s.violations[id]++
+		if s.violations[id] >= 3 {
+			s.blocked[id] = true
+			b.record("auto-kick", id, "repeated violations")
+			b.drop(id)
+		}
+	}
 }
 
 func (b *board) receive(peer, raw string) string {
-	text, reason, changed := inspect(raw)
+	text, reason, changed := inspect(raw, b.Guard.RedactHome)
 	msg := b.add("[EXTERNAL PEER: "+peer+"]", text, reason, changed)
+	role, hop := writer, "direct"
+	if b.Mode == "join" {
+		role, hop = "host", "host"
+	} else if b.live != nil && b.live.peers[peer] != nil {
+		role = b.live.peers[peer].role
+	}
+	msg.Peer = &provenance{Fingerprint: peer, Role: role, VerifiedHop: hop}
 	if reason != "" {
 		if b.Policy == "quarantine" && text != "" {
 			if b.record("quarantine", peer, msg.Filter) {
@@ -158,11 +223,13 @@ func (b *board) receive(peer, raw string) string {
 		return "refused"
 	}
 	b.messages = retain(b.messages, msg, 100)
-	if b.pending == nil {
-		b.pending = map[string]int{}
-	}
-	for agent := range b.Subs {
-		b.pending[agent]++
+	if b.Guard.AgentAccess != "off" {
+		if b.pending == nil {
+			b.pending = map[string]int{}
+		}
+		for agent := range b.Subs {
+			b.pending[agent]++
+		}
 	}
 	if b.Mode == "host" {
 		b.broadcast(msg)
@@ -173,6 +240,9 @@ func (b *board) receive(peer, raw string) string {
 type request struct {
 	Action, ID, Scope, Workspace, Project, Agent, Text, TailcatID, Peer, Policy string
 	Consent                                                                     bool
+	Enabled                                                                     *bool
+	AgentAccess, TTL, Admission, Role, NoticeID, Subscriber                     string
+	MaxPeers                                                                    int
 	Seq                                                                         int
 }
 
@@ -185,18 +255,44 @@ type result = map[string]any
 func (b *board) view(r request, detail bool) result {
 	id := ""
 	peers := []string{}
+	lobby := []string{}
+	roles := map[string]string{}
 	if b.live != nil {
 		id = b.live.id
 		for k := range b.live.peers {
-			peers = append(peers, k+" "+b.live.peers[k].name)
+			p := b.live.peers[k]
+			if p.role == "" {
+				lobby = append(lobby, k+" "+p.name)
+			} else {
+				peers = append(peers, k+" "+p.name)
+				roles[k] = p.role
+			}
 		}
 		slices.Sort(peers)
+		slices.Sort(lobby)
 	}
 	out := result{"id": b.ID, "mode": b.Mode, "scope": b.Scope, "status": b.status, "policy": b.Policy, "subscribed": b.Subs[r.Agent]}
+	if r.Agent != "" {
+		out["agentAccess"] = b.Guard.AgentAccess
+	}
 	if detail && r.Action != "read" {
-		out["tailcatId"] = id
-		out["peers"] = peers
+		if r.Agent == "" || (r.Action == "inspect" && b.Guard.ShareInvite) {
+			out["tailcatId"] = id
+			if r.Agent != "" {
+				out["inviteAllowed"] = true
+			}
+		}
 		if r.Agent == "" {
+			out["guard"] = b.Guard
+			out["peers"] = peers
+			out["lobby"] = lobby
+			out["connectedRoles"] = roles
+			if b.Mode == "join" && !b.clientKey.IsZero() {
+				out["clientKey"] = b.clientKey.Public().UntypedHexString()
+			}
+			if b.live != nil && !b.live.expires.IsZero() {
+				out["expires"] = b.live.expires.UnixMilli()
+			}
 			out["review"] = b.review
 			out["audit"] = b.audit
 		}
@@ -238,7 +334,7 @@ func (m *store) create(r request) (result, error) {
 	}
 	var id [12]byte
 	rand.Read(id[:])
-	b := &board{store: m, ID: hex.EncodeToString(id[:]), Mode: r.Action, Scope: r.Scope, Owner: owner, Policy: "block", Subs: map[string]bool{}, Bans: map[string]bool{}}
+	b := &board{Guard: defaults(), store: m, ID: hex.EncodeToString(id[:]), Mode: r.Action, Scope: r.Scope, Owner: owner, Policy: "block", Subs: map[string]bool{}, Bans: map[string]bool{}}
 	if r.Action == "join" {
 		ci, err := parseID(r.TailcatID)
 		if err != nil {
@@ -258,6 +354,13 @@ func (m *store) create(r request) (result, error) {
 var storageError = errors.New("Cannot save board data. Check plugin storage.")
 
 func (m *store) control(r request) (result, error) {
+	if r.Agent != "" {
+		switch r.Action {
+		case "list", "inspect", "subscribe", "unsubscribe", "read", "post", "forget":
+		default:
+			return nil, errors.New("Owner only.")
+		}
+	}
 	if r.Action == "archive" || r.Action == "forget" {
 		for _, b := range m.boards {
 			if r.Action == "archive" && b.Scope == "workspace" && b.Owner == r.Workspace {
@@ -274,6 +377,11 @@ func (m *store) control(r request) (result, error) {
 		}
 		return result{"ok": true}, nil
 	}
+	if r.Action == "checkNotice" {
+		b := m.boards[r.ID]
+		ok := b != nil && b.visible(r) && b.live != nil && b.live.noticeID == r.NoticeID && b.Subs[r.Subscriber] && b.Guard.AgentAccess != "off" && (b.status == "joined" || b.status == "hosting")
+		return result{"valid": ok}, nil
+	}
 	if r.Action == "wake" {
 		return m.wake(), nil
 	}
@@ -283,7 +391,7 @@ func (m *store) control(r request) (result, error) {
 	if r.Action == "list" {
 		rows := []result{}
 		for _, b := range m.boards {
-			if b.visible(r) {
+			if b.visible(r) && (r.Agent == "" || b.Guard.AgentAccess != "off") {
 				rows = append(rows, b.view(r, false))
 			}
 		}
@@ -294,7 +402,7 @@ func (m *store) control(r request) (result, error) {
 		return m.create(r)
 	}
 	b := m.boards[r.ID]
-	if b == nil || !b.visible(r) {
+	if b == nil || !b.visible(r) || (r.Agent != "" && b.Guard.AgentAccess == "off") {
 		return nil, errors.New("Board unavailable in this workspace.")
 	}
 	switch r.Action {
@@ -323,13 +431,22 @@ func (m *store) control(r request) (result, error) {
 			return nil, storageError
 		}
 	case "post":
-		text, reason, changed := inspect(r.Text)
+		if r.Agent != "" && b.Guard.AgentAccess != writer {
+			return nil, errors.New("Agent access is read-only.")
+		}
+		text, reason, changed := inspect(r.Text, b.Guard.RedactHome)
 		if reason != "" {
 			b.record("outbound refusal", r.Agent, reason)
 			return nil, errors.New("Blocked: " + reason + ". Send plain text without commands or credentials.")
 		}
-		if b.live == nil || b.live.id == "" || b.Mode == "join" && len(b.live.peers) == 0 {
+		if b.live == nil || b.live.id == "" || b.Mode == "join" && b.status != "joined" {
 			return nil, errors.New("Connect before posting.")
+		}
+		if b.Mode == "join" {
+			p := b.live.peers[b.HostKey]
+			if p == nil || p.role != writer {
+				return nil, errors.New("Board is read-only.")
+			}
 		}
 		msg := b.add("[LOCAL]", text, "", changed)
 		if !b.record("post", r.Agent, msg.Filter) {
@@ -377,32 +494,19 @@ func (m *store) control(r request) (result, error) {
 			}
 		}
 		b.start(r.TailcatID)
-	case "kick", "ban":
-		s := b.live
-		if s == nil || s.server == nil || s.peers[r.Peer] == nil {
-			return nil, errors.New("Peer disconnected.")
+	case "admission", "approve", "preapprove", "role", "kick", "ban", "revoke", "freeze", "cap", "lock", "ttl", "invite", "agents", "redact", "lockdown":
+		if err := b.configure(r); err != nil {
+			return nil, err
 		}
-		p := s.peers[r.Peer]
-		if r.Action == "ban" {
-			if len(b.Bans) >= 256 {
-				return nil, errors.New("Ban limit reached. Rotate the ID.")
-			}
-			b.Bans[r.Peer] = true
-			s.gate.Lock()
-			s.denied[r.Peer] = true
-			s.gate.Unlock()
-			if m.save() != nil {
-				b.pause()
-				return nil, storageError
-			}
-		}
-		delete(s.peers, r.Peer)
-		p.Close()
-		s.server.DisconnectClient(p.key)
+		return result{"ok": true}, nil
 	default:
 		return nil, errors.New("Unknown action.")
 	}
-	if !b.record(r.Action, r.Agent+r.Peer, r.Policy) {
+	reason := ""
+	if r.Action == "policy" {
+		reason = b.Policy
+	}
+	if !b.record(r.Action, r.Agent, reason) {
 		return nil, storageError
 	}
 	return result{"ok": true}, nil
@@ -418,12 +522,12 @@ func (m *store) wake() result {
 	}
 	for _, b := range m.boards {
 		for agent, count := range b.pending {
-			if !b.Subs[agent] || m.cooldown[agent].After(now) {
+			if b.live == nil || b.Guard.AgentAccess == "off" || !b.Subs[agent] || m.cooldown[agent].After(now) {
 				continue
 			}
 			delete(b.pending, agent)
 			m.cooldown[agent] = now.Add(5 * time.Minute)
-			return result{"agent": agent, "board": b.ID, "count": count, "scope": b.Scope, "owner": b.Owner}
+			return result{"agent": agent, "board": b.ID, "noticeID": b.live.noticeID, "count": count, "scope": b.Scope, "owner": b.Owner}
 		}
 	}
 	return result{}

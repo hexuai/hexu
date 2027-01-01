@@ -1,6 +1,6 @@
 // Exercise the packaged executable with a private IPC peer, without a running daemon.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
@@ -10,6 +10,10 @@ const root = resolve(process.argv[2]);
 const bin = join(root, "plugin-runtime/prebuilt");
 const server = readdirSync(bin).find(f => /\.plugin(\.exe)?$/.test(f));
 const dataDir = mkdtempSync(join(tmpdir(), "board-ipc-"));
+const id = "f".repeat(24);
+writeFileSync(join(dataDir, "boards-v1.json"), JSON.stringify({
+  [id]: { id, owner: "w", scope: "workspace", mode: "host", subscriptions: {}, bans: {}, policy: "block" },
+}));
 const child = spawn(join(bin, server), [], {
   stdio: ["ignore", "inherit", "inherit", "ipc"],
   env: { ...process.env, HOME: dataDir, USERPROFILE: dataDir, PASEO_HOME: dataDir, HEXU_HOME: dataDir },
@@ -39,7 +43,8 @@ child.on("message", raw => {
       requestId: "1", origin: { transport: "local_ipc" },
       account: { id: "owner", label: "owner", metadata: {}, service: false, permissions: ["daemon.manage"] } });
   } else if (m.type === "result" && m.requestId === "1") {
-    assert.deepEqual(m.output.boards, []);
+    assert.equal(m.output.boards[0].id, id);
+    assert.equal(m.output.boards[0].status, "paused");
     assert.match(m.output.safety, /UNTRUSTED/);
     send({ type: "hook", name: "agent.open.before", requestId: "2", input: {
       agentId: agent.id, workspaceId: agent.workspaceId, provider: agent.provider, cwd: dataDir,
@@ -53,6 +58,23 @@ child.on("message", raw => {
   } else if (m.type === "result" && m.requestId === "3") {
     assert.deepEqual(m.output.structuredContent.boards, []);
     assert.match(m.output.text, /UNTRUSTED/);
+    send({ type: "invoke", method: "board.control", input: { action: "agents", agentAccess: "read-only", workspace: "w", id },
+      requestId: "4", origin: { transport: "local_ipc" },
+      account: { id: "owner", label: "owner", metadata: {}, service: false, permissions: ["daemon.manage"] } });
+  } else if (m.type === "result" && m.requestId === "4") {
+    send({ type: "invoke", method: "board.control", input: { action: "invite", enabled: true, workspace: "w", id },
+      requestId: "delegate", origin: { transport: "local_ipc" },
+      account: { id: "manager", label: "manager", metadata: {}, service: false, permissions: ["daemon.manage"] } });
+  } else if (m.type === "error" && m.requestId === "delegate") {
+    assert.match(JSON.stringify(m.error), /Only the host owner/);
+    send({ type: "tool.call", requestId: "5", name: "shared_board", agent, input: { action: "inspect", id } });
+  } else if (m.type === "result" && m.requestId === "5") {
+    assert.equal(m.output.structuredContent.agentAccess, "read-only");
+    assert.doesNotMatch(JSON.stringify(m.output), /tailcatId|inviteAllowed|audit|review|guard/);
+    send({ type: "tool.call", requestId: "6", name: "shared_board", agent, input: { action: "post", id, text: "hello" } });
+  } else if (m.type === "result" && m.requestId === "6") {
+    assert.equal(m.output.isError, true);
+    assert.match(m.output.text, /read-only/);
     passed = true;
     send({ type: "shutdown" });
   } else if (m.type === "fatal" || m.type === "error") {
