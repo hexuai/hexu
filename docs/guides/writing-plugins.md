@@ -15,7 +15,7 @@ Use a local test daemon and `hexu` CLI (`paseo` for upstream Paseo). Native prev
    hexu plugin list
    ```
 
-   Start the test daemon with the updated configuration. For live installation on a remote or custom daemon, use the backend CLI’s `hexud` alias instead of the two `hexu` commands. For example, on Paseo run `hexud --host localhost:6778 plugin install "$plugin_dir"` then `hexud --host localhost:6778 plugin ls`. Verify `external-repo-starter` is running.
+   Start the test daemon with the updated configuration. For live installation on a remote or custom daemon, use the backend CLI’s `hexud` alias instead of the two `hexu` commands. For example, with the Paseo backend run `hexud --host localhost:6778 plugin install "$plugin_dir"` then `hexud --host localhost:6778 plugin ls`. Verify `external-repo-starter` is running.
 
 2. If hexu cannot locate the checkout, set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs`. Connect to that daemon. Enable **Settings → Experimental → Compiled plugins** and select **Compile** on the plugin row.
 3. **Tools → Tool Status → Check again** shows the daemon’s Git version or explains its absence. Edit the installed [client heading](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx) and **Recompile** to verify.

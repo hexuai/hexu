@@ -170,18 +170,18 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     tags: ["chat", "composer", "send", "steer", "queue", "interrupt", "reasoning", "links", "browser", "spellcheck", "default agent", "model", "harness"],
   },
   {
-    id: "better-paseo",
-    title: "Timeline & Tasks (Better Paseo)",
+    id: "timeline-tasks",
+    title: "Timeline & tasks",
     category: "conversations",
-    settingsSection: "better_paseo",
-    pingTarget: "settings.better_paseo",
+    settingsSection: "timeline_tasks",
+    pingTarget: "settings.timeline_tasks",
     configPath: "~/.hexu/ui/config.json",
-    configKey: "betterPaseo",
+    configKey: "timelineTasks",
     cli: null,
     shortcut: null,
     summary:
       "Agent step detail level, reply details, block details zoom, and the Tasks board. The sidebar Tasks card is in Settings -> Sidebar.",
-    tags: ["better-paseo", "tasks", "kanban", "steps", "timeline"],
+    tags: ["tasks", "kanban", "steps", "timeline"],
   },
   {
     id: "voice-dictation",
@@ -252,6 +252,20 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     summary:
       "Install, update, and toggle agent skills.",
     tags: ["skills", "instructions", "reconcile", "hexu-ui"],
+  },
+  {
+    id: "mcp",
+    title: "MCP Servers",
+    category: "workflow",
+    settingsSection: "mcp",
+    pingTarget: "settings.mcp",
+    configPath: null,
+    configKey: null,
+    cli: null,
+    shortcut: null,
+    summary:
+      "Preview MCP servers configured on the connected host and test their connections. Testing a stdio server runs its command on the host.",
+    tags: ["mcp", "servers", "tools", "connection"],
   },
   {
     id: "hive",

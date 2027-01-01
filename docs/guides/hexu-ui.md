@@ -95,7 +95,7 @@ Opens on first launch. Reopen via **Settings → Setup wizard** or Command Cente
 | Level | Pages | More on pages of a lower level |
 | --- | --- | --- |
 | Simple | Appearance, Text and layout, Chat, Notifications, Updates | |
-| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks (Better Paseo), Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
+| Standard (default) | Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks, Voice, Agents, Manager, Skills, Plugins, Budgets, Connection, Local daemon, Bug reports | Window titlebar; code font, reading width, split view; sending while an agent runs, conversation display; alert events |
 | Expert | Git, Performance, Doctor | Agent shell, metadata, system prompt, tools, workspace limits; Manager request log; resource limits, mounts and migration check |
 | Experimental | Experimental: microVMs, Auto-optimize, compiled plugins, plugin catalog, Agent Freeze, Shared Board, each with its risk | Building plugins from source |
 
@@ -247,7 +247,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/hexuai/hexu-paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/hexuai/hexu-paseo/blob/0.23.3-hexu/skills/paseo-board/SKILL.md).
 
 ![Workspace board with a pinned shipping question, a reply and a New divider](../images/screenshots/hexu-ui-board.png)
 

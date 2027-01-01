@@ -19,7 +19,7 @@ Authoritative naming and terminology for hexu, aligned with `BRAND.md` in `hexua
 
 | Term | Meaning |
 | --- | --- |
-| `hexu-<backend>` | A first-party backend built for hexu. `hexu-paseo` is the first implementation, based on the `0.23.2-tp` fork. External daemons retain their own names. |
+| `hexu-<backend>` | A first-party backend built for hexu. `hexu-paseo` is the first implementation, based on the `0.23.3-hexu` fork. External daemons retain their own names. |
 | `hexu-<backend>-<job>` | Helper binaries for a first-party backend, such as `hexu-paseo-daemon`, `hexu-paseo-worker`, `hexu-paseo-terminal-worker`, `hexu-paseo-speech-worker`, `hexu-paseo-transcribe`, `hexu-paseo-plugin-compiler`, `libhexu-paseo-pty`, and `libhexu-paseo-sherpa`. Upstream interop flags and marker files (such as `--paseo-terminal-worker` and `paseo-terminal-worker-runtime.json`) remain unchanged. |
 | `Backend` | In `hexu-server`, the trait that abstracts managed process lifecycle and the private endpoint. In `hexu-ui`, the separate trait for client command and event adapters. See [the two boundaries](architecture.md#two-backend-boundaries). |
 | `PaseoBackend` | The 1.0 server implementation of `Backend`. It starts and supervises the sibling `hexu-paseo` executable. |
