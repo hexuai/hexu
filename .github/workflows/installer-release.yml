@@ -15,63 +15,60 @@ concurrency:
 jobs:
   build:
     name: Build Windows x64 installer
-    runs-on: windows-latest
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: installer
+        working-directory: source/installer
     steps:
+      # The CLI action resolves its pinned tool installers relative to the workspace root.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
+          repository: maci0/hexu-cli
+          ref: 6bd403032026cb790b82a10d2c6df8ee22096b60
+          sparse-checkout: |
+            .github/actions/cross-rust
+            scripts
           persist-credentials: false
-      - name: Prepare Rust
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          path: source
+          sparse-checkout: installer
+          persist-credentials: false
+      - uses: ./.github/actions/cross-rust
+        with:
+          target: x86_64-pc-windows-msvc
       - name: Validate the installer tag
         if: github.ref_type == 'tag'
+        shell: bash
         run: |
-          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object name -eq 'hexu-installer').version
-          if ($env:GITHUB_REF_NAME -cnotmatch ("^hexu-installer-v" + [regex]::Escape($version) + "(-[1-9][0-9]*)?$")) {
-            throw "Installer tag must match hexu-installer-v$version"
-          }
-      - name: Build the release executable
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "hexu-installer") | .version')
+          [[ "$GITHUB_REF_NAME" =~ ^hexu-installer-v${version//./\\.}(-[1-9][0-9]*)?$ ]]
+      - name: Use the persistent installer target
+        if: runner.environment == 'self-hosted'
         run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc
-          Copy-Item target/x86_64-pc-windows-msvc/release/hexu-installer.exe hexu-installer-windows-x64.exe
-          $hash = (Get-FileHash -Algorithm SHA256 hexu-installer-windows-x64.exe).Hash.ToLowerInvariant()
-          "$hash  hexu-installer-windows-x64.exe" | Set-Content -Encoding ascii hexu-installer-windows-x64.exe.sha256
-      - name: Inspect the PE headers and resources
+          dir="$HOME/.cache/hexu-ci/target/hexu-installer-release"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
+      - name: Cross-build and verify the Windows installer
+        shell: bash
         run: |
-          $image = 'hexu-installer-windows-x64.exe'
-          $pe = & llvm-readobj --file-headers --coff-resources $image
-          if ($LASTEXITCODE -ne 0) { throw "llvm-readobj exited with code $LASTEXITCODE" }
-          $pe | Write-Output
-          $expectedEntries = @(
-            'IMAGE_FILE_MACHINE_AMD64',
-            'IMAGE_SUBSYSTEM_WINDOWS_GUI',
-            'GROUP_ICON',
-            'VERSIONINFO',
-            'MANIFEST'
-          )
-          foreach ($entry in $expectedEntries) {
-            if (-not ($pe | Select-String -SimpleMatch $entry -Quiet)) {
-              throw "Installer is missing $entry"
-            }
-          }
-          $hash = (Get-FileHash -Algorithm SHA256 $image).Hash.ToLowerInvariant()
-          if ((Get-Content -Raw "$image.sha256").TrimEnd() -cne "$hash  $image") {
-            throw "Installer checksum verification failed"
-          }
-          Copy-Item "$image.sha256" SHA256SUMS
+          target=x86_64-pc-windows-msvc
+          image=hexu-installer-windows-x64.exe
+          cargo xwin build --locked --release --target "$target"
+          cp "${CARGO_TARGET_DIR:-target}/$target/release/hexu-installer.exe" "$image"
+          bash "$GITHUB_WORKSPACE/scripts/ci-verify-cross.sh" "$target" "$image" gui
+          llvm-readobj --file-headers "$image" | grep 'IMAGE_FILE_MACHINE_AMD64'
+          sha256sum "$image" > "$image.sha256"
+          sha256sum -c "$image.sha256"
+          cp "$image.sha256" SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-installer-verified
           path: |
-            installer/hexu-installer-windows-x64.exe
-            installer/hexu-installer-windows-x64.exe.sha256
-            installer/SHA256SUMS
+            source/installer/hexu-installer-windows-x64.exe
+            source/installer/hexu-installer-windows-x64.exe.sha256
+            source/installer/SHA256SUMS
           if-no-files-found: error
 
   publish:
