@@ -28,7 +28,7 @@ Then open `hexu-ui` (`open -a hexu` on macOS). The setup wizard detects installe
 
 ### Windows x64
 
-Download `hexu-installer-windows-x64.exe` from [`maci0/hexu-cli` Releases](https://github.com/maci0/hexu-cli/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` and run `hexu install`.
+Download `hexu-installer-windows-x64.exe` from [`maci0/hexu` Releases](https://github.com/maci0/hexu/releases) for guided setup (SHA-256 verified installs, Start Menu shortcut, and `PATH`), or download `hexu-windows-x64.exe` from [`maci0/hexu-cli` Releases](https://github.com/maci0/hexu-cli/releases) and run `hexu install`.
 
 ### Service management
 
@@ -47,7 +47,8 @@ Keep `hexu-server` running across reboots:
 | Component | Repository | Role |
 | --- | --- | --- |
 | **`hexu-ui`** | [`maci0/hexu-ui`](https://github.com/maci0/hexu-ui) | Native Rust desktop app (`egui`, `wgpu`, `libghostty-vt`; zero Electron/WebView), plus mobile and web targets. |
-| **`hexu` CLI & installer** | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills) and native Windows GUI installer (`installer/`). |
+| **`hexu` CLI** | [`maci0/hexu-cli`](https://github.com/maci0/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
+| **`hexu-installer`** | [`maci0/hexu` Releases](https://github.com/maci0/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
 | **`hexu-server`** | [`maci0/hexu-server`](https://github.com/maci0/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |
 | **Plugins & skills** | [`maci0/hexu`](https://github.com/maci0/hexu) | Bundled extensions (Manager, Computer Use, Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
 | **`hexu-paseo` backend** | [`maci0/hexu-paseo`](https://github.com/maci0/hexu-paseo) | First supported backend, bundled and supervised as a sibling process by `hexu-server`. |
