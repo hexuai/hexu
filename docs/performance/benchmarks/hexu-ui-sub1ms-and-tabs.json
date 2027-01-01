@@ -157,9 +157,9 @@
       ]
     },
     {
-      "id": "whole_frame_measurements_cpu_fallback_tpui_bench_shapes_1_4_balanced_ab_ba_pairs_120_frames_2",
+      "id": "whole_frame_measurements_cpu_fallback_hexu_ui_bench_shapes_1_4_balanced_ab_ba_pairs_120_frames_2",
       "heading": "Whole-frame measurements",
-      "label": "Whole-frame measurements — CPU fallback (`TPUI_BENCH_SHAPES=1`, 4 balanced AB/BA pairs, 120 frames)",
+      "label": "Whole-frame measurements — CPU fallback (`HEXU_UI_BENCH_SHAPES=1`, 4 balanced AB/BA pairs, 120 frames)",
       "columns": [
         "Scene",
         "CPU µs (p50/p95/p99)",
@@ -803,12 +803,12 @@
       "rowCount": 12,
       "rows": [
         {
-          "Operation": "[Build strip entries](../../native/tpui/src/tabs_layout.rs) from existing tab IDs",
+          "Operation": "[Build strip entries](../../native/hexu_ui/src/tabs_layout.rs) from existing tab IDs",
           "Synthetic input": "100K tabs, 99,999 in one group",
           "#254 → optimized": "11.76 → 5.03 ms"
         },
         {
-          "Operation": "[Set up multi-send](../../native/tpui/src/state/tabs.rs), including target count and subscription IDs",
+          "Operation": "[Set up multi-send](../../native/hexu_ui/src/state/tabs.rs), including target count and subscription IDs",
           "Synthetic input": "100K targets in reverse order",
           "#254 → optimized": "66.98 → 27.74 ms"
         },
@@ -818,7 +818,7 @@
           "#254 → optimized": "120–139 → 2.55–2.96 ms"
         },
         {
-          "Operation": "[Prepare work card and select edits](../../native/tpui/src/ui/timeline/work_card.rs)",
+          "Operation": "[Prepare work card and select edits](../../native/hexu_ui/src/ui/timeline/work_card.rs)",
           "Synthetic input": "10K rows, one expanded file",
           "#254 → optimized": "9,289 → 41 µs"
         },
@@ -1171,7 +1171,7 @@
           "Before → after": "113,115 → 624 µs"
         },
         {
-          "Operation": "[List tabs](../../native/tpui/src/tabbar.rs), including JSON construction, five pairs",
+          "Operation": "[List tabs](../../native/hexu_ui/src/tabbar.rs), including JSON construction, five pairs",
           "Size": "10K tabs, one per group",
           "Before → after": "222,287 → 11,969 µs"
         },
@@ -1181,7 +1181,7 @@
           "Before → after": "95,946 → 261 µs"
         },
         {
-          "Operation": "[Drain prefetch queue](../../native/tpui/src/state/history.rs), already current",
+          "Operation": "[Drain prefetch queue](../../native/hexu_ui/src/state/history.rs), already current",
           "Size": "10K tabs",
           "Before → after": "97,940 → 375 µs"
         },
@@ -1191,7 +1191,7 @@
           "Before → after": "210,950 → 1,022 µs"
         },
         {
-          "Operation": "[Check pending archives](../../native/tpui/src/state/archive.rs), all direct children pending",
+          "Operation": "[Check pending archives](../../native/hexu_ui/src/state/archive.rs), all direct children pending",
           "Size": "10K requests",
           "Before → after": "120,478 → 296 µs"
         },
@@ -1201,17 +1201,17 @@
           "Before → after": "198,373 → 348 µs"
         },
         {
-          "Operation": "[Check requested cleanup IDs](../../native/tpui/src/state/cleanup.rs) against fresh results",
+          "Operation": "[Check requested cleanup IDs](../../native/hexu_ui/src/state/cleanup.rs) against fresh results",
           "Size": "10K requested, 10K candidates",
           "Before → after": "96,569 → 315 µs"
         },
         {
-          "Operation": "[Select four recent agents](../../native/tpui/src/ui/timeline/empty.rs)",
+          "Operation": "[Select four recent agents](../../native/hexu_ui/src/ui/timeline/empty.rs)",
           "Size": "10K agents",
           "Before → after": "3,674 → 165 µs"
         },
         {
-          "Operation": "[Refresh workspace totals](../../native/tpui/src/state/index.rs) on agent update, five pairs",
+          "Operation": "[Refresh workspace totals](../../native/hexu_ui/src/state/index.rs) on agent update, five pairs",
           "Size": "10K agents",
           "Before → after": "440 → 176 µs"
         },

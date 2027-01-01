@@ -18,7 +18,7 @@
           "Peak RSS in KiB, A → B": "804280, 649416, 630380 → 551596, 688380, 876648"
         },
         {
-          "Mode": "Radeon with CPU shapes (`TPUI_BENCH_SHAPES=1`, 37 scenes, 120 frames)",
+          "Mode": "Radeon with CPU shapes (`HEXU_UI_BENCH_SHAPES=1`, 37 scenes, 120 frames)",
           "Order": "ABABAB",
           "Peak RSS in KiB, A → B": "328720, 664552, 425204 → 580136, 274928, 285520"
         },

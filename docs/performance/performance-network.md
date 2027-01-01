@@ -2,7 +2,7 @@
 
 2026-12-29 benchmark: hexu Binary Wire v3 (TP3) cut session payload 97.9% vs Standard Paseo JSON over WebSocket (labeled **Legacy JSON** in charts).
 
-[Performance log](performance.md#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Documentation index](../README.md#performance-and-benchmarks)
+[Performance log](performance.md#hexu-binary-wire-v3-tp3--2-stage-pgo-hexu-ui--tp3_nativenode) · [Documentation index](../README.md#performance-and-benchmarks)
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../images/charts/perf-wire-tp3-dark.svg"><img src="../images/charts/perf-wire-tp3-light.svg" alt="Bar charts comparing Standard Paseo JSON and TP3 wire benchmarks and Dict-Zstd encode latency. Exact values are in the tables below." width="640"></picture><br><sub>Lower is better</sub></p>
 

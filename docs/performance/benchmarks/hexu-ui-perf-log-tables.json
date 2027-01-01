@@ -892,9 +892,9 @@
       ]
     },
     {
-      "id": "tpui_cold_start_14",
-      "heading": "TPUI cold start",
-      "label": "TPUI cold start",
+      "id": "hexu_ui_cold_start_14",
+      "heading": "hexu-ui cold start",
+      "label": "hexu-ui cold start",
       "columns": [
         "Files",
         "Runs",

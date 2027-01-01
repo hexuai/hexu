@@ -381,7 +381,7 @@
 <text text-anchor="" x="1094.67" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >an..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::state::AppState&gt;::workspace_status (83,334 estimated instructions/op, 2.78%; +2.78%)</title><rect x="173.9" y="109" width="32.8" height="15.0" fill="rgb(255,209,209)" rx="2" ry="2" />
+<title>&lt;hexu_ui::state::AppState&gt;::workspace_status (83,334 estimated instructions/op, 2.78%; +2.78%)</title><rect x="173.9" y="109" width="32.8" height="15.0" fill="rgb(255,209,209)" rx="2" ry="2" />
 <text text-anchor="" x="176.89" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;t..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -405,7 +405,7 @@
 <text text-anchor="" x="209.67" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >[unknown]</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>&lt;tpui::ui::widgets::GalleyCache&gt;::get (83,334 estimated instructions/op, 2.78%; +2.78%)</title><rect x="1091.7" y="93" width="32.7" height="15.0" fill="rgb(255,209,209)" rx="2" ry="2" />
+<title>&lt;hexu_ui::ui::widgets::GalleyCache&gt;::get (83,334 estimated instructions/op, 2.78%; +2.78%)</title><rect x="1091.7" y="93" width="32.7" height="15.0" fill="rgb(255,209,209)" rx="2" ry="2" />
 <text text-anchor="" x="1094.67" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;t..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
@@ -425,8 +425,8 @@
 <text text-anchor="" x="504.67" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;r..</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
-<title>tpui (3,000,009 estimated instructions/op, 100.00%; 0.00%)</title><rect x="10.0" y="125" width="1180.0" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
-<text text-anchor="" x="13.00" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui</text>
+<title>hexu_ui (3,000,009 estimated instructions/op, 100.00%; 0.00%)</title><rect x="10.0" y="125" width="1180.0" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >hexu_ui</text>
 </g>
 <g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
 <title>[libc.so.6] (83,334 estimated instructions/op, 2.78%; 0.00%)</title><rect x="10.0" y="77" width="32.8" height="15.0" fill="rgb(255,255,255)" rx="2" ry="2" />

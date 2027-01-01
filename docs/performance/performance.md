@@ -25,7 +25,7 @@ Build and run from the repository root. Give each run a fresh state directory an
 ```sh
 cargo build --manifest-path native/hexu-ui/Cargo.toml --locked --release --features bench
 bench_home=$(mktemp -d)
-XDG_CONFIG_HOME="$bench_home/config" XDG_STATE_HOME="$bench_home/state" \
+HEXU_HOME="$bench_home/hexu" XDG_CONFIG_HOME="$bench_home/config" \
   XDG_CACHE_HOME="$bench_home/cache" PASEO_HOME="$bench_home/paseo" HEXU_UI_FRAMES=120 \
   native/hexu-ui/target/release/hexu-ui --bench-interactions --bench-json > interactions.json
 ```
@@ -331,7 +331,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Manager | [Spoken commands](#spoken-manager-commands) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
-| Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
+| Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#hexu-binary-wire-v3-tp3--2-stage-pgo-hexu-ui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.

@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>How tpui scales</title>
+<title>How hexu_ui scales</title>
 <style>
 :root{color-scheme:light dark;--page:light-dark(#f6f6f6,#111);--surface:light-dark(#fff,#191919);--text:light-dark(#191919,#efefef);--quiet:light-dark(#666,#9c9c9c);--line:light-dark(#e6e6e6,#2c2c2c);--chosen:light-dark(#e2e2e2,#333);--series-1:light-dark(#f47230,#e76624);--series-2:light-dark(#257de0,#338ced);--series-3:light-dark(#00b894,#00a888)}
 body{margin:0 auto;max-width:1320px;padding:24px;background:var(--page);color:var(--text);font:14px/1.5 system-ui,sans-serif}
@@ -19,7 +19,7 @@ path.measured,path.projected{fill:none;stroke:var(--c);stroke-width:2;stroke-lin
 .tip{position:absolute;top:0;z-index:1;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px #0003}.tip b{margin-right:6px}.tip i{display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:var(--c)}.tip span{color:var(--quiet)}
 details{margin-top:6px;font-size:12px}summary{cursor:pointer;color:var(--quiet)}.scroll{overflow-x:auto}table{border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:2px 8px 2px 0;text-align:left;white-space:nowrap}.note{color:var(--quiet)}
 </style>
-<h1>How tpui scales</h1>
+<h1>How hexu_ui scales</h1>
 <p class="intro">The cost of 25 operations for inputs from 1 to 100 billion items. A dot is a measured size (M). A gap is unavailable (N/A), with the reason in the table. Baseline is 9570c4c, Final is 58fedd2. AMD Ryzen 9 9950X 16-Core Processor, 2026-12-29.</p>
 <div class="legend"><span><i class="s0"></i>Baseline</span><span><i class="s1"></i>Final</span></div>
 <input type="radio" name="metric" id="m0" checked><label for="m0">Instructions</label><input type="radio" name="metric" id="m1"><label for="m1">Allocations</label><input type="radio" name="metric" id="m2"><label for="m2">Extra memory</label><input type="radio" name="metric" id="m3"><label for="m3">CPU time</label><input type="radio" name="metric" id="m4"><label for="m4">Elapsed time</label><input type="radio" name="metric" id="m5"><label for="m5">CPU cycles</label><input type="radio" name="metric" id="m6"><label for="m6">Cache misses</label><input type="radio" name="metric" id="m7"><label for="m7">Branch misses</label><input type="radio" name="metric" id="m8"><label for="m8">Allocated bytes</label><input type="radio" name="metric" id="m9"><label for="m9">Throughput</label><input type="radio" name="metric" id="m10"><label for="m10">Elapsed-time speedup</label>

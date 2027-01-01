@@ -1,159 +1,159 @@
-tpui;<&mut tpui::ui::completions::session_offers<std::collections::hash::map::Iter<alloc::string::String, tpui::state::AgentEntry>>::{closure#1} as core::ops::function::FnMut< 53
-tpui;<alloc::raw_vec::RawVecInner>::finish_grow 1
-tpui;<alloc::raw_vec::RawVecInner>::finish_grow;[libc.so.6] 3
-tpui;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
-tpui;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 4
-tpui;<alloc::string::String as core::clone::Clone>::clone 1
-tpui;<alloc::vec::Vec<egui::data::input::event::Event>>::retain::<tpui::ui::composer::take_key<tpui::ui::composer::show_composer::{closure#7}::{closure#0}>::{closure#0}> 1
-tpui;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 4
-tpui;<core::str::pattern::StrSearcher>::new 6
-tpui;<egui::containers::tooltip::Tooltip>::should_show_tooltip;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
-tpui;<egui::containers::tooltip::Tooltip>::should_show_tooltip;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6];[libc.so.6] 1
-tpui;<egui::context::Context>::read_response 1
-tpui;<egui::context::Context>::request_repaint_after 1
-tpui;<egui::memory::Focus>::interested_in_focus 2
-tpui;<egui::placer::Placer>::advance_after_rects 2
-tpui;<egui::response::Response>::widget_info::<tpui::ui::sidebar::draw_workspace_row::{closure#7}> 1
-tpui;<egui::ui::Ui>::new_child 1
-tpui;<egui::widget_rect::WidgetRects>::insert 2
-tpui;<epaint::mesh::Mesh>::append_ref 1
-tpui;<epaint::tessellator::Path>::add_line_loop 5
-tpui;<epaint::tessellator::Path>::add_line_loop;hypotf 3
-tpui;<epaint::tessellator::Path>::add_line_segment;hypotf 1
-tpui;<epaint::tessellator::Path>::add_open_points 5
-tpui;<epaint::tessellator::Path>::add_open_points;hypotf 7
-tpui;<epaint::tessellator::Tessellator>::tessellate_circle;epaint::tessellator::stroke_and_fill_path 1
-tpui;<epaint::tessellator::Tessellator>::tessellate_line_segment::<epaint::stroke::Stroke>;epaint::tessellator::stroke_and_fill_path 1
-tpui;<epaint::tessellator::Tessellator>::tessellate_path;epaint::tessellator::stroke_and_fill_path 18
-tpui;<epaint::tessellator::Tessellator>::tessellate_rect 1
-tpui;<epaint::tessellator::Tessellator>::tessellate_rect;epaint::tessellator::stroke_and_fill_path 2
-tpui;<epaint::tessellator::Tessellator>::tessellate_shape 4
-tpui;<epaint::tessellator::Tessellator>::tessellate_shape;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 1
-tpui;<epaint::tessellator::Tessellator>::tessellate_shape;[libc.so.6] 1
-tpui;<fearless_simd::generated::avx512::Avx512 as fearless_simd::generated::simd_trait::Simd>::vectorize::vectorize_avx512::<vello_common::strip::render::{closure#3},  4
-tpui;<harfrust::buffer::Buffer>::sync 1
-tpui;<harfrust::ot::LayoutTable>::langsys;__rustc::__rust_alloc 1
-tpui;<harfrust::ot::LayoutTable>::langsys_index;<read_fonts::tables::layout::Script>::lang_sys_index_for_tag 1
-tpui;<harfrust::ot::map::OtMapBuilder>::compile 2
-tpui;<harfrust::planner::ShapePlanner>::compile 1
-tpui;<hashbrown::raw::RawTable< 1
-tpui;<read_fonts::FontRef>::table_data 2
-tpui;<read_fonts::model::metrics::glyph::GlyphMetrics>::h_advance_batched_varied::<i32, <read_fonts::model::metrics::scaled::ScaledGlyphMetrics<harfrust::scale::Scale>>::h_advance_batched<i32, <harfrust::shaper_font::ShaperFont>::default_glyph_h_advances::{closure#0}, harfrust::shaper_font::AdvancesIter>::{closure#0}, harfrust::shaper_font::AdvancesIter> 1
-tpui;<read_fonts::tables::fvar::VariationAxisRecord>::normalize 1
-tpui;<read_fonts::tables::variations::DeltaSetIndexMap>::get 1
-tpui;<read_fonts::tables::variations::ItemVariationStore>::compute_delta_with_scalars 3
-tpui;<read_fonts::tables::variations::TupleVariation<read_fonts::tables::gvar::GlyphDelta>>::accumulate_dense_deltas::<font_types::fixed::Fixed> 3
-tpui;<skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink>::point 2
-tpui;<skrifa::outline::glyf::FreeTypeScaler as skrifa::outline::glyf::Scaler>::load_simple 3
-tpui;<skrifa::outline::unscaled::UnscaledOutlineRef>::find_last_contour::<skrifa::outline::autohint::metrics::blues::compute_default_blues::{closure#3}> 1
-tpui;<std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<tpui::render_cache::FrameRecorder>>>>::with::<tpui::render_cache::record_widget::{closure#0},  1
-tpui;<std::thread::local::LocalKey<core::cell::RefCell<tpui::icon_atlas::AtlasStore>>>::with::<tpui::icon_atlas::lookup_or_pack<tpui::icon_atlas::file_icon_entry::{closure#0}>::{closure#0}, core::option::Option<tpui::icon_atlas::AtlasEntry>> 1
-tpui;<std::thread::local::LocalKey<core::cell::RefCell<tpui::motion::Motion>>>::with::<<std::thread::local::LocalKey<core::cell::RefCell<tpui::motion::Motion>>>::with_borrow_mut<tpui::motion::pop_in::{closure#1}, alloc::vec::Vec< 1
-tpui;<tpui::flow::Rows>::row::<tpui::ui::sidebar::show_list::{closure#7}::{closure#0}::{closure#1}>;tpui::ui::sidebar::draw_row;<egui::containers::popup::Popup>::show::< 1
-tpui;<tpui::state::AppState>::workspace_status 2
-tpui;<tpui::state::AppState>::workspace_updated_secs 1
-tpui;<tpui::ui::widgets::IconButton>::show_at 1
-tpui;[libc.so.6];<read_fonts::tables::layout::LangSys>::feature_index_for_tag 3
-tpui;[unknown];<& 1
-tpui;[unknown];<&alloc::string::String as core::str::pattern::Pattern>::into_searcher 1
-tpui;[unknown];<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 1
-tpui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 5
-tpui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
-tpui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 2
-tpui;[unknown];<alloc::vec::Vec< 56
-tpui;[unknown];<alloc::vec::Vec<emath::pos2::Pos2> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<emath::pos2::Pos2, core::iter::adapters::map::Map<core::ops::range::RangeInclusive<usize>, tpui::ui::widgets::paint_spinner::{closure#0}>>>::from_iter 2
-tpui;[unknown];<alloc::vec::Vec<emath::pos2::Pos2> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<emath::pos2::Pos2, core::iter::adapters::map::Map<core::ops::range::RangeInclusive<usize>, tpui::ui::widgets::paint_spinner::{closure#0}>>>::from_iter;sincosf32 1
-tpui;[unknown];<alloc::vec::Vec<epaint::mesh::Vertex>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<epaint::mesh::Vertex>>, <epaint::tessellator::Tessellator>::tessellate_text::{closure#3}>> 15
-tpui;[unknown];<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 7
-tpui;[unknown];<egui::containers::frame::Frame>::show::<emath::pos2::Pos2, <egui::containers::panel::CentralPanel>::show_inside_dyn<emath::pos2::Pos2>::{closure#1}>;<egui::containers::frame::Prepared>::end;core::ptr::drop_glue::<egui::ui::Ui> 1
-tpui;[unknown];<egui::containers::scroll_area::ScrollArea>::show_viewport_dyn::<;[libc.so.6] 1
-tpui;[unknown];<egui::context::Context>::begin_pass;<egui::memory::Memory>::interaction_mut 1
-tpui;[unknown];<egui::context::Context>::create_widget 2
-tpui;[unknown];<egui::context::Context>::get_response 2
-tpui;[unknown];<egui::context::Context>::read::<alloc::vec::Vec<;<alloc::vec::Vec<;<egui::memory::Memory>::areas 1
-tpui;[unknown];<egui::context::Context>::read_response 1
-tpui;[unknown];<egui::context::Context>::register_accesskit_parent 1
-tpui;[unknown];<egui::context::Context>::will_discard 1
-tpui;[unknown];<egui::painter::Painter>::add::<epaint::shapes::circle_shape::CircleShape> 1
-tpui;[unknown];<egui::painter::Painter>::add::<epaint::shapes::rect_shape::RectShape> 2
-tpui;[unknown];<egui::response::Response>::has_focus;<egui::context::Context>::write::<bool, <egui::context::Context>::input<bool, <egui::widgets::text_edit::builder::TextEdit>::show_returning_text::{closure#25}>::{closure#0}> 1
-tpui;[unknown];<egui::ui::Ui>::new_child 1
-tpui;[unknown];<egui::widget_rect::WidgetRects>::insert 1
-tpui;[unknown];<epaint::stats::PaintStats>::add 1
-tpui;[unknown];<epaint::tessellator::Path>::add_open_points;hypotf 2
-tpui;[unknown];<epaint::tessellator::Tessellator>::tessellate_clipped_shape 3
-tpui;[unknown];<epaint::tessellator::Tessellator>::tessellate_text 4
-tpui;[unknown];<harfrust::ot::LayoutTable>::langsys 2
-tpui;[unknown];<harfrust::ot::LayoutTable>::langsys;<read_fonts::tables::layout::Script>::default_lang_sys 5
-tpui;[unknown];<harfrust::shaper_font::ShaperFont>::default_glyph_h_advances 1
-tpui;[unknown];<harfrust::shaper_font::ShaperFont>::new 1
-tpui;[unknown];<read_fonts::model::font::InstanceBuilder>::variations::<core::iter::adapters::chain::Chain<core::slice::iter::Iter<;<read_fonts::tables::fvar::Fvar>::user_to_normalized::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::slice::iter::Iter< 1
-tpui;[unknown];<read_fonts::tables::fvar::Fvar>::user_to_normalized::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::slice::iter::Iter< 1
-tpui;[unknown];<read_fonts::tables::layout::LangSys>::feature_index_for_tag 3
-tpui;[unknown];<read_fonts::tables::variations::ItemVariationStore>::compute_delta_with_scalars 1
-tpui;[unknown];<skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink>::point 1
-tpui;[unknown];<skrifa::outline::glyf::FreeTypeScaler>::scale 1
-tpui;[unknown];<skrifa::outline::unscaled::UnscaledOutlineRef>::find_last_contour::<skrifa::outline::autohint::metrics::blues::compute_default_blues::{closure#2}> 1
-tpui;[unknown];<str>::trim_matches::<<char>::is_whitespace> 217
-tpui;[unknown];<str>::trim_matches::<<char>::is_whitespace>;[unknown] 1
-tpui;[unknown];<tpui::flow::Flow>::toward 1
-tpui;[unknown];<tpui::ui::completions::show_list::{closure#1} as core::ops::function::FnOnce<;alloc::fmt::format::format_inner;__rustc::__rust_alloc 1
-tpui;[unknown];<tpui::ui::widgets::GalleyCache>::get 8
-tpui;[unknown];<tpui::ui::widgets::GalleyCache>::get;[libc.so.6] 1
-tpui;[unknown];[unknown];<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 1
-tpui;[unknown];[unknown];<harfrust::planner::ShapePlanner>::compile;<harfrust::ot::map::OtMapBuilder>::compile 2
-tpui;[unknown];[unknown];[unknown];<read_fonts::tables::variations::TupleVariationData<read_fonts::tables::gvar::GlyphDelta>>::simple_deltas_with_scalars::<i32, font_types::fixed::Fixed>;<read_fonts::tables::variations::PackedPointNumbers>::iter 1
-tpui;[unknown];__rustc::__rust_alloc 4
-tpui;[unknown];__rustc::__rust_dealloc 1
-tpui;[unknown];__rustc::__rust_realloc 2
-tpui;[unknown];core::slice::sort::shared::pivot::median3_rec::< 2
-tpui;[unknown];core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::< 1
-tpui;[unknown];core::slice::sort::shared::smallsort::bidirectional_merge::< 13
-tpui;[unknown];core::slice::sort::shared::smallsort::insert_tail::< 1
-tpui;[unknown];core::slice::sort::shared::smallsort::small_sort_general::< 5
-tpui;[unknown];core::slice::sort::shared::smallsort::sort4_stable::< 1
-tpui;[unknown];core::slice::sort::unstable::quicksort::quicksort::< 62
-tpui;[unknown];epaint::tessellator::fill_closed_path 3
-tpui;[unknown];epaint::tessellator::path::add_circle_quadrant 2
-tpui;[unknown];epaint::tessellator::stroke_and_fill_path 3
-tpui;[unknown];epaint::text::text_layout::layout 1
-tpui;[unknown];harfrust::algs::sift_down::<harfrust::ot::map::FeatureMap, <harfrust::ot::map::FeatureMap as core::cmp::Ord>::cmp> 2
-tpui;[unknown];skrifa::outline::autohint::topo::edges::compute_blue_edges 1
-tpui;[unknown];tpui::state::relative_time;core::fmt::write 1
-tpui;[unknown];tpui::ui::completions::rank 888
-tpui;[unknown];tpui::ui::completions::rank;<&alloc::string::String as core::str::pattern::Pattern>::into_searcher 4
-tpui;[unknown];tpui::ui::completions::rank;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 1
-tpui;[unknown];tpui::ui::completions::rank;<core::str::pattern::StrSearcher>::new 1
-tpui;[unknown];tpui::ui::completions::rank;<str>::to_lowercase 28
-tpui;[unknown];tpui::ui::completions::rank;<str>::to_lowercase;[libc.so.6] 5
-tpui;[unknown];tpui::ui::completions::rank;<str>::to_lowercase;[libc.so.6];[libc.so.6];[libc.so.6] 1
-tpui;[unknown];tpui::ui::completions::rank;[libc.so.6] 17
-tpui;[unknown];tpui::ui::completions::rank;[libc.so.6];[libc.so.6] 1
-tpui;[unknown];tpui::ui::completions::rank;cfree 12
-tpui;[unknown];tpui::ui::sidebar::draw_row 2
-tpui;[unknown];tpui::ui::sidebar::show_footer 1
-tpui;[unknown];tpui::ui::widgets::paint_icon 1
-tpui;[unknown];tpui::ui::widgets::paint_spinner 1
-tpui;[unknown];tpui::ui::widgets::paint_spinner;<egui::painter::Painter>::add::<epaint::shapes::shape::Shape> 3
-tpui;[unknown];tpui::ui::widgets::paint_truncated_text;tpui::ui::widgets::truncated_galley 1
-tpui;__rustc::__rust_alloc 564
-tpui;__rustc::__rust_dealloc 1
-tpui;__rustc::__rust_realloc 1
-tpui;core::ptr::drop_glue::<harfrust::ot::map::OtMap>;[libc.so.6] 2
-tpui;core::slice::sort::shared::pivot::median3_rec::< 2
-tpui;core::slice::sort::shared::smallsort::insert_tail::< 30
-tpui;core::slice::sort::shared::smallsort::small_sort_general::< 1
-tpui;core::slice::sort::shared::smallsort::sort4_stable::< 5
-tpui;core::slice::sort::unstable::quicksort::quicksort::< 104
-tpui;egui::hit_test::hit_test 1
-tpui;epaint::tessellator::fill_closed_path 1
-tpui;epaint::tessellator::stroke_and_fill_path 14
-tpui;epaint::text::text_layout::layout 1
-tpui;harfrust::algs::sift_down::<harfrust::ot::map::FeatureMap, <harfrust::ot::map::FeatureMap as core::cmp::Ord>::cmp> 1
-tpui;harfrust::algs::sift_down::<harfrust::ot::map::LookupMap, <harfrust::ot::map::LookupMap as core::cmp::Ord>::cmp> 3
-tpui;harfrust::shape::shape;harfrust::shape::shape_with_font;[libc.so.6] 1
-tpui;roundf 1
-tpui;tpui::ui::completions::format_session_reference;alloc::fmt::format::format_inner;core::fmt::write;<alloc::string::String as core::fmt::Write>::write_str;<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
-tpui;tpui::ui::widgets::paint_spinner;<egui::painter::Painter>::add::<epaint::shapes::shape::Shape> 1
-tpui;tpui::ui::widgets::paint_truncated_text;tpui::ui::widgets::truncated_galley 1
-tpui;tpui::ui::widgets::row_baseline 1
+hexu_ui;<&mut hexu_ui::ui::completions::session_offers<std::collections::hash::map::Iter<alloc::string::String, hexu_ui::state::AgentEntry>>::{closure#1} as core::ops::function::FnMut< 53
+hexu_ui;<alloc::raw_vec::RawVecInner>::finish_grow 1
+hexu_ui;<alloc::raw_vec::RawVecInner>::finish_grow;[libc.so.6] 3
+hexu_ui;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
+hexu_ui;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 4
+hexu_ui;<alloc::string::String as core::clone::Clone>::clone 1
+hexu_ui;<alloc::vec::Vec<egui::data::input::event::Event>>::retain::<hexu_ui::ui::composer::take_key<hexu_ui::ui::composer::show_composer::{closure#7}::{closure#0}>::{closure#0}> 1
+hexu_ui;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 4
+hexu_ui;<core::str::pattern::StrSearcher>::new 6
+hexu_ui;<egui::containers::tooltip::Tooltip>::should_show_tooltip;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
+hexu_ui;<egui::containers::tooltip::Tooltip>::should_show_tooltip;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6];[libc.so.6] 1
+hexu_ui;<egui::context::Context>::read_response 1
+hexu_ui;<egui::context::Context>::request_repaint_after 1
+hexu_ui;<egui::memory::Focus>::interested_in_focus 2
+hexu_ui;<egui::placer::Placer>::advance_after_rects 2
+hexu_ui;<egui::response::Response>::widget_info::<hexu_ui::ui::sidebar::draw_workspace_row::{closure#7}> 1
+hexu_ui;<egui::ui::Ui>::new_child 1
+hexu_ui;<egui::widget_rect::WidgetRects>::insert 2
+hexu_ui;<epaint::mesh::Mesh>::append_ref 1
+hexu_ui;<epaint::tessellator::Path>::add_line_loop 5
+hexu_ui;<epaint::tessellator::Path>::add_line_loop;hypotf 3
+hexu_ui;<epaint::tessellator::Path>::add_line_segment;hypotf 1
+hexu_ui;<epaint::tessellator::Path>::add_open_points 5
+hexu_ui;<epaint::tessellator::Path>::add_open_points;hypotf 7
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_circle;epaint::tessellator::stroke_and_fill_path 1
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_line_segment::<epaint::stroke::Stroke>;epaint::tessellator::stroke_and_fill_path 1
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_path;epaint::tessellator::stroke_and_fill_path 18
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_rect 1
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_rect;epaint::tessellator::stroke_and_fill_path 2
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_shape 4
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_shape;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 1
+hexu_ui;<epaint::tessellator::Tessellator>::tessellate_shape;[libc.so.6] 1
+hexu_ui;<fearless_simd::generated::avx512::Avx512 as fearless_simd::generated::simd_trait::Simd>::vectorize::vectorize_avx512::<vello_common::strip::render::{closure#3},  4
+hexu_ui;<harfrust::buffer::Buffer>::sync 1
+hexu_ui;<harfrust::ot::LayoutTable>::langsys;__rustc::__rust_alloc 1
+hexu_ui;<harfrust::ot::LayoutTable>::langsys_index;<read_fonts::tables::layout::Script>::lang_sys_index_for_tag 1
+hexu_ui;<harfrust::ot::map::OtMapBuilder>::compile 2
+hexu_ui;<harfrust::planner::ShapePlanner>::compile 1
+hexu_ui;<hashbrown::raw::RawTable< 1
+hexu_ui;<read_fonts::FontRef>::table_data 2
+hexu_ui;<read_fonts::model::metrics::glyph::GlyphMetrics>::h_advance_batched_varied::<i32, <read_fonts::model::metrics::scaled::ScaledGlyphMetrics<harfrust::scale::Scale>>::h_advance_batched<i32, <harfrust::shaper_font::ShaperFont>::default_glyph_h_advances::{closure#0}, harfrust::shaper_font::AdvancesIter>::{closure#0}, harfrust::shaper_font::AdvancesIter> 1
+hexu_ui;<read_fonts::tables::fvar::VariationAxisRecord>::normalize 1
+hexu_ui;<read_fonts::tables::variations::DeltaSetIndexMap>::get 1
+hexu_ui;<read_fonts::tables::variations::ItemVariationStore>::compute_delta_with_scalars 3
+hexu_ui;<read_fonts::tables::variations::TupleVariation<read_fonts::tables::gvar::GlyphDelta>>::accumulate_dense_deltas::<font_types::fixed::Fixed> 3
+hexu_ui;<skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink>::point 2
+hexu_ui;<skrifa::outline::glyf::FreeTypeScaler as skrifa::outline::glyf::Scaler>::load_simple 3
+hexu_ui;<skrifa::outline::unscaled::UnscaledOutlineRef>::find_last_contour::<skrifa::outline::autohint::metrics::blues::compute_default_blues::{closure#3}> 1
+hexu_ui;<std::thread::local::LocalKey<core::cell::RefCell<core::option::Option<hexu_ui::render_cache::FrameRecorder>>>>::with::<hexu_ui::render_cache::record_widget::{closure#0},  1
+hexu_ui;<std::thread::local::LocalKey<core::cell::RefCell<hexu_ui::icon_atlas::AtlasStore>>>::with::<hexu_ui::icon_atlas::lookup_or_pack<hexu_ui::icon_atlas::file_icon_entry::{closure#0}>::{closure#0}, core::option::Option<hexu_ui::icon_atlas::AtlasEntry>> 1
+hexu_ui;<std::thread::local::LocalKey<core::cell::RefCell<hexu_ui::motion::Motion>>>::with::<<std::thread::local::LocalKey<core::cell::RefCell<hexu_ui::motion::Motion>>>::with_borrow_mut<hexu_ui::motion::pop_in::{closure#1}, alloc::vec::Vec< 1
+hexu_ui;<hexu_ui::flow::Rows>::row::<hexu_ui::ui::sidebar::show_list::{closure#7}::{closure#0}::{closure#1}>;hexu_ui::ui::sidebar::draw_row;<egui::containers::popup::Popup>::show::< 1
+hexu_ui;<hexu_ui::state::AppState>::workspace_status 2
+hexu_ui;<hexu_ui::state::AppState>::workspace_updated_secs 1
+hexu_ui;<hexu_ui::ui::widgets::IconButton>::show_at 1
+hexu_ui;[libc.so.6];<read_fonts::tables::layout::LangSys>::feature_index_for_tag 3
+hexu_ui;[unknown];<& 1
+hexu_ui;[unknown];<&alloc::string::String as core::str::pattern::Pattern>::into_searcher 1
+hexu_ui;[unknown];<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>;<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 1
+hexu_ui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 5
+hexu_ui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
+hexu_ui;[unknown];<alloc::raw_vec::RawVecInner>::finish_grow;realloc;[libc.so.6];[libc.so.6] 2
+hexu_ui;[unknown];<alloc::vec::Vec< 56
+hexu_ui;[unknown];<alloc::vec::Vec<emath::pos2::Pos2> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<emath::pos2::Pos2, core::iter::adapters::map::Map<core::ops::range::RangeInclusive<usize>, hexu_ui::ui::widgets::paint_spinner::{closure#0}>>>::from_iter 2
+hexu_ui;[unknown];<alloc::vec::Vec<emath::pos2::Pos2> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<emath::pos2::Pos2, core::iter::adapters::map::Map<core::ops::range::RangeInclusive<usize>, hexu_ui::ui::widgets::paint_spinner::{closure#0}>>>::from_iter;sincosf32 1
+hexu_ui;[unknown];<alloc::vec::Vec<epaint::mesh::Vertex>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<epaint::mesh::Vertex>>, <epaint::tessellator::Tessellator>::tessellate_text::{closure#3}>> 15
+hexu_ui;[unknown];<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 7
+hexu_ui;[unknown];<egui::containers::frame::Frame>::show::<emath::pos2::Pos2, <egui::containers::panel::CentralPanel>::show_inside_dyn<emath::pos2::Pos2>::{closure#1}>;<egui::containers::frame::Prepared>::end;core::ptr::drop_glue::<egui::ui::Ui> 1
+hexu_ui;[unknown];<egui::containers::scroll_area::ScrollArea>::show_viewport_dyn::<;[libc.so.6] 1
+hexu_ui;[unknown];<egui::context::Context>::begin_pass;<egui::memory::Memory>::interaction_mut 1
+hexu_ui;[unknown];<egui::context::Context>::create_widget 2
+hexu_ui;[unknown];<egui::context::Context>::get_response 2
+hexu_ui;[unknown];<egui::context::Context>::read::<alloc::vec::Vec<;<alloc::vec::Vec<;<egui::memory::Memory>::areas 1
+hexu_ui;[unknown];<egui::context::Context>::read_response 1
+hexu_ui;[unknown];<egui::context::Context>::register_accesskit_parent 1
+hexu_ui;[unknown];<egui::context::Context>::will_discard 1
+hexu_ui;[unknown];<egui::painter::Painter>::add::<epaint::shapes::circle_shape::CircleShape> 1
+hexu_ui;[unknown];<egui::painter::Painter>::add::<epaint::shapes::rect_shape::RectShape> 2
+hexu_ui;[unknown];<egui::response::Response>::has_focus;<egui::context::Context>::write::<bool, <egui::context::Context>::input<bool, <egui::widgets::text_edit::builder::TextEdit>::show_returning_text::{closure#25}>::{closure#0}> 1
+hexu_ui;[unknown];<egui::ui::Ui>::new_child 1
+hexu_ui;[unknown];<egui::widget_rect::WidgetRects>::insert 1
+hexu_ui;[unknown];<epaint::stats::PaintStats>::add 1
+hexu_ui;[unknown];<epaint::tessellator::Path>::add_open_points;hypotf 2
+hexu_ui;[unknown];<epaint::tessellator::Tessellator>::tessellate_clipped_shape 3
+hexu_ui;[unknown];<epaint::tessellator::Tessellator>::tessellate_text 4
+hexu_ui;[unknown];<harfrust::ot::LayoutTable>::langsys 2
+hexu_ui;[unknown];<harfrust::ot::LayoutTable>::langsys;<read_fonts::tables::layout::Script>::default_lang_sys 5
+hexu_ui;[unknown];<harfrust::shaper_font::ShaperFont>::default_glyph_h_advances 1
+hexu_ui;[unknown];<harfrust::shaper_font::ShaperFont>::new 1
+hexu_ui;[unknown];<read_fonts::model::font::InstanceBuilder>::variations::<core::iter::adapters::chain::Chain<core::slice::iter::Iter<;<read_fonts::tables::fvar::Fvar>::user_to_normalized::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::slice::iter::Iter< 1
+hexu_ui;[unknown];<read_fonts::tables::fvar::Fvar>::user_to_normalized::<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::slice::iter::Iter< 1
+hexu_ui;[unknown];<read_fonts::tables::layout::LangSys>::feature_index_for_tag 3
+hexu_ui;[unknown];<read_fonts::tables::variations::ItemVariationStore>::compute_delta_with_scalars 1
+hexu_ui;[unknown];<skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink>::point 1
+hexu_ui;[unknown];<skrifa::outline::glyf::FreeTypeScaler>::scale 1
+hexu_ui;[unknown];<skrifa::outline::unscaled::UnscaledOutlineRef>::find_last_contour::<skrifa::outline::autohint::metrics::blues::compute_default_blues::{closure#2}> 1
+hexu_ui;[unknown];<str>::trim_matches::<<char>::is_whitespace> 217
+hexu_ui;[unknown];<str>::trim_matches::<<char>::is_whitespace>;[unknown] 1
+hexu_ui;[unknown];<hexu_ui::flow::Flow>::toward 1
+hexu_ui;[unknown];<hexu_ui::ui::completions::show_list::{closure#1} as core::ops::function::FnOnce<;alloc::fmt::format::format_inner;__rustc::__rust_alloc 1
+hexu_ui;[unknown];<hexu_ui::ui::widgets::GalleyCache>::get 8
+hexu_ui;[unknown];<hexu_ui::ui::widgets::GalleyCache>::get;[libc.so.6] 1
+hexu_ui;[unknown];[unknown];<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 1
+hexu_ui;[unknown];[unknown];<harfrust::planner::ShapePlanner>::compile;<harfrust::ot::map::OtMapBuilder>::compile 2
+hexu_ui;[unknown];[unknown];[unknown];<read_fonts::tables::variations::TupleVariationData<read_fonts::tables::gvar::GlyphDelta>>::simple_deltas_with_scalars::<i32, font_types::fixed::Fixed>;<read_fonts::tables::variations::PackedPointNumbers>::iter 1
+hexu_ui;[unknown];__rustc::__rust_alloc 4
+hexu_ui;[unknown];__rustc::__rust_dealloc 1
+hexu_ui;[unknown];__rustc::__rust_realloc 2
+hexu_ui;[unknown];core::slice::sort::shared::pivot::median3_rec::< 2
+hexu_ui;[unknown];core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::<;core::slice::sort::shared::pivot::median3_rec::< 1
+hexu_ui;[unknown];core::slice::sort::shared::smallsort::bidirectional_merge::< 13
+hexu_ui;[unknown];core::slice::sort::shared::smallsort::insert_tail::< 1
+hexu_ui;[unknown];core::slice::sort::shared::smallsort::small_sort_general::< 5
+hexu_ui;[unknown];core::slice::sort::shared::smallsort::sort4_stable::< 1
+hexu_ui;[unknown];core::slice::sort::unstable::quicksort::quicksort::< 62
+hexu_ui;[unknown];epaint::tessellator::fill_closed_path 3
+hexu_ui;[unknown];epaint::tessellator::path::add_circle_quadrant 2
+hexu_ui;[unknown];epaint::tessellator::stroke_and_fill_path 3
+hexu_ui;[unknown];epaint::text::text_layout::layout 1
+hexu_ui;[unknown];harfrust::algs::sift_down::<harfrust::ot::map::FeatureMap, <harfrust::ot::map::FeatureMap as core::cmp::Ord>::cmp> 2
+hexu_ui;[unknown];skrifa::outline::autohint::topo::edges::compute_blue_edges 1
+hexu_ui;[unknown];hexu_ui::state::relative_time;core::fmt::write 1
+hexu_ui;[unknown];hexu_ui::ui::completions::rank 888
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<&alloc::string::String as core::str::pattern::Pattern>::into_searcher 4
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next_match 1
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<core::str::pattern::StrSearcher>::new 1
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<str>::to_lowercase 28
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<str>::to_lowercase;[libc.so.6] 5
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;<str>::to_lowercase;[libc.so.6];[libc.so.6];[libc.so.6] 1
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;[libc.so.6] 17
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;[libc.so.6];[libc.so.6] 1
+hexu_ui;[unknown];hexu_ui::ui::completions::rank;cfree 12
+hexu_ui;[unknown];hexu_ui::ui::sidebar::draw_row 2
+hexu_ui;[unknown];hexu_ui::ui::sidebar::show_footer 1
+hexu_ui;[unknown];hexu_ui::ui::widgets::paint_icon 1
+hexu_ui;[unknown];hexu_ui::ui::widgets::paint_spinner 1
+hexu_ui;[unknown];hexu_ui::ui::widgets::paint_spinner;<egui::painter::Painter>::add::<epaint::shapes::shape::Shape> 3
+hexu_ui;[unknown];hexu_ui::ui::widgets::paint_truncated_text;hexu_ui::ui::widgets::truncated_galley 1
+hexu_ui;__rustc::__rust_alloc 564
+hexu_ui;__rustc::__rust_dealloc 1
+hexu_ui;__rustc::__rust_realloc 1
+hexu_ui;core::ptr::drop_glue::<harfrust::ot::map::OtMap>;[libc.so.6] 2
+hexu_ui;core::slice::sort::shared::pivot::median3_rec::< 2
+hexu_ui;core::slice::sort::shared::smallsort::insert_tail::< 30
+hexu_ui;core::slice::sort::shared::smallsort::small_sort_general::< 1
+hexu_ui;core::slice::sort::shared::smallsort::sort4_stable::< 5
+hexu_ui;core::slice::sort::unstable::quicksort::quicksort::< 104
+hexu_ui;egui::hit_test::hit_test 1
+hexu_ui;epaint::tessellator::fill_closed_path 1
+hexu_ui;epaint::tessellator::stroke_and_fill_path 14
+hexu_ui;epaint::text::text_layout::layout 1
+hexu_ui;harfrust::algs::sift_down::<harfrust::ot::map::FeatureMap, <harfrust::ot::map::FeatureMap as core::cmp::Ord>::cmp> 1
+hexu_ui;harfrust::algs::sift_down::<harfrust::ot::map::LookupMap, <harfrust::ot::map::LookupMap as core::cmp::Ord>::cmp> 3
+hexu_ui;harfrust::shape::shape;harfrust::shape::shape_with_font;[libc.so.6] 1
+hexu_ui;roundf 1
+hexu_ui;hexu_ui::ui::completions::format_session_reference;alloc::fmt::format::format_inner;core::fmt::write;<alloc::string::String as core::fmt::Write>::write_str;<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
+hexu_ui;hexu_ui::ui::widgets::paint_spinner;<egui::painter::Painter>::add::<epaint::shapes::shape::Shape> 1
+hexu_ui;hexu_ui::ui::widgets::paint_truncated_text;hexu_ui::ui::widgets::truncated_galley 1
+hexu_ui;hexu_ui::ui::widgets::row_baseline 1
