@@ -101,11 +101,42 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         .show_separator_line(false)
         .default_size(width)
         .frame(frame);
+    let explorer_key = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        (state.explorer.active_tab as u8).hash(&mut h);
+        state.selected_workspace_id.hash(&mut h);
+        state.selected_agent_id.hash(&mut h);
+        state.explorer.current_cwd.hash(&mut h);
+        state.explorer.current_path.hash(&mut h);
+        state.explorer.files.len().hash(&mut h);
+        state.explorer.files_loaded.hash(&mut h);
+        state.explorer.file_listing_revision.hash(&mut h);
+        state.explorer.preview_path.hash(&mut h);
+        state.explorer.preview_content.len().hash(&mut h);
+        state.explorer.preview_error.is_some().hash(&mut h);
+        state.explorer.preview_request.is_some().hash(&mut h);
+        state.explorer.diff_version.hash(&mut h);
+        state.explorer.diff_loaded.hash(&mut h);
+        (state.explorer.diff_scope as u8).hash(&mut h);
+        state.board.feed_revision.hash(&mut h);
+        state.board.query.hash(&mut h);
+        state.board.pinned_open.hash(&mut h);
+        state.processes.revision.hash(&mut h);
+        state.workspaces_version.hash(&mut h);
+        state.agents_version.hash(&mut h);
+        state.config.ui_font_size.to_bits().hash(&mut h);
+        state.config.code_font_size.to_bits().hash(&mut h);
+        (state.config.density as u8).hash(&mut h);
+        state.frame_stats.show_hud.hash(&mut h);
+        state.is_split().hash(&mut h);
+        h.finish()
+    };
     FitPanel { id, panel, widths: Rangef::new(MIN_WIDTH, 1200.0) }
         .show_dock(ui, fit::DockEdge::Right, width, frame, visibility, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
-            pane::show_sliding(ui, Pane::Explorer, 0, rect, |ui| {
+            pane::show_sliding(ui, Pane::Explorer, explorer_key, rect, |ui| {
                 show_explorer(ui, state, &p);
                 0.0
             });
@@ -844,11 +875,14 @@ fn show_source_at(
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
         cache.ensure_fresh(path, content);
-        if cache.needs_colours()
-            && is_ready(language_of(path), content, ui.ctx())
-            && cache.highlight_more(HIGHLIGHT_BUDGET)
-        {
-            ui.ctx().request_repaint();
+        if cache.needs_colours() && is_ready(language_of(path), content, ui.ctx()) {
+            let row_h = line_height(font_size, ui.spacing().item_spacing.y).max(1.0);
+            let visible_rows = (ui.available_height() / row_h).ceil().max(1.0) as usize + 8;
+            let scroll_target = scroll_to_line.map_or(0, |l| l as usize);
+            let target = (scroll_target + visible_rows).max(cache.highlighted_count() + visible_rows);
+            if cache.highlight_up_to(target, HIGHLIGHT_BUDGET) {
+                ui.ctx().request_repaint();
+            }
         }
         show_code(
             ui,

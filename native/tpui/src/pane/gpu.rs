@@ -23,6 +23,21 @@ const GAP: u32 = 192;
 thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
     static STRIPS: RefCell<Vec<Pixels>> = const { RefCell::new(Vec::new()) };
+    static PENDING_DRAWS: RefCell<Vec<PendingDraw>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy)]
+struct PendingDraw {
+    group_idx: usize,
+    draw_at: usize,
+    chunk_id: usize,
+    texture: TextureId,
+    view: Vec2,
+    cut: Pixels,
+    eff_cut: Pixels,
+    by: [i32; 2],
+    more: i32,
+    shown: Pixels,
 }
 
 struct Gpu {
@@ -1039,8 +1054,84 @@ impl egui_wgpu::CallbackTrait for Paint {
     }
 }
 
-fn draw_kept(
-    groups: &[Group],
+/// Reorders a window of up to 64 placed draws in-place so pairwise-disjoint draws sharing
+/// `(texture, chunk_id, view, cut)` run consecutively while preserving exact painter's order on
+/// every overlapping pair.
+fn schedule_disjoint_draws(window: &mut [PendingDraw], out: &mut [usize; 64]) -> usize {
+    let n = window.len();
+    debug_assert!(n <= 64);
+    let mut deps = [0u64; 64];
+    for i in 0..n {
+        let si = window[i].shown;
+        for j in (i + 1)..n {
+            if !is_empty(overlap(si, window[j].shown)) {
+                deps[j] |= 1u64 << i;
+            }
+        }
+    }
+    let mut ready = 0u64;
+    for i in 0..n {
+        if deps[i] == 0 {
+            ready |= 1u64 << i;
+        }
+    }
+    let mut last: Option<(Vec2, Pixels, usize, TextureId)> = None;
+    let mut emitted = 0usize;
+    while ready != 0 {
+        let pick = if let Some((lv, lcut, lc, lt)) = last {
+            let mut best = ready.trailing_zeros() as usize;
+            let mut best_score = 0u8;
+            let mut mask = ready;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let d = &window[i];
+                // Prioritize context-rolling state (viewport, scissor) over buffer/bind-group changes.
+                let score = if d.view == lv {
+                    if d.eff_cut == lcut {
+                        if d.chunk_id == lc {
+                            if d.texture == lt { 4 } else { 3 }
+                        } else {
+                            2
+                        }
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                };
+                if score > best_score {
+                    best = i;
+                    best_score = score;
+                    if score == 4 {
+                        break;
+                    }
+                }
+            }
+            best
+        } else {
+            ready.trailing_zeros() as usize
+        };
+        ready &= !(1u64 << pick);
+        out[emitted] = pick;
+        emitted += 1;
+        let d = &window[pick];
+        last = Some((d.view, d.eff_cut, d.chunk_id, d.texture));
+        let bit = 1u64 << pick;
+        for j in (pick + 1)..n {
+            if deps[j] & bit != 0 {
+                deps[j] &= !bit;
+                if deps[j] == 0 {
+                    ready |= 1u64 << j;
+                }
+            }
+        }
+    }
+    emitted
+}
+
+fn draw_kept<'a>(
+    groups: &'a [Group],
     away: Vec2,
     info: &PaintCallbackInfo,
     page: Pixels,
@@ -1048,135 +1139,207 @@ fn draw_kept(
     mut state: Option<&mut EguiPass<'_>>,
 ) {
     let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
-    let (mut chunk, mut bound) = (None, None);
+    let full_screen: Pixels = [0, 0, width as i32, height as i32];
+    let (mut chunk, mut bound): (Option<usize>, Option<&'a wgpu::BindGroup>) = (None, None);
     let (mut viewport, mut scissor) = (None, None);
-    STRIPS.with_borrow_mut(|strips| {
-        for group in groups {
-            let baked = &group.baked;
-            let chunk_id = Arc::as_ptr(&baked.chunk) as usize;
-            for placed in group.placed(away, scale, page) {
-                let Placed { draw, at, view, cut, .. } = placed;
-                let (whole, draw_is_cut) = (draw.indices.clone(), placed.shown(draw.area) != placed.moved(draw.area));
-                let start = baked.at[1].0;
-                let base_v = baked.at[0].0 as i32;
-                // Where little of a large list is drawn, use `baked.looks` with textured pipeline.
-                if let Some(looks) = baked.looks.get().filter(|_| draw_is_cut) {
-                    if let Some(st) = state.as_deref_mut() {
-                        occlude::subtract_occluders(cut, placed.moved(draw.area), st.occluders(), strips);
-                        if strips.is_empty() {
-                            continue;
-                        }
-                        st.set_viewport(pass, view.x, view.y);
-                        st.ensure_textured(pass);
-                        st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
-                        if st.bind_buffers(chunk_id) {
-                            pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                            pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        }
-                    } else {
-                        if chunk != Some(chunk_id) {
-                            chunk = Some(chunk_id);
-                            pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                            pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        }
-                        if viewport != Some(view) {
-                            viewport = Some(view);
-                            pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
-                        }
-                        if bound != Some(&draw.bind_group) {
-                            bound = Some(&draw.bind_group);
-                            pass.set_bind_group(1, &draw.bind_group, &[]);
-                        }
-                        strips.clear();
-                        strips.push(cut);
+
+    let mut emit_placed = |baked: &'a Baked,
+                           chunk_id: usize,
+                           draws_start: usize,
+                           placed: Placed<'a>,
+                           strips: &mut Vec<Pixels>| {
+        let Placed { draw, at, view, cut, .. } = placed;
+        let moved_area = placed.moved(draw.area);
+        let (whole, draw_is_cut) = (draw.indices.clone(), placed.shown(draw.area) != moved_area);
+        let unclipped_scissor = if draw_is_cut { cut } else { full_screen };
+        let start = baked.at[1].0;
+        let base_v = baked.at[0].0 as i32;
+        // Where little of a large list is drawn, use `baked.looks` with textured pipeline.
+        if let Some(looks) = baked.looks.get().filter(|_| draw_is_cut) {
+            if let Some(st) = state.as_deref_mut() {
+                occlude::subtract_occluders(cut, placed.moved(draw.area), st.occluders(), strips);
+                if strips.is_empty() {
+                    return;
+                }
+                st.set_viewport(pass, view.x, view.y);
+                st.ensure_textured(pass);
+                st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
+                if st.bind_buffers(chunk_id) {
+                    pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                    pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                }
+            } else {
+                if chunk != Some(chunk_id) {
+                    chunk = Some(chunk_id);
+                    pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                    pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                if viewport != Some(view) {
+                    viewport = Some(view);
+                    pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
+                }
+                if bound != Some(&draw.bind_group) {
+                    bound = Some(&draw.bind_group);
+                    pass.set_bind_group(1, &draw.bind_group, &[]);
+                }
+                strips.clear();
+                strips.push(cut);
+            }
+            for &strip in strips.iter() {
+                let [left, top, right, bottom] = strip.map(|v| v as u32);
+                if let Some(st) = state.as_deref_mut() {
+                    st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                } else if scissor != Some(strip) {
+                    scissor = Some(strip);
+                    pass.set_scissor_rect(left, top, right - left, bottom - top);
+                }
+                let mut emit = |of: Range<u32>| {
+                    pass.draw_indexed(start + of.start..start + of.end, base_v, 0..1);
+                };
+                let mut run: Option<Range<u32>> = None;
+                for (part, of) in &looks[draws_start + at] {
+                    if is_empty(overlap(placed.moved(part.area), strip)) {
+                        continue;
                     }
-                    for &strip in strips.iter() {
-                        let [left, top, right, bottom] = strip.map(|v| v as u32);
-                        if let Some(st) = state.as_deref_mut() {
-                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
-                        } else if scissor != Some(strip) {
-                            scissor = Some(strip);
-                            pass.set_scissor_rect(left, top, right - left, bottom - top);
+                    match &mut run {
+                        Some(run) if of.start - run.end <= GAP => run.end = of.end,
+                        _ => run.replace(of.clone()).into_iter().for_each(&mut emit),
+                    }
+                }
+                run.into_iter().for_each(emit);
+            }
+        } else if let Some(st) = state.as_deref_mut() {
+            // Fast shared-pass path: single draw per Draw, culled against later occluders.
+            if !st.occluders().is_empty() {
+                occlude::subtract_occluders(cut, moved_area, st.occluders(), strips);
+                if strips.is_empty() {
+                    return;
+                }
+                if !draw_is_cut && strips.len() == 1 && strips[0] == cut {
+                    strips[0] = full_screen;
+                }
+            } else {
+                strips.clear();
+                strips.push(unclipped_scissor);
+            }
+            st.set_viewport(pass, view.x, view.y);
+            st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
+            if st.bind_buffers(chunk_id) {
+                pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            if st.is_software_rasterizer() && !draw.sw_runs.is_empty() {
+                for &strip in strips.iter() {
+                    let [left, top, right, bottom] = strip.map(|v| v as u32);
+                    st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                    for run in &draw.sw_runs {
+                        if run.solid {
+                            st.ensure_solid_sw(pass);
+                        } else {
+                            st.ensure_textured(pass);
                         }
-                        let mut emit = |of: Range<u32>| {
-                            pass.draw_indexed(start + of.start..start + of.end, base_v, 0..1);
-                        };
-                        let mut run: Option<Range<u32>> = None;
-                        for (part, of) in &looks[group.draws.start + at] {
-                            if is_empty(overlap(placed.moved(part.area), strip)) {
-                                continue;
-                            }
-                            match &mut run {
-                                Some(run) if of.start - run.end <= GAP => run.end = of.end,
-                                _ => run.replace(of.clone()).into_iter().for_each(&mut emit),
-                            }
-                        }
-                        run.into_iter().for_each(emit);
+                        let r = (start + whole.start + run.indices.start)
+                            ..(start + whole.start + run.indices.end);
+                        pass.draw_indexed(r, base_v, 0..1);
                     }
-                } else if let Some(st) = state.as_deref_mut() {
-                    // Fast shared-pass path: single draw per Draw, culled against later occluders.
-                    if !st.occluders().is_empty() {
-                        occlude::subtract_occluders(cut, placed.moved(draw.area), st.occluders(), strips);
-                        if strips.is_empty() {
-                            continue;
-                        }
-                    } else {
-                        strips.clear();
-                        strips.push(cut);
-                    }
-                    st.set_viewport(pass, view.x, view.y);
-                    st.set_bind_group_1(pass, draw.texture, &draw.bind_group);
-                    if st.bind_buffers(chunk_id) {
-                        pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                        pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    if st.is_software_rasterizer() && !draw.sw_runs.is_empty() {
-                        for &strip in strips.iter() {
-                            let [left, top, right, bottom] = strip.map(|v| v as u32);
-                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
-                            for run in &draw.sw_runs {
-                                if run.solid {
-                                    st.ensure_solid_sw(pass);
-                                } else {
-                                    st.ensure_textured(pass);
-                                }
-                                let r = (start + whole.start + run.indices.start)
-                                    ..(start + whole.start + run.indices.end);
-                                pass.draw_indexed(r, base_v, 0..1);
-                            }
-                        }
-                    } else {
-                        st.ensure_textured(pass);
-                        let range = start + whole.start..start + whole.end;
-                        for &strip in strips.iter() {
-                            let [left, top, right, bottom] = strip.map(|v| v as u32);
-                            st.set_scissor(pass, [left, top, right - left, bottom - top]);
-                            pass.draw_indexed(range.clone(), base_v, 0..1);
-                        }
-                    }
-                } else {
-                    if chunk != Some(chunk_id) {
-                        chunk = Some(chunk_id);
-                        pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                        pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    if viewport != Some(view) {
-                        viewport = Some(view);
-                        pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
-                    }
-                    if bound != Some(&draw.bind_group) {
-                        bound = Some(&draw.bind_group);
-                        pass.set_bind_group(1, &draw.bind_group, &[]);
-                    }
-                    if scissor != Some(cut) {
-                        scissor = Some(cut);
-                        let [left, top, right, bottom] = cut.map(|v| v as u32);
-                        pass.set_scissor_rect(left, top, right - left, bottom - top);
-                    }
-                    pass.draw_indexed(start + whole.start..start + whole.end, base_v, 0..1);
+                }
+            } else {
+                st.ensure_textured(pass);
+                let range = start + whole.start..start + whole.end;
+                for &strip in strips.iter() {
+                    let [left, top, right, bottom] = strip.map(|v| v as u32);
+                    st.set_scissor(pass, [left, top, right - left, bottom - top]);
+                    pass.draw_indexed(range.clone(), base_v, 0..1);
                 }
             }
+        } else {
+            if chunk != Some(chunk_id) {
+                chunk = Some(chunk_id);
+                pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            if viewport != Some(view) {
+                viewport = Some(view);
+                pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
+            }
+            if bound != Some(&draw.bind_group) {
+                bound = Some(&draw.bind_group);
+                pass.set_bind_group(1, &draw.bind_group, &[]);
+            }
+            if scissor != Some(unclipped_scissor) {
+                scissor = Some(unclipped_scissor);
+                let [left, top, right, bottom] = unclipped_scissor.map(|v| v as u32);
+                pass.set_scissor_rect(left, top, right - left, bottom - top);
+            }
+            pass.draw_indexed(start + whole.start..start + whole.end, base_v, 0..1);
         }
+    };
+
+    STRIPS.with_borrow_mut(|strips| {
+        if groups.len() <= 1 {
+            for group in groups {
+                let baked = &group.baked;
+                let chunk_id = Arc::as_ptr(&baked.chunk) as usize;
+                for placed in group.placed(away, scale, page) {
+                    emit_placed(baked, chunk_id, group.draws.start, placed, strips);
+                }
+            }
+            return;
+        }
+        PENDING_DRAWS.with_borrow_mut(|pending| {
+            pending.clear();
+            let mut has_mixed = false;
+            let mut first_key: Option<(Vec2, Pixels, usize, TextureId)> = None;
+            for (group_idx, group) in groups.iter().enumerate() {
+                let baked = &group.baked;
+                let chunk_id = Arc::as_ptr(&baked.chunk) as usize;
+                for placed in group.placed(away, scale, page) {
+                    let moved_area = placed.moved(placed.draw.area);
+                    let shown = overlap(moved_area, placed.cut);
+                    let eff_cut = if shown != moved_area { placed.cut } else { full_screen };
+                    let key = (placed.view, eff_cut, chunk_id, placed.draw.texture);
+                    if let Some(fk) = first_key {
+                        if fk != key {
+                            has_mixed = true;
+                        }
+                    } else {
+                        first_key = Some(key);
+                    }
+                    pending.push(PendingDraw {
+                        group_idx,
+                        draw_at: placed.at,
+                        chunk_id,
+                        texture: placed.draw.texture,
+                        view: placed.view,
+                        cut: placed.cut,
+                        eff_cut,
+                        by: placed.by,
+                        more: placed.more,
+                        shown,
+                    });
+                }
+            }
+            if !has_mixed || pending.len() <= 2 {
+                for d in pending.iter() {
+                    let group = &groups[d.group_idx];
+                    let draw = &group.baked.draws[group.draws.start + d.draw_at];
+                    let placed = Placed { draw, at: d.draw_at, view: d.view, cut: d.cut, by: d.by, more: d.more };
+                    emit_placed(&group.baked, d.chunk_id, group.draws.start, placed, strips);
+                }
+            } else {
+                let mut order = [0usize; 64];
+                for chunk_slice in pending.chunks_mut(64) {
+                    let count = schedule_disjoint_draws(chunk_slice, &mut order);
+                    for &idx in &order[..count] {
+                        let d = &chunk_slice[idx];
+                        let group = &groups[d.group_idx];
+                        let draw = &group.baked.draws[group.draws.start + d.draw_at];
+                        let placed = Placed { draw, at: d.draw_at, view: d.view, cut: d.cut, by: d.by, more: d.more };
+                        emit_placed(&group.baked, d.chunk_id, group.draws.start, placed, strips);
+                    }
+                }
+            }
+        });
     });
 }
 
