@@ -173,11 +173,11 @@ The target core routes a launch to the selected execution owner. Today hexu-ui a
 
 Record the effective policy with the session. Refuse a launch if the host cannot enforce a required boundary.
 
-### Migrating paseo-manager
+### Migrating the Manager plugin
 
-The [server entry](../../plugins/paseo-manager/index.server.ts) currently binds Paseo hooks, builds agent tools, opens the Manager store and handles requests to the window. The [client entry](../../plugins/paseo-manager/index.client.tsx) registers no UI. hexu-ui renders the pinned chat natively and [dispatches plugin actions](../../native/hexu-ui/src/manager/plugin_actions.rs). Move responsibilities incrementally so existing installations keep their chat and memory.
+The [server entry](../../plugins/manager/index.server.ts) currently binds Paseo backend hooks, builds agent tools, opens the Manager store and handles requests to the window. The [client entry](../../plugins/manager/index.client.tsx) registers no UI. `hexu-ui` renders the pinned chat natively and [dispatches plugin actions](../../native/hexu-ui/src/manager/plugin_actions.rs). Move responsibilities incrementally so existing installations keep their chat and memory.
 
-1. Keep the existing Paseo RPC names and tool bindings as a compatibility layer. Delegate one read operation at a time to the core. Compare replies against the current [Manager contracts](../../plugins/paseo-manager/README.md#action-reference).
+1. Keep the existing Paseo RPC names and tool bindings as a compatibility layer. Delegate one read operation at a time to the core. Compare replies against the current [Manager contracts](../../plugins/manager/README.md#action-reference).
 2. Move orchestration and memory behind the core API. Preserve one writer per store and bind existing data to its original host. Keep the Manager agent's home host distinct from the host it acts on.
 3. Register live window actions through the [plugin action interface](../reference/plugin-interface.md#actions). Keep rendering and confirmation in hexu-ui. Withdraw actions when their window closes. Return an unavailable result if the target disappears before dispatch.
 4. Enable additional adapters per operation. Verify that a Paseo-hosted Manager can list authorized OpenMausBot threads while writes remain unavailable. Test that closing hexu-ui removes layout actions while headless reads still work.
@@ -259,7 +259,7 @@ type DaemonEvent = {
 
 Define schemas for agent creation and status, message creation, deltas and completion, tool start, output and completion, permission requests and decisions, terminal output, workspace changes, usage and plugin events. Preserve unmapped events as `backend.extension` with their original type. Retain native payloads where the recording policy permits. Apply redaction and access controls before fan-out.
 
-Feed the [Parquet writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend) from the same stream. Deduplicate replay by source identity, record gaps explicitly and keep disk writes off the UI thread. A snapshot source can report observed changes only. Mark inferred events so replay and statistics do not claim a complete history.
+Feed the [Parquet writer](../../plugins/parquet/README.md#record-another-backend) from the same stream. Deduplicate replay by source identity, record gaps explicitly and keep disk writes off the UI thread. A snapshot source can report observed changes only. Mark inferred events so replay and statistics do not claim a complete history.
 
 ## Adapter evidence and open questions
 

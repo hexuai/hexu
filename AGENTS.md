@@ -9,11 +9,21 @@ Before finishing, review every doc/comment edit (incl. this file), limited to af
 
 ## Documentation rules
 
-- **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1–3 lines; link deeper guides.
+- **One home per fact:** one owning doc per rule/procedure/table, linked elsewhere. Keep `AGENTS.md` rules 1-3 lines; link deeper guides.
+- **Root `README.md`:** keep it concise and scannable (~60-90 lines) with clear hexu-first identity, runnable quickstart/build commands, a core component table, and direct links into `docs/`.
+- **Single-source `docs/` hierarchy:** maintain `docs/README.md` (index), `docs/architecture.md` (system overview and component ownership tables), `docs/development.md`, `docs/glossary.md`, `docs/user/`, `docs/cookbook/`, and `docs/roadmap.md`; cross-link instead of duplicating.
+- **Backend framing:** frame hexu as the primary platform and Paseo (`hexu-paseo`) strictly as one supported backend, keeping Paseo references only at genuine protocol, interop, or migration boundaries.
 - **Form and depth:** separate task guides (start state to outcome) from references (behavior/flags/limits), or label clearly. Open substantial guides with an outcome summary, major sections with an orienting sentence, ordered from basic use (prerequisites, safe path, verification, recovery) to maintainer detail.
 - **Current state:** present tense for shipped behavior; keep history, releases, and investigations in commits/PRs/research docs. Omit status labels and reasoning transcripts; keep contracts, constraints, and non-obvious rationale.
-- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split paragraph walls. Reserve bold/alerts for behavior-changing clauses, pre-action risks, and key UI labels.
-- **Verify claims and links:** check commands, flags, defaults, and paths against checkout; update docs with code. Use relative Markdown links without line numbers; tags/PR numbers for history.
+- **Direct prose:** name actor and action; one term per concept; one instruction per sentence (lists for >=3 items). Split paragraph walls. Reserve bold/alerts for behavior-changing clauses, pre-action risks, and key UI labels. Use zero em dashes and zero AI attribution.
+- **Verify claims and links:** check commands, flags, defaults, and paths against checkout; update docs with code. Verify all internal Markdown links with `bun scripts/check-doc-links.ts`. Use relative Markdown links without line numbers; tags/PR numbers for history.
+
+## Release notes and changelog standards
+
+- **Curate manually:** write release notes by hand; never publish raw auto-generated commit dumps.
+- **Standard sections:** group user-facing changes under `### New Features`, `### Improvements`, `### Bug Fixes`, and `### Migration & Chores`, followed by verified checksums and a `Full Changelog:` link. For `hexu-ui` releases, include distinct **Windows Vista Aero** and **macOS Liquid Glass** sections.
+- **Concrete bullets:** describe user-observable behavior in plain active sentences and include explicit upgrade or migration steps wherever behavior changes.
+- **Clean release hygiene:** ship zero `paseo` or `turbopaseo` release asset filenames, zero em dashes, and zero AI attribution; verify SHA-256 digests against every uploaded release asset.
 
 # Tooling
 

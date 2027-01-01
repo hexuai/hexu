@@ -1,15 +1,15 @@
-# hexu and Paseo compatibility
+# hexu and the Paseo backend
 
-hexu and Paseo share the Paseo version 1 WebSocket protocol and daemon data layout. Choose the client for the interface you need and the daemon for the capabilities it advertises. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup.
+`hexu-paseo` is hexu's first built-in backend and shares the Paseo version 1 WebSocket protocol and daemon data layout with upstream Paseo. Choose the client for the interface you need and the backend for the capabilities it advertises. See [Connect to a daemon](../guides/hexu-ui.md#connect-to-a-daemon) for setup and [`hexu-ui` backends](backends.md) for adding other backends.
 
-## hexu-ui with hexud
+## `hexu-ui` with `hexud` (`hexu-paseo`)
 
 This pair provides the full hexu desktop feature set, subject to host platform, settings, permissions, and enabled plugins.
 
 | Area | Support |
 | --- | --- |
-| Wire and transport | The handshake starts in Paseo v1 JSON. With both peers advertising TP3, the link upgrades to binary protocol v3. Over WebSocket it carries TP3 frames. On supported local Unix hosts, hexu-ui can connect through the TP3 Unix socket and negotiate a shared-memory ring, retaining the socket when SHM is unavailable. TP3 can replay missed session updates while the server's resume journal still covers the gap. |
-| Daemon runtime | hexud runs the Porffor build of the Paseo fork. [Restart handoff and launcher limits](../guides/daemon.md#memory-and-cpu-limits) depend on the host platform and the daemon's advertised capabilities. |
+| Wire and transport | The handshake starts in v1 JSON. With both peers advertising TP3, the link upgrades to binary protocol v3. Over WebSocket it carries TP3 frames. On supported local Unix hosts, `hexu-ui` can connect through the TP3 Unix socket and negotiate a shared-memory ring, retaining the socket when SHM is unavailable. TP3 can replay missed session updates while the server's resume journal still covers the gap. |
+| Daemon runtime | `hexud` runs the Porffor build of the `hexu-paseo` backend. [Restart handoff and launcher limits](../guides/daemon.md#memory-and-cpu-limits) depend on the host platform and the daemon's advertised capabilities. |
 | Agents, workspaces, and terminals | Chat and workspace operations, diffs, file browsing, and shared terminals use the daemon. Capability flags enable features such as stream resume, archive warnings or undo, and remote forwarding. Agent profiles need configured profiles. Themes and window layouts belong to the client. |
 | Bundled plugins and Manager | The installer seeds bundled plugins on eligible homes. Manager needs the enabled `manager` plugin and its provider setup. UI actions use the connected hexu window. See [bundled plugins](../guides/daemon.md#bundled-plugins) and [Manager](../guides/hexu-ui.md#manager). |
 | Hive and Board | [Hive](../guides/hexu-ui.md#hive) is a hexu-ui workflow over agents and workspaces. [Board](../guides/hexu-ui.md#workspace-board) is gated on the daemon's `workspaceBoard` capability. Pins and threads have their own flags. |

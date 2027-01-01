@@ -146,7 +146,7 @@ fn help(words: &[String], p: &Paths) -> Result<String> {
             ("hexu config set memory 16G".into(), "limit its memory".into()),
         ]);
         return Ok(format!(
-            "hexu installs and runs hexud, its background service. It is experimental and currently runs Paseo.\n\nUSAGE\n  hexu <command> [options]\n\nEXAMPLES\n{examples}\n\nCOMMANDS\n{list}\n\nOPTIONS\n{}\n\nENVIRONMENT\n  HEXU_PREFIX  where to install, now {}\n  HEXU_DEBUG   set to 1 for the stack trace of an error\n\nHelp for a command: hexu help <command>\nDocs: https://github.com/maci0/hexu#install\nIssues: https://github.com/maci0/hexu/issues",
+            "hexu installs and runs hexud, its background service (experimental; currently ships the hexu-paseo backend).\n\nUSAGE\n  hexu <command> [options]\n\nEXAMPLES\n{examples}\n\nCOMMANDS\n{list}\n\nOPTIONS\n{}\n\nENVIRONMENT\n  HEXU_PREFIX  where to install, now {}\n  HEXU_DEBUG   set to 1 for the stack trace of an error\n\nHelp for a command: hexu help <command>\nDocs: https://github.com/maci0/hexu#install\nIssues: https://github.com/maci0/hexu/issues",
             opts(&[]),
             p.prefix.display()
         ));

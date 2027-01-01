@@ -85,7 +85,7 @@ Probes [RAM pause/resume](https://github.com/smol-machines/smolvm/blob/main/docs
 
 ### Control MicroVMs from Manager
 
-[Manager MicroVM action](../../plugins/paseo-manager/README.md#microvms) shares diagnostics, installer, settings, persistent workspace records; see ref for preview, confirm, inventory, task monitoring.
+[Manager MicroVM action](../../plugins/manager/README.md#microvms) shares diagnostics, installer, settings, persistent workspace records; see ref for preview, confirm, inventory, task monitoring.
 
 ## Cross-OS abstraction and suspend support
 

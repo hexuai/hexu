@@ -1,11 +1,11 @@
 # `hexu-ui` backends
 
-Backends connect `hexu-ui` to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
+Backends connect `hexu-ui` to agent servers. `hexu-paseo` (the Paseo protocol backend) is the first built-in backend; future releases add backend selection via `hexu start --backend <name>` with per-backend state in `~/.hexu/<backend>`. This reference specifies the `Backend` trait, omittable features, and remaining Paseo-coupled UI areas.
 
 ## Choose a route
 
-- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with `hexu-ui` unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
-- **Add `hexu-ui` backend:** implement Rust `Backend` for a custom protocol → works in `hexu-ui` builds including it. Covered below.
+- **Speak the Paseo protocol:** serve WebSocket messages (`ws://`/`wss://`) matching the `hexu-paseo` wire protocol to work with `hexu-ui` unchanged, plus existing Paseo apps and CLI.
+- **Add a native `hexu-ui` backend:** implement the Rust `Backend` trait for a custom protocol so `hexu-ui` connects directly. Covered below.
 
 ## Parts
 
@@ -71,13 +71,13 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - `ListSchedules` → `SchedulesFailed`
 - `SearchGithubRepos`, `DirectorySuggestions`, `BranchSuggestions` → matching `Loaded` (`Err`)
 
-## What still expects Paseo
+## What still expects the Paseo backend
 
-- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/hexu-ui/src/answers.rs)).
-- **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo names; populate directly.
-- **Plugins:** Manager, subscriptions, aliases, Computer Use, Board are Paseo plugins/features (otherwise empty/off).
-- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
-- **Port forwarding:** [port_forward.rs](../../native/hexu-ui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
-- **Local files:** transcript cache, storage, session import, process pages read local `PASEO_HOME`; unknown schemes count as remote.
-- **Setup, updates, daemon control:** manage local Paseo/hexu regardless of shown host.
+- **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, and plugin answers still use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/hexu-ui/src/answers.rs)).
+- **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo-origin field names; populate directly.
+- **Plugins:** Manager, subscriptions, aliases, Computer Use, and Board run as daemon plugins/features (otherwise empty/off).
+- **Parquet recorder:** runs on the `hexu-paseo` / Paseo backend daemon; other backends can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
+- **Port forwarding:** [port_forward.rs](../../native/hexu-ui/src/port_forward.rs) uses the Paseo tunnel protocol; keep `network_tunnel` and `reverse_network_tunnel` off for other backends.
+- **Local files:** transcript cache, storage, session import, and process pages read local `PASEO_HOME` (`~/.hexu/paseo`); unknown schemes count as remote.
+- **Setup, updates, daemon control:** manage the local `hexud` installation regardless of shown host.
 - **Mobile client:** [native/hexu-ui/mobile](../../native/hexu-ui/mobile/README.md) uses its own connection, not `Backend`.
