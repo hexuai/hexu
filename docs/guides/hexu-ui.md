@@ -58,7 +58,7 @@ Use `hexu://` from other apps. Linux and Windows installers preserve existing `p
 
 ## Setup wizard
 
-Opens on first launch. Reopen via **Settings → Setup wizard** or Command Center.
+The desktop wizard opens on first launch. Reopen it via **Settings → Setup wizard** or the Command Center. For the browser client, see [connecting to an existing backend](../user/getting-started.md#connect-to-an-existing-backend).
 
 1. Choose a [settings level](#find-a-setting). Permissions stay unchanged.
 2. **How do you use AI?** sets initial sidebar tools, CPU activity and FPS HUD. **Just getting started**, **Daily builder**, **Orchestrating a fleet** and **Daredevil** are available. Daredevil also enables experiments without arming YOLO. Adjust **Settings → Plugins** later. Rerunning preserves manual edits unless you select a preset.

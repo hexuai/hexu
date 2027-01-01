@@ -74,7 +74,7 @@ if you already have the CLI binary.
 
 ## Connect to an existing backend
 
-In the setup wizard, choose **Connect to another computer**. You can also connect later in **Settings → Connection**. Paste the daemon's pairing link or enter its `ws://` or `wss://` address. If Hexu says the relay address is missing its key, copy the complete pairing link from the host and try again.
+In the desktop setup wizard, choose **Connect to another computer**. In the browser client, open **Setup wizard** from the Command Center, then choose **Enter a server address or pairing link** on the connection step. You can also connect later in **Settings → Connection**. Paste the daemon's pairing link or enter its `ws://` or `wss://` address. If Hexu says the relay address is missing its key, copy the complete pairing link from the host and try again.
 For the default listener on this computer, you can also run:
 
 ```sh
