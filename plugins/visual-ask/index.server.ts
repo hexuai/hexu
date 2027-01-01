@@ -33,7 +33,7 @@ export default function contribute(server: PluginServerContext) {
       name: "visual_ask",
       title: "Visual Ask",
       description:
-        "Present an interactive native visual widget in hexu and wait for the user's structured visual response. Supported kinds: annotator (circle/arrow/box/pin on a screenshot), nudger (layout & spacing tokens), tradeoff (2D coordinate pad), ab_picker (swipe diff / side-by-side / variants), sketchpad (drag nodes & wires with sticky notes/cross-outs), priority_board (drag-to-sort columns), motion_curve (cubic-bezier easing & duration).",
+        "Show a native visual widget in hexu and wait for the user's structured reply. Kinds: annotator (circle/arrow/box/pin on a screenshot), nudger (layout, spacing tokens), tradeoff (2D pad), ab_picker (swipe diff, side-by-side, variants), sketchpad (drag nodes, wires, sticky notes, cross-outs), priority_board (drag-to-sort columns), motion_curve (cubic-bezier easing, duration).",
       input: visualAskToolInputSchema,
       async execute(args, context) {
         const outcome = await broker.ask(args, {
