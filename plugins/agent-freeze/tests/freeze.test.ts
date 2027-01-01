@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -33,12 +34,13 @@ function client(onReload = () => {}) {
     },
   } as any;
 }
-async function until(check: () => boolean) {
-  for (let i = 0; i < 100; i++) {
+async function until(check: () => boolean, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
     if (check()) return;
     await wait(50);
   }
-  throw Error("Timed out waiting for fixture");
+  throw Error("Timed out waiting for fixture after " + timeout + "ms");
 }
 
 test("dispatch and reboot reconciliation", () => {
@@ -131,22 +133,31 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     fixtureFile,
     `
     const fs = require("node:fs");
+    const { join } = require("node:path");
     const name = process.argv[2];
     if (!process.env.HEXU_AGENT_ID) process.exit(2);
     if (name === "parent" && process.env.TEST_CGROUP) fs.writeFileSync(process.env.TEST_CGROUP + "/cgroup.procs", String(process.pid));
-    if (name === "parent") require("node:child_process").spawn(process.execPath,[__filename,"child"],{stdio:"ignore"});
-    setInterval(() => {
-      if (fs.existsSync("done")) process.exit(0);
-      fs.appendFileSync(name, String(process.pid) + " " + process.cpuUsage().user + "\\n");
+    if (name === "parent") {
+      const child = require("node:child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" });
+      child.once("close", code => { process.exitCode = code ?? 1; });
+    }
+    const watchdog = setTimeout(() => process.exit(1), 45000);
+    const timer = setInterval(() => {
+      if (fs.existsSync(join(__dirname, "done"))) {
+        clearInterval(timer);
+        clearTimeout(watchdog);
+        return;
+      }
+      fs.appendFileSync(join(__dirname, name), String(process.pid) + " " + process.cpuUsage().user + "\\n");
     }, 25);
-    setTimeout(() => process.exit(1), 30000);
   `
   );
   const worker = spawn("node", [fixtureFile, "parent"], {
-    cwd: dir,
     stdio: "ignore",
     env: { ...process.env, HEXU_AGENT_ID: tag, PASEO_AGENT_ID: tag },
   });
+  // The parent stays alive until its child closes. Neither holds the temporary directory as its cwd.
+  const closed = once(worker, "close");
   const store = new Store(join(dir, "data"));
   const service = new Service(store);
   const files = ["parent", "child"].map((n) => join(dir, n));
@@ -154,7 +165,7 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
   try {
     expect(() => store.path("../unsafe")).toThrow();
     await expect(service.freeze(client(), tag, "auto", false, undefined, tag)).rejects.toThrow("yourself");
-    await until(() => files.every((f) => existsSync(f)));
+    await until(() => files.every((f) => existsSync(f)), 15000);
     console.log("discovered", await native.command(exe, ["inspect", tag]));
     const frozen = await service.freeze(client(), tag, "auto", process.platform === "win32");
     expect(frozen.treePids.length).toBe(2);
@@ -180,15 +191,14 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     await until(() => counts().every((n, i) => n > before[i]));
     console.log(frozen.driver, frozen.engine, frozen.treePids, "paused", before, "ticks", cpu, "resumed", counts());
     if (process.env.TEST_CGROUP) expect(frozen.engine).toBe("cgroup.freeze");
-    writeFileSync(join(dir, "done"), "1");
-    await until(() => worker.exitCode === 0);
   } finally {
     if (store.read(tag)?.status === "frozen") await service.resume(client(), tag);
     writeFileSync(join(dir, "done"), "1");
-    await wait(200);
-    rmSync(dir, { recursive: true, force: true });
+    await closed;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 30000);
+  expect(worker.exitCode).toBe(0);
+}, 60000);
 
 test("provider session survives restart and failed reload", async () => {
   const dir = mkdtempSync(join(homedir(), "session-test-"));
@@ -312,14 +322,15 @@ test("delete refuses a live tree and never follows a manifest path", async () =>
 test("session checkpoint exits a real process before reopening the saved handle", async () => {
   const dir = mkdtempSync(join(homedir(), "session-stop-"));
   const script = join(dir, "wait.cjs");
-  writeFileSync(script, 'require("node:fs").writeFileSync("ready", "yes"); setTimeout(() => {}, 30000);');
-  const child = spawn("node", [script], {
-    cwd: dir,
+  writeFileSync(script, 'require("node:fs").writeFileSync(process.argv[2], "yes"); setTimeout(() => {}, 30000);');
+  const ready = join(dir, "ready");
+  const child = spawn("node", [script, ready], {
     stdio: "ignore",
     env: { ...process.env, HEXU_AGENT_ID: tag, PASEO_AGENT_ID: tag },
   });
+  const closed = once(child, "close");
   try {
-    await until(() => existsSync(join(dir, "ready")));
+    await until(() => existsSync(ready), 15000);
     const store = new Store(join(dir, "data"));
     const saved = await new Service(store).freeze(client(), tag, "checkpoint", false, "durable-session");
     expect(saved.rootPid).toBe(child.pid);
@@ -336,6 +347,7 @@ test("session checkpoint exits a real process before reopening the saved handle"
     expect(resumed).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
-    rmSync(dir, { recursive: true, force: true });
+    await closed;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 30000);
