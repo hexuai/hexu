@@ -35,6 +35,18 @@ On first start, `hexu-ui` opens the [setup wizard](../guides/hexu-ui.md#setup-wi
 3. Review detected coding tools (`PATH`, Homebrew, winget, MSYS2) and reuse existing local sign-ins or sign in fresh.
 4. Pick a theme, **Feel** (**Playful** or **Calm**), and optional local dictation model.
 
+## If something goes wrong
+
+Every installer can be run again. Downloads are checked against their SHA-256 sums before they replace anything.
+
+| Symptom | What to do |
+| --- | --- |
+| `Could not reach https://github.com` | Check the connection. Behind a proxy, set `HTTPS_PROXY` (HTTP proxies only; SOCKS applies to `curl` in `install.sh` alone). |
+| `GitHub is limiting requests` or `HTTP 403`/`429` | Wait a few minutes and run it again. |
+| `hexu start` reports that `127.0.0.1:6767` is already used | An older Paseo or TurboPaseo daemon usually holds it. Quit it, run `systemctl --user stop paseo.service`, or preview a move with `hexu migrate`. |
+| Server without a screen, container, or no systemd | Run `hexu start`, then `hexu pair` to connect from another device. |
+| Windows: a downloaded program does not start or cannot be replaced | Let the antivirus finish scanning or allow the file, close running hexu programs, then choose **Retry**. |
+
 ## Connect to an existing backend
 
 `hexu-ui` connects to local or remote `hexu-server` hosts, custom [backends](../reference/backends.md), or an existing Paseo daemon without migration. Open `hexu-ui`, click **Connect**, or pass `hexu-ui --url ws://<host>:<port>/ws`.
