@@ -135,14 +135,28 @@ fn check_files(tree: &[Member]) -> Result<()> {
 
 #[test]
 fn pipe_needs_both_ends_in_the_tree() {
-    let mut writer = Command::new("/bin/sleep")
+    fn fixture(program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        // Keep inherited runner pipes out of the fixture. Only mark fds for
+        // closure at exec so the child can still report a failed exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd
+    }
+    let mut writer = fixture("/bin/sleep")
         .arg("10")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut reader = Command::new("/bin/cat")
+    let mut reader = fixture("/bin/cat")
         .stdin(writer.stdout.take().unwrap())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
