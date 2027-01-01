@@ -86,6 +86,83 @@ pub fn thaw(path: &str, tree: &[Member]) -> Result<()> {
     set(&dir, false)
 }
 
+// A child can use stdio for IPC with its parent. Require both ends of
+// each anonymous pipe in the image, including ends held above fd 2.
+fn check_files(tree: &[Member]) -> Result<()> {
+    let mut pipes = HashMap::new();
+    for m in tree {
+        let proc = PathBuf::from(format!("/proc/{}", m.pid));
+        let mut stdio = [false; 3];
+        for entry in fs::read_dir(proc.join("fd"))? {
+            let entry = entry?;
+            let fd: usize = entry.file_name().to_string_lossy().parse()?;
+            let file = match fs::read_link(entry.path()) {
+                // A short-lived file can close between readdir and readlink.
+                Err(e) if fd > 2 && e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            if file.as_os_str().as_encoded_bytes().starts_with(b"pipe:[") {
+                let info = fs::read_to_string(proc.join("fdinfo").join(entry.file_name()))?;
+                let flags = info
+                    .lines()
+                    .find_map(|l| l.strip_prefix("flags:"))
+                    .context("Missing fd flags")?;
+                let mode = i32::from_str_radix(flags.trim(), 8)? & libc::O_ACCMODE;
+                let ends = pipes.entry(file).or_insert((false, false));
+                ends.0 |= mode == libc::O_RDONLY;
+                ends.1 |= mode == libc::O_WRONLY;
+            } else if fd < 3 {
+                ensure!(
+                    file == Path::new("/dev/null") || file.is_file(),
+                    "External stdio needs a durable session"
+                );
+            }
+            if fd < 3 {
+                stdio[fd] = true;
+            }
+        }
+        ensure!(
+            stdio.iter().all(|open| *open),
+            "Missing standard descriptor"
+        );
+    }
+    ensure!(
+        pipes.values().all(|&(read, write)| read && write),
+        "External pipe needs a durable session"
+    );
+    Ok(())
+}
+
+#[test]
+fn pipe_needs_both_ends_in_the_tree() {
+    let mut writer = Command::new("/bin/sleep")
+        .arg("10")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = Command::new("/bin/cat")
+        .stdin(writer.stdout.take().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let tree = [writer.id(), reader.id()].map(|pid| Member {
+        pid,
+        parent: process::id(),
+        born: platform::born(pid).unwrap(),
+        name: String::new(),
+    });
+    let internal = check_files(&tree);
+    let external = check_files(&tree[1..]);
+    let _ = writer.kill();
+    writer.wait().unwrap();
+    reader.wait().unwrap();
+    internal.unwrap();
+    assert!(external.unwrap_err().to_string().contains("External pipe"));
+}
+
 pub fn dump(tree: &[Member], dir: &str) -> Result<()> {
     let pid = tree[0].pid;
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
@@ -100,20 +177,18 @@ pub fn dump(tree: &[Member], dir: &str) -> Result<()> {
         "Launch in a private PID namespace"
     );
     let ns = fs::read_link(format!("/proc/{pid}/ns/pid"))?;
-    ensure!(ns != fs::read_link("/proc/self/ns/pid")?, "Shared PID namespace");
+    ensure!(
+        ns != fs::read_link("/proc/self/ns/pid")?,
+        "Shared PID namespace"
+    );
     for m in tree {
         ensure!(
-            fs::read_link(format!("/proc/{}/ns/pid", m.pid))? == ns && platform::born(m.pid)? == m.born,
+            fs::read_link(format!("/proc/{}/ns/pid", m.pid))? == ns
+                && platform::born(m.pid)? == m.born,
             "Process changed"
         );
-        for fd in 0..3 {
-            let file = fs::read_link(format!("/proc/{}/fd/{fd}", m.pid))?;
-            ensure!(
-                file == Path::new("/dev/null") || file.is_file(),
-                "External stdio needs a durable session"
-            );
-        }
     }
+    check_files(tree)?;
     let status = Command::new("nsenter")
         .args([
             "-t",

@@ -191,7 +191,7 @@ export class Service {
           }
         : undefined;
       const r: Saved = {
-        version: 1,
+        version: kind === "microvm-snapshot" ? 2 : 1,
         agentId: id,
         workspaceId: a.workspaceId ?? null,
         timestamp: new Date().toISOString(),
@@ -257,8 +257,19 @@ export class Service {
         if (scan.trees[id] && !r.machine) throw Error("Agent already running");
         const ref = api.agents.ref(id);
         const a = (await ref.refresh())?.agent;
-        if (!a || a.id !== id || a.archivedAt || (a.workspaceId ?? null) !== r.workspaceId || manager(a))
+        if (!a || a.id !== id || a.internal || a.archivedAt || (a.workspaceId ?? null) !== r.workspaceId || manager(a))
           throw Error("Agent identity changed");
+        if (r.machine) {
+          const current = machine(a);
+          if (
+            current?.name !== r.machine.name ||
+            current.owner !== r.machine.owner ||
+            current.branchable !== r.machine.branchable ||
+            current.overlay !== r.machine.overlay ||
+            current.socket !== r.machine.socket
+          )
+            throw Error("Dedicated machine binding changed");
+        }
         if (
           providerCheckpoint(r) &&
           (!r.session ||

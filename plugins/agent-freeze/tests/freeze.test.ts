@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { guestDriver, diskKind, hostDriver, Microvm, Native, sameTree, type Tree } from "../server/drivers";
@@ -60,14 +60,32 @@ test("dispatch and reboot reconciliation", () => {
   expect(manager({ labels: {}, metadata: { "paseo-manager": { role: "manager" } } })).toBe(true);
 });
 
-test("dedicated VM snapshot, resume and foreign owner refusal", async () => {
+test("CRIU verifies restored ancestry even when the process count matches", async () => {
+  const tree = (start: number, parents: number[]) => ({
+    group: null,
+    image: true,
+    members: parents.map((p, i) => ({ pid: start + i, parent: start + p, name: "worker", born: "0" })),
+  });
+  const parents = [-1, 0, 0, 0, 1, 2, 3];
+  const original = tree(10, parents);
+  let restored = tree(20, [-1, 0, 0, 0, 1, 1, 3]);
+  const driver = new Native(async () => JSON.stringify({ trees: { [tag]: restored } }));
+  const saved = { kind: "criu-image", tree: original, agentId: tag, checkpointPath: "." } as Saved;
+  await expect(driver.resumeDisk(saved)).rejects.toThrow("verify restored tree");
+  restored = tree(30, parents);
+  await driver.resumeDisk(saved);
+});
+
+test("machine pause loses the live branchable flag, including on legacy disk records", async () => {
   let state = "running";
   const calls: string[] = [];
   const binding = { name: "hexu-test", owner: "owner", branchable: true };
   const vm = new Microvm(
     new Native(async (_, args) => {
       if (args[1] === "ls")
-        return JSON.stringify([{ ...binding, state, labels: { "hexu-ui": "owner", "hexu-agent-id": tag } }]);
+        return JSON.stringify([
+          { ...binding, state, branchable: state === "running", labels: { "hexu-ui": "owner", "hexu-agent-id": tag } },
+        ]);
       calls.push(args[1]);
       if (args[1] === "pause") state = "paused";
       if (args[1] === "resume") state = "running";
@@ -75,12 +93,114 @@ test("dedicated VM snapshot, resume and foreign owner refusal", async () => {
     }),
     binding
   );
-  const r = { agentId: tag, checkpointPath: ".", kind: "microvm-snapshot" } as Saved;
+  const r = { version: 1, agentId: tag, checkpointPath: ".", kind: "microvm-snapshot" } as Saved;
   await expect(vm.check("other", "running")).rejects.toThrow();
-  await vm.suspendDisk(r);
+  await vm.suspendMemory(r);
   await vm.resumeDisk(r);
-  expect(calls).toEqual(["checkpoint", "pause", "resume"]);
+  expect(calls).toEqual(["pause", "resume"]);
 });
+
+for (const lost of [false, true])
+  test("portable machine checkpoint after reboot with " + (lost ? "missing" : "stopped") + " source", async () => {
+    const dir = mkdtempSync(join(homedir(), "snapshot-"));
+    const api = client();
+    const machine = { name: "hexu-private", owner: "owner", branchable: true };
+    const { agent } = await api.agents.ref(tag).refresh();
+    agent.metadata = { "agent-freeze": { machine } };
+    const calls: string[] = [];
+    let labels: Record<string, string> = { "hexu-ui": "owner", "hexu-agent-id": tag, project: "shared" };
+    let state = "running";
+    let created = 42;
+    const folders = [{ host: realpathSync(dir), guest: "/data", mode: "ro" }];
+    let boot = "old";
+    let failStart = true;
+    const store = new Store(dir);
+    const path = join(store.path(tag), "machine.checkpoint");
+    const host = new Native(async (command, args) => {
+      if (args[0] === "scan") return JSON.stringify({ trees: {}, group: false, boot });
+      expect(command).toBe("smolvm");
+      const op = args[1];
+      if (op === "ls") {
+        const branchable = state === "running" || state === "created";
+        const row = {
+          name: machine.name, labels, state, created_at: created, branchable, mounts: 1, shared_folders: folders,
+        };
+        return JSON.stringify(state ? [row] : []);
+      }
+      expect(args.slice(2, 4)).toEqual(["--name", machine.name]);
+      calls.push(op);
+      if (op === "checkpoint") {
+        expect(args.slice(4)).toEqual(["--host-mounts", "--output", path]);
+        writeFileSync(path, "image");
+      } else if (op === "stop") state = "stopped";
+      else if (op === "rm") {
+        expect(state).toBe("stopped");
+        expect(args.slice(4)).toEqual(["--force"]);
+        state = "";
+      } else if (op === "update" || op === "create") {
+        if (op === "create") {
+          expect(state).toBe("");
+          expect(args.slice(4, 7)).toEqual(["--from", path, "--keep-identity"]);
+          expect(args.slice(7, 9)).toEqual(["--volume", folders[0].host + ":/data:ro"]);
+          labels = {};
+          state = "created";
+        }
+        args.forEach((arg, i) => {
+          if (arg === "--label") {
+            const [key, value] = args[i + 1].split("=");
+            labels[key] = value;
+          }
+        });
+      } else if (op === "start") {
+        expect(state).toBe("created");
+        expect(args[4]).toBe("--branchable");
+        if (failStart) throw Error("busy");
+        state = "running";
+      } else throw Error("Unexpected machine command " + op);
+      return "";
+    });
+    const cold = () => new Service(new Store(dir), host).resume(api, tag);
+    try {
+      const saved = await new Service(store, host).freeze(api, tag, "checkpoint");
+      expect(saved.kind).toBe("microvm-snapshot");
+      expect(saved).not.toHaveProperty("snapshot");
+      expect(state).toBe("stopped");
+      boot = "new";
+      machine.owner = "other";
+      await expect(cold()).rejects.toThrow("binding");
+      machine.owner = "owner";
+      labels["hexu-agent-id"] = "other";
+      await expect(cold()).rejects.toThrow("ownership");
+      labels["hexu-agent-id"] = tag;
+      const original = { ...labels };
+      delete labels["hexu-cryo-checkpoint"];
+      await expect(cold()).rejects.toThrow("label");
+      labels = original;
+      created++;
+      await expect(cold()).rejects.toThrow("identity");
+      created--;
+      folders[0].mode = "rw";
+      await expect(cold()).rejects.toThrow("mounts");
+      folders[0].mode = "ro";
+      state = "running";
+      await expect(cold()).rejects.toThrow("state");
+      state = lost ? "" : "stopped";
+      writeFileSync(path, "wrong");
+      await expect(cold()).rejects.toThrow("Invalid machine checkpoint");
+      expect(calls).toEqual(["checkpoint", "stop", "update"]);
+      writeFileSync(path, "image");
+      await expect(cold()).rejects.toThrow("busy");
+      expect(store.read(tag)?.status).toBe("checkpointed");
+      failStart = false;
+      await cold();
+      expect(calls.slice(3)).toEqual([...(lost ? [] : ["rm"]), "create", "start", "start"]);
+      expect(state).toBe("running");
+      expect(labels.project).toBe("shared");
+      expect(store.all()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
 
 test("dedicated session-only machine reports disk alone and restarts after a cold open", async () => {
   const dir = mkdtempSync(join(homedir(), "machine-test-"));
@@ -137,9 +257,10 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     const name = process.argv[2];
     if (!process.env.HEXU_AGENT_ID) process.exit(2);
     if (name === "parent" && process.env.TEST_CGROUP) fs.writeFileSync(process.env.TEST_CGROUP + "/cgroup.procs", String(process.pid));
-    if (name === "parent") {
-      const child = require("node:child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" });
-      child.once("close", code => { process.exitCode = code ?? 1; });
+    const children = name === "parent" ? ["a", "b", "c"] : name.length === 1 ? [name + "-leaf"] : [];
+    for (const next of children) {
+      const child = require("node:child_process").spawn(process.execPath, [__filename, next], { stdio: "ignore" });
+      child.once("close", code => { if (code !== 0) process.exitCode = 1; });
     }
     const watchdog = setTimeout(() => process.exit(1), 45000);
     const timer = setInterval(() => {
@@ -156,11 +277,11 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     stdio: "ignore",
     env: { ...process.env, HEXU_AGENT_ID: tag, PASEO_AGENT_ID: tag },
   });
-  // The parent stays alive until its child closes. Neither holds the temporary directory as its cwd.
+  // Each parent stays alive until its children close.
   const closed = once(worker, "close");
   const store = new Store(join(dir, "data"));
   const service = new Service(store);
-  const files = ["parent", "child"].map((n) => join(dir, n));
+  const files = ["parent", "a", "b", "c", "a-leaf", "b-leaf", "c-leaf"].map((n) => join(dir, n));
   const counts = () => files.map((f) => readFileSync(f, "utf8").trim().split("\n").length);
   try {
     expect(() => store.path("../unsafe")).toThrow();
@@ -168,7 +289,7 @@ test("real tree pauses, rejects recycled identity, resumes and finishes", async 
     await until(() => files.every((f) => existsSync(f)), 15000);
     console.log("discovered", await native.command(exe, ["inspect", tag]));
     const frozen = await service.freeze(client(), tag, "auto", process.platform === "win32");
-    expect(frozen.treePids.length).toBe(2);
+    expect(frozen.treePids.length).toBe(7);
     const record = store.read(tag)!;
     const stale = structuredClone(record.tree!);
     stale.members[1].born = "0";
@@ -239,12 +360,12 @@ test("provider session survives restart and failed reload", async () => {
 });
 
 if (process.env.TEST_CRIU)
-  test("isolated CRIU image preserves a pipe, counters, files and memory", async () => {
+  test("isolated CRIU image preserves seven processes, bidirectional pipes, files and memory", async () => {
     const dir = mkdtempSync(join(homedir(), "criu-test-"));
     const store = new Store(join(dir, "data"));
     const service = new Service(store);
     const tree = resolve("server/target/debug/tree");
-    const files = ["parent", "child"].map((n) => join(dir, n));
+    const files = Array.from({ length: 7 }, (_, i) => join(dir, "tick" + i));
     const last = () => files.map((f) => readFileSync(f, "utf8").trim().split("\n").at(-1)!.split(" ").map(Number));
     const worker = spawn(exe, ["launch", tree], {
       cwd: dir,
@@ -253,17 +374,24 @@ if (process.env.TEST_CRIU)
     });
     await until(() => files.every((f) => existsSync(f)));
     await wait(400);
-    const before = last();
     const saved = await service.freeze(client(), tag, "checkpoint", false, "criu-image");
+    expect(saved.treePids).toHaveLength(7);
     await until(() => saved.treePids.every((p) => !existsSync("/proc/" + p)));
+    const before = last();
     console.log("dumped", before, "bytes", saved.size, "gone", saved.treePids);
     await until(() => worker.exitCode !== null || worker.signalCode !== null);
+    expect(last()).toEqual(before);
     await new Service(new Store(join(dir, "data"))).resume(client(), tag);
+    await until(() => last().every(([, n], i) => n > before[i][1] + 1));
     const after = last();
     console.log("restored", after);
     const restored = (await native.discoverTree()).trees[tag];
     await native.command(exe, ["terminate", tag, JSON.stringify(restored)]);
     expect(after.every(([pid, n, v], i) => pid === before[i][0] && n > before[i][1] && v === 17)).toBe(true);
+    for (const [i, file] of files.entries()) {
+      const lines = readFileSync(file, "utf8").trim().split("\n");
+      expect(lines.every((line, j) => line === [before[i][0], j + 1, 17].join(" "))).toBe(true);
+    }
     rmSync(dir, { recursive: true });
   }, 30000);
 else console.log("CRIU not run. Set TEST_CRIU on an isolated Linux host.");
