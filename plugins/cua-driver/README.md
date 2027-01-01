@@ -36,3 +36,9 @@ If [TailRemote](https://github.com/LewisOrton/tailremote/releases) (AGPL-3.0, in
 ## Diagnostics
 
 Read-only checks: `cua-driver manifest --pretty`, `cua-driver doctor --json`, `cua-driver status`, `cua-driver permissions status --json` (macOS), `podman info`/`docker info`, and `tailremote status` (when installed externally).
+
+### Presets and pending requests
+
+Turn off **Computer Use** in an agent profile to omit the plugin’s tools from new sessions started with that profile. With the toggle on, new sessions inherit their configured target. The selection is saved on the new session and applies when it reopens.
+
+Pending approvals and blocking questions pause plugin desktop input and suspend the driver in private desktops. The driver resumes after all pending requests resolve, unless you still have manual control. The pause applies to all private desktops because multiple sessions can share a desktop. Existing MCP connections to the local driver and independent question queues are outside this pause.
