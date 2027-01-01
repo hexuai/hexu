@@ -28,6 +28,10 @@ concurrency:
 env:
   # Nothing reads them here, and they are most of a build.
   CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_TEST_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_LTO: thin
   # Where CI is set, cargo builds incrementally only with this variable. A profile cannot ask for it.
   CARGO_INCREMENTAL: '1'
 
@@ -43,7 +47,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             cargo: cargo xwin
     name: check (${{ matrix.name }})
-    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event.pull_request.head.repo.full_name == github.repository || matrix.name == 'windows' && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     # A build without a cache takes over half an hour on the self-hosted runners.
     timeout-minutes: 60
     env:
@@ -56,7 +60,7 @@ jobs:
         working-directory: /
         run: |
           folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
-          if [ "$GITHUB_WORKSPACE" != "$folder" ]; then
+          if [ "$GITHUB_WORKSPACE" != "$folder" ] && ! mountpoint -q "$folder"; then
             mkdir -p "$folder"
             sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
           fi
@@ -70,17 +74,24 @@ jobs:
       - name: Install Linux system libraries
         if: matrix.name == 'linux'
         run: |
-          sudo rm -f /var/lib/man-db/auto-update # it would index the manuals again
-          (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          apt_pid=
+          if ! dpkg -s pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo rm -f /var/lib/man-db/auto-update # it would index the manuals again
+            (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
+            apt_pid=$!
+          fi
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-          wait $! || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          if [ -n "$apt_pid" ]; then
+            wait "$apt_pid" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          fi
       - uses: ./.github/actions/cargo-cache
         with:
           crate: hexu-ui
           lock-hash: ${{ hashFiles('native/hexu-ui/Cargo.lock') }}
       - name: Name the cached build
         id: key
+        if: runner.environment != 'self-hosted'
         shell: bash
         # One a day, as the repository has 10 GB for caches.
         run: |
@@ -94,6 +105,7 @@ jobs:
       # Cargo can reuse unchanged dependencies from an older lockfile.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
+        if: runner.environment != 'self-hosted'
         with:
           path: &cached |
             native/hexu-ui/target
@@ -101,9 +113,16 @@ jobs:
           restore-keys: |
             ${{ steps.key.outputs.prefix }}
             ${{ steps.key.outputs.any }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-check-${{ matrix.name }}"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Keep what is built already
         shell: bash
-        run: scripts/ci-source-times.sh restore native/hexu-ui/target native/hexu-ui
+        run: scripts/ci-source-times.sh restore "${CARGO_TARGET_DIR:-native/hexu-ui/target}" native/hexu-ui
       - name: Build the tests
         id: build
         shell: bash
@@ -133,11 +152,11 @@ jobs:
           cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
       # Pull requests read the caches of main and save none, which would push those out.
       - name: List what was built
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.environment == 'self-hosted' || github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true') }}
         shell: bash
-        run: scripts/ci-source-times.sh save native/hexu-ui/target native/hexu-ui
+        run: scripts/ci-source-times.sh save "${CARGO_TARGET_DIR:-native/hexu-ui/target}" native/hexu-ui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment != 'self-hosted' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: *cached
           key: ${{ steps.cache.outputs.cache-primary-key }}
