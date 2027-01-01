@@ -2461,8 +2461,7 @@ impl AppState {
             .to_ascii_lowercase();
         let guarded = match action.kind.as_str() {
             "detach_subagents" | "archive_agents" | "cancel_agents" => payload["alreadyExecuted"] != true,
-            "port_forward" | "close_tab" => true,
-            "set_plugin_enabled" => payload["enabled"] == false,
+            "port_forward" | "close_tab" | "set_plugin_enabled" => true,
             "cua_action" => operation != "open",
             "schedule_action" => matches!(operation.as_str(), "run" | "run_once" | "delete"),
             "inbox_action" => matches!(
@@ -5135,7 +5134,7 @@ mod tests {
             &ManagerUiAction {
                 id: "5".into(),
                 kind: "set_plugin_enabled".into(),
-                payload: json!({ "pluginId": "paseo-yolo", "enabled": true }),
+                payload: json!({ "pluginId": "paseo-yolo", "enabled": true, "confirm": true }),
             }
         ));
         assert!(matches!(

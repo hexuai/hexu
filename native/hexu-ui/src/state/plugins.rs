@@ -600,7 +600,9 @@ impl AppState {
             }
             match effect {
                 crate::plugin_aot::PluginEffect::Answer { call, output, error } => {
-                    self.answer_plugin_action(ctx, plugin_id, call, error.map_or(Ok(output), Err));
+                    if !self.manager_server_action(plugin_id, call) {
+                        self.answer_plugin_action(ctx, plugin_id, call, error.map_or(Ok(output), Err));
+                    }
                 }
                 crate::plugin_aot::PluginEffect::Copy { text } => {
                     crate::clipboard::write_clipboard_text(ctx, &text);

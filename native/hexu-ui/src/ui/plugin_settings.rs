@@ -468,6 +468,15 @@ struct Browse {
     index: Option<std::sync::Arc<Index>>,
 }
 
+pub(crate) fn select_plugin(ctx: &egui::Context, id: &str) {
+    let browse = Browse {
+        query: id.to_owned(),
+        open: Open { details: Some(id.to_owned()), ..Default::default() },
+        ..Default::default()
+    };
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("plugin_manager"), browse));
+}
+
 impl Browse {
     fn index(&mut self, view: PluginsView<'_>) -> std::sync::Arc<Index> {
         if let Some(index) = &self.index
@@ -500,7 +509,7 @@ pub(super) fn show(
     view: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
-    let key = ui.make_persistent_id("plugin_manager");
+    let key = egui::Id::unique("plugin_manager");
     let mut browse = ui.data(|data| data.get_temp::<Browse>(key)).unwrap_or_default();
     super::ping::mark(ui, "settings.plugins", ui.max_rect());
     let gallery = view.gallery;

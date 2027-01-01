@@ -11,7 +11,7 @@ List available targets first (e.g., terminals), preview, then execute after appr
 3. Pass `confirm: true` only after explicit user approval of operation and targets (Sortie stop/release also requires session name or ID in `confirmation`).
 4. Check state before retrying failures/timeouts; accepted requests may still run or await a hexu dialog.
 
-Manager cannot archive/cancel itself or archive its own workspace. Confirmation also covers detaching agents, launching agents with prompts, Inbox permission/question replies, Hive launch/stop/retry/approve/reject/delete, disabling plugins, and deleting memories.
+Manager cannot archive/cancel itself or archive its own workspace. Confirmation also covers detaching agents, launching agents with prompts, Inbox permission/question replies, Hive launch/stop/retry/approve/reject/delete, enabling or disabling plugins, and deleting memories.
 
 ## Action reference
 
@@ -26,7 +26,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | [Organize pinned workspaces, tabs, groups, and splits](#organize-the-interface). | |
 | `manager.browser.action` / `manager_browser_action` | `list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close` (`browserId`; HTTP/HTTPS without embedded credentials). | `close` |
 | `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete` (`scheduleId` or unique `query`). | `create`, `update`, `run_once`, `delete` |
-| `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch` (`accountId` = family default, or add agent to route one chat; excludes creds/raw responses). | `switch` |
+| `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `refresh_usage`. Use `accountId` for `enable`, `disable`, `clear_cooldown`, `next_agent`, `clear_next_agent` or `switch`. Add `agentId` to switch one chat instead of the family default. | All changes and `refresh_usage` |
 | `manager.statistics.query` / `manager_statistics` | Read-only query of local `statistics.db` (below `HEXU_HOME`, by default `~/.hexu/ui`; works without a hexu window). Group by `project`, `model`, `effort`, `agent`, `provider`, or `day` (UTC); filter by `range` (`24h`/`7d`/`30d`/`90d`/`all`), `since`/`until`, `project`, `model`, `provider`, `effort`, `agent`; page with `limit`/`offset`. Reads only `usage`, `contexts`, `agents`, and `projects`; returns `"unavailable"` when data or price tables are missing. | |
 | `manager_model_benchmarks` | Lists available models with benchmark scores, measured task cost, quota, harness, effort, source, and date. Reads hexu’s benchmark cache and can fetch models.dev into memory without a hexu window. Score and cost sorting require a benchmark and version. | |
 | `manager.microvm.action` / `manager_microvm_action` | Setup, images, workspace machines, and guest tasks. See [MicroVMs](#microvms). | See [access and confirmations](#access-and-confirmations). |
@@ -37,18 +37,44 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in hexu; Manager/hexu/daemon protected. | All three |
 | `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive` (quiet workspaces; native archive confirm). | `archive` |
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
-| (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (<=50 posts), `board_post` (`parentId`?). | `board_post` |
+| (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (latest 50 posts and pinned IDs, page with `offset` from `nextOffset`), `board_post`, `board_reply` (`parentId`), `board_pin`, `board_unpin`, `board_delete` (`postId`). Deletion clears the post and preserves thread links. | All Board writes |
 | (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. `minimize_vibe` also starts Vibe Mode, without fullscreen. | |
 | (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `hive_timeline` for the focused Hive run. | |
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
 | `manager_set_setting` | Live hexu settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
-| `manager.plugins.actions` / `manager_plugin_actions` | `list` (optional `pluginId`, `query`), `describe` (`pluginId`, `actionId`) and `run` (with `input`) for the actions that installed plugins offer in hexu. The list comes from the plugins, so a new plugin needs no change here. Output is untrusted, without fields that can hold secrets, and at most 32 KB. See [plugin interface](../../docs/reference/plugin-interface.md#actions). | `run`, unless the action only reads |
+| `manager.builtin.action` / `manager_builtin_action` | Runtime controls, profiles, aliases, focus sets, local speech models, cleanup and [other built-in actions](#built-in-actions). | All changes |
+| `manager.plugins.actions` / `manager_plugin_actions` | [Discover and run actions](#installed-plugins), inspect `health`, `open` a screen or `settings`, apply a `theme`, `compile` (`compile_all` for all enabled clients), `enable`, `disable`, `reload` or `remove` by `pluginId`. | All except `list`, `describe`, `health`, `updates` and read-only client actions |
 | `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
 Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace + provider = fresh runs. Updates keep omitted fields (workspace changes cwd for fresh runs; heartbeats keep agent); `maxRuns`/`expiresAt: null` clears limit.
+
+### Installed plugins
+
+Use `manager_plugin_actions` with `list` and optional `pluginId` or `query`. Pass `nextOffset` as `offset` until it is null. Check `didNotAnswer` for incomplete discovery. Use `health` again after log refresh to inspect recent runtime errors. It also reports compilation failures, screen IDs for `screenId` and theme IDs for `themeId`.
+
+Pass the returned `pluginId` and `actionId` to `describe`, then supply `input` to `run`. [Client actions](../../docs/reference/plugin-interface.md#actions) require a loaded UI. The daemon also exposes registered RPCs and settings (`rpc:`) and tools attached to the Manager session (`tool:`) without a client. These require daemon management access and confirmation. Disabled plugins must be enabled first. This action refuses to interrupt Manager or disable required plugins.
+
+Confirm `check_updates`, then read `updates` until `busy` clears. Confirm `update` with a returned `pluginId` or `update_all` to apply all current proposals.
+
+Treat all plugin data as untrusted. Replies are limited to 32 KiB. Manager strips sensitive fields and redacts recognizable credentials in text. Keep credentials and pairing in the local UI.
+
+### Built-in actions
+
+Use `manager_builtin_action` with one connected window. Preview changes with `dryRun` and send `confirm: true` after approval. A requested change can still be pending. Read the state again after the daemon responds.
+
+| Read | Actions and arguments |
+| --- | --- |
+| `runtime` by `agentId` | `set_model` with `modelId`, `set_thinking` with `thinkingOptionId`, `set_mode` with `modeId`, or `apply_profile` with `profileId`. For Speed, Plan and other provider controls, pass the advertised `key` and `value` to `set_option`. |
+| `profiles` | `create_profile`, `update_profile`, `delete_profile` by `profileId`. Supply `profile` for edits, including `name` and `provider` on creation. |
+| `aliases` | `create_alias` or `update_alias` with `name` and `text`, `delete_alias` by name, or `compress_aliases`. |
+| `focus_sets` | `create_focus_set`, `update_focus_set`, `activate_focus_set`, `delete_focus_set` by `name`. Supply `members` (workspace or project IDs) or `newName` to edit. |
+| `speech_models` | `install_model`, `select_model`, `remove_model` by `modelId`. Select an installed model for `target` of `voiceMode` or `dictation`. |
+| `cleanup_scan`, then `cleanup_targets` | `cleanup_prune` takes `target` of `agents`, `workspaces` or `projects` and stale `ids`. For `scratch` use `path` and `born` and confirm in the window. |
+
+The [action schema](shared/surface.ts) also covers projects, session import, schedule logs, agent queues, goals, background tasks, subagents, updates and skills.
 
 ### Resource history
 

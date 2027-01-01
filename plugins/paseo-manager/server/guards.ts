@@ -44,7 +44,7 @@ export async function dispatchUi(
       "close_tab",
       "port_forward",
     ].includes(kind) ||
-    (kind === "set_plugin_enabled" && payload.enabled === false) ||
+    kind === "set_plugin_enabled" ||
     (kind === "cua_action" && action !== "open") ||
     (kind === "schedule_action" && ["run", "run_once", "delete"].includes(action)) ||
     (kind === "inbox_action" &&

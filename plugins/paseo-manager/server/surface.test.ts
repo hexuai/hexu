@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { PaseoApi } from "./context";
 import { z } from "zod";
 import {
+  type SurfaceResult,
+  builtinAction,
   browserAction,
   layoutAction,
   pluginActions,
@@ -15,6 +17,7 @@ import {
 } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { dispatchUi } from "./guards";
+import { builtin } from "./builtin";
 import { runPluginActions } from "./plugin-actions";
 import { resources } from "./resources";
 import { compressAliasEntries } from "./aliases";
@@ -327,6 +330,57 @@ describe("actions of plugins", () => {
     return { bridge, sent };
   };
   const { api } = setup();
+
+  test("the whole catalog is reachable in bounded pages", async () => {
+    const actions = Array.from({ length: 121 }, (_, i) => ({ actionId: String(i), description: "猫".repeat(300) }));
+    const { bridge } = answering({ data: { actions } });
+    const ids: string[] = [];
+    let offset: number | null = 0;
+    do {
+      const page: SurfaceResult = await runPluginActions(api, bridge, { action: "list", offset });
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(32768);
+      for (const row of page.data!.actions as typeof actions) ids.push(row.actionId);
+      offset = page.data!.nextOffset as number | null;
+      expect(offset === null || offset === ids.length).toBe(true);
+    } while (offset !== null);
+    expect(ids).toEqual(actions.map((a) => a.actionId));
+  });
+
+  test("schemas, logs and server errors redact credentials", async () => {
+    const { bridge } = answering({
+      message: 'Authorization: Bearer PRIVATE1',
+      data: { logs: ['{"refreshToken":"PRIVATE2"}'], action: { input: {
+        properties: { token: { default: "PRIVATE3", examples: ["PRIVATE4"], type: "string" } },
+      } }, apiKey: "PRIVATE5" },
+    });
+    const reply = await runPluginActions(api, bridge, { action: "describe", pluginId: "p", actionId: "rpc:save" });
+    expect(JSON.stringify(reply)).not.toContain("PRIVATE");
+    expect(reply.data).toMatchObject({ action: { input: { properties: { token: { type: "string" } } } } });
+  });
+
+  test("unconfirmed mutations and previews never reach the window", async () => {
+    const { bridge, sent } = answering({});
+    const reads = new Set(["runtime", "schedule_logs", "subagents", "background_work", "profiles", "aliases",
+      "focus_sets", "speech_models", "cleanup_targets", "cleanup_scan"]);
+    for (const action of builtinAction.input.shape.action.options) {
+      if (reads.has(action)) continue;
+      expect((await builtin(api, bridge, { action })).requiresConfirmation, action).toBe(true);
+      expect((await builtin(api, bridge, { action, confirm: true, dryRun: true })).dryRun, action).toBe(true);
+    }
+    for (const action of ["enable", "disable", "reload", "remove", "open", "settings", "theme", "compile", "compile_all", "update", "update_all", "check_updates"] as const)
+      expect((await runPluginActions(api, bridge, { action, pluginId: "p" })).requiresConfirmation).toBe(true);
+    for (const action of ["enable", "disable", "clear_cooldown", "next_agent", "clear_next_agent", "refresh_usage"] as const)
+      expect((await subscriptions(api, bridge, { action, accountId: "a" })).requiresConfirmation).toBe(true);
+    for (const action of ["board_post", "board_pin", "board_unpin", "board_delete", "board_reply"] as const)
+      expect((await views(api, bridge, { action, workspaceId: "w", postId: 1, parentId: 1, text: "x" })).requiresConfirmation).toBe(true);
+    expect(sent).toEqual([]);
+    await views(api, bridge, { action: "board_delete", workspaceId: "w", postId: 1, confirm: true });
+    await subscriptions(api, bridge, { action: "clear_cooldown", accountId: "a", confirm: true });
+    expect(sent).toMatchObject([
+      { action: "board_delete", workspaceId: "w", postId: 1, confirm: true },
+      { action: "clear_cooldown", accountId: "a", confirm: true },
+    ]);
+  });
 
   test("the tool shares its input with the RPC and forwards the request", async () => {
     const { bridge, sent } = answering({ data: { actions: [] } });

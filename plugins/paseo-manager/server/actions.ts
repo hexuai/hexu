@@ -445,12 +445,12 @@ export async function setPluginEnabledAction(
       pluginId,
       enabled: input.enabled,
       previousEnabled,
-      requiresConfirmation: !input.enabled && input.confirm !== true,
+      requiresConfirmation: input.confirm !== true,
       message: "Would change plugin " + pluginId,
     };
   }
-  if (!input.enabled && input.confirm !== true) {
-    const reason = `Disabling ${pluginId} may stop active work.`;
+  if (input.confirm !== true) {
+    const reason = input.enabled ? `Enabling ${pluginId} starts plugin code.` : `Disabling ${pluginId} may stop active work.`;
     return {
       ok: false,
       pluginId,

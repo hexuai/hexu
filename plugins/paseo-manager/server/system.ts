@@ -235,11 +235,12 @@ export async function subscriptions(
   input: z.infer<typeof subscriptionsAction.input>,
 ): Promise<SurfaceResult> {
   const { action, accountId } = input;
-  if (action === "switch" && !accountId) throw new Error("Specify accountId.");
+  const mutation = !["list", "usage", "routing", "open"].includes(action);
+  if (mutation && action !== "refresh_usage" && !accountId) throw new Error("Specify accountId.");
   const agentId = input.agentId || input.agent ? (await agentTarget(paseo, input)).id : undefined;
   const check = preview(
     input,
-    action === "switch",
+    mutation,
     action + " account " + (accountId ?? "") + (agentId ? " for " + agentId : ""),
   );
   if (check) return check;
@@ -249,7 +250,7 @@ export async function subscriptions(
     agentId,
     confirm: input.confirm,
   });
-  if (!result.ok || action === "switch" || action === "open")
+  if (!result.ok || mutation || action === "open")
     return {
       ok: result.ok,
       message: result.ok
