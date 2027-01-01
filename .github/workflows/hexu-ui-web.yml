@@ -83,17 +83,23 @@ jobs:
           crate: hexu-ui-web
           lock-hash: ${{ hashFiles('native/hexu-ui/Cargo.lock') }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'pull_request'
+        if: runner.environment != 'self-hosted' && github.event_name == 'pull_request'
         with:
           path: builds/hexu-ui-target/web
           key: hexu-ui-web-target-1.101.0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml') }}
           restore-keys: hexu-ui-web-target-1.101.0-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name != 'pull_request'
+        if: runner.environment != 'self-hosted' && github.event_name != 'pull_request'
         with:
           path: builds/hexu-ui-target/web
           key: hexu-ui-web-target-1.101.0-${{ hashFiles('native/hexu-ui/Cargo.lock', 'native/hexu-ui/Cargo.toml') }}
           restore-keys: hexu-ui-web-target-1.101.0-
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-web"
+          mkdir -p "$dir"
+          printf 'HEXU_UI_TARGET=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Test hexu-ui Web
         run: make hexu-ui-web-check
       - name: Build hexu-ui Web

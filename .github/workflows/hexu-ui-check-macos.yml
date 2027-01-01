@@ -123,6 +123,22 @@ jobs:
         if: env.PRODUCT == 'hexu-ui'
         with:
           workload: hexu-ui-macos-${{ matrix.cpu }}
+      - name: Use persistent build caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          target_dir="$HOME/.cache/hexu-ci/target/sdk-free-${{ env.PRODUCT }}-${{ matrix.cpu }}"
+          mkdir -p "$target_dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
+          if [[ "$PRODUCT" == hexu-ui ]]; then
+            rev=$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)
+            ghostty_root="$HOME/.cache/hexu-ci/ghostty"
+            ghostty_dir="$ghostty_root/macos-${{ matrix.cpu }}-$rev"
+            mkdir -p "$ghostty_dir" builds
+            find "$ghostty_root" -mindepth 1 -maxdepth 1 -name 'macos-${{ matrix.cpu }}-*' ! -name "macos-${{ matrix.cpu }}-$rev" -exec rm -rf {} +
+            rm -rf "builds/ghostty-vt-${{ matrix.cpu }}"
+            ln -sfn "$ghostty_dir" "builds/ghostty-vt-${{ matrix.cpu }}"
+          fi
       - name: Compile the macOS tests
         if: github.event_name != 'workflow_dispatch'
         shell: bash

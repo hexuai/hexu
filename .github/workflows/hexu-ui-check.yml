@@ -87,6 +87,7 @@ jobs:
           lock-hash: ${{ hashFiles('native/hexu-ui/Cargo.lock') }}
       - name: Name the cached build
         id: key
+        if: runner.environment != 'self-hosted'
         shell: bash
         # One a day, as the repository has 10 GB for caches.
         run: |
@@ -100,6 +101,7 @@ jobs:
       # Cargo can reuse unchanged dependencies from an older lockfile.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
+        if: runner.environment != 'self-hosted'
         with:
           path: &cached |
             native/hexu-ui/target
@@ -107,9 +109,16 @@ jobs:
           restore-keys: |
             ${{ steps.key.outputs.prefix }}
             ${{ steps.key.outputs.any }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-check-${{ matrix.name }}"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Keep what is built already
         shell: bash
-        run: scripts/ci-source-times.sh restore native/hexu-ui/target native/hexu-ui
+        run: scripts/ci-source-times.sh restore "${CARGO_TARGET_DIR:-native/hexu-ui/target}" native/hexu-ui
       - name: Build the tests
         id: build
         shell: bash
@@ -139,11 +148,11 @@ jobs:
           cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
       # Pull requests read the caches of main and save none, which would push those out.
       - name: List what was built
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.environment == 'self-hosted' || github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true') }}
         shell: bash
-        run: scripts/ci-source-times.sh save native/hexu-ui/target native/hexu-ui
+        run: scripts/ci-source-times.sh save "${CARGO_TARGET_DIR:-native/hexu-ui/target}" native/hexu-ui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment != 'self-hosted' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: *cached
           key: ${{ steps.cache.outputs.cache-primary-key }}

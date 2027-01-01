@@ -30,6 +30,12 @@ jobs:
         with:
           crate: mobile
           lock-hash: ${{ hashFiles('native/hexu-ui/mobile/Cargo.lock') }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-mobile"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
       - name: Test the mobile client
         working-directory: native/hexu-ui/mobile
         run: |

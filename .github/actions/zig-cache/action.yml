@@ -8,6 +8,7 @@ runs:
   using: composite
   steps:
     - id: key
+      if: runner.environment != 'self-hosted'
       shell: bash
       env:
         WORKLOAD: ${{ inputs.workload }}
@@ -27,7 +28,7 @@ runs:
           printf 'prefix=%s\n' "$prefix"
         } >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: github.event_name == 'pull_request'
+      if: runner.environment != 'self-hosted' && github.event_name == 'pull_request'
       with:
         path: ${{ steps.key.outputs.path }}
         key: ${{ steps.key.outputs.key }}
@@ -35,7 +36,7 @@ runs:
           ${{ steps.key.outputs.same_version }}
           ${{ steps.key.outputs.prefix }}
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: github.event_name != 'pull_request'
+      if: runner.environment != 'self-hosted' && github.event_name != 'pull_request'
       with:
         path: ${{ steps.key.outputs.path }}
         key: ${{ steps.key.outputs.key }}

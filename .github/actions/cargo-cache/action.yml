@@ -11,7 +11,7 @@ runs:
   using: composite
   steps:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: github.event_name == 'pull_request'
+      if: runner.environment != 'self-hosted' && github.event_name == 'pull_request'
       with:
         path: |
           ~/.cargo/registry
@@ -19,7 +19,7 @@ runs:
         key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.lock-hash }}
         restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: github.event_name != 'pull_request'
+      if: runner.environment != 'self-hosted' && github.event_name != 'pull_request'
       with:
         path: |
           ~/.cargo/registry
@@ -68,6 +68,18 @@ runs:
         EOF
         chmod +x "$RUNNER_TEMP/gust-cargo-bin/cargo"
         GUST_CACHE_DIR="$HOME/.cache/gust" "$gust_bin" cache prune --max-size 10G >/dev/null 2>&1 || true
+        if [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]] && command -v cc >/dev/null; then
+          if ! command -v ld.lld >/dev/null && [[ -x /usr/lib/llvm-18/bin/ld.lld ]]; then
+            ln -sf /usr/lib/llvm-18/bin/ld.lld "$RUNNER_TEMP/gust-cargo-bin/ld.lld"
+          fi
+          for linker in mold lld; do
+            if PATH="$RUNNER_TEMP/gust-cargo-bin:$PATH" cc -x c - "-fuse-ld=$linker" -o "$RUNNER_TEMP/ld-probe" <<< 'int main(void){return 0;}' >/dev/null 2>&1; then
+              rm -f "$RUNNER_TEMP/ld-probe"
+              printf 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=%s\n' "$linker" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+        fi
         {
           printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
           printf 'SCCACHE_DIR=%s\n' "$HOME/.cache/sccache"
