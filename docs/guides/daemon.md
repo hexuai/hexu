@@ -24,7 +24,7 @@ Static Linux resolves `/etc/hosts` and DNS only (no Avahi `.local`). Install Git
 
 ### Side-by-side trial
 
-On Linux x64 or macOS, open a separate terminal with the `hexu` CLI on your PATH. Install the server into a temporary prefix with its own state and daemon home. Use an unused port, such as 6770.
+On Linux x64 or macOS, open a separate terminal with the `hexu` CLI on your PATH. Install the server into a temporary prefix with its own state and daemon home. Managed startup reads `daemon.listen` from that home's `config.json`. Choose an unused port, such as 6770.
 
 ```sh
 trial="$(mktemp -d)" || exit
