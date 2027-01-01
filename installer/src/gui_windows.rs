@@ -551,7 +551,7 @@ impl AppState {
                 let Some(ui_exe) = &outcome.ui_exe else {
                     return;
                 };
-                match launch_ui(ui_exe) {
+                match launch_ui(ui_exe, &outcome.prefix) {
                     Ok(()) => unsafe {
                         DestroyWindow(self.hwnd);
                     },

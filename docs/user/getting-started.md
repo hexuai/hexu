@@ -37,7 +37,16 @@ $actual -eq $expected
 
 If the comparison returns `True`, run the installer. It updates your `PATH`, registers the Start Menu shortcut and `hexu://` links, and opens Hexu.
 
-For scripts, use `hexu-installer-windows-x64.exe --yes --headless` with optional `--dir <path>` and `--no-launch`, or [install directly with `hexu-windows-x64.exe`](../guides/daemon.md#installation).
+To install from PowerShell without opening Hexu afterward, run this from the
+folder containing the installer.
+
+```powershell
+.\hexu-installer-windows-x64.exe --yes --headless --no-launch
+```
+
+Use `--dir` with a quoted folder path to choose a different location. Open a
+new terminal to use the `hexu` command. See [CLI-only installation](../guides/daemon.md#installation)
+if you already have the CLI binary.
 
 ## First launch: setup wizard
 
