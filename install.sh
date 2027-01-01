@@ -552,6 +552,20 @@ daemon_failed() {
   exit "$1"
 }
 
+# An explicit file install bypasses the CLI's published release selection.
+installed_gateway_at_least() {
+  gateway_dir="$PREFIX/opt/hexu/current"
+  if [ ! -x "$gateway_dir/hexu-server" ] && [ ! -x "$gateway_dir/hexud" ] && [ ! -x "$gateway_dir/paseo" ]; then
+    return 1
+  fi
+  gateway_tag="$(cat "$gateway_dir/.hexu-tag" 2>/dev/null || cat "$PREFIX/opt/hexu/release" 2>/dev/null)" || return 1
+  case "$gateway_tag" in
+    hexu-server-v[0-9]* | v[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  [ "$gateway_tag" = "$1" ] || tag_is_newer "$gateway_tag" "$1"
+}
+
 server_asset="hexu-server-$host"
 legacy_server_asset="hexud-$host"
 daemon_tag=""
@@ -604,8 +618,12 @@ if [ -z "$daemon_tag" ]; then
     esac
   fi
 elif [ "$daemon_tag" != "$server_latest" ]; then
-  fetch "$SERVER_REPO" "$daemon_tag" "$daemon_asset" || daemon_failed 1
-  HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install "$tmp_dir/$daemon_asset" </dev/null || daemon_failed "$?"
+  if installed_gateway_at_least "$daemon_tag"; then
+    printf 'Keeping installed gateway %s.\n' "$gateway_tag"
+  else
+    fetch "$SERVER_REPO" "$daemon_tag" "$daemon_asset" || daemon_failed 1
+    HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install "$tmp_dir/$daemon_asset" </dev/null || daemon_failed "$?"
+  fi
 else
   HEXU_PREFIX="$PREFIX" "$BIN_DIR/hexu" install </dev/null || daemon_failed "$?"
 fi
