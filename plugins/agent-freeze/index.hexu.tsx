@@ -110,11 +110,13 @@ function FreezePage() {
                 {a.driver} · {preview(a.treePids)}
               </Text>
               <Row style={{ gap: 8 }}>
-                <Button
-                  label="Freeze"
-                  disabled={busy}
-                  onPress={() => run("agent_freeze", { agentId: a.agentId, mode: "suspend" })}
-                />
+                {a.canPause !== false ? (
+                  <Button
+                    label={a.driver === "microvm" ? "Pause machine" : "Freeze"}
+                    disabled={busy}
+                    onPress={() => run("agent_freeze", { agentId: a.agentId, mode: "suspend" })}
+                  />
+                ) : null}
                 <Button
                   label={a.disk ? "Suspend to disk · " + a.disk : "No resumable session"}
                   disabled={busy || !a.disk}

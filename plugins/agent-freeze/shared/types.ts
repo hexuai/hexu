@@ -39,6 +39,7 @@ export interface Target {
   title: string;
   treePids: number[];
   driver: Driver;
+  canPause?: boolean;
   disk: Kind | null;
 }
 export interface Dashboard extends Capabilities {

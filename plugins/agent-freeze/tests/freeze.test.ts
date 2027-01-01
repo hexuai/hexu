@@ -80,6 +80,50 @@ test("dedicated VM snapshot, resume and foreign owner refusal", async () => {
   expect(calls).toEqual(["checkpoint", "pause", "resume"]);
 });
 
+test("dedicated session-only machine reports disk alone and restarts after a cold open", async () => {
+  const dir = mkdtempSync(join(homedir(), "machine-test-"));
+  const machine = { name: "hexu-private", owner: "owner", branchable: false, overlay: "retained" };
+  const api = client();
+  const ref = api.agents.ref(tag);
+  const { agent } = (await ref.refresh())!;
+  agent.metadata = { "agent-freeze": { machine } };
+  let state = "running";
+  let owner = tag;
+  const host = new Native(async (command, args) => {
+    if (args[0] === "scan") return JSON.stringify({ trees: {}, group: false, boot: state });
+    if (command === "smolvm") {
+      if (args[1] === "ls")
+        return JSON.stringify([{ ...machine, state, labels: { "hexu-ui": "owner", "hexu-agent-id": owner } }]);
+      if (args[1] === "stop") state = "stopped";
+      else if (args[1] === "start") state = "running";
+      else throw Error("Unexpected machine operation");
+    }
+    return "";
+  }, "linux");
+  try {
+    const service = new Service(new Store(dir), host);
+    const caps = await service.capabilities(tag, api);
+    expect(caps.memory).toBeNull();
+    expect(caps.engines?.map((e) => e.detail)).toEqual(["microvm-durable-session"]);
+    expect((await service.dashboard(api, tag)).active[0].canPause).toBe(false);
+    await expect(service.freeze(api, tag, "suspend")).rejects.toThrow("branchable");
+    const saved = await service.freeze(api, tag, "checkpoint");
+    expect(saved.kind).toBe("microvm-durable-session");
+    expect(state).toBe("stopped");
+    const cold = new Service(new Store(dir), host);
+    expect(cold.store.read(tag)?.machine?.overlay).toBe("retained");
+    owner = "other";
+    await expect(cold.resume(api, tag)).rejects.toThrow("ownership");
+    expect(state).toBe("stopped");
+    owner = tag;
+    await cold.resume(api, tag);
+    expect(state).toBe("running");
+    expect(cold.store.all()).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("real tree pauses, rejects recycled identity, resumes and finishes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "freeze-"));
   const fixtureFile = join(dir, "worker.cjs");

@@ -214,11 +214,27 @@ export class Microvm implements FreezeDriver {
   discoverTree() {
     return this.native.discoverTree();
   }
-  async capabilities(scan: Scan): Promise<Capabilities> {
+  async capabilities(_scan: Scan, session = false): Promise<Capabilities> {
+    const engines: NonNullable<Capabilities["engines"]> = [];
+    if (this.binding.branchable) {
+      engines.push(
+        { driver: "microvm", mode: "memory", kind: "process-image", detail: "Pause dedicated machine" },
+        { driver: "microvm", mode: "disk", kind: "process-image", detail: "microvm-snapshot" }
+      );
+    } else if (session) {
+      engines.push({ driver: "microvm", mode: "disk", kind: "session-durable", detail: "microvm-durable-session" });
+    }
     return {
-      ...(await this.native.capabilities(scan)),
-      memory: "microvm",
+      memory: this.binding.branchable ? "microvm" : null,
       disk: this.binding.branchable ? "process-image" : "session-durable",
+      engines,
+      criu: "Configure a dedicated Linux guest for CRIU",
+      freezer: this.binding.branchable ? "Machine pause" : "Start a dedicated machine with --branchable",
+      diagnostic: this.binding.branchable
+        ? "Resume requires the named machine and overlay."
+        : session
+        ? "Session only. Running commands end."
+        : "No resumable session or machine snapshot support.",
     };
   }
   async check(id: string, state: string) {

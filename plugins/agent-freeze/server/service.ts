@@ -69,9 +69,19 @@ export class Service {
       for (const refresh of this.listeners) refresh();
     }
   }
-  async capabilities(id?: string): Promise<Capabilities> {
+  async capabilities(id?: string, api?: Api): Promise<Capabilities> {
     const driver = id ? this.driver(id) : this.native;
     try {
+      if (api && id && !driver.guest) {
+        const a = (await api.agents.ref(id).refresh())?.agent;
+        if (!a || a.id !== id || a.internal || a.archivedAt || manager(a)) throw Error("Protected or missing agent");
+        const binding = machine(a);
+        if (binding) {
+          const vm = new Microvm(driver, binding);
+          await vm.check(id, "running");
+          return await vm.capabilities(await vm.discoverTree(), !!a.persistence?.sessionId);
+        }
+      }
       return await driver.capabilities(await driver.discoverTree());
     } catch (e) {
       return {
@@ -79,7 +89,7 @@ export class Service {
         disk: "session-durable",
         freezer: "Unavailable",
         criu: "Unavailable",
-        diagnostic: "Install the native helper as a regular user. " + String(e),
+        diagnostic: "Check target access and the native helper. " + String(e),
       };
     }
   }
@@ -115,11 +125,20 @@ export class Service {
       const tree = view.trees[a.id];
       const vm = driver.guest ? undefined : machine(a);
       if (!tree && !vm) return;
+      if (vm) {
+        if (!vm.branchable && !a.persistence?.sessionId) return;
+        try {
+          await new Microvm(driver, vm).check(a.id, "running");
+        } catch {
+          return;
+        }
+      }
       active.push({
         agentId: a.id,
         title: a.title || a.id,
         treePids: tree?.members.map((m) => m.pid) || [],
-        driver: vm || (driver.guest && "machine" in driver.guest) ? "microvm" : probe.memory!,
+        driver: vm ? "microvm" : probe.memory!,
+        canPause: !vm || vm.branchable,
         disk: diskKind(probe, tree, !!a.persistence?.sessionId, vm, driver.guest),
       });
     };
@@ -151,8 +170,8 @@ export class Service {
       const backend = vm ? new Microvm(native, vm) : native;
       if (backend instanceof Microvm) await backend.check(id, "running");
       const caps = await backend.capabilities(scan);
-      if (!caps.memory) throw Error(caps.diagnostic);
       const disk = mode === "checkpoint";
+      if (!caps.memory && (!vm || !disk)) throw Error(caps.freezer);
       const kind = !disk
         ? "memory"
         : expected === "durable-session" && !vm && a.persistence?.sessionId
@@ -187,13 +206,15 @@ export class Service {
         machine: vm,
         guest: native.guest,
         driver:
-          native.guest && "machine" in native.guest
+          disk && native.guest && "machine" in native.guest
             ? "microvm"
             : kind === "criu-image"
             ? native.guest
               ? "wsl2-criu"
               : "linux-criu"
-            : caps.memory,
+            : vm
+            ? "microvm"
+            : caps.memory!,
         size: 0,
         session: disk ? session : undefined,
         checkpointPath: this.store.prepare(id, disk),

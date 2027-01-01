@@ -71,8 +71,8 @@ export default function contribute(server: PluginServerContext) {
       });
   }
   const tools = [
-    action("agent_freeze_capabilities", "Probe freeze engines.", one.partial(), (_, a) =>
-      service.capabilities(a.agentId)
+    action("agent_freeze_capabilities", "Probe freeze engines.", one.partial(), (api, a) =>
+      service.capabilities(a.agentId, api)
     ),
     action(
       "agent_freeze",
