@@ -4,6 +4,7 @@ import type { PaseoApi } from "./context";
 import { z } from "zod";
 import subscriptionErrors from "../shared/subscription-errors.json";
 import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
+import { sanitizeUntrustedValue } from "./plugin-summaries";
 import type { UiBridge } from "./actions";
 import { agentTarget, preview, workspaceTarget } from "./targets";
 
@@ -70,11 +71,8 @@ export async function system(
     case "hexu_migrate_preview": return hexuDiagnostic(["migrate", "--dry-run"], input.dryRun);
   }
   if (input.action === "hosts") return bridge.request("system", input);
-  if (input.action === "reload_plugin") {
-    if (!input.pluginId) return { ok: false, message: "Specify pluginId." };
-    return preview(input, true, "reload plugin " + input.pluginId)
-      ?? bridge.request("system", input);
-  }
+  if (input.action === "discover_plugins" || input.action.endsWith("_plugin"))
+    return repositoryAction(bridge, input);
   if (input.action === "switch_host") {
     if (!input.hostId) return { ok: false, message: "Specify hostId from hosts." };
     return preview(input, true, "switch to saved host " + input.hostId)
@@ -130,6 +128,53 @@ export async function system(
       connection: ui.data ?? null,
     },
   };
+}
+
+export async function repositoryAction(
+  bridge: UiBridge,
+  input: z.infer<typeof systemAction.input>,
+  run = execCommand,
+): Promise<SurfaceResult> {
+  const { action, pluginId, source, path, fingerprint } = input;
+  const discover = action === "discover_plugins";
+  const install = action === "install_plugin" || action === "link_plugin";
+  if (!discover && (!pluginId || !/^[a-z][a-z0-9-]*$/.test(pluginId)))
+    return { ok: false, message: "Specify a valid pluginId." };
+  if ((install || discover) && !source)
+    return { ok: false, message: "Specify source." };
+  const guard = preview(input, !discover, action + " " + (pluginId ?? "from source"));
+  if (guard) return guard;
+  if (!discover && !install) return bridge.request("system", { action, pluginId, confirm: true });
+  const args = ["plugin", discover ? "discover" : "add", "--json"];
+  if (path) args.push("--path=" + path);
+  if (install) {
+    const inventory = await bridge.request("system", { action: "plugins", query: pluginId });
+    if (!inventory.ok) return inventory;
+    if (Array.isArray(inventory.data?.plugins) && inventory.data.plugins.some((item) => item.id === pluginId))
+      return { ok: false, message: "Plugin already installed." };
+    args.push("--stage-only", "--plugin=" + pluginId);
+    if (action === "link_plugin") args.push("--link");
+    if (fingerprint) args.push("--expect=" + fingerprint);
+  }
+  args.push("--", source!);
+  try {
+    const { stdout } = await run("hexu", args, { timeout: 120_000, maxBuffer: 1024 * 1024 });
+    const reply = JSON.parse(stdout);
+    if (discover && Array.isArray(reply.plugins)) {
+      const plugins = sanitizeUntrustedValue(reply.plugins, {
+        maxDepth: 6, maxStringLen: 1000, maxArrayLen: 128, maxObjectKeys: 80,
+      });
+      if (new TextEncoder().encode(JSON.stringify(plugins)).length > 32000)
+        return { ok: false, message: "Too many results. Narrow discovery with path." };
+      return { ok: true, message: "Review untrusted plugin metadata before installing.",
+        data: { untrusted: true, local: reply.local, plugins } };
+    }
+    if (install && reply.id === pluginId && typeof reply.path === "string" && reply.linked === (action === "link_plugin"))
+      return bridge.request("system", { action, pluginId, path: reply.path, confirm: true });
+    return { ok: false, message: "Unexpected hexu plugin response." };
+  } catch {
+    return { ok: false, message: "Check the daemon host's hexu CLI, repository access and plugin selection. Run discovery again before retrying." };
+  }
 }
 
 async function hexuDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceResult> {

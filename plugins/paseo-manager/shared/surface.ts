@@ -231,9 +231,12 @@ export const systemAction = defineRpc({
   name: "manager.system.action",
   input: z.object({
     ...guardFields,
-    action: z.enum(["diagnostics", "plugins", "reload_plugin", "skills", "hosts", "switch_host", "hexu_status", "hexu_doctor", "hexu_update_check", "hexu_migrate_preview"]),
+    action: z.enum(["diagnostics", "plugins", "discover_plugins", "install_plugin", "link_plugin", "remove_plugin", "enable_plugin", "disable_plugin", "reload_plugin", "skills", "hosts", "switch_host", "hexu_status", "hexu_doctor", "hexu_update_check", "hexu_migrate_preview"]),
     query: id.optional(),
     hostId: id.optional(),
+    source: z.string().trim().min(1).max(4096).optional(),
+    path: id.optional(),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     pluginId: id.optional(),
   }),
   output: surfaceResult,

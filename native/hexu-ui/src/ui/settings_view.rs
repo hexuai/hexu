@@ -95,6 +95,11 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .summary_text(&state.config.clipboard_sync, (tone == ConnectionTone::Connected).then_some(features.clipboard_sync));
     let supports_profiles = state.supports_profiles();
     let microvm_install = state.microvm_install_view();
+    let repo_host = match &state.connection {
+        ConnectionState::Connected(info) if state.is_local_host() && features.plugin_source_installation => Some(info.server_id.as_str()),
+        _ => None,
+    };
+    let workspace_folder = state.selected_workspace_id.as_ref().and_then(|id| state.workspaces.get(id)).map(|ws| ws.directory());
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -130,6 +135,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         settings::PluginsView {
             connected: tone == ConnectionTone::Connected,
             manager_install,
+            repo_host,
+            workspace_folder,
             gallery: &state.gallery,
             features,
             plugins: &state.plugins,
@@ -207,6 +214,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 state.gallery.loading = true;
                 state.gallery.error = None;
                 state.ask(crate::ask::Ask::PluginRegistry);
+            }
+            settings::PluginAction::EnableAndInstall(path) => {
+                state.gallery.installing = Some(path.clone());
+                state.gallery.error = None;
+                state.changes.pane(crate::pane::Pane::Conversation);
+                state.ask(crate::ask::Ask::EnablePluginsForRepo(path));
             }
             settings::PluginAction::Install(source) => {
                 state.gallery.installing = Some(source.clone());

@@ -237,6 +237,7 @@ fn run(c: &Cli) -> Result<i32> {
         "install" | "update" => updates::run(c, &p)?,
         "remove" | "prune" | "rollback" | "releases" => install::manage(c, &p)?,
         "plugins sync" => plugins::command(c, &p)?,
+        s if s.starts_with("plugin ") => plugins::repo::command(c, &p)?,
         "doctor" | "status" | "logs" => status::run(c, &p)?,
         "computer-use" => computer_use::command(c)?,
         "service" => service::command(c, &p)?,
