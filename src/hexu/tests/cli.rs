@@ -325,10 +325,7 @@ fn config_round_trip_preserves_other_values() {
     let f = Fixture::new();
     let first = f.data(&["config"]);
     assert_eq!(first["items"].as_array().unwrap().len(), 17);
-    assert_eq!(
-        first["path"],
-        json!(f.path(".hexu/config.json"))
-    );
+    assert_eq!(first["path"], json!(f.path(".hexu").join("config.json")));
     for (k, v) in [
         ("memory", "2G"),
         ("cpu", "0.5"),
