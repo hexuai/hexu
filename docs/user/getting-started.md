@@ -41,7 +41,8 @@ Every installer can be run again. Downloads are checked against their SHA-256 su
 
 | Symptom | What to do |
 | --- | --- |
-| `Could not reach https://github.com` | Check the connection. Behind a proxy, set `HTTPS_PROXY` (HTTP proxies only; SOCKS applies to `curl` in `install.sh` alone). |
+| `Could not reach https://github.com` or `cannot reach` | Check the connection. Behind a proxy, set `HTTPS_PROXY` or `ALL_PROXY` (`http://`, `https://`, `socks5://`, or `socks5h://`). |
+| A certificate `is not trusted` | A proxy is inspecting TLS. Add your organization's root certificate to the system store, or name its file in `SSL_CERT_FILE`, then retry. |
 | `GitHub is limiting requests` or `HTTP 403`/`429` | Wait a few minutes and run it again. |
 | `hexu start` reports that `127.0.0.1:6767` is already used | An older Paseo or TurboPaseo daemon usually holds it. Quit it, run `systemctl --user stop paseo.service`, or preview a move with `hexu migrate`. |
 | Server without a screen, container, or no systemd | Run `hexu start`, then `hexu pair` to connect from another device. |

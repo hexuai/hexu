@@ -1,4 +1,5 @@
 use super::fs_ops::{self, EXE, InstallerError, Result};
+use super::trust;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -176,27 +177,15 @@ fn select_daemon_from_list(list: &[Json], candidates: &[String]) -> Option<Relea
 /// How often a request or download is tried when the connection fails.
 const ATTEMPTS: u32 = 3;
 
-/// The proxy of the environment for `url`. None for this computer, and for SOCKS, which this build
-/// cannot use.
-fn proxy(url: &str) -> Option<ureq::Proxy> {
-    let host = url.split("://").nth(1).unwrap_or(url);
-    if ["127.0.0.1", "localhost", "[::1]"]
-        .iter()
-        .any(|local| host.starts_with(local))
-    {
-        return None;
-    }
-    ureq::Proxy::try_from_env().filter(|p| {
-        matches!(
-            p.protocol(),
-            ureq::ProxyProtocol::Http | ureq::ProxyProtocol::Https
-        )
-    })
+/// Whether the connection failed on a certificate that nothing here trusts.
+fn untrusted(err: &ureq::Error) -> bool {
+    err.to_string().contains("certificate")
 }
 
 /// Whether asking again can help. A refused or unknown address stays that way.
 fn transient(err: &ureq::Error) -> bool {
     match err {
+        err if untrusted(err) => false,
         ureq::Error::Timeout(_) => true,
         ureq::Error::Io(err) => err.kind() != io::ErrorKind::ConnectionRefused,
         _ => false,
@@ -241,9 +230,19 @@ impl Net {
         download: bool,
     ) -> std::result::Result<ureq::http::Response<ureq::Body>, (InstallerError, bool)> {
         let timeout = Duration::from_secs(self.timeout_secs);
+        let proxy = trust::proxy(url).map_err(|err| (err, false))?;
+        // The variable to name when the proxy is on the way.
+        let via = proxy
+            .as_ref()
+            .filter(|(_, p)| {
+                !url.parse::<ureq::http::Uri>()
+                    .is_ok_and(|u| p.is_no_proxy(&u))
+            })
+            .map(|(name, _)| *name);
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .user_agent("hexu-installer")
-            .proxy(proxy(url))
+            .proxy(proxy.map(|(_, p)| p))
+            .tls_config(trust::tls())
             .max_redirects(if redirect { 10 } else { 0 })
             .max_redirects_will_error(false)
             .http_status_as_error(false)
@@ -260,16 +259,22 @@ impl Net {
             .call()
             .map_err(|err| {
                 let again = transient(&err);
+                let host = url.split('/').nth(2).unwrap_or(url);
+                let through = via.map_or(String::new(), |v| format!(" through the proxy in {v}"));
                 let err = match err {
                     ureq::Error::Timeout(_) => {
                         InstallerError::new("timeout", format!("{url}: request timed out"))
                             .hint("check your network connection or proxy and retry")
                     }
-                    _ => InstallerError::new(
+                    err if untrusted(&err) => InstallerError::new(
                         "unavailable",
-                        format!("cannot reach {}", url.split('/').nth(2).unwrap_or(url)),
+                        format!("the certificate of {host}{through} is not trusted"),
                     )
-                    .hint("check your network connection or proxy and retry"),
+                    .hint(
+                        "behind a proxy that inspects TLS, add its root certificate to the system store or set SSL_CERT_FILE",
+                    ),
+                    _ => InstallerError::new("unavailable", format!("cannot reach {host}{through}"))
+                        .hint("check your network connection or proxy and retry"),
                 };
                 (err, again)
             })?;
@@ -674,13 +679,6 @@ mod tests {
         net.download_from(&addr, "file", &sum, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"program");
         server.join().unwrap();
-    }
-
-    #[test]
-    fn downloads_from_this_computer_use_no_proxy() {
-        for url in ["http://127.0.0.1:9/a", "http://localhost/a", "http://[::1]:9/a"] {
-            assert!(proxy(url).is_none(), "{url}");
-        }
     }
 
     #[test]
