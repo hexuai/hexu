@@ -19,3 +19,7 @@ Follow [Verify both halves](../../docs/guides/writing-plugins.md#verify-both-hal
 Checklist items, timer sessions, snippets, bookmarks, and the simulated build feed live in memory and reset on server reload. Timer duration settings persist on the daemon. The external starter checks the Git version on the daemon using fixed arguments.
 
 For native UI and Manager actions, enable **Settings → Plugins → Run compiled plugins** in hexu on Linux. Choose **Compile** beside the plugin. The vault contributes actions without a page. The Paseo client can run the timer and bookmarks React Native entries on web and mobile. See the [plugin interface](../../docs/reference/plugin-interface.md) for adapter and Manager limits.
+
+## Standalone Wasm previews
+
+Build a [Rust screen](wasm-ui-rust/README.md), a [C11 screen](wasm-ui-c/README.md) or [one Rust module for a screen and a tool](wasm-poc/README.md). These use the [experimental Wasm host](../../docs/research/wasm-plugin-poc.md) outside the installable gallery.
