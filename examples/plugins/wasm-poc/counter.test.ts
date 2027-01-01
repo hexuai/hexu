@@ -3,19 +3,21 @@ import test from "node:test";
 import { instantiate, loadCounter } from "./host.ts";
 import { handle } from "./server.ts";
 
-test("the same module renders, handles a press once and retains state", () => {
-  const draw = loadCounter();
-  const first = draw({});
-  const [text, button] = first.screens[0].tree.children;
-  assert.equal(text.text, "Count: 0");
-  const event = { kind: "press", id: button.actionId, gen: first.gen };
-  const next = draw({ event });
-  assert.equal(next.screens[0].tree.children[0].text, "Count: 1");
-  assert.deepEqual(draw({ event }), next);
-  assert.deepEqual(draw({}), next);
-  assert.equal(loadCounter()({}).gen, 0);
-  assert.throws(() => draw({ data: "x".repeat(16384) }), /too large/);
-});
+for (const folder of ["wasm-poc", "wasm-ui-rust", "wasm-ui-c"]) {
+  test(`${folder} renders, handles a press once and retains state`, () => {
+    const draw = loadCounter(folder);
+    const first = draw({});
+    const [text, button] = first.screens[0].tree.children;
+    assert.equal(text.text, "Count: 0");
+    const event = { kind: "press", id: button.actionId, gen: first.gen };
+    const next = draw({ event });
+    assert.equal(next.screens[0].tree.children[0].text, "Count: 1");
+    assert.deepEqual(draw({ event }), next);
+    assert.deepEqual(draw({}), next);
+    assert.equal(loadCounter(folder)({}).gen, 0);
+    assert.throws(() => draw({ data: "x".repeat(16384) }), /too large/);
+  });
+}
 
 test("the tool validates the method, integer inputs and overflow", async () => {
   assert.deepEqual(await handle("counter.add", { count: 39, by: 3 }), { count: 42 });

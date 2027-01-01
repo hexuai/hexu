@@ -2,7 +2,8 @@
   "id": "wasm-counter",
   "name": "Wasm Counter",
   "description": "Count presses and add two unsigned integers.",
-  "wasm": { "abi": 1, "module": "wasm_counter.wasm" },
+  "requirements": { "paseo": ">=0.22.4" },
+  "wasm": { "abi": 1, "ui": "wasm_counter.wasm", "server": "wasm_counter.wasm" },
   "managerActions": {
     "counter.add": {
       "rpc": true,

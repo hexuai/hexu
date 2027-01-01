@@ -1,0 +1,7 @@
+{
+  "id": "wasm-ui-c",
+  "name": "Wasm Counter (C)",
+  "description": "Count button presses in a portable screen.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "wasm": { "abi": 1, "ui": "ui.wasm" }
+}
