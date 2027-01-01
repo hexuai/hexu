@@ -762,8 +762,9 @@ impl AppState {
             }
             "enable_plugin" | "disable_plugin" | "remove_plugin" => {
                 let plugin_id = field(p, "pluginId")?.to_owned();
-                if !self.plugins.iter().any(|item| item.id == plugin_id) {
-                    return Err("Plugin not found.");
+                let plugin = self.plugins.iter().find(|item| item.id == plugin_id).ok_or("Plugin not found.")?;
+                if plugin.required == Some(true) && action != "enable_plugin" {
+                    return Err("Clear the required flag before disabling or removing this plugin.");
                 }
                 self.send_cmd(match action {
                     "enable_plugin" => UiCommand::PluginEnable { plugin_id },
@@ -1839,6 +1840,22 @@ mod tests {
         ] {
             let reply = dispatch(&mut state, &mut sent, &ctx, bad.clone());
             assert_eq!(reply["ok"], false, "expected rejection for {bad}");
+        }
+    }
+
+    #[test]
+    fn repo_install_requires_a_supported_daemon_and_only_dispatches_once() {
+        let ctx = egui::Context::default();
+        for action in ["install_plugin", "link_plugin"] {
+            let (mut state, mut sent) = test_window();
+            let payload = json!({"domain":"system","action":action,"pluginId":"gust","path":"/plugins/gust","confirm":true});
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload.clone())["ok"], false);
+            let mut info = ServerInfo::default();
+            info.features.plugin_source_installation = true;
+            state.connection = ConnectionState::Connected(info);
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload.clone())["data"]["installRequested"], true);
+            assert_eq!(state.gallery.installing.as_deref(), Some("/plugins/gust"));
+            assert_eq!(dispatch(&mut state, &mut sent, &ctx, payload)["ok"], false);
         }
     }
 

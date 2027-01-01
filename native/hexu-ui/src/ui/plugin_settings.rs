@@ -2000,6 +2000,20 @@ mod tests {
     }
 
     #[test]
+    fn repository_form_selects_the_active_workspace_without_installing() {
+        let mut section = Section::new();
+        section.click("Add from repo / folder");
+        section.click("Active workspace");
+        assert!(section.has("/work/gust"));
+        assert!(section.actions.is_empty());
+        section.click("Close repository");
+        assert!(!section.has("/work/gust"));
+        section.connected = false;
+        section.pass(vec![]);
+        assert!(!section.has("Add from repo / folder"));
+    }
+
+    #[test]
     fn plugin_registry_install_requires_confirmation() {
         let mut section = Section::new();
         section.gallery.listings = Some(serde_json::from_value(serde_json::json!([{
@@ -2064,7 +2078,9 @@ mod tests {
             self.gallery.revision = Default::default();
             let view = PluginsView {
                 connected: self.connected,
-                manager_install: None, repo_host: None, workspace_folder: None,
+                manager_install: None,
+                repo_host: self.connected.then_some("local"),
+                workspace_folder: Some("/work/gust"),
                 gallery: &self.gallery,
                 features: crate::protocol::ServerFeatures {
                     plugin_registry: true,

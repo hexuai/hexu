@@ -148,6 +148,10 @@ export async function repositoryAction(
   const args = ["plugin", discover ? "discover" : "add", "--json"];
   if (path) args.push("--path=" + path);
   if (install) {
+    const inventory = await bridge.request("system", { action: "plugins", query: pluginId });
+    if (!inventory.ok) return inventory;
+    if (Array.isArray(inventory.data?.plugins) && inventory.data.plugins.some((item) => item.id === pluginId))
+      return { ok: false, message: "Plugin already installed." };
     args.push("--stage-only", "--plugin=" + pluginId);
     if (action === "link_plugin") args.push("--link");
     if (fingerprint) args.push("--expect=" + fingerprint);

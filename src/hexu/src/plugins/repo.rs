@@ -376,3 +376,28 @@ pub fn command(c: &Cli, p: &Paths) -> Result {
         format!("{verb} {id}"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_config_write_restores_the_previous_source_and_files() {
+        let home = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(home.path()).unwrap();
+        let target = home.path().join("gust");
+        let record = home.path().join("source");
+        for (old, new) in [(&target, "plugin"), (&record, "record")] {
+            fs::create_dir(old).unwrap();
+            fs::write(old.join("kept"), "original").unwrap();
+            fs::create_dir(tmp.path().join(new)).unwrap();
+        }
+        let result = publish(tmp.path(), &target, &record, false, || {
+            Err(error("conflict", "changed"))
+        });
+        assert_eq!(result.unwrap_err().kind, "conflict");
+        for path in [target, record] {
+            assert_eq!(fs::read(path.join("kept")).unwrap(), b"original");
+        }
+    }
+}

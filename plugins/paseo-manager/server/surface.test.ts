@@ -1181,6 +1181,18 @@ describe("repository plugins", () => {
     }
   });
 
+  test("a missing window prevents confirmed staging", async () => {
+    let ran = false;
+    const result = await repositoryAction(new UiBridge(), {
+      action: "install_plugin", source: "/work/gust", pluginId: "gust", confirm: true,
+    }, async () => {
+      ran = true;
+      throw Error("unexpected command");
+    });
+    expect(result.ok).toBe(false);
+    expect(ran).toBe(false);
+  });
+
   test("discovery labels metadata and confirmed links use only the staged path", async () => {
     const bridge = new UiBridge();
     const calls: unknown[] = [];

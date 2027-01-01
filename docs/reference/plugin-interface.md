@@ -29,7 +29,7 @@ Files in `scripts/plugin-host`:
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
 - `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (DeepSeek Harness, React + HTML)
 
-Every plugin requires `paseo-plugin.json` and installs on the Paseo daemon (which runs `index.server.ts`).
+The Paseo daemon reads `paseo-plugin.json` and runs `index.server.ts`. The [repository installer](../guides/external-plugins.md#repository-layout) also accepts a hexu manifest.
 
 ### DSH plugins
 
