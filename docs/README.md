@@ -82,6 +82,7 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 Point-in-time investigations and proposals (see User guides and Architecture above for current behavior):
 
+- [WASM server plugins](research/wasm-server-plugin-poc.md) · Rust and C examples, shared UI contract, limits and measurements
 - [Atomicity audit](research/atomicity-audit.md) · [Agent microVMs](research/agent-microvms.md) · [Agent suspension](research/agent-suspend-research.md)
 - [Dictation context biasing](research/dictation-context-biasing.md) · [Dictation research](research/dictation-research.md) · [Dictation roadmap](research/dictation-roadmap.md)
 - [Porffor research](research/porffor-research.md) · [Porffor roadmap](research/porffor-roadmap.md) · [Port history](research/porffor-history.md) · [Porffor upstream](research/porffor-upstream.md)

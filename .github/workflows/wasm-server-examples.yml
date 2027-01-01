@@ -1,0 +1,71 @@
+name: WASM server examples
+
+on:
+  pull_request:
+    paths:
+      - 'examples/plugins/wasm-server-*/**'
+      - 'examples/plugins/wasm-server-bench.ts'
+      - '.github/workflows/wasm-server-examples.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'examples/plugins/wasm-server-*/**'
+      - 'examples/plugins/wasm-server-bench.ts'
+      - '.github/workflows/wasm-server-examples.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Rust and C through PluginService
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      PASEO_HOME: ${{ github.workspace }}/.test-paseo
+      HEXU_HOME: ${{ github.workspace }}/.test-hexu
+      HEXU_WASM_EXAMPLES: ${{ github.workspace }}/examples/plugins
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-paseo
+          ref: 250785042c284bcfedc96808a034a414c0c2d280
+          path: host
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - name: Build core wasm32 guests
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+          RUSTUP_TOOLCHAIN=1.101.0 examples/plugins/wasm-server-rust/build.sh
+          examples/plugins/wasm-server-c/build.sh
+          wc -c examples/plugins/wasm-server-{rust,c}/server.wasm
+          if [ -f examples/plugins/wasm-poc/build.sh ]; then
+            (cd examples/plugins/wasm-poc && RUSTUP_TOOLCHAIN=1.101.0 ./build.sh)
+            echo "HEXU_WASM_SHARED=$HEXU_WASM_EXAMPLES/wasm-poc" >> "$GITHUB_ENV"
+          fi
+      - name: Build server dependencies
+        working-directory: host
+        run: |
+          node scripts/npm-retry.mjs ci --include-workspace-root \
+            --workspace=@getpaseo/protocol --workspace=@getpaseo/relay \
+            --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin \
+            --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins \
+            --workspace=@getpaseo/server --workspace=@getpaseo/cli
+          npm run build:server-deps
+      - name: Verify tools, RPCs, persistence and isolation
+        working-directory: host/packages/server
+        run: |
+          ../../node_modules/.bin/vitest run \
+            src/server/plugins/wasm-server-host.test.ts \
+            src/server/plugins/wasm-server-examples.e2e.test.ts
