@@ -1,0 +1,8 @@
+{
+  "action": "create",
+  "name": "Weekly approval review",
+  "cron": "0 9 * * 1",
+  "timezone": "UTC",
+  "prompt": "Summarize pending approvals. Include available risk annotations and flag unclear effects. Leave approvals pending.",
+  "runOnCreate": false
+}

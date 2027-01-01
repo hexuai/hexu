@@ -1,0 +1,20 @@
+{
+  "id": "approval-advisor",
+  "name": "Approval Advisor",
+  "description": "Show advisory risk annotations on pending approvals.",
+  "requirements": { "paseo": ">=0.23.2" },
+  "managerActions": {
+    "approval-advisor.list": {
+      "rpc": true,
+      "title": "Review pending approvals",
+      "description": "Annotate an agent's pending approvals.",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": { "agentId": { "type": "string", "minLength": 1 } },
+        "required": ["agentId"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
