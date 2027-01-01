@@ -15,7 +15,8 @@ use url::Url;
 pub mod bundled;
 
 mod catalog;
-use catalog::{HOME_ROOTS, ROOTS, SKILL_FILES};
+use catalog::{HOME_ROOTS, ROOTS};
+pub(crate) use catalog::SKILL_FILES;
 
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
