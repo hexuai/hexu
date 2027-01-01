@@ -2,11 +2,11 @@
 
 ## App icon
 
-Edit `hexu.svg` (logo) / `rotor.svg` (turbine); run `bun native/hexu-ui/assets/icons/export.ts` from repo root (`rsvg-convert`, ImageMagick 7). `hexu.blend`: legacy 3D design.
+Edit `hexu.svg`; run `bun native/hexu-ui/assets/icons/export.ts` from repo root (`rsvg-convert`, ImageMagick 7).
 - **Desktop:** 48/64/128/256/512/1024 px + 1024 px `docs/images/logo.png`
-- **Compact:** 16/32 px, pixel-aligned speed marks
-- **iOS/Android:** 1024 px RGB `AppIcon.appiconset/hexu-ui.png`; 432 px RGBA `drawable-xxxhdpi/hexu_ui_foreground.png`
-- **New chat:** `turbine.png` (two transparent 256 px tiles: rotor left, bolt right)
+- **Compact:** 16/32 px, larger shapes with every edge on a pixel (`#compact`)
+- **iOS/Android:** 1024 px RGB `AppIcon.appiconset/hexu.png`; 432 px RGBA `drawable-xxxhdpi/hexu_foreground.png`
+- **In the app:** `logo-parts.png`, painted by `ui::home::paint_logo`. Tiles of 256 px and, for small sizes, 32 px: hexagon and letter in white, which the theme tints, and the amber cursor
 
 ## Interface icons
 

@@ -1,30 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
-  <title>TurboPaseo</title>
-  <defs>
-    <linearGradient id="navy" gradientUnits="userSpaceOnUse" x1="128" y1="0" x2="128" y2="256">
-      <stop stop-color="#182440"/>
-      <stop offset="1" stop-color="#090e1e"/>
-    </linearGradient>
-    <linearGradient id="amber" gradientUnits="userSpaceOnUse" x1="104" y1="56" x2="151" y2="200">
-      <stop stop-color="#ffca16"/>
-      <stop offset=".48" stop-color="#ff8710"/>
-      <stop offset="1" stop-color="#ff4919"/>
-    </linearGradient>
-  </defs>
-  <rect id="bleed" width="256" height="256" fill="url(#navy)" display="none"/>
-  <path id="tile" fill="url(#navy)" d="M88 8H168C228 8 248 28 248 88V168
-    C248 228 228 248 168 248H88C28 248 8 228 8 168V88C8 28 28 8 88 8Z"/>
-  <path id="bolt" fill="url(#amber)" d="
-    M39 56H217Q222 56 219 60.5L202.5 85.25Q200.67 88 197 88H167
-    Q163 88 161 91L137.67 126Q136.33 128 139 128H176Q181 128 177.5 131.5
-    L89 218Q84 222.9 86.5 216.5L111 154Q111.8 152 109.5 152H78
-    Q73 152 76 147.5L114 90.5Q115.67 88 112.5 88H59
-    Q55.33 88 53.5 85.25L37 60.5Q34 56 39 56Z
-    M45 100H93Q96 100 94 103L86.67 114Q85.33 116 82.5 116H55.5
-    Q52.67 116 51.33 114L44 103Q42 100 45 100Z
-    M54 126H75.67Q78.67 126 76.67 129L69.33 140Q68 142 65.5 142H64.17
-    Q61.67 142 60.33 140L53 129Q51 126 54 126Z"/>
-  <path id="compact" display="none" fill="url(#amber)" d="
-    M28 48H228L206 80H166L134 128H182L82 224L110 152H72L120 80H50Z
-    M32 96H89L78 112H43Z M42 128H67L56 144H53Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="102.4 102.4 819.2 819.2">
+  <title>hexu</title>
+  <rect id="bleed" x="102.4" y="102.4" width="819.2" height="819.2" fill="#141518" display="none"/>
+  <path id="tile" fill="#141518" d="M305 128H719C827 128 896 197 896 305V719
+    C896 827 827 896 719 896H305C197 896 128 827 128 719V305C128 197 197 128 305 128Z"/>
+  <g id="logo">
+    <path id="hexagon" fill="#fff" d="M488 237.35A48 48 0 0 1 536 237.35L738 353.98A48 48 0 0 1 762 395.55
+      V628.45A48 48 0 0 1 738 670.02L536 786.65A48 48 0 0 1 488 786.65L286 670.02A48 48 0 0 1 262 628.45
+      V395.55A48 48 0 0 1 286 353.98Z"/>
+    <path id="h" fill="#141518" d="M380 375H434V470.5C446 455 464 446.5 486.5 446.5
+      C533 446.5 559 477 559 523V649H505.5V535C505.5 510 492.5 497 469.5 497C447 497 434 511.5 434 537V649H380Z"/>
+    <path id="cursor" fill="#f59e0b" d="M590.5 603.5H677.5V648.5H590.5Z"/>
+  </g>
+  <!-- For 16 and 32 px: every edge is on a pixel. -->
+  <g id="compact" display="none">
+    <path id="small-hexagon" fill="#fff" d="M470 181.55A84 84 0 0 1 554 181.55L777.2 310.4A84 84 0 0 1 819.2 383.15
+      V640.85A84 84 0 0 1 777.2 713.6L554 842.45A84 84 0 0 1 470 842.45L246.8 713.6A84 84 0 0 1 204.8 640.85
+      V383.15A84 84 0 0 1 246.8 310.4Z"/>
+    <path id="small-h" fill="#141518" d="M307.2 307.2H409.6V409.6H486.4C540 409.6 563.2 440 563.2 486.4V716.8H460.8V512
+      H409.6V716.8H307.2Z"/>
+    <path id="small-cursor" fill="#f59e0b" d="M614.4 614.4H768V716.8H614.4Z"/>
+  </g>
 </svg>
