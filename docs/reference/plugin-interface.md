@@ -17,7 +17,7 @@ Files in `scripts/plugin-host`:
 - [runtime.js](../../scripts/plugin-host/runtime.js): run state, hooks, places, requests, actions
 - [elements.js](../../scripts/plugin-host/elements.js): elements, styles, React Native names
 - [query.js](../../scripts/plugin-host/query.js), [zod.js](../../scripts/plugin-host/zod.js): TanStack Query and zod shims
-- [hexu-ui.js](../../scripts/plugin-host/hexu.js), [paseo.js](../../scripts/plugin-host/paseo.js), [dsh.js](../../scripts/plugin-host/dsh.js): adapters
+- [hexu.js](../../scripts/plugin-host/hexu.js), [paseo.js](../../scripts/plugin-host/paseo.js), [dsh.js](../../scripts/plugin-host/dsh.js): adapters
 - [main.js](../../scripts/plugin-host/main.js): hexu-ui entrypoints
 
 [build-porffor-plugin-so.mjs](../../scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](../../native/hexu-ui/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
@@ -25,7 +25,7 @@ Files in `scripts/plugin-host`:
 ## Adapters
 
 hexu-ui compiles the first matching entry in a plugin folder:
-- `index.hexu.tsx` / `.ts` → `hexu-ui.js` (`hexu/plugin`, types in [hexu-ui.d.ts](../../scripts/plugin-host/hexu.d.ts))
+- `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](../../scripts/plugin-host/hexu.d.ts))
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
 - `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (DeepSeek Harness, React + HTML)
 

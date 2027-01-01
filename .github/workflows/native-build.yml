@@ -810,7 +810,7 @@ jobs:
               PATH="$clean_path" PASEO_HOME="$paseo_home" HEXU_PREFIX="$prefix" "./hexu-$HOST_NAME$exe" install "$archive"
               candidate="$prefix/opt/hexu/paseo-$version-porffor-$HOST_NAME/hexud.exe"
               test "$(PATH="$clean_path" "$candidate" --version)" = "$version"
-              test "$(PATH="$clean_path" "${candidate%-hexu.exe}.exe" --version)" = "$version"
+              test "$(PATH="$clean_path" "${candidate%hexud.exe}paseo.exe" --version)" = "$version"
             else
               if [ "$HOST_NAME" = linux-x64 ]; then
                 # Stands in for the program of the hexu-ui job, which checks its side of this.

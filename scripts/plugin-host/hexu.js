@@ -1,5 +1,5 @@
 // The adapter for plugins that are written for hexu-ui itself. They import it as "hexu/plugin", and
-// hexu-ui.d.ts describes it.
+// hexu.d.ts describes it.
 import {
   __call,
   __commandCallbacks,

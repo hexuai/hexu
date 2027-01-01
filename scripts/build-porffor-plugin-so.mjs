@@ -115,7 +115,7 @@ try {
 
   // Which SDK the plugin was written for.
   const kind = path.basename(inputPath).startsWith("index.hexu.")
-    ? "hexu-ui"
+    ? "hexu"
     : rawSrc.includes("window.__ModuleLoader__") ? "dsh" : "paseo";
   const dsh = kind === "dsh"
     ? [`--alias:dsh-client=${absInput}`, `--inject:${path.join(hostDir, "dsh-globals.js")}`]
@@ -136,7 +136,7 @@ try {
       `--alias:plugin-manifest=${manifestPath}`,
       `--alias:plugin-entry=${kind === "dsh" ? path.join(hostDir, "dsh-entry.js") : absInput}`,
       ...dsh,
-      `--alias:hexu/plugin=${path.join(hostDir, "hexu-ui.js")}`,
+      `--alias:hexu/plugin=${path.join(hostDir, "hexu.js")}`,
       `--alias:react/jsx-runtime=${sdkPath}`,
       `--alias:react/jsx-dev-runtime=${sdkPath}`,
       `--alias:react=${sdkPath}`,
