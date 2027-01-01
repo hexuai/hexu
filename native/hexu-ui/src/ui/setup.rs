@@ -40,7 +40,7 @@ impl QuickLaunch {
         match self {
             Self::AgentGraph => "Agent graph",
             Self::Spydr => "Hive",
-            Self::Arena => "Agent arena",
+            Self::Arena => "Agent Arena",
             Self::Browser => "Browser",
             Self::Sortie => "Sortie VMs",
             Self::Cua => "Computer Use",

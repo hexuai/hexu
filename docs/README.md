@@ -24,7 +24,7 @@ Use the [desktop guide](guides/hexu-ui.md) for setup and shortcuts, or [search S
 - [Find workspaces](guides/hexu-ui.md#finding-a-workspace), [review turns](guides/hexu-ui.md#agents-and-changes), [Sweep](guides/hexu-ui.md#sweep)
 - [Split/maximize panes](guides/hexu-ui.md#terminals-and-browser-tabs), [terminal search](guides/hexu-ui.md#terminal-controls), [ports and uploads](guides/hexu-ui.md#remote-terminals)
 - [Manager](guides/hexu-ui.md#manager), [schedules](guides/hexu-ui.md#schedules), [workspace board](guides/hexu-ui.md#workspace-board)
-- [Agent arena](guides/hexu-ui.md#agent-arena), [Hive](guides/hexu-ui.md#hive)
+- [Agent Arena](guides/hexu-ui.md#agent-arena), [Hive](guides/hexu-ui.md#hive)
 - [Model/reasoning usage](guides/model-usage.md): prices, effort hints, [recorded usage](guides/hexu-ui.md#statistics), [budgets](guides/hexu-ui.md#budgets-and-voice)
 - [Processes/cleanup](guides/hexu-ui.md#resources-and-cleanup), [crash reports](guides/hexu-ui.md#bug-reports)
 - [Dictation](guides/hexu-ui.md#budgets-and-voice), [notifications/shortcuts](guides/hexu-ui.md#find-a-setting), [themes/Zen](guides/hexu-ui.md#appearance-and-motion), [ambient/Vibe mode](guides/hexu-ui.md#ambient-views)

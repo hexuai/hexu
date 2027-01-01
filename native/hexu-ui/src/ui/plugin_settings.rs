@@ -187,7 +187,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     },
     BuiltinUi {
         id: "hexu-ui-agent-arena",
-        name: "Agent arena",
+        name: "Agent Arena",
         summary: "Two agents answer the same question and a third one judges them.",
         adds: &[(Place::Page, "Page with the duel, also as a tab of the workspace")],
         page: Some(ActiveView::Arena),
@@ -2158,7 +2158,7 @@ mod tests {
             ("hexu-ui-skills", "Skills"),
             ("hexu-ui-schedules", "Schedules"),
             ("hexu-ui-agent-graph", "Agent graph"),
-            ("hexu-ui-agent-arena", "Agent arena"),
+            ("hexu-ui-agent-arena", "Agent Arena"),
             ("hive", "Hive"),
             ("hexu-ui-resources", "Resources"),
             ("hexu-ui-map", "Map"),

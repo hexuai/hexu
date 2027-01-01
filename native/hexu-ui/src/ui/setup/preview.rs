@@ -252,7 +252,7 @@ const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
     ("hexu-ui-resources", "Resources"),
     ("paseo-statistics", "Statistics"),
     ("hexu-ui-agent-graph", "Agent graph"),
-    ("hexu-ui-agent-arena", "Agent arena"),
+    ("hexu-ui-agent-arena", "Agent Arena"),
     ("hive", "Hive"),
     ("hexu-ui-map", "Map"),
     ("hexu-ui-sweep", "Sweep"),
@@ -1061,7 +1061,7 @@ fn paint_agents(painter: &Painter, p: &Palette, area: Rect, time: Option<f64>) {
     let width = ((strip.width() - 2.0 * PANEL_GAP) / 3.0).floor();
     for (i, (mark, title, detail)) in [
         (Icon::Hive, "Hive", "4 of 6 tasks done"),
-        (Icon::Swords, "Agent arena", "Agent B has won"),
+        (Icon::Swords, "Agent Arena", "Agent B has won"),
         (Icon::MessageSquare, "Board", "3 new messages"),
     ]
     .into_iter()

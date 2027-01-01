@@ -34,7 +34,7 @@ use std::time::Duration;
 
 /// Longer than the victory cheer, the last and longest clip.
 const AUDIO_IDLE: Duration = Duration::from_secs(4);
-const TITLE: &str = "Agent arena";
+const TITLE: &str = "Agent Arena";
 /// Between two cards.
 const GAP: f32 = 12.0;
 
@@ -70,7 +70,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             .is_some_and(Round::active),
         command_status: Default::default(),
         pinned: true,
-        close_label: "Close Agent arena",
+        close_label: "Close Agent Arena",
         name: None,
         split_content: None,
         split_pane_id: None,
@@ -1051,7 +1051,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| show(ui, &mut state));
             output.textures_delta.clear();
             let mut previous = 0.;
-            for label in ["Agent arena", "What should the agents answer?", "Judge", "Agent A", "Agent B"] {
+            for label in ["Agent Arena", "What should the agents answer?", "Judge", "Agent A", "Agent B"] {
                 let text = output
                     .shapes
                     .iter()
