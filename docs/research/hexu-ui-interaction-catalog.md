@@ -19,7 +19,7 @@ Research snapshot of 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `Setti
 13. [Schedules, tasks and agents](#13-schedules-better-paseo-spydrhive-arena--agent-graph) · `Page`, `Sidebar`, `Conversation` · `ui/hive/*`, `ui/arena/*`, `ui/agent_graph/*`
 14. [Statistics, maps and tools](#14-statistics-workspace-map-sweep-session-import-bug-reports-visual-ask--microvm) · `Page`, `Overlay`
 15. [Ambient modes](#15-ambient-modes--vibe-mode--stroll) · Fullscreen / `Overlay` · `ui/vibe/*`
-16. [Settings and shared widgets](#16-settings-20-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
+16. [Settings and shared widgets](#16-settings-22-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
 
 ## 1. Global Shortcuts, Chords, Input, Clipboard, Space-Hold & OS DnD
 
