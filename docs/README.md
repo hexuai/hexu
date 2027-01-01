@@ -85,6 +85,7 @@ Point-in-time investigations and proposals (see User guides and Architecture abo
 - [WASM server plugins](research/wasm-server-plugin-poc.md) · Rust and C examples, shared UI contract, limits and measurements
 - [Atomicity audit](research/atomicity-audit.md) · [Agent microVMs](research/agent-microvms.md) · [Agent suspension](research/agent-suspend-research.md)
 - [Dictation context biasing](research/dictation-context-biasing.md) · [Dictation research](research/dictation-research.md) · [Dictation roadmap](research/dictation-roadmap.md)
+- [Portable Wasm plugin screens](research/wasm-plugin-poc.md)
 - [Porffor research](research/porffor-research.md) · [Porffor roadmap](research/porffor-roadmap.md) · [Port history](research/porffor-history.md) · [Porffor upstream](research/porffor-upstream.md)
 - [Secrets Vault](research/secrets-vault.md) · [SpacetimeDB research](research/spacetimedb.md) · [Upstream issues](research/upstream.md) · [Ideas](research/ideas.md)
 - [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md) · [`hexu-ui` interaction catalog](research/hexu-ui-interaction-catalog.md) · [`hexu-ui` roadmap pointer](research/hexu-ui-roadmap.md)

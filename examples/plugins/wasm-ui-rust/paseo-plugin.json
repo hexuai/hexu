@@ -1,0 +1,7 @@
+{
+  "id": "wasm-ui-rust",
+  "name": "Wasm Counter (Rust)",
+  "description": "Count button presses in a portable screen.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "wasm": { "abi": 1, "ui": "ui.wasm" }
+}
