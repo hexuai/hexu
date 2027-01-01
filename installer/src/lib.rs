@@ -361,7 +361,7 @@ fn install_cli(
             "io",
             format!("downloaded {} did not start", target.asset),
         )
-        .hint("verify that this machine is x64 and retry"));
+        .hint("antivirus software may be blocking it: allow it or wait a moment, then retry (hexu needs 64-bit Windows)"));
     }
 
     let dest = bin_dir.join(format!("hexu{EXE}"));
@@ -420,7 +420,7 @@ fn download_ui_staged(
             "io",
             format!("downloaded {} did not start", target.asset),
         )
-        .hint("try downloading again or install hexu-ui later with hexu update --only ui"));
+        .hint("antivirus software may be blocking it: allow it or wait a moment, then retry"));
     }
 
     on_event(ProgressEvent::Step {
@@ -598,7 +598,8 @@ fn install_daemon_and_place_ui(
             return Err(InstallerError::new(
                 "io",
                 format!("{} did not start after unpacking", daemon_target.asset),
-            ));
+            )
+            .hint("antivirus software may be blocking it: allow it or wait a moment, then retry"));
         }
         let pkg = fs_ops::read_text(files.join("package.json"))
             .and_then(|s| serde_json::from_str::<Json>(&s).ok())

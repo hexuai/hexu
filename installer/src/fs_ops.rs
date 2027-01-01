@@ -57,7 +57,9 @@ impl From<io::Error> for InstallerError {
     fn from(err: io::Error) -> Self {
         let base = Self::new("io", err.to_string());
         match err.kind() {
-            io::ErrorKind::PermissionDenied => base.hint("check permissions on the install folder"),
+            io::ErrorKind::PermissionDenied => base.hint(
+                "close running hexu programs, check that you may write to the install folder, and allow the file if antivirus software blocked it",
+            ),
             io::ErrorKind::StorageFull => base.hint("free disk space and try again"),
             _ => base,
         }
