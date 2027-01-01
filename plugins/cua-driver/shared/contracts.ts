@@ -172,6 +172,21 @@ export const targetResolutionSchema = z.object({
 });
 export type TargetResolution = z.infer<typeof targetResolutionSchema>;
 
+export const tailRemoteModeSchema = z.enum(["tailscale", "direct"]);
+export type TailRemoteMode = z.infer<typeof tailRemoteModeSchema>;
+
+export const tailRemoteStatusSchema = z.object({
+  supported: z.boolean(),
+  unsupportedReason: z.string().nullable().optional(),
+  installed: z.boolean(),
+  running: z.boolean(),
+  mode: tailRemoteModeSchema.nullable().optional(),
+  url: z.string().nullable().optional(),
+  binaryPath: z.string().nullable().optional(),
+  error: z.string().nullable().optional(),
+});
+export type TailRemoteStatus = z.infer<typeof tailRemoteStatusSchema>;
+
 export const cuaStatusSchema = z.object({
   agentId: z.string().nullable(),
   workspaceId: z.string().nullable(),
@@ -182,6 +197,7 @@ export const cuaStatusSchema = z.object({
   takeover: takeoverStateSchema,
   hints: z.array(z.string()),
   prerequisites: z.array(prerequisiteSchema).optional(),
+  tailremote: tailRemoteStatusSchema.optional(),
   updatedAt: z.string(),
 });
 export type CuaStatus = z.infer<typeof cuaStatusSchema>;
@@ -196,6 +212,9 @@ export const controlActions = [
   "take_control",
   "release_control",
   "refresh_diagnostics",
+  "tailremote_refresh",
+  "tailremote_start",
+  "tailremote_stop",
 ] as const;
 export const controlActionSchema = z.enum(controlActions);
 export type ControlAction = z.infer<typeof controlActionSchema>;
