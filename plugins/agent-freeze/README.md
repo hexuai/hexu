@@ -1,0 +1,44 @@
+# Agent Freeze (Experimental)
+
+Pause a tagged agent or save it to disk. Live connections can time out. A session checkpoint ends running commands. Images may contain secrets. Try a disposable agent first.
+
+## Setup and use
+
+1. Install Rust on the daemon host. Managed installation builds the native helper. For a linked checkout run `cargo install --locked --path server` here. Set `HEXU_FREEZE_HELPER` to its absolute path if the daemon uses another Cargo home.
+2. Enable the plugin. Open **Agent Freeze** or run `/freeze`. Refresh to probe the host. Only uniquely tagged trees and dedicated machines qualify.
+3. Choose **Freeze** for memory or **Suspend to disk** for the displayed checkpoint kind. Use **Resume** on the same host. Delete discards the local checkpoint. It does not delete the conversation.
+4. If a restore fails, keep the private checkpoint directory. Check the reported cause and restore the same executable, files, mounts, account and provider configuration before retrying.
+
+## Engines
+
+| Driver | Behavior |
+| --- | --- |
+| linux-cgroup | Freeze an exclusive writable cgroup v2 leaf. Confirm through `cgroup.events`. Otherwise stop individual processes using pidfds. |
+| windows-win32 | Suspend owned descendants through process handles. Optional `trim` requests working set eviction. |
+| macos-posix | Stop owned processes individually. Check creation times before signaling. |
+| linux-criu | Save an isolated Linux process image. Restore into a fresh PID namespace. |
+| microvm | Pause and resume a dedicated named machine. A portable snapshot also saves a separate checkpoint file. |
+
+**Memory** keeps RAM on the host for native agents. The driver stops parents first, repeats discovery until stable and resumes children first. PID reuse, changed membership or reboot can make a memory record stale. A VM pause uses the runtime's own recovery storage.
+
+**Durable session** requires a provider persistence handle. The plugin saves the agent identity, provider handle, workspace, working directory, model, effort, safe identity variables and child executable names. It cancels an active turn, stops remaining owned processes and uses the daemon's session reload API on resume. Provider history must still exist. Heap, terminal state, child commands and in-flight requests are lost. A Windows working set trim cannot guarantee a specific amount of reclaimed RAM.
+
+**CRIU image** requires Linux user and PID namespaces, ptrace access, CRIU, unshare, nsenter and setsid. Launch a file-backed, independently reconnectable worker with `hexu-agent-freeze launch PROGRAM ARGS...` in its tagged agent environment. Redirect output and errors to persistent files. The launcher disconnects stdin. This path uses namespace capabilities, never host root. The feature probe cannot guarantee that CRIU supports every descriptor. The dump uses `--unprivileged --shell-job --tcp-close --ghost-limit 16M`. The application must reconnect TCP. External daemon pipes, PTYs, shared Unix sockets and arbitrary provider IPC cannot be reattached by this plugin. Use session recovery for ordinary interactive agents.
+
+**Dedicated machines** require a trusted agent-to-machine association. The agent's `agent-freeze.machine` metadata supplies `name`, `owner`, `branchable` and optional `socket` and `overlay`. The runtime listing must independently match the namespaced `hexu-` name, `hexu-ui` owner label and `hexu-agent-id` label. Workspace sharing alone never authorizes suspension. Keep the named runtime storage and overlay for resume. The plugin never destroys machines.
+
+## Linux guests
+
+For WSL2 or an always-running dedicated Linux guest, install the same helper and CRIU on the guest PATH. The command must run as an ordinary guest user. Mount only that agent’s checkpoint directory at the corresponding path under a persistent guest directory. The plugin verifies a private mount token before dumping or restoring.
+
+Place an owner-controlled `guests.json` alongside `checkpoints/`. Map each agent ID to `{"distro":"Ubuntu","directory":"/images"}` for WSL2, or to `{"machine":{"name":"hexu-test","owner":"OWNER","branchable":false},"directory":"/images"}` for a dedicated machine. The latter uses guest processes instead of pausing the entire machine. Use the guest account’s numeric `uid` (default 1000) beside `machine`. Keep the VM running for inspection and restore. Guest images retain Linux constraints.
+
+## Contract
+
+The five interactive tools register at session open, including Manager. Manager's bundle and prompt stay unchanged. Use `agent_freeze_capabilities`, `agent_freeze`, `agent_freeze_list`, `agent_resume` and `agent_checkpoint_delete`. Auto selects memory. Supply `kind` to require a particular disk engine. No tool accepts a PID, executable or image path.
+
+The daemon owns `plugin-data/agent-freeze/checkpoints/<agentId>/` under its data home. Use a private persistent volume. Keep backups encrypted. The plugin checks ownership, ancestry and exact `HEXU_AGENT_ID` or `PASEO_AGENT_ID` tags. Same-user environment tags are not a security boundary against malicious local programs.
+
+## Verification
+
+In a disposable, non-root environment run `cargo test --locked --manifest-path server/Cargo.toml`, `cargo build --locked --manifest-path server/Cargo.toml` and `bun test tests`. Set `TEST_CGROUP` to an empty writable delegated leaf to require freezer coverage. For isolated Linux image checks, compile `cc tests/fixture.c -o server/target/debug/tree` and set `TEST_CRIU=1`.

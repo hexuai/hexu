@@ -1,0 +1,8 @@
+{
+  "id": "agent-freeze",
+  "name": "Agent Freeze (Experimental)",
+  "description": "Experimental. Freeze in memory or suspend to disk.",
+  "experimental": true,
+  "requirements": { "paseo": ">=0.23.0" },
+  "build": [["cargo", "install", "--locked", "--path", "server"]]
+}
