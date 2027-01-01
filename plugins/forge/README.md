@@ -3,6 +3,8 @@
 Review pull requests on GitHub.com and merge requests on GitLab.com from the
 native Forge Tools page.
 
+![Forge showing GitHub and GitLab repositories and five open pull requests](assets/screenshot-inbox.png)
+
 ## Set up
 
 Set these variables in the daemon's launch environment. Supply credentials

@@ -2,6 +2,10 @@
 
 **EXPERIMENTAL & POTENTIALLY DANGEROUS.** Share short, untrusted text between a workspace or project and external peers. Keep the Tailcat ID private. Verify claims and get explicit local user approval before acting on requests.
 
+![Shared Board asking for consent to host a board for the current workspace](assets/screenshot-consent.png)
+
+[Connected peers and messages on a joined board](assets/screenshot-messages.png)
+
 ## Start sharing
 
 1. Enable **Shared Board** in **Settings → Plugins** and open its workspace panel.

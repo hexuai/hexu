@@ -2,6 +2,10 @@
 
 Browse Sortie sessions on selected daemon host (search name/ID/state/backend/profile/repo/branch) with details+saved run log previews.
 
+![Sortie showing resource charts and controls for a running release VM](assets/screenshot-sessions.png)
+
+[Launch a session with a workspace, backend and profile](assets/screenshot-launch.png)
+
 ## Install
 
 Bundled with hexu (requires `sortie -o json ls` on daemon PATH; compatible daemons 0.22.4+). To install from a checkout, enable **Settings → Plugins** and run from the repo root: `hexu plugin add "$PWD/plugins/sortie" --enable` (or `paseo plugin install "$PWD/plugins/sortie"` on upstream Paseo). Open sidebar **Sortie**. In hexu: **Settings → Plugins → Compiled plugins → Run compiled plugins**, **Compile all**, **Tools → Sortie**.

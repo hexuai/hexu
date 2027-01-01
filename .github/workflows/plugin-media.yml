@@ -1,0 +1,33 @@
+name: Plugin media
+
+on:
+  pull_request:
+    paths:
+      - plugins/**
+      - .gitmodules
+      - scripts/check-plugin-media.ts
+      - .github/workflows/plugin-media.yml
+  push:
+    branches: [main]
+    paths:
+      - plugins/**
+      - .gitmodules
+      - scripts/check-plugin-media.ts
+      - .github/workflows/plugin-media.yml
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - run: bun scripts/check-plugin-media.ts
