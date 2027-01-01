@@ -12,7 +12,7 @@ The CLI, desktop app, and gateway publish from separate repositories. The main H
 | [Desktop packages](https://github.com/hexuai/hexu/releases) | `hexu-packages-v*` | Linux AppImage and Flatpak, macOS DMG, and checksums for the `hexu-ui-v*` release with the same version |
 | [Gateway bundle](https://github.com/hexuai/hexu-server/releases) | `hexu-server-v*` | Self-extracting `hexu-server-<host>` assets, checksums, a pinned backend, and bundled plugins |
 
-For a manual download, choose the newest release that contains the file for your platform. The [download page](https://hexu.ai/#install) shows the source version when it uses an earlier release for a specific file. Verify the download with the checksum from that file's release.
+For a manual download, choose the newest release that contains the file for your platform. The [download page](https://hexu.ai/#install) shows the source version when it uses an earlier release for a specific file. Verify the download with the checksum from that file's release. If a release has a checksum and the package is still pending, use the previous downloadable package.
 
 The bundle's `package.json` records the embedded Paseo backend version. Run `hexu status` to see the installed gateway release. See [architecture](../architecture.md#repositories-and-release-ownership) for repository ownership.
 
