@@ -21,7 +21,8 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let first = args.first().map(String::as_str).unwrap_or("");
     if first == "--version" {
-        println!("fake 0.24.0");
+        let version = env::current_exe().unwrap().with_extension("version");
+        println!("{}", fs::read_to_string(version).unwrap_or_else(|_| "fake 0.24.0".into()));
     } else if first == "--wait" {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
     } else if let Some(dir) = first.strip_prefix("--unpack=") {
@@ -139,6 +140,29 @@ fn windows_gateway_update_keeps_the_newer_desktop_app() {
     assert_eq!(fs::read_to_string(opt.join("previous")).unwrap(), "paseo-active\n");
     let launcher = hexu_installer::fs_ops::launcher_target(&opt, &prefix.join("bin"), "hexu-ui").unwrap();
     assert_eq!(fs::canonicalize(launcher).unwrap(), fs::canonicalize(new_ui).unwrap());
+}
+
+#[test]
+fn windows_setup_keeps_a_newer_cli_in_the_selected_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("Hexu Setup");
+    let bin = prefix.join("bin");
+    let cli = bin.join("hexu.exe");
+    fs::create_dir_all(&bin).unwrap();
+    let program = compile_program(tmp.path(), FAKE);
+    let mut installed = program.clone();
+    installed.extend_from_slice(b"installed CLI");
+    fs::write(&cli, &installed).unwrap();
+    fs::write(cli.with_extension("version"), "hexu-v1.1.16-2").unwrap();
+
+    let server = github(&program, "hexu-server-v1.0.5");
+    let stdout = isolated_setup(tmp.path(), &prefix, &server);
+    assert!(stdout.contains("Keeping hexu-v1.1.16-2"), "{stdout}");
+    assert!(stdout.contains("Installed hexu hexu-v1.1.16-2"), "{stdout}");
+    assert!(stdout.contains("hexu-server: hexu-server-v1.0.5"), "{stdout}");
+    assert!(stdout.contains("hexu-ui:     hexu-ui-v1.2.0"), "{stdout}");
+    assert!(!stdout.contains("Downloading hexu-windows-x64.exe"), "{stdout}");
+    assert_eq!(fs::read(cli).unwrap(), installed);
 }
 
 #[test]
