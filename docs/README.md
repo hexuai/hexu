@@ -48,10 +48,10 @@ Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [
 - [Write and ship a plugin](guides/writing-plugins.md): first install, adapter selection, Manager actions, and tests
 - [Install from a repository or folder](guides/external-plugins.md) with Settings, the CLI or Manager
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
+- [Manager](../plugins/manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
-- [Visual Ask](../plugins/paseo-visual-ask/README.md): interactive native visual widgets for coding agents
-- [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
+- [Visual Ask](../plugins/visual-ask/README.md): interactive native visual widgets for coding agents
+- [Parquet recorder](../plugins/parquet/README.md): agent and workspace events in local files (bundled, disabled by default)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/hexu-ui.md#skills) · [plugin UI guide](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
 - [Plugin interface](reference/plugin-interface.md): what hexu runs, adapters, Manager actions, [examples](../examples/plugins/README.md)

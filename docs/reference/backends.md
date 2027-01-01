@@ -76,7 +76,7 @@ Ungated features (files, diffs, terminals, schedules, plugins, model lists, daem
 - **JSON answers:** `Answered`, `QueueUpdate`, `HostResourcesSnapshot`, `ManagerEvent`, plugin answers use Paseo JSON schemas; translate accordingly ([answers.rs](../../native/hexu-ui/src/answers.rs)).
 - **Data types:** `AgentSnapshot`, `TimelineItem`, etc. (`protocol.rs`) carry Paseo names; populate directly.
 - **Plugins:** Manager, subscriptions, aliases, Computer Use, Board are Paseo plugins/features (otherwise empty/off).
-- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins-optional/paseo-parquet/README.md#record-another-backend).
+- **Parquet recorder:** runs on Paseo daemon; other servers can [forward events to its writer](../../plugins/parquet/README.md#record-another-backend).
 - **Port forwarding:** [port_forward.rs](../../native/hexu-ui/src/port_forward.rs) opens a Paseo connection; keep `network_tunnel` and `reverse_network_tunnel` off.
 - **Local files:** transcript cache, storage, session import, process pages read local `PASEO_HOME`; unknown schemes count as remote.
 - **Setup, updates, daemon control:** manage local Paseo/hexu regardless of shown host.

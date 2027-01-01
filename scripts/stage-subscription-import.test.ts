@@ -8,7 +8,7 @@ import { signInTicket } from "./subscription-handoff";
 test("the staged service registers each isolated sign-in once", async () => {
   const root = mkdtempSync(join(tmpdir(), "hexu-ui-handoff-"));
   try {
-    const plugin = join(import.meta.dir, "../plugins/paseo-subscriptions");
+    const plugin = join(import.meta.dir, "../plugins/subscriptions");
     for (const file of ["server/service.ts", "shared/model.ts"]) {
       mkdirSync(join(root, file.split("/")[0]));
       copyFileSync(join(plugin, file), join(root, file));
@@ -97,6 +97,40 @@ test("rejects arbitrary paths and non-private handoffs", async () => {
       expect(existsSync(join(root, "profile"))).toBe(false);
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("staged subscriptions dataDir uses subscriptions/data on fresh homes and preserves legacy paseo-subscriptions/data", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hexu-ui-subs-paths-"));
+  const prevHome = process.env.PASEO_HOME;
+  try {
+    const plugin = join(import.meta.dir, "../plugins/subscriptions");
+    for (const file of ["server/service.ts", "shared/model.ts", "server/storage/paths.ts", "index.server.ts"]) {
+      const dest = join(root, file);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      copyFileSync(join(plugin, file), dest);
+    }
+    stageSubscriptionImport(root);
+    const paths = await import(join(root, "server/storage/paths.ts"));
+
+    const freshHome = join(root, "fresh-home");
+    mkdirSync(freshHome, { recursive: true });
+    process.env.PASEO_HOME = freshHome;
+    expect(paths.dataDir()).toBe(join(freshHome, "subscriptions", "data"));
+    expect(paths.paseoBin()).toBe(join(freshHome, "subscriptions", "bin"));
+
+    const legacyHome = join(root, "legacy-home");
+    mkdirSync(join(legacyHome, "paseo-subscriptions", "data"), { recursive: true });
+    process.env.PASEO_HOME = legacyHome;
+    expect(paths.dataDir()).toBe(join(legacyHome, "paseo-subscriptions", "data"));
+    expect(paths.paseoBin()).toBe(join(legacyHome, "paseo-subscriptions", "bin"));
+
+    mkdirSync(join(legacyHome, "subscriptions", "data"), { recursive: true });
+    expect(paths.dataDir()).toBe(join(legacyHome, "subscriptions", "data"));
+  } finally {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
     rmSync(root, { recursive: true, force: true });
   }
 });

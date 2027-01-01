@@ -1612,16 +1612,16 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Spydr => "hive",
         Page::Processes => "hexu-ui-resources",
         Page::Skills => "hexu-ui-skills",
-        Page::Subscriptions => "paseo-subscriptions",
-        Page::Aliases => "paseo-alias",
-        Page::Cleanup => "paseo-cleanup",
-        Page::Yolo => "paseo-yolo",
+        Page::Subscriptions => "subscriptions",
+        Page::Aliases => "alias",
+        Page::Cleanup => "cleanup",
+        Page::Yolo => "yolo",
         Page::Statistics => "paseo-statistics",
         Page::Map => "hexu-ui-map",
         Page::Sweep => "hexu-ui-sweep",
         Page::ImportSessions => "hexu-ui-import-sessions",
         Page::BugReports => "hexu-ui-bug-reports",
-        Page::VisualAsk => "paseo-visual-ask",
+        Page::VisualAsk => "visual-ask",
     }
 }
 
@@ -2204,16 +2204,16 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
         let (builtin, plugin) = match page {
             Page::Tasks => (state.use_builtin_better_paseo(), Some("better-paseo")),
             Page::Subscriptions => (
-                state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")),
-                Some("paseo-subscriptions"),
+                state.use_builtin_subscriptions() && (loading || state.has_plugin("subscriptions")),
+                Some("subscriptions"),
             ),
             Page::Aliases => (
-                state.use_builtin_aliases() && (loading || state.has_plugin("paseo-alias")),
-                Some("paseo-alias"),
+                state.use_builtin_aliases() && (loading || state.has_plugin("alias")),
+                Some("alias"),
             ),
             Page::Cleanup => (
-                state.use_builtin_cleanup() && (loading || state.has_plugin("paseo-cleanup")),
-                Some("paseo-cleanup"),
+                state.use_builtin_cleanup() && (loading || state.has_plugin("cleanup")),
+                Some("cleanup"),
             ),
             Page::Processes => (state.config.builtin_plugin_uis.use_resources(), None),
             _ => (page.is_available(state), None),
@@ -2314,8 +2314,8 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions
             .filter(|(plugin_id, _)| {
                 state.lists_compiled(plugin_id)
                     && !matches!(
-                        *plugin_id,
-                        "better-paseo" | "paseo-subscriptions" | "paseo-alias" | "paseo-cleanup"
+                        crate::plugins::canonical_plugin_id(plugin_id),
+                        "better-paseo" | "subscriptions" | "alias" | "cleanup"
                     )
             })
             .filter_map(|(plugin_id, out)| {

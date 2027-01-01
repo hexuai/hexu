@@ -566,7 +566,7 @@ pub struct AppState {
     /// Per-agent provider switches staged in the composer until the next send.
     pub staged_switches: HashMap<String, StagedProviderSwitch>,
 
-    // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
+    // Native plugin state (subscriptions, alias, cleanup)
     pub plugins: Vec<PluginListItem>,
     pub plugins_listed: bool,
     pub plugins_revision: u64,
@@ -643,7 +643,7 @@ pub struct AppState {
     pub yolo_until: Option<i64>,
     /// Shows the warning dialog before turning YOLO mode on.
     pub yolo_confirm_open: bool,
-    /// What the `paseo-yolo` plugin approves by itself on this daemon, once it answered.
+    /// What the `yolo` plugin approves by itself on this daemon, once it answered.
     pub yolo_plugin: Option<YoloPlugin>,
     /// An answer from the keyboard, until the card of the request takes it.
     pub approval_key: Option<ApprovalKey>,
@@ -1415,12 +1415,12 @@ impl AppState {
             ActiveView::Schedules => return self.refresh_schedules_if_due(),
             ActiveView::ImportSessions => return self.session_import.refresh(),
             ActiveView::Subscriptions => (
-                "paseo-subscriptions",
+                self.resolve_plugin_id("subscriptions"),
                 "subscriptions.state",
                 serde_json::json!({ "refreshUsage": false }),
             ),
             ActiveView::Aliases => (
-                "paseo-alias",
+                self.resolve_plugin_id("alias"),
                 "settings.aliases.read",
                 serde_json::json!({}),
             ),

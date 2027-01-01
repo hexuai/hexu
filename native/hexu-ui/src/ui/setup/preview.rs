@@ -247,8 +247,8 @@ const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
     ("better-paseo", "Tasks"),
     ("hexu-ui-schedules", "Schedules"),
     ("hexu-ui-skills", "Skills"),
-    ("paseo-subscriptions", "Subscriptions"),
-    ("paseo-alias", "Aliases"),
+    ("subscriptions", "Subscriptions"),
+    ("alias", "Aliases"),
     ("hexu-ui-resources", "Resources"),
     ("paseo-statistics", "Statistics"),
     ("hexu-ui-agent-graph", "Agent graph"),
@@ -256,11 +256,11 @@ const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
     ("hive", "Hive"),
     ("hexu-ui-map", "Map"),
     ("hexu-ui-sweep", "Sweep"),
-    ("paseo-cleanup", "Cleanup"),
-    ("paseo-yolo", "YOLO mode"),
+    ("cleanup", "Cleanup"),
+    ("yolo", "YOLO mode"),
     ("hexu-ui-import-sessions", "Import"),
     ("hexu-ui-bug-reports", "Bug reports"),
-    ("paseo-visual-ask", "Visual Ask"),
+    ("visual-ask", "Visual Ask"),
 ];
 
 fn preview_tool_counts(d: &AppConfig) -> (usize, usize) {

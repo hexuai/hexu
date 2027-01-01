@@ -41,7 +41,7 @@ impl AppState {
         let folders: std::collections::BTreeSet<String> = folders.filter(|folder| !folder.is_empty()).collect();
         if !folders.is_empty() {
             self.send_cmd(UiCommand::PluginRpc {
-                plugin_id: "paseo-cleanup".into(),
+                plugin_id: self.resolve_plugin_id("cleanup"),
                 method: "cleanup.missing_paths".into(),
                 input: json!({ "paths": folders }),
             });
@@ -151,7 +151,7 @@ impl AppState {
         self.cleanup.scan_deadline = Some(Instant::now() + Duration::from_secs(30));
         if self.cleanup.scanning {
             self.send_cmd(UiCommand::PluginRpc {
-                plugin_id: "paseo-cleanup".into(),
+                plugin_id: self.resolve_plugin_id("cleanup"),
                 method: "stuck.list".into(),
                 input: json!({ "agents": scan_agents }),
             });

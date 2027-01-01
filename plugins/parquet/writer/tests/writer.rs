@@ -9,7 +9,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("paseo-parquet-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hexu-parquet-{name}-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -22,7 +22,7 @@ impl Drop for Folder {
 }
 
 fn start(dir: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_paseo-parquet"))
+    Command::new(env!("CARGO_BIN_EXE_hexu-parquet"))
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())

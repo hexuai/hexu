@@ -829,7 +829,7 @@ jobs:
               fi
               candidate=$(readlink -f "$prefix/bin/hexud")
             fi
-            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-manager paseo-subscriptions paseo-yolo sortie; do
+            for plugin in alias cleanup cua-driver daybreak manager parquet sortie subscriptions visual-ask yolo; do
               test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
               test -f "$paseo_home/plugins/$plugin/.hexu-bundled"
             done

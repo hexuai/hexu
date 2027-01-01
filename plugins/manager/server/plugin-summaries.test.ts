@@ -88,8 +88,8 @@ describe("plugin summary contract discovery and listing", () => {
 
     const paseo = makeFakePaseo({
       plugins: {
-        "paseo-yolo": { enabled: true },
-        "paseo-cleanup": { enabled: false },
+        yolo: { enabled: true },
+        cleanup: { enabled: false },
         "acme-metrics": { enabled: true, path: customDir },
         "bad-plugin": { enabled: true, path: badDir },
       },
@@ -107,13 +107,13 @@ describe("plugin summary contract discovery and listing", () => {
     const ids = (result.declarations ?? []).map((d) => d.id);
     expect(ids).toEqual([
       "acme-metrics",
+      "alias",
+      "cleanup",
       "cua-driver",
-      "paseo-alias",
-      "paseo-cleanup",
-      "paseo-daybreak",
-      "paseo-subscriptions",
-      "paseo-yolo",
+      "daybreak",
       "sortie",
+      "subscriptions",
+      "yolo",
     ]);
     const custom = result.declarations!.find((d) => d.id === "acme-metrics")!;
     expect(custom).toMatchObject({
@@ -126,8 +126,8 @@ describe("plugin summary contract discovery and listing", () => {
       hasAdapter: false,
       rpcMethod: MANAGER_SUMMARY_RPC_NAME,
     });
-    expect(result.declarations!.find((d) => d.id === "paseo-cleanup")!.enabled).toBe(false);
-    expect(result.declarations!.find((d) => d.id === "paseo-yolo")!.enabled).toBe(true);
+    expect(result.declarations!.find((d) => d.id === "cleanup")!.enabled).toBe(false);
+    expect(result.declarations!.find((d) => d.id === "yolo")!.enabled).toBe(true);
     expect(result.declarations!.find((d) => d.id === "sortie")!.enabled).toBeNull();
   });
 
@@ -135,10 +135,10 @@ describe("plugin summary contract discovery and listing", () => {
     const prev = process.env.PASEO_HOME;
     delete process.env.PASEO_HOME;
     try {
-      expect(resolvePaseoHome({ dataDir: "/opt/paseo/plugin-data/paseo-manager" })).toBe(
+      expect(resolvePaseoHome({ dataDir: "/opt/paseo/plugin-data/manager" })).toBe(
         "/opt/paseo",
       );
-      expect(resolvePaseoHome({ paseoHome: "/custom/home", dataDir: "/opt/paseo/plugin-data/paseo-manager" })).toBe(
+      expect(resolvePaseoHome({ paseoHome: "/custom/home", dataDir: "/opt/paseo/plugin-data/manager" })).toBe(
         "/custom/home",
       );
     } finally {
@@ -154,20 +154,20 @@ describe("standard manager.summary RPC precedence and isolation", () => {
     const calls: string[] = [];
     const rpcCaller: PluginRpcCaller = async (pluginId, method) => {
       calls.push(`${pluginId}:${method}`);
-      if (pluginId === "paseo-yolo" && method === "manager.summary") {
+      if (pluginId === "yolo" && method === "manager.summary") {
         return {
           version: 1,
-          id: "paseo-yolo",
+          id: "yolo",
           description: "Live YOLO summary",
           status: "ok",
           dataAt: "2026-12-30T11:59:00.000Z",
           summary: { enabled: true, approvedCount: 7 },
         };
       }
-      if (pluginId === "paseo-cleanup" && method === "manager.summary") {
+      if (pluginId === "cleanup" && method === "manager.summary") {
         return {
           version: 1,
-          id: "paseo-cleanup",
+          id: "cleanup",
           description: "Cleanup summary",
           status: "unavailable",
           dataAt: null,
@@ -181,7 +181,7 @@ describe("standard manager.summary RPC precedence and isolation", () => {
       { action: "read" },
       { paseo: makeFakePaseo(), paseoHome: home, rpcCaller, now: FIXED_NOW },
     );
-    const yolo = res.summaries!.find((s) => s.id === "paseo-yolo")!;
+    const yolo = res.summaries!.find((s) => s.id === "yolo")!;
     expect(yolo).toMatchObject({
       status: "ok",
       source: "plugin_rpc",
@@ -189,10 +189,10 @@ describe("standard manager.summary RPC precedence and isolation", () => {
       dataAt: "2026-12-30T11:59:00.000Z",
       summary: { enabled: true, approvedCount: 7 },
     });
-    expect(calls).toContain("paseo-yolo:manager.summary");
-    expect(calls).not.toContain("paseo-yolo:yolo.status");
+    expect(calls).toContain("yolo:manager.summary");
+    expect(calls).not.toContain("yolo:yolo.status");
 
-    const cleanup = res.summaries!.find((s) => s.id === "paseo-cleanup")!;
+    const cleanup = res.summaries!.find((s) => s.id === "cleanup")!;
     expect(cleanup).toMatchObject({
       status: "unavailable",
       source: "plugin_rpc",
@@ -200,7 +200,7 @@ describe("standard manager.summary RPC precedence and isolation", () => {
       reason: "Transcript store locked.",
     });
     expect(cleanup.summary).toBeUndefined();
-    expect(calls).not.toContain("paseo-cleanup:stuck.list");
+    expect(calls).not.toContain("cleanup:stuck.list");
   });
 
   test("isolates failing, timing-out, oversized, malformed, and id-mismatched plugins", async () => {
@@ -319,12 +319,12 @@ describe("standard manager.summary RPC precedence and isolation", () => {
     }
 
     const missing = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-yolo" },
+      { action: "read", pluginId: "yolo" },
       { paseo: makeFakePaseo(), paseoHome: home, now: FIXED_NOW },
     );
     expect(missing.summaries).toHaveLength(1);
     expect(missing.summaries![0]).toMatchObject({
-      id: "paseo-yolo",
+      id: "yolo",
       status: "unavailable",
       untrusted: true,
     });
@@ -341,9 +341,9 @@ describe("standard manager.summary RPC precedence and isolation", () => {
 
     const paseo = makeFakePaseo({
       invokePluginRpc: async (pluginId, method) => {
-        if (pluginId === "paseo-alias" && method === "manager.summary") {
+        if (pluginId === "alias" && method === "manager.summary") {
           return {
-            id: "paseo-alias",
+            id: "alias",
             description: "Alias via runtime invokePluginRpc",
             status: "ok",
             dataAt: "2026-12-30T11:50:00.000Z",
@@ -354,7 +354,7 @@ describe("standard manager.summary RPC precedence and isolation", () => {
       },
     });
     const ok = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-alias" },
+      { action: "read", pluginId: "alias" },
       { paseo, now: FIXED_NOW },
     );
     expect(ok.summaries![0]).toMatchObject({
@@ -417,7 +417,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
     const home = makeTempDir();
     const rpcCaller: PluginRpcCaller = async (pluginId, method) => {
       if (method === "manager.summary") throw new Error("unsupported");
-      if (pluginId === "paseo-yolo" && method === "yolo.status") {
+      if (pluginId === "yolo" && method === "yolo.status") {
         return {
           enabled: true,
           armedAt: 1767090000000,
@@ -441,7 +441,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       throw new Error("unexpected");
     };
     const fromRpc = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-yolo" },
+      { action: "read", pluginId: "yolo" },
       { paseo: makeFakePaseo(), paseoHome: home, rpcCaller, now: FIXED_NOW },
     );
     expect(fromRpc.summaries![0]).toMatchObject({
@@ -464,7 +464,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       expiresAt: 1767093600000,
     });
     const fromFile = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-yolo" },
+      { action: "read", pluginId: "yolo" },
       { paseo: makeFakePaseo(), paseoHome: home, now: FIXED_NOW },
     );
     expect(fromFile.summaries![0]).toMatchObject({
@@ -478,7 +478,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
   test("Cleanup calls stuck.list RPC, counts all subagents, omits descriptions, and returns unavailable without RPC", async () => {
     const home = makeTempDir();
     const noRpc = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-cleanup" },
+      { action: "read", pluginId: "cleanup" },
       { paseo: makeFakePaseo(), paseoHome: home, now: FIXED_NOW },
     );
     expect(noRpc.summaries![0]!.status).toBe("unavailable");
@@ -512,7 +512,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       };
     };
     const res = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-cleanup" },
+      { action: "read", pluginId: "cleanup" },
       { paseo, paseoHome: home, rpcCaller, now: FIXED_NOW },
     );
     expect(res.summaries![0]).toMatchObject({
@@ -540,7 +540,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       },
     });
     const res = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-alias" },
+      { action: "read", pluginId: "alias" },
       { paseo: makeFakePaseo(), paseoHome: home, now: FIXED_NOW },
     );
     expect(res.summaries![0]).toMatchObject({
@@ -583,7 +583,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       ],
     });
     const res = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-daybreak" },
+      { action: "read", pluginId: "daybreak" },
       { paseo, now: FIXED_NOW },
     );
     expect(res.summaries![0]).toMatchObject({
@@ -714,7 +714,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       };
     };
     const fromRpc = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-subscriptions" },
+      { action: "read", pluginId: "subscriptions" },
       { paseo: makeFakePaseo(), paseoHome: home, rpcCaller, now: FIXED_NOW },
     );
     expect(fromRpc.summaries![0]).toMatchObject({
@@ -757,7 +757,7 @@ describe("built-in read-only adapters for all 7 plugins", () => {
       bindings: { a1: {} },
     });
     const fromFile = await runPluginSummariesAction(
-      { action: "read", pluginId: "paseo-subscriptions" },
+      { action: "read", pluginId: "subscriptions" },
       { paseo: makeFakePaseo(), paseoHome: home, now: FIXED_NOW },
     );
     expect(fromFile.summaries![0]).toMatchObject({

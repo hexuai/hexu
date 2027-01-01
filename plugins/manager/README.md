@@ -1,4 +1,4 @@
-# Paseo Manager
+# Manager
 
 Operates workspaces, agents, schedules, and live hexu controls from a persistent chat (`hexu` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/hexu-ui.md#manager) for the shortcut and attachment review.
 

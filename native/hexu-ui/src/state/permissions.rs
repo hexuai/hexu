@@ -13,7 +13,7 @@ pub(crate) struct PendingPermissionResponse {
     pub request: AgentPermissionRequest,
 }
 
-/// What `paseo-yolo` answers about itself.
+/// What `yolo` answers about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct YoloPlugin {
@@ -124,10 +124,14 @@ impl AppState {
         }
     }
 
-    /// Asks the `paseo-yolo` plugin whether it approves requests on the daemon.
+    /// Asks the `yolo` plugin whether it approves requests on the daemon.
     pub fn ask_yolo_plugin(&self, method: &str) {
-        if self.has_plugin("paseo-yolo") {
-            self.send_cmd(UiCommand::PluginRpc { plugin_id: "paseo-yolo".into(), method: method.into(), input: json!({}) });
+        if self.has_plugin("yolo") {
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: self.resolve_plugin_id("yolo"),
+                method: method.into(),
+                input: json!({}),
+            });
         }
     }
 

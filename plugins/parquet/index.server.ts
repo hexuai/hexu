@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -72,7 +73,12 @@ export function idsOf(event: unknown): { agentId: string; workspaceId: string; t
 }
 
 export default async function contribute(server: PluginServerContext) {
-  const program = process.env.PASEO_PARQUET_WRITER || join(homedir(), ".local", "bin", "paseo-parquet");
+  const defaultBin = join(homedir(), ".local", "bin", "hexu-parquet");
+  const legacyBin = join(homedir(), ".local", "bin", "paseo-parquet");
+  const program =
+    process.env.HEXU_PARQUET_WRITER ||
+    process.env.PASEO_PARQUET_WRITER ||
+    (existsSync(defaultBin) ? defaultBin : existsSync(legacyBin) ? legacyBin : defaultBin);
   const line = (source: string, kind: string, event: unknown, ids: Fields = {}) =>
     `${JSON.stringify({
       eventId: randomUUID(),

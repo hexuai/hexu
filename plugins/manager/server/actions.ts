@@ -294,11 +294,15 @@ async function ensureManagerAgentInner(
       : undefined;
     if (!existing || existing.status === "closed" || existing.archivedAt) {
       const candidates = await listRawAgents(paseo);
-      const candidate = candidates.find((agent) =>
-        agent.cwd === store.agentDirectory &&
-        agent.status !== "closed" && !agent.archivedAt &&
-        (agent.labels as Record<string, unknown> | undefined)?.role === MANAGER_PLUGIN_ID
-      );
+      const candidate = candidates.find((agent) => {
+        const role = (agent.labels as Record<string, unknown> | undefined)?.role;
+        return (
+          agent.cwd === store.agentDirectory &&
+          agent.status !== "closed" &&
+          !agent.archivedAt &&
+          (role === MANAGER_PLUGIN_ID || role === "paseo-manager")
+        );
+      });
       existing = typeof candidate?.id === "string"
         ? (await paseo.agents.ref(candidate.id).refresh())?.agent
         : undefined;
@@ -361,7 +365,7 @@ async function ensureManagerAgentInner(
       role: MANAGER_PLUGIN_ID,
     },
     metadata: {
-      "paseo-manager": {
+      [MANAGER_PLUGIN_ID]: {
         role: "manager",
         version: 1,
       },

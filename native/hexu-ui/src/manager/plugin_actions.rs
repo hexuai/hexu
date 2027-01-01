@@ -54,7 +54,7 @@ fn allowed(plugin: &str, id: &str) -> bool {
     match plugin {
         "sortie" => method != "manager.open",
         "cua-driver" => !matches!(method, "control" | "send_input" | "desktop_wire" | "capture_preview"),
-        "paseo-subscriptions" => ![
+        "subscriptions" | "paseo-subscriptions" => ![
             "subscriptions.login.",
             "subscriptions.accounts.api.",
             "subscriptions.accounts.azure.",
@@ -248,13 +248,13 @@ impl AppState {
                     crate::ui::settings::open_plugins_section();
                     self.open_view(ActiveView::Settings);
                 } else {
-                    let view = match id {
-                        "paseo-subscriptions" => ActiveView::Subscriptions,
-                        "paseo-alias" => ActiveView::Aliases,
-                        "paseo-cleanup" => ActiveView::Cleanup,
-                        "paseo-yolo" => ActiveView::Yolo,
+                    let view = match crate::plugins::canonical_plugin_id(id) {
+                        "subscriptions" => ActiveView::Subscriptions,
+                        "alias" => ActiveView::Aliases,
+                        "cleanup" => ActiveView::Cleanup,
+                        "yolo" => ActiveView::Yolo,
                         "better-paseo" => ActiveView::BetterPaseoTasks,
-                        "paseo-visual-ask" => ActiveView::VisualAsk,
+                        "visual-ask" => ActiveView::VisualAsk,
                         _ => return Err("Plugin has no loaded screen. Use settings or list."),
                     };
                     self.open_view(view);

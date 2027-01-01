@@ -369,7 +369,7 @@ describe("stageBundledPlugins", () => {
     expect(() => stageBundledPlugins(src, dest)).toThrow(/git submodule update --init/);
   });
 
-  test("stages repository bundled plugins including paseo-manager without test files and seeds enabled by default", () => {
+  test("stages repository bundled plugins including manager and parquet without test files and seeds defaults", () => {
     const root = makeRoot();
     const releaseDir = join(root, "release-repo");
     const dest = join(releaseDir, "plugins");
@@ -377,8 +377,9 @@ describe("stageBundledPlugins", () => {
     const repoPluginsDir = resolve(import.meta.dir, "..", "plugins");
     const staged = stageBundledPlugins(repoPluginsDir, dest);
 
-    expect(staged).toContain("paseo-manager");
-    const manager = join(dest, "paseo-manager");
+    expect(staged).toContain("manager");
+    expect(staged).toContain("parquet");
+    const manager = join(dest, "manager");
     const runtime = readdirSync(manager, { recursive: true })
       .filter((name) => statSync(join(manager, name)).isFile())
       .map((name) => name.replaceAll("\\", "/"))
@@ -387,16 +388,18 @@ describe("stageBundledPlugins", () => {
     expect(readFileSync(manifest, "utf8").trim().split(/\r?\n/)).toEqual(runtime);
     expect(staged).toContain("sortie");
     expect(staged).toContain("cua-driver");
-    expect(existsSync(join(dest, "paseo-manager", "paseo-plugin.json"))).toBe(true);
-    expect(existsSync(join(dest, "paseo-manager", "index.server.ts"))).toBe(true);
-    expect(existsSync(join(dest, "paseo-manager", "server", "store.ts"))).toBe(true);
-    expect(existsSync(join(dest, "paseo-manager", "server", "manager.test.ts"))).toBe(false);
+    expect(existsSync(join(dest, "manager", "paseo-plugin.json"))).toBe(true);
+    expect(existsSync(join(dest, "manager", "index.server.ts"))).toBe(true);
+    expect(existsSync(join(dest, "manager", "server", "store.ts"))).toBe(true);
+    expect(existsSync(join(dest, "manager", "server", "manager.test.ts"))).toBe(false);
 
     const synced = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-hexu-manager" });
-    expect(synced.seeded).toContain("paseo-manager");
+    expect(synced.seeded).toContain("manager");
+    expect(synced.seeded).toContain("parquet");
     const cfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8"));
     expect(cfg.pluginsEnabled).toBe(true);
-    expect(cfg.plugins["paseo-manager"].enabled).toBe(true);
+    expect(cfg.plugins["manager"].enabled).toBe(true);
+    expect(cfg.plugins["parquet"].enabled).toBe(false);
   }, 15_000);
 });
 

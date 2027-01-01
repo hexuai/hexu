@@ -100,7 +100,7 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
                 None => String::new(),
             };
             let text = format!(
-                "The paseo-yolo plugin approves requests of every agent on this daemon, for all apps.{end}"
+                "The yolo plugin approves requests of every agent on this daemon, for all apps.{end}"
             );
             notice(ui, &p, Icon::Zap, Tone::Warning, &text);
             ui.add_space(8.0);
@@ -1027,7 +1027,7 @@ mod tests {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 720.0)));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| show_yolo_screen(ui, state));
             out.textures_delta.clear();
-            let has = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("paseo-yolo plugin")));
+            let has = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("yolo plugin")));
             out.drop_without_applying_deltas();
             has
         };

@@ -827,7 +827,7 @@ pub(super) fn apply_account_action(state: &mut AppState, account_id: String, act
     state.account_changes.in_flight_mutations += 1;
     state.subscriptions_revision = state.subscriptions_revision.wrapping_add(1);
     state.send_cmd(UiCommand::PluginRpc {
-        plugin_id: "paseo-subscriptions".into(),
+        plugin_id: state.resolve_plugin_id("subscriptions"),
         method: format!("subscriptions.accounts.{method}"),
         input,
     });
@@ -1706,7 +1706,7 @@ fn purge_agent(state: &mut AppState, agent_id: &str) {
         running: agent.running,
     };
     state.send_cmd(UiCommand::PluginRpc {
-        plugin_id: "paseo-cleanup".into(),
+        plugin_id: state.resolve_plugin_id("cleanup"),
         method: "stuck.purge".into(),
         input: json!({ "agent": scan, "taskIds": task_ids }),
     });

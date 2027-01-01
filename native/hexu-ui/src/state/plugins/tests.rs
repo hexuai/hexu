@@ -587,7 +587,7 @@ fn cleanup_routes_sessions_to_their_scanner() {
         .into_iter()
         .find_map(|cmd| match cmd {
             UiCommand::PluginRpc { plugin_id, method, input }
-                if plugin_id == "paseo-cleanup" && method == "stuck.list" =>
+                if plugin_id == "cleanup" && method == "stuck.list" =>
             {
                 Some(input)
             }
@@ -703,8 +703,73 @@ fn disabling_plugin_ui_components_uses_builtin_when_available_and_keeps_daemon_p
     let json = serde_json::to_string(&state.config).expect("serialize config");
     let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
     assert!(parsed.disabled_plugin_uis.contains("windows-2000-theme"));
-    assert!(parsed.disabled_plugin_uis.contains("paseo-alias"));
-    assert!(!parsed.disabled_plugin_uis.contains("paseo-daybreak"));
+    assert!(parsed.disabled_plugin_uis.contains("alias"));
+    assert!(parsed.is_plugin_ui_disabled("paseo-alias"));
+    assert!(!parsed.is_plugin_ui_disabled("daybreak"));
+    assert!(!parsed.is_plugin_ui_disabled("paseo-daybreak"));
+}
+
+#[test]
+fn legacy_paseo_prefixed_daemon_plugins_and_config_remain_compatible() {
+    use crate::config::PluginUiMode;
+    use crate::plugins::PluginListItem;
+
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::Light,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    for legacy in [
+        "paseo-alias",
+        "paseo-cleanup",
+        "paseo-daybreak",
+        "paseo-manager",
+        "paseo-subscriptions",
+        "paseo-visual-ask",
+        "paseo-yolo",
+    ] {
+        state.plugins.push(PluginListItem {
+            id: legacy.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+    }
+    for (canonical, legacy) in [
+        ("alias", "paseo-alias"),
+        ("cleanup", "paseo-cleanup"),
+        ("daybreak", "paseo-daybreak"),
+        ("manager", "paseo-manager"),
+        ("subscriptions", "paseo-subscriptions"),
+        ("visual-ask", "paseo-visual-ask"),
+        ("yolo", "paseo-yolo"),
+    ] {
+        assert!(state.has_plugin(canonical), "expected legacy {legacy} to satisfy {canonical}");
+        assert!(state.has_plugin(legacy));
+        assert_eq!(state.resolve_plugin_id(canonical), legacy);
+    }
+
+    // Once a daemon serves canonical IDs, canonical takes precedence.
+    state.plugins.push(PluginListItem {
+        id: "subscriptions".into(),
+        enabled: true,
+        status: "running".into(),
+        ..Default::default()
+    });
+    assert_eq!(state.resolve_plugin_id("subscriptions"), "subscriptions");
+
+    // Legacy config.json containing `paseo-alias` in disabled_plugin_uis still disables `alias`.
+    let mut cfg = AppConfig::default();
+    cfg.builtin_plugin_uis.aliases = false;
+    cfg.disabled_plugin_uis.insert("paseo-alias".into());
+    assert_eq!(cfg.plugin_ui_mode("alias"), PluginUiMode::Off);
+    assert_eq!(cfg.plugin_ui_mode("paseo-alias"), PluginUiMode::Off);
+    cfg.set_plugin_ui_mode("alias", PluginUiMode::Plugin);
+    assert!(!cfg.is_plugin_ui_disabled("alias"));
+    assert!(!cfg.disabled_plugin_uis.contains("paseo-alias"));
 }
 
 #[test]
@@ -882,7 +947,7 @@ fn subscriptions_usage_refresh_tracks_in_flight_state_across_pings_errors_and_di
     assert!(matches!(
         &cmds[0],
         UiCommand::PluginRpc { plugin_id, method, input }
-            if plugin_id == "paseo-subscriptions"
+            if plugin_id == "subscriptions"
                 && method == "subscriptions.state"
                 && input.get("refreshUsage").and_then(|v| v.as_bool()) == Some(true)
     ));

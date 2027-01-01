@@ -23,27 +23,35 @@ const AUX_ALIASES: u8 = 1 << 6;
 pub(super) const PLUGIN_BOOTSTRAP: u8 = AUX_PLUGINS | AUX_SUBSCRIPTIONS | AUX_ALIASES;
 
 pub(super) fn plugin_bootstrap(requests: &mut Requests, plugins: &[PluginListItem]) -> Vec<String> {
+    requests.manager_plugin_id = plugins
+        .iter()
+        .find(|plugin| plugin.is_running(crate::manager::PLUGIN))
+        .map(|plugin| plugin.id.clone());
     let mut out = Vec::new();
-    for (bit, id, method) in [
-        (AUX_SUBSCRIPTIONS, "paseo-subscriptions", "subscriptions.state"),
-        (AUX_ALIASES, "paseo-alias", "settings.aliases.read"),
+    for (bit, canonical_id, method) in [
+        (AUX_SUBSCRIPTIONS, "subscriptions", "subscriptions.state"),
+        (AUX_ALIASES, "alias", "settings.aliases.read"),
     ] {
-        if !plugins.iter().any(|plugin| plugin.is_running(id)) {
+        let Some(actual_id) = plugins
+            .iter()
+            .find(|plugin| plugin.is_running(canonical_id))
+            .map(|plugin| plugin.id.as_str())
+        else {
             requests.aux_bootstrap_done &= !bit;
             continue;
-        }
+        };
         if requests.aux_bootstrap_done & bit != 0 {
             continue;
         }
         requests.aux_bootstrap_done |= bit;
         let request_id = next_req_id("prpc");
         requests.plugin_rpcs.insert(request_id.clone(), PluginRpcRequest {
-            plugin_id: id.into(),
+            plugin_id: actual_id.into(),
             method: method.into(),
             refresh_usage: false,
         });
         let input = if bit == AUX_SUBSCRIPTIONS { json!({ "refreshUsage": false }) } else { json!({}) };
-        out.push(build_plugin_rpc_invoke(&request_id, id, method, input));
+        out.push(build_plugin_rpc_invoke(&request_id, actual_id, method, input));
     }
     out
 }

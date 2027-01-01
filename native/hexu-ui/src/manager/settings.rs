@@ -1064,7 +1064,7 @@ mod tests {
     /// The Manager plugin tells the model these keys and values, so that it does not list them first.
     #[test]
     fn the_quick_settings_of_the_plugin_exist() {
-        let source = include_str!("../../../../plugins/paseo-manager/shared/quick-tools.ts");
+        let source = include_str!("../../../../plugins/manager/shared/quick-tools.ts");
         let (_, list) = source.split_once("QUICK_SETTINGS").expect("the list");
         let rows = local_rows(&local_document(&AppConfig::default(), false), &[], "");
         let mut seen = 0;

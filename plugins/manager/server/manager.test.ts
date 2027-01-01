@@ -92,8 +92,8 @@ function createFakePaseo(overrides: {
     pluginsEnabled: overrides.pluginsEnabled ?? true,
     plugins: overrides.plugins ?? {
       sortie: { source: "directory", path: "/tmp/plugins/sortie", enabled: true },
-      "paseo-yolo": { source: "directory", path: "/tmp/plugins/paseo-yolo", enabled: false },
-      "paseo-manager": { source: "directory", path: "/tmp/plugins/paseo-manager", enabled: true },
+      "yolo": { source: "directory", path: "/tmp/plugins/yolo", enabled: false },
+      "manager": { source: "directory", path: "/tmp/plugins/manager", enabled: true },
       "core-auth": { source: "directory", path: "/tmp/plugins/core-auth", enabled: true, required: true },
     },
   };
@@ -703,7 +703,7 @@ describe("Manager agent persistence and UI bridge", () => {
     const managerDir = path.join(dir, "manager");
     expect(fake.createdAgents[0]).toMatchObject({
       workspaceId: null,
-      opts: { cwd: managerDir, labels: { role: "paseo-manager" } },
+      opts: { cwd: managerDir, labels: { role: "manager" } },
     });
     expect(statSync(managerDir).isDirectory()).toBe(true);
     if (process.platform !== "win32") {
@@ -1102,16 +1102,16 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     ]);
   });
 
-  test("enables and disables plugins safely with guardrails for paseo-manager and required plugins", async () => {
+  test("enables and disables plugins safely with guardrails for manager and required plugins", async () => {
     const bridge = new UiBridge();
     const fake = createFakePaseo();
 
     expect(await setPluginEnabledAction(fake.paseo, bridge, {
-      pluginId: "paseo-yolo", enabled: true,
+      pluginId: "yolo", enabled: true,
     })).toMatchObject({ ok: false, requiresConfirmation: true });
     expect(bridge.pollActions()).toEqual([]);
     const enabledYolo = await setPluginEnabledAction(fake.paseo, bridge, {
-      pluginId: "paseo-yolo",
+      pluginId: "yolo",
       enabled: true,
       confirm: true,
       navigateAndPing: true,
@@ -1125,13 +1125,13 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
         (a) =>
           a.kind === "open_settings" &&
           a.payload.section === "plugins" &&
-          a.payload.target === "settings.plugin.paseo-yolo",
+          a.payload.target === "settings.plugin.yolo",
       ),
     ).toBe(true);
 
     // Self-disable requires confirmation.
     const selfBlocked = await setPluginEnabledAction(fake.paseo, bridge, {
-      pluginId: "paseo-manager",
+      pluginId: "manager",
       enabled: false,
     });
     expect(selfBlocked.ok).toBe(false);
@@ -1255,15 +1255,16 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
 
     const req = {
       agentId: "agent-mgr-1",
-      labels: { role: "paseo-manager" },
+      labels: { role: "manager" },
       metadata: {},
     } as unknown as PluginSessionOpenRequest;
     expect(isManagerAgent(req, null)).toBe(true);
+    expect(isManagerAgent({ agentId: "agent-mgr-legacy", labels: { role: "paseo-manager" }, metadata: {} }, null)).toBe(true);
     expect(isManagerAgent({ agentId: "other", labels: {}, metadata: {} }, "other")).toBe(true);
     expect(isManagerAgent({ agentId: "other", labels: {}, metadata: {} }, "agent-mgr-1")).toBe(false);
 
     const prompt = buildManagerSystemPrompt(["- (sortie) default_vm: Use grok shell"]);
-    expect(prompt).toContain("Paseo Manager");
+    expect(prompt).toContain("persistent Manager");
     expect(prompt).toContain("default_vm");
 
     const tools = buildManagerAgentTools({

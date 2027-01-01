@@ -3819,17 +3819,22 @@ fn discover_worktree_repos(home: &Path, places: &Places, shared: &[PathBuf]) -> 
 
     // 2. Shallow scans of agent worktree roots following `.git` back-pointers.
     let mut roots: Vec<PathBuf> = AGENT_WORKTREE_ROOTS.iter().map(|r| home.join(r)).collect();
-    // Subscription homes: ~/.paseo/paseo-subscriptions/data/homes/*/worktrees and antigravity worktrees.
-    let subs_homes = home.join(".paseo/paseo-subscriptions/data/homes");
-    if let Ok(entries) = std::fs::read_dir(&subs_homes) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.join("worktrees").is_dir() {
-                roots.push(p.join("worktrees"));
-            }
-            let ag_wt = p.join(".gemini/antigravity-cli/worktrees");
-            if ag_wt.is_dir() {
-                roots.push(ag_wt);
+    // Subscription homes: ~/.paseo/{subscriptions,paseo-subscriptions}/data/homes/*/worktrees and antigravity worktrees.
+    for rel in [
+        ".paseo/subscriptions/data/homes",
+        ".paseo/paseo-subscriptions/data/homes",
+    ] {
+        let subs_homes = home.join(rel);
+        if let Ok(entries) = std::fs::read_dir(&subs_homes) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.join("worktrees").is_dir() {
+                    roots.push(p.join("worktrees"));
+                }
+                let ag_wt = p.join(".gemini/antigravity-cli/worktrees");
+                if ag_wt.is_dir() {
+                    roots.push(ag_wt);
+                }
             }
         }
     }

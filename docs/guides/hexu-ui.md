@@ -206,7 +206,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs. Shift-click to keep the current view alongside Manager.
+With `manager` on, the pinned row sits above the sidebar or vertical tabs. Shift-click to keep the current view alongside Manager.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
@@ -226,7 +226,7 @@ Manager can inspect current settings, open **Execution timeline** or **Auto-opti
 
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
-**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-hexu-requests).
+**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/manager/README.md#action-reference) and [live window access](../../plugins/manager/README.md#live-hexu-requests).
 
 ### Agent profiles
 
@@ -372,7 +372,7 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/hexu-ui-resources.png)
 
-**Cleanup** (`paseo-cleanup`): silent subagents and >1 h agent-spawned processes (excl. MCP; click opens chat), >=7 d idle agents/workspaces, empty projects; archive or remove singly or in bulk (skips pinned/open/busy). Dirty/unmerged worktrees list separately with reasons (cannot archive there). Ending idle agent's subagents reloads; failures stay listed.
+**Cleanup** (`cleanup`): silent subagents and >1 h agent-spawned processes (excl. MCP; click opens chat), >=7 d idle agents/workspaces, empty projects; archive or remove singly or in bulk (skips pinned/open/busy). Dirty/unmerged worktrees list separately with reasons (cannot archive there). Ending idle agent's subagents reloads; failures stay listed.
 
 ## Statistics
 
@@ -406,17 +406,17 @@ Toggle dictation stays on through pauses until you stop it. hexu shows a countdo
 
 ### Plugin controls
 
-See [bundled plugins](daemon.md#bundled-plugins) and [Manager](../../plugins/paseo-manager/README.md).
+See [bundled plugins](daemon.md#bundled-plugins) and [Manager](../../plugins/manager/README.md).
 
-- **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows/disables daemon `paseo-yolo`; UI via row → **Plugin UI** → **Turn on** (compile if prompted).
-- **Aliases** (`paseo-alias`): slash commands (search >=6); keeps text/error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
-- **Daybreak**: **New workspace** + composer **Mode** when `paseo-daybreak` active (supported provider); hover info icon beside **Daybreak unavailable** for key/model details.
+- **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows/disables daemon `yolo`; UI via row → **Plugin UI** → **Turn on** (compile if prompted).
+- **Aliases** (`alias`): slash commands (search >=6); keeps text/error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
+- **Daybreak**: **New workspace** + composer **Mode** when `daybreak` active (supported provider); hover info icon beside **Daybreak unavailable** for key/model details.
 - Workspaces nest natively (`nested-workspaces` web-only).
 - **Settings → Experimental**: **Porffor AOT compiled plugins**, **Official daemon plugin catalog** ([Experimental](#find-a-setting)); immediate save; **Turn all off** disables all.
 
 ### Subscriptions
 
-With `paseo-subscriptions` enabled, compare accounts and pick per agent:
+With `subscriptions` enabled, compare accounts and pick per agent:
 
 1. [Reuse local sign-in](#setup-wizard) or **Add account** → provider. Sign in or choose a supported API or cloud credential (API accounts bill by usage).
 2. Cards show sign-in errors, usage % bars, reset times; **Max** marks quota ceiling.

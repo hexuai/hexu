@@ -1,5 +1,5 @@
 {
-  "id": "paseo-parquet",
+  "id": "parquet",
   "name": "Parquet recorder",
   "description": "Records all agent, workspace and session events, conversations included, in local Parquet files.",
   "requirements": { "paseo": ">=0.23.2" }

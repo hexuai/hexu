@@ -4,7 +4,7 @@ export * from "./plugin-summary";
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const MANAGER_PLUGIN_ID = "paseo-manager";
+export const MANAGER_PLUGIN_ID = "manager";
 export const DEFAULT_MANAGER_NAME = "Manager";
 export const MAX_MANAGER_NAME_LENGTH = 40;
 
