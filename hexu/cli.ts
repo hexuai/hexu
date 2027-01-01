@@ -848,7 +848,7 @@ export function schema(path: string[], version?: string): unknown {
     clispec: "0.2",
     name: "hexu",
     version,
-    description: "Installs hexud, the native Paseo daemon of hexu, and runs it.",
+    description: "Installs and runs hexud, hexu's background service. It is experimental and currently runs Paseo.",
     output: { tty: "text", piped: "json" },
     command_layout: "flat",
     global_args: GLOBAL,
@@ -913,7 +913,7 @@ export function help(path: string[], prefix: string): string {
       .join("\n\n");
   }
   return [
-    "hexu installs hexud, its native Paseo daemon, and runs it.",
+    "hexu installs and runs hexud, its background service. It is experimental and currently runs Paseo.",
     "USAGE\n  hexu <command> [options]",
     `EXAMPLES\n${table([
       ["hexu install", "install the latest release"],

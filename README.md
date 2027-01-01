@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | **hexu (`hexu-ui`)** | [![hexu-ui](https://img.shields.io/github/v/release/maci0/hexu?label=hexu-ui&filter=hexu-ui-v*&sort=date)](https://github.com/maci0/hexu/releases) | Native Rust desktop app for Linux, macOS, and Windows (no Electron/WebView). |
 | **`hexu` CLI** | [![hexu](https://img.shields.io/github/v/release/maci0/hexu?label=hexu&filter=hexu-v*&sort=date&color=2b7a78)](https://github.com/maci0/hexu/releases) | Standalone Rust CLI for installs, updates, daemon control, resource limits, SSH, and `hexu doctor`. |
-| **`hexud` daemon** | [![hexud](https://img.shields.io/github/v/release/maci0/hexu?label=hexud&filter=v*-hexu-*&sort=date&color=bd5200)](https://github.com/maci0/hexu/releases) | Optional experimental Paseo daemon compiled ahead of time with Porffor (runs without Node.js). |
+| **`hexud` daemon** | [![hexud](https://img.shields.io/github/v/release/maci0/hexu?label=hexud&filter=v*-hexu-*&sort=date&color=bd5200)](https://github.com/maci0/hexu/releases) | hexu's background service. Optional and experimental. It currently runs Paseo, compiled ahead of time with Porffor (no Node.js). |
 
 <p align="center"><a href="docs/guides/hexu-ui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/hexu-ui-hero-dark.webp"><img src="docs/images/screenshots/hexu-ui-hero-light.webp" alt="hexu-ui with agents grouped by project on the left, a conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>Demo workspace in hexu v0.23.0-tp-6</sub></p>
 

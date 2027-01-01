@@ -2,7 +2,7 @@
   "clispec": "0.2",
   "name": "hexu",
   "version": "",
-  "description": "Installs hexud, the native Paseo daemon of hexu, and runs it.",
+  "description": "Installs and runs hexud, hexu's background service. It is experimental and currently runs Paseo.",
   "output": {
     "tty": "text",
     "piped": "json"
