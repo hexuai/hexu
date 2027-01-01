@@ -140,8 +140,10 @@ fn downloads_trust_the_system_certificates_and_use_a_socks_proxy() {
         .get("http://hexu.invalid/file", true, false)
         .unwrap_err()
         .to_string();
+    // Windows ignores the case of names, so the first spelling that is asked for matches there.
+    let name = if cfg!(windows) { "all_proxy" } else { "ALL_PROXY" };
     assert!(
-        error.contains("ALL_PROXY is not a proxy address"),
+        error.contains(&format!("{name} is not a proxy address")),
         "{error}"
     );
     assert!(!error.contains("secret"), "{error}");
