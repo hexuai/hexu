@@ -1352,7 +1352,7 @@ fn show_appearance_section(
     section_gap(ui);
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
-        let title = "Zen mode";
+        let title = "Zen Mode";
         let detail = "The E-ink theme in shades of grey, with side panels tucked away. Your theme returns when you leave. With motion enabled, panels and incoming replies fade gently.";
         ping_row(ui, "settings.zen_mode", |ui| {
             setting_row(ui, p, title, detail, |ui| {

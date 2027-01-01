@@ -1,4 +1,4 @@
-//! The E-ink theme, and the look of Zen mode: near-black ink on off-white paper, thin lines instead
+//! The E-ink theme, and the look of Zen Mode: near-black ink on off-white paper, thin lines instead
 //! of shadows, and tints so faint that text, signs and shapes carry the meaning.
 
 use crate::highlight::Token;
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn added_and_removed_lines_differ_without_their_hue() {
-        // Zen mode takes the last of the hue away.
+        // Zen Mode takes the last of the hue away.
         let p = eink();
         let grey = |c: Color32| i32::from(c.intensity().mul_add(255.0, 0.5) as u8);
         assert!(grey(p.diff_add_text) - grey(p.diff_del_text) >= 40);

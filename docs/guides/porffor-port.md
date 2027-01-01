@@ -6,7 +6,7 @@ Build native CLI/daemon from pinned sources and compare with Node.js (repo root)
 
 ## Build from source
 
-Requires C/C++ toolchain, `pkg-config`, Node.js >=24, libuv/OpenSSL headers; packaging adds Zig+zstd; hexu-ui adds [desktop prereqs](hexu-ui.md#install-or-build).
+Requires C/C++ toolchain, `pkg-config`, Node.js >=24, libuv/OpenSSL headers; packaging adds Zig+zstd; `hexu-ui` adds [desktop prereqs](hexu-ui.md#install-or-build).
 
 ```sh
 git submodule sync
@@ -17,7 +17,7 @@ make daemon
 make dist
 ```
 
-Outputs `dist/` (`UI=` omits hexu-ui). First build patches `.scratch/porffor/` from [patches/porffor](../../patches/porffor/). Overrides: `PORF` (compiler), `PORFFOR_OPT` (flags), `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](../../.github/workflows/porffor-latest.yml).
+Outputs `dist/` (`UI=` omits `hexu-ui`). First build patches `.scratch/porffor/` from [patches/porffor](../../patches/porffor/). Overrides: `PORF` (compiler), `PORFFOR_OPT` (flags), `PORFFOR_JOBS` (default 4). `make porffor-latest` bumps pin and runs [daily smoke checks](../../.github/workflows/porffor-latest.yml).
 
 ## Record and replay
 

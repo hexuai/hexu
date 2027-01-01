@@ -190,7 +190,7 @@ pub(super) fn show_tab_rail(
             vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
         } else {
             let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
-            let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+            let vibe_resp = IconButton::new(Icon::Disc3, "Vibe Mode. Play music.")
                 .shortcut(&vibe_key)
                 .active(state.vibe.is_running())
                 .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"));
@@ -203,9 +203,9 @@ pub(super) fn show_tab_rail(
         }
         right -= 30.0;
         let zen = if state.config.zen_mode {
-            IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
+            IconButton::new(Icon::Leaf, "Leave Zen Mode").active(true)
         } else {
-            IconButton::new(Icon::Leaf, "Zen mode. Ink on paper and gentle transitions.")
+            IconButton::new(Icon::Leaf, "Zen Mode. Ink on paper and gentle transitions.")
         };
         let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
         if zen

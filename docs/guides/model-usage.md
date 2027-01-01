@@ -1,4 +1,4 @@
-# Model and reasoning usage in hexu-ui
+# Model and reasoning usage in hexu
 
 Model picker displays prices without enabling Fast; reasoning menu shows effort hints beside levels and prices below (hover rates for unit, baseline, conditions).
 

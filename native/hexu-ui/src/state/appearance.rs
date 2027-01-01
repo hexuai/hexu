@@ -124,10 +124,10 @@ impl AppState {
         self.tell_zen_keeps_theme(kind.name());
     }
 
-    /// Zen mode keeps its own look, so a theme picked meanwhile shows only afterwards.
+    /// Zen Mode keeps its own look, so a theme picked meanwhile shows only afterwards.
     fn tell_zen_keeps_theme(&mut self, name: &str) {
         if self.config.zen_mode {
-            self.show_toast(format!("{name} is saved. It shows when you leave Zen mode."));
+            self.show_toast(format!("{name} is saved. It shows when you leave Zen Mode."));
         }
     }
 
@@ -222,7 +222,7 @@ impl AppState {
     }
 
     /// Keeps the colours in step with the picked theme, the system appearance and the loaded
-    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded. Zen mode
+    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded. Zen Mode
     /// shows E-ink instead of the picked theme, which stays as it is saved. A preview goes before both.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         let effective_theme = match &self.command_center.preview_theme {
@@ -244,7 +244,7 @@ impl AppState {
             return;
         }
         let (name, palette) = (theme.name().to_owned(), theme.palette());
-        // Nothing moves in Zen mode, but a frame there must not mix two themes either.
+        // Nothing moves in Zen Mode, but a frame there must not mix two themes either.
         let whole_frames = crate::motion::effect(crate::motion::Effect::ThemeTransition)
             || crate::motion::is_calm()
             || self.config.zen_mode;

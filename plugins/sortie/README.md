@@ -4,7 +4,7 @@ Browse Sortie sessions on selected daemon host (search name/ID/state/backend/pro
 
 ## Install
 
-Needs Paseo 0.22.4+ and `sortie -o json ls` on daemon PATH. Enable **Settings → Plugins**, then on daemon host from repo root: `paseo plugin install "$PWD/plugins/sortie"`. Open sidebar **Sortie**. hexu-ui: **Settings → Plugins → Compiled plugins → Run compiled plugins**, **Compile all**, **Tools → Sortie**.
+Needs Paseo 0.22.4+ and `sortie -o json ls` on daemon PATH. Enable **Settings → Plugins**, then on daemon host from repo root: `paseo plugin install "$PWD/plugins/sortie"`. Open sidebar **Sortie**. hexu: **Settings → Plugins → Compiled plugins → Run compiled plugins**, **Compile all**, **Tools → Sortie**.
 
 ## Session data
 
@@ -16,7 +16,7 @@ Running sessions sort first; fleet counts follow search filter. Cards show backe
 
 ## Sortie Manager
 
-**Open Sortie Manager** runs `sortie manager` on loopback (free port; stops with plugin), opens signed in (built-in browser in hexu-ui, new tab on web, else system browser; daemon host only). Needs release-pinned Bun (`~/.bun/bin` checked before PATH).
+**Open Sortie Manager** runs `sortie manager` on loopback (free port; stops with plugin), opens signed in (built-in browser in hexu, new tab on web, else system browser; daemon host only). Needs release-pinned Bun (`~/.bun/bin` checked before PATH).
 
 ## Saved logs
 

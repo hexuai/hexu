@@ -145,23 +145,23 @@ fn a_key_and_a_button_turn_zen_mode_on_and_off() {
         let rect = at.unwrap_or_else(|| panic!("no button {name}")).1.bounds().expect("its place");
         Pos2::new((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
     };
-    let on = button(&mut state, "Zen mode");
+    let on = button(&mut state, "Zen Mode");
     click_at(&ctx, &mut state, on);
     assert!(state.config.zen_mode);
     frames_until_rest(&ctx, &mut state);
-    let off = button(&mut state, "Leave Zen mode");
+    let off = button(&mut state, "Leave Zen Mode");
     assert!(off.x > on.x && off.y < on.y, "the button moves from the footer to the top-right bar");
     click_at(&ctx, &mut state, off);
     assert!(!state.config.zen_mode);
     frames_until_rest(&ctx, &mut state);
-    assert_eq!(button(&mut state, "Zen mode"), on, "the button returns to the footer");
+    assert_eq!(button(&mut state, "Zen Mode"), on, "the button returns to the footer");
 
     let keys = || press_with(Key::H, Modifiers::COMMAND | Modifiers::SHIFT);
     run_pass(&ctx, &mut state, keys());
     assert!(state.config.zen_mode);
     state.enter_vibe_mode(&ctx);
     run_pass(&ctx, &mut state, keys());
-    assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe mode too");
+    assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe Mode too");
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
     let sidebar_right = inset + state.left_sidebar_width;
 
     // With sidebar visible, both Zen and Vibe sit in the bottom-left sidebar footer, not the top bar.
-    let zen_btns = buttons_matching(&mut state, "Zen mode");
+    let zen_btns = buttons_matching(&mut state, "Zen Mode");
     assert_eq!(zen_btns.len(), 1, "expected exactly one Zen button: {zen_btns:?}");
     let zen_rect = zen_btns[0].1;
     assert!(
@@ -208,7 +208,7 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
     );
     assert!(zen_rect.top() > bar_top + BAR_HEIGHT, "Zen button must not be in top bar");
 
-    let vibe_btns = buttons_matching(&mut state, "Vibe mode");
+    let vibe_btns = buttons_matching(&mut state, "Vibe Mode");
     assert_eq!(vibe_btns.len(), 1, "expected exactly one Vibe button: {vibe_btns:?}");
     let vibe_rect = vibe_btns[0].1;
     assert!(
@@ -217,20 +217,20 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
     );
     assert!(vibe_rect.top() > bar_top + BAR_HEIGHT, "Vibe button must not be in top bar");
 
-    // Clicking the footer Vibe button enters Vibe mode; minimizing morphs it in-place without duplication.
+    // Clicking the footer Vibe button enters Vibe Mode; minimizing morphs it in-place without duplication.
     click_at(&ctx, &mut state, vibe_rect.center());
     assert!(state.vibe.active);
     state.minimize_vibe_mode(&ctx);
     assert!(state.vibe.minimized);
 
-    let min_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+    let min_vibe_btns = buttons_matching(&mut state, "Vibe Mode");
     assert_eq!(
         min_vibe_btns.len(),
         1,
         "minimized Vibe orb must replace the static footer Vibe button without duplication: {min_vibe_btns:?}"
     );
     assert!(
-        min_vibe_btns[0].0.starts_with("Vibe mode minimized"),
+        min_vibe_btns[0].0.starts_with("Vibe Mode minimized"),
         "expected minimized dock orb label, got {:?}",
         min_vibe_btns[0].0
     );
@@ -240,9 +240,9 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
         "minimized Vibe orb should occupy the exact same footer slot"
     );
 
-    // Exiting Vibe mode restores the static footer Vibe button in the same slot.
+    // Exiting Vibe Mode restores the static footer Vibe button in the same slot.
     state.exit_vibe_mode(&ctx);
-    let restored_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+    let restored_vibe_btns = buttons_matching(&mut state, "Vibe Mode");
     assert_eq!(restored_vibe_btns.len(), 1);
     assert_eq!(restored_vibe_btns[0].1.center(), vibe_rect.center());
 
@@ -250,8 +250,8 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
     state.left_sidebar_width = 220.0;
     let prefixes = [
         "Help and diagnostics",
-        "Zen mode",
-        "Vibe mode",
+        "Zen Mode",
+        "Vibe Mode",
         "YOLO mode",
         "Restart",
         "Refresh",
@@ -311,7 +311,7 @@ fn zen_and_vibe_fall_back_to_top_bar_when_sidebar_is_hidden() {
 
     let bar_top = titlebar::top_offset(&state);
 
-    let zen_btns = buttons_matching(&mut state, "Zen mode");
+    let zen_btns = buttons_matching(&mut state, "Zen Mode");
     assert_eq!(zen_btns.len(), 1, "expected fallback Zen button in top bar: {zen_btns:?}");
     assert!(
         zen_btns[0].1.top() >= bar_top && zen_btns[0].1.bottom() <= bar_top + BAR_HEIGHT + 4.0,
@@ -323,7 +323,7 @@ fn zen_and_vibe_fall_back_to_top_bar_when_sidebar_is_hidden() {
     click_at(&ctx, &mut state, zen_btns[0].1.center());
     assert!(!state.config.zen_mode);
 
-    let vibe_btns = buttons_matching(&mut state, "Vibe mode");
+    let vibe_btns = buttons_matching(&mut state, "Vibe Mode");
     assert_eq!(vibe_btns.len(), 1, "expected fallback Vibe button in top bar: {vibe_btns:?}");
     let vibe_rect = vibe_btns[0].1;
     assert!(
@@ -334,13 +334,13 @@ fn zen_and_vibe_fall_back_to_top_bar_when_sidebar_is_hidden() {
     // Minimizing Vibe while sidebar is hidden replaces the top-bar Vibe button with the dock orb in-place.
     state.enter_vibe_mode(&ctx);
     state.minimize_vibe_mode(&ctx);
-    let min_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+    let min_vibe_btns = buttons_matching(&mut state, "Vibe Mode");
     assert_eq!(
         min_vibe_btns.len(),
         1,
         "minimized Vibe orb must replace fallback top-bar Vibe button without duplication: {min_vibe_btns:?}"
     );
-    assert!(min_vibe_btns[0].0.starts_with("Vibe mode minimized"));
+    assert!(min_vibe_btns[0].0.starts_with("Vibe Mode minimized"));
     assert_eq!(min_vibe_btns[0].1.center(), vibe_rect.center());
 }
 

@@ -368,7 +368,7 @@ impl VibeState {
         self.audio_enabled
     }
 
-    /// Whether the plain panel is shown instead of the record. Zen mode keeps to it.
+    /// Whether the plain panel is shown instead of the record. Zen Mode keeps to it.
     pub fn is_potato(&self) -> bool {
         self.potato || motion::is_calm()
     }
@@ -842,7 +842,7 @@ fn toggle_layout(state: &mut AppState) {
 
 fn toggle_potato(state: &mut AppState) {
     if motion::is_calm() {
-        return state.show_toast(Toast::note("Zen mode keeps Potato mode on"));
+        return state.show_toast(Toast::note("Zen Mode keeps Potato mode on"));
     }
     state.vibe.potato = !state.vibe.potato;
     state.vibe.held_dump = None;
@@ -2454,11 +2454,11 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         x -= 32.0;
         response
     };
-    if button(IconButton::new(Icon::X, "Leave Vibe mode").shortcut("Esc"), "leave").clicked() {
+    if button(IconButton::new(Icon::X, "Leave Vibe Mode").shortcut("Esc"), "leave").clicked() {
         state.exit_vibe_mode(&ctx);
         return;
     }
-    let minimize = button(IconButton::new(Icon::Minimize2, "Minimize Vibe mode. Keep music playing.").shortcut("-"), "minimize");
+    let minimize = button(IconButton::new(Icon::Minimize2, "Minimize Vibe Mode. Keep music playing.").shortcut("-"), "minimize");
     icon_menu(&minimize, state);
     if !state.vibe.active {
         return;
@@ -2821,13 +2821,13 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
     let music_on = state.vibe.is_sound_on() || state.vibe.fading_out.is_some();
     let listening = !closing && orb_listening(state);
     let aria_label = if closing {
-        "Vibe mode closing"
+        "Vibe Mode closing"
     } else if listening {
-        "Vibe mode minimized, microphone listening"
+        "Vibe Mode minimized, microphone listening"
     } else if music_on {
-        "Vibe mode minimized, music playing"
+        "Vibe Mode minimized, music playing"
     } else {
-        "Vibe mode minimized, muted"
+        "Vibe Mode minimized, muted"
     };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), true, aria_label));
 
@@ -2867,11 +2867,11 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
     }
 
     let tip = if closing {
-        "Vibe mode closing. Click to reopen."
+        "Vibe Mode closing. Click to reopen."
     } else if music_on {
-        "Vibe mode minimized (music playing). Click to restore, right-click for menu."
+        "Vibe Mode minimized (music playing). Click to restore, right-click for menu."
     } else {
-        "Vibe mode minimized (muted). Click to restore, right-click for menu."
+        "Vibe Mode minimized (muted). Click to restore, right-click for menu."
     };
     let resp = tooltip(resp, p, tip, None);
 

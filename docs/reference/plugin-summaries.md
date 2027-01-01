@@ -43,7 +43,7 @@ Responses are marked `untrusted: true` and normalized:
 
 ## Initial plugin coverage
 
-| Plugin | `manager.summary` | Built-in fallback | Headless (no hexu-ui) |
+| Plugin | `manager.summary` | Built-in fallback | Headless (no `hexu-ui`) |
 | --- | --- | --- | --- |
 | `cua-driver` | Implemented in plugin | `<PASEO_HOME>/plugin-data/cua-driver/cua-state.json` (omits custom paths; `liveDriverChecked: false`) | Yes (config/takeover) |
 | `sortie` | Implemented in plugin | `listSortieSessions` on daemon host | Yes |

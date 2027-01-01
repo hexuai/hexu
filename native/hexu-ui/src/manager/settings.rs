@@ -901,7 +901,7 @@ impl AppState {
             } else if value == true {
                 self.enter_vibe_mode(ctx);
             } else {
-                return Err("Vibe mode expects a boolean.");
+                return Err("Vibe Mode expects a boolean.");
             }
             return Ok(());
         }

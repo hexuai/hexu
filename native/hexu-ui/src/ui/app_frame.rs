@@ -96,7 +96,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let zen = motion::is_calm();
     state.zen_panels.update(input_snap.now_time, zen, !phone && motion::zen_transition_on());
     let chrome_moving = state.zen_panels.moving(zen);
-    // A theme that is tried out shows its colors in Zen mode too.
+    // A theme that is tried out shows its colors in Zen Mode too.
     let previews = state.command_center.preview_theme.is_some();
     motion::set_desaturation(if previews { 0.0 } else { state.zen_panels.desaturation() });
     state.zen_panels.request_frame(&ctx, zen);

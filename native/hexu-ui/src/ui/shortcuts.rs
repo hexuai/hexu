@@ -291,7 +291,7 @@ fn execute_shortcut_action(
         }
         ShortcutAction::Stroll => {
             if motion::is_calm() {
-                state.show_toast(Toast::note("Zen mode has no paseo"));
+                state.show_toast(Toast::note("Zen Mode has no paseo"));
             } else {
                 stroll::open(ctx);
             }

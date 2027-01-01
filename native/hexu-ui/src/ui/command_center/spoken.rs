@@ -98,8 +98,8 @@ impl Step {
         match self {
             Self::Run(command) => command.label_for(state).to_owned(),
             Self::Set(command, on) => switched(command.menu_label(state), *on),
-            Self::Vibe { on: true, docked: true } => "Vibe mode on, in the dock".to_owned(),
-            Self::Vibe { on, .. } => switched("Vibe mode", *on),
+            Self::Vibe { on: true, docked: true } => "Vibe Mode on, in the dock".to_owned(),
+            Self::Vibe { on, .. } => switched("Vibe Mode", *on),
             Self::Theme(kind) => format!("Theme: {}", kind.name()),
             Self::PluginTheme(id) => format!("Theme: {}", plugin_theme_name(state, id).unwrap_or(id)),
             Self::Setting { key, value } => {

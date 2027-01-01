@@ -438,7 +438,7 @@ pub fn stays_live() {
 }
 
 /// Paints something that looks different in each frame, and stays in `area`. Only this is painted
-/// again while the part around it is kept. Keeps frames coming while it is in view. In Zen mode
+/// again while the part around it is kept. Keeps frames coming while it is in view. In Zen Mode
 /// it is a still picture like everything else.
 pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
     add_moving(painter, area, time, Moves::Anyhow, paint);

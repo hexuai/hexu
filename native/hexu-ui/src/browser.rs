@@ -48,7 +48,7 @@ impl BrowserHostIdentity {
         let host = local_hostname();
         Self {
             instance_id,
-            label: format!("{host} · hexu-ui ({code})"),
+            label: format!("{host} · hexu ({code})"),
         }
     }
 }

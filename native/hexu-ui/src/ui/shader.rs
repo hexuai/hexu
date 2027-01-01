@@ -184,7 +184,7 @@ pub mod offscreen {
         drawn(ctx, render, out, size, ground)
     }
 
-    /// The pixels of a frame that has lost `share` of its colour, as on the way to Zen mode.
+    /// The pixels of a frame that has lost `share` of its colour, as on the way to Zen Mode.
     pub fn pixels_in_zen(ctx: &egui::Context, render: &RenderState, out: egui::FullOutput, size: Vec2, share: f32) -> Vec<u8> {
         let _shades = SHADES.write().unwrap_or_else(|e| e.into_inner());
         egui_wgpu::set_greyscale(share);

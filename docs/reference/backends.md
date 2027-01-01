@@ -1,11 +1,11 @@
-# hexu-ui backends
+# `hexu-ui` backends
 
-Backends connect hexu-ui to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
+Backends connect `hexu-ui` to agent servers. Paseo is the sole built-in backend. This reference specifies `Backend` requirements, omittable features, and Paseo-coupled UI parts.
 
 ## Choose a route
 
-- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with hexu-ui unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
-- **Add hexu-ui backend:** implement Rust `Backend` for a custom protocol → works in hexu-ui builds including it. Covered below.
+- **Speak Paseo protocol:** serve Paseo WebSocket messages (`ws://`/`wss://`) → works with `hexu-ui` unchanged, Paseo apps, and CLI. Prefer for custom servers needing mobile/web access.
+- **Add `hexu-ui` backend:** implement Rust `Backend` for a custom protocol → works in `hexu-ui` builds including it. Covered below.
 
 ## Parts
 

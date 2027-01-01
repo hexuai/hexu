@@ -173,7 +173,7 @@ impl Snapshot {
         }))
     }
 
-    /// Draws the picture of `curtain` once, in the grey that Zen mode has at the moment.
+    /// Draws the picture of `curtain` once, in the grey that Zen Mode has at the moment.
     pub(super) fn bake(curtain: &mut Curtain) -> Result<Self, &'static str> {
         let window = crate::pane::render_state().ok_or("window has no wgpu renderer")?;
         if curtain.screen.min != Pos2::ZERO || window.target_format.is_srgb() || curtain.picture.is_empty() {

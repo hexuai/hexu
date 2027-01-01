@@ -599,7 +599,7 @@ impl Command {
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
-            Self::ToggleZen => "Zen mode",
+            Self::ToggleZen => "Zen Mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
             Self::Density(DensityPreset::Default) => "Layout density: default",
             Self::Density(DensityPreset::Comfortable) => "Layout density: comfortable",
@@ -628,7 +628,7 @@ impl Command {
             Self::LocalDaemonDoctor => "Local daemon: Doctor",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
-            Self::ToggleVibeMode => "Vibe mode",
+            Self::ToggleVibeMode => "Vibe Mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart hexu",
         }

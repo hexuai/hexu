@@ -2,7 +2,7 @@
 
 [Interactive tour](https://hexu.ai/) · [Architecture atlas](https://hexu.ai/architecture/) · [Printable diagrams](research/daemon-atlas/architecture.pdf) · [Quickstart](../README.md#quickstart)
 
-[Getting started](#getting-started) · [hexu-ui](#using-hexu-ui) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
+[Getting started](#getting-started) · [Desktop app](#using-hexu) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
 
 ## Getting started
 
@@ -10,13 +10,13 @@ Choose the path matching what you already run.
 
 | Starting point | Next step |
 | --- | --- |
-| Existing Paseo | [Install hexu-ui](guides/hexu-ui.md#install-or-build), [connect](guides/hexu-ui.md#connect-to-a-daemon), [compare runtimes](guides/hexu-ui.md#daemon-compatibility) |
+| Existing Paseo | [Install hexu](guides/hexu-ui.md#install-or-build), [connect](guides/hexu-ui.md#connect-to-a-daemon), [compare runtimes](guides/hexu-ui.md#daemon-compatibility) |
 | Fresh start | [Setup wizard](guides/hexu-ui.md#setup-wizard) (local daemon + tool) or [shell install](guides/daemon.md#installation) |
 | Try native daemon | [Separate trial](guides/daemon.md#side-by-side-trial), then [migrate from Paseo or Paseo Bun](guides/daemon.md#migrate-from-paseo-or-paseo-bun) |
 | Updating | [Release tracks](releases/releases.md#release-tracks), [independent updates](guides/daemon.md#updates-and-rollback) |
 | iOS or Android | [Pair, direct connect or build mobile client](../native/hexu-ui/mobile/README.md) |
 
-## Using hexu-ui
+## Using hexu
 
 Use the [desktop guide](guides/hexu-ui.md) for setup and shortcuts, or [search Settings](guides/hexu-ui.md#find-a-setting).
 
@@ -27,11 +27,11 @@ Use the [desktop guide](guides/hexu-ui.md) for setup and shortcuts, or [search S
 - [Agent Arena](guides/hexu-ui.md#agent-arena), [Hive](guides/hexu-ui.md#hive)
 - [Model/reasoning usage](guides/model-usage.md): prices, effort hints, [recorded usage](guides/hexu-ui.md#statistics), [budgets](guides/hexu-ui.md#budgets-and-voice)
 - [Processes/cleanup](guides/hexu-ui.md#resources-and-cleanup), [crash reports](guides/hexu-ui.md#bug-reports)
-- [Dictation](guides/hexu-ui.md#budgets-and-voice), [notifications/shortcuts](guides/hexu-ui.md#find-a-setting), [themes/Zen](guides/hexu-ui.md#appearance-and-motion), [ambient/Vibe mode](guides/hexu-ui.md#ambient-views)
+- [Dictation](guides/hexu-ui.md#budgets-and-voice), [notifications/shortcuts](guides/hexu-ui.md#find-a-setting), [themes/Zen](guides/hexu-ui.md#appearance-and-motion), [ambient/Vibe Mode](guides/hexu-ui.md#ambient-views)
 
 ## Native daemon and CLI
 
-Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from [hexu-ui](guides/hexu-ui.md#local-daemon-control).
+Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from [the app](guides/hexu-ui.md#local-daemon-control).
 
 - [Commands](guides/daemon.md#commands) (start, reload, restart) · [diagnostics](guides/daemon.md#diagnostics)
 - [SSH hosts](guides/daemon.md#connect-over-ssh-hexu-ssh) · [persistent terminals/events](guides/daemon.md#scriptable-terminals-and-events)
@@ -41,7 +41,7 @@ Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from
 
 ## Plugins and integrations
 
-Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/hexu-ui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/hexu-ui.md#plugin-controls) in hexu-ui.
+Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/hexu-ui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/hexu-ui.md#plugin-controls) in hexu.
 
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
 - [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
@@ -50,14 +50,14 @@ Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [
 - [Parquet recorder](../plugins-optional/paseo-parquet/README.md): agent and workspace events in local files (optional, not bundled)
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/hexu-ui.md#skills) · [plugin UI guide](../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md)
-- [Plugin interface](reference/plugin-interface.md): what hexu-ui runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
+- [Plugin interface](reference/plugin-interface.md): what hexu runs, adapters, Manager actions, [examples](../examples/plugins/README.md)
 - [Node-less server plugins](guides/porffor-port.md#external-plugins-without-nodejs): compiler, cache
 
 ## Performance and benchmarks
 
 Use the [performance log](performance/performance.md) for measurements, rejected changes, and [benchmarks](performance/benchmarks/).
 
-- [Desktop](performance/performance-hexu-ui.md): Electron vs hexu-ui, latency, flamegraphs
+- [Desktop](performance/performance-hexu-ui.md): Electron vs hexu, latency, flamegraphs
 - [Daemon](performance/performance-runtime.md): Porffor vs Node.js
 - [Network and wire protocol](performance/performance-network.md)
 - [Picker/web timing](research/picker-performance.md): split/mention benchmarks, profiles
@@ -68,7 +68,7 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 - [Daemon adapters and plugin boundaries](research/daemon-adapters.md)
 
-[hexu-ui backends](reference/backends.md) describes how hexu-ui connects to an agent server and how to add another kind.
+[`hexu-ui` backends](reference/backends.md) describes how the app connects to an agent server and how to add another kind.
 
 Findings/proposals for specific revisions; see guides above for current behavior.
 
@@ -84,8 +84,8 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
 - [Secrets Vault](research/secrets-vault.md): paused proposal for zero-exposure secret use and local proxy pickup scope
 - [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
-- [hexu-ui cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md): GPU/CPU micro-probes, checkpoint results, continuation plan
-- [hexu-ui user interaction catalog](research/hexu-ui-interaction-catalog.md): exhaustive inventory of hexu-ui screens, shortcuts, overlays, and widgets
+- [`hexu-ui` cycle reduction handoff](research/hexu-ui-cycle-reduction-handoff.md): GPU/CPU micro-probes, checkpoint results, continuation plan
+- [`hexu-ui` user interaction catalog](research/hexu-ui-interaction-catalog.md): exhaustive inventory of `hexu-ui` screens, shortcuts, overlays, and widgets
 - [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))
 - [Upstream projects](research/upstream.md): reported/verified issues, fixes
 - [Ideas](research/ideas.md): unscheduled proposals

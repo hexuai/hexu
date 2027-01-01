@@ -100,9 +100,9 @@ fn window_title_formats_workspaces_worktrees_agents_and_views() {
     state.new_workspace.workspace_id = None;
     assert_eq!(window_title(&state), "New workspace - hexu");
 
-    // Vibe mode takes precedence.
+    // Vibe Mode takes precedence.
     state.vibe.active = true;
-    assert_eq!(window_title(&state), "Vibe mode - hexu");
+    assert_eq!(window_title(&state), "Vibe Mode - hexu");
 }
 
 #[test]

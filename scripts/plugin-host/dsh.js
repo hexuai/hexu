@@ -102,7 +102,7 @@ const modules = {
   "react/jsx-runtime": { jsx: dshJsx, jsxs: dshJsx, Fragment },
 };
 function requireModule(name) {
-  if (!modules[name]) throw new Error("This plugin needs " + name + ", which hexu-ui does not have");
+  if (!modules[name]) throw new Error("This plugin needs " + name + ", which hexu does not have");
   return modules[name];
 }
 
@@ -229,12 +229,12 @@ export default function contribute() {
   const plugin = loaded.factory(requireModule);
   const needs = plugin.inject || [];
   for (let i = 0; i < needs.length; i++) {
-    if (!context[needs[i]]) throw new Error("This plugin needs " + needs[i] + ", which hexu-ui does not have");
+    if (!context[needs[i]]) throw new Error("This plugin needs " + needs[i] + ", which hexu does not have");
   }
   plugin.apply(context);
   offerRoutes();
   if (__screens.length + __settingsScreens.length + __composerItems.length === 0) {
-    throw new Error("hexu-ui has no place for what this plugin shows");
+    throw new Error("hexu has no place for what this plugin shows");
   }
 }
 export const createPluginContext = () => ({});

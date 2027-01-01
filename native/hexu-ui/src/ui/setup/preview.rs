@@ -48,8 +48,8 @@ pub(super) fn voice_vibe_notes(keys: &KeybindingsConfig) -> Vec<Cow<'static, str
     vec![
         "Models on this computer keep your voice here".into(),
         match vibe {
-            Some(key) => format!("Vibe mode ({key}) shows your agents as grooves of a record and plays their work"),
-            None => "Vibe mode shows your agents as grooves of a record and plays their work".to_owned(),
+            Some(key) => format!("Vibe Mode ({key}) shows your agents as grooves of a record and plays their work"),
+            None => "Vibe Mode shows your agents as grooves of a record and plays their work".to_owned(),
         }
         .into(),
     ]
@@ -115,7 +115,7 @@ impl Feature {
             Self::SplitPanes => "Split panes",
             Self::Orchestration => "Several agents",
             Self::ComputerUse => "Computer Use and Sortie VMs",
-            Self::VoiceVibe => "Dictation and Vibe mode",
+            Self::VoiceVibe => "Dictation and Vibe Mode",
             Self::Observability => "Resources and statistics",
             Self::Manager => "Manager",
         }
@@ -1131,7 +1131,7 @@ fn paint_dictation(painter: &Painter, p: &Palette, keys: &KeybindingsConfig, are
     let cy = area.top() + ui_row(12.0);
     text_right(painter, area.right() - PANEL_PAD, cy, "On this computer", p.foreground_muted);
 
-    let shown = [(ShortcutAction::ToggleDictation, "dictate"), (ShortcutAction::VibeMode, "Vibe mode")];
+    let shown = [(ShortcutAction::ToggleDictation, "dictate"), (ShortcutAction::VibeMode, "Vibe Mode")];
     let row = body.bottom() - ui_row(8.0);
     let mut x = body.left();
     for (action, word) in shown {

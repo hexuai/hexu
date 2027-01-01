@@ -1,5 +1,5 @@
 //! A theme change that opens outward from the pointer. The new theme is live at once; the previous
-//! frame stays around the growing opening, edged by a veil of accent light. After Zen mode the previous
+//! frame stays around the growing opening, edged by a veil of accent light. After Zen Mode the previous
 //! frame fades instead, in the pace of what else comes back.
 
 use crate::motion;

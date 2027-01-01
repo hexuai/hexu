@@ -107,7 +107,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     let p = state.palette;
     let width = state.left_sidebar_width;
     let visibility = if full_width { 1.0 } else { state.zen_panels.visibility() };
-    // The controls that move to the bar of Zen mode are painted on their way there.
+    // The controls that move to the bar of Zen Mode are painted on their way there.
     let controls = full_width || !state.zen_panels.flying();
     let has_graph = !motion::is_calm() || state.zen_panels.flying();
     let normal_left = ui.available_rect_before_wrap().left();
@@ -4407,7 +4407,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
     } else if controls {
         let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
-        let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+        let vibe_resp = IconButton::new(Icon::Disc3, "Vibe Mode. Play music.")
             .small()
             .shortcut(&vibe_key)
             .active(state.vibe.is_running())
@@ -4421,9 +4421,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     }
     x -= button_step;
     let zen = if state.config.zen_mode {
-        IconButton::new(Icon::Leaf, "Leave Zen mode").small().active(true)
+        IconButton::new(Icon::Leaf, "Leave Zen Mode").small().active(true)
     } else {
-        IconButton::new(Icon::Leaf, "Zen mode. Ink on paper and gentle transitions.").small()
+        IconButton::new(Icon::Leaf, "Zen Mode. Ink on paper and gentle transitions.").small()
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));

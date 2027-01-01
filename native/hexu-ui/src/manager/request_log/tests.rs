@@ -98,11 +98,11 @@ fn what_a_busy_manager_did_before_is_not_part_of_the_answer() {
 fn live_text_counts_words_that_changed_later() {
     let mut log = RequestLog::default();
     log.opened();
-    for text in ["", "turn", "Turn on zen", "Turn on Zen mode", "Turn on Zen mode", "Turn off Zen mode"] {
+    for text in ["", "turn", "Turn on zen", "Turn on Zen Mode", "Turn on Zen Mode", "Turn off Zen Mode"] {
         log.heard(text);
     }
-    log.command(Some("Zen mode on"));
-    log.command(Some("Zen mode off"));
+    log.command(Some("Zen Mode on"));
+    log.command(Some("Zen Mode off"));
     log.dismissed();
     let record = &log.written[0];
     assert_eq!((record.partials, record.rewrites), (4, 1));

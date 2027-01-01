@@ -857,7 +857,7 @@ pub fn show_mermaid_viewer(
             }
 
             if let Some((drawn, ref diagram)) = active_diagram {
-                // Zen mode has no curtain over a switch of themes, so the old picture must not show.
+                // Zen Mode has no curtain over a switch of themes, so the old picture must not show.
                 let outdated = crate::motion::is_calm() && drawn.theme != key.theme;
                 render_inline_canvas(
                     ui,

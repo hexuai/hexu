@@ -92,14 +92,14 @@ impl Fixture {
 fn a_command_is_known_while_the_user_speaks_and_runs_on_the_final_text() {
     let mut f = Fixture::new();
     let id = f.hear("turn on vibe mode");
-    assert_eq!(f.ready().as_deref(), Some("Vibe mode on"));
-    f.partial(&id, "Turn on Vibe mode, but don't make it full screen.");
+    assert_eq!(f.ready().as_deref(), Some("Vibe Mode on"));
+    f.partial(&id, "Turn on Vibe Mode, but don't make it full screen.");
     f.frame(2.4, vec![]);
-    assert_eq!(f.ready().as_deref(), Some("Vibe mode on, in the dock"));
+    assert_eq!(f.ready().as_deref(), Some("Vibe Mode on, in the dock"));
     assert!(!f.state.vibe.is_running(), "nothing runs before the user is done");
 
     f.shortcut(2.6, false);
-    f.last(&id, "Turn on Vibe mode, but don't make it full screen.");
+    f.last(&id, "Turn on Vibe Mode, but don't make it full screen.");
     assert!(f.state.vibe.is_running() && f.state.vibe.minimized);
     assert!(!f.state.manager.dictation.open);
     assert_eq!(f.messages(), Vec::<String>::new());
@@ -108,7 +108,7 @@ fn a_command_is_known_while_the_user_speaks_and_runs_on_the_final_text() {
     let logged = f.state.manager.log.written.pop().expect("a logged request");
     assert_eq!(logged.outcome, Outcome::Instant);
     assert_eq!(logged.input, Input::Held);
-    assert_eq!(logged.command.as_deref(), Some("Vibe mode on, in the dock"));
+    assert_eq!(logged.command.as_deref(), Some("Vibe Mode on, in the dock"));
     assert!(logged.first_word <= logged.command_known && logged.command_known <= logged.released && logged.released <= logged.shown);
 }
 

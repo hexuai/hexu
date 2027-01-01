@@ -713,9 +713,9 @@ mod tests {
         assert!(attached.contains("untrusted user-selected chat text"));
         assert!(attached.contains("/repo"));
 
-        let attached = DictationContext::default().attach("And now?", &["Vibe mode on".into()]);
+        let attached = DictationContext::default().attach("And now?", &["Vibe Mode on".into()]);
         assert!(attached.starts_with("And now?\n"));
-        assert!(attached.contains(r#""alreadyDoneByHexu":["Vibe mode on"]"#));
+        assert!(attached.contains(r#""alreadyDoneByHexu":["Vibe Mode on"]"#));
         assert_eq!(DictationContext::default().attach("Hi", &[]), "Hi");
     }
 }

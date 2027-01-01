@@ -476,7 +476,7 @@ impl AppState {
         self.send_cmd(UiCommand::PlayFor(None));
         let summary = crate::ui::vibe::summary(self.vibe.band.tally());
         if !summary.is_empty() {
-            self.show_toast(Toast::note("While Vibe mode was on").detail(summary));
+            self.show_toast(Toast::note("While Vibe Mode was on").detail(summary));
         }
         let was_following = !self.vibe.following.is_empty();
         self.vibe.exit(ctx, &self.palette, self.config.animates_interface());

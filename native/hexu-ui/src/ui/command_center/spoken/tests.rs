@@ -45,18 +45,18 @@ fn vibe_mode_opens_docked_when_it_must_not_be_fullscreen() {
     let (_, state) = fixture();
     for text in [
         "turn on vibe mode, but dont make it fullscreen",
-        "Turn on Vibe mode, but don't make it full screen.",
+        "Turn on Vibe Mode, but don't make it full screen.",
         "Turn on vibe mode but do not make it full screen",
         "Hey, can you please turn on vibe mode, but not in fullscreen?",
         "start vibe mode without fullscreen",
         "vibe mode, not full screen",
-        "Turn on Vibe mode and keep it small.",
+        "Turn on Vibe Mode and keep it small.",
         "turn vibe mode on but don't go fullscreen",
         "minimize vibe mode",
     ] {
         assert_eq!(steps(&state, text), Some(vec![DOCKED]), "{text}");
     }
-    for text in ["turn on vibe mode", "Vibe mode.", "Start vibing", "turn on vibe mode and make it full screen"] {
+    for text in ["turn on vibe mode", "Vibe Mode.", "Start vibing", "turn on vibe mode and make it full screen"] {
         assert_eq!(steps(&state, text), Some(vec![VIBE]), "{text}");
     }
     assert_eq!(steps(&state, "Exit vibe mode"), Some(vec![Step::Vibe { on: false, docked: false }]));

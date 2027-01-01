@@ -152,7 +152,7 @@ pub(super) fn write_workspace_short_label(
 /// Formats the current OS window title into `out` without intermediate allocations on hot frames.
 pub fn write_window_title(state: &AppState, out: &mut String) {
     if state.vibe.active {
-        out.push_str("Vibe mode - ");
+        out.push_str("Vibe Mode - ");
         out.push_str(APP_TITLE);
         return;
     }

@@ -1742,12 +1742,12 @@ impl AppConfig {
         [&mut self.arena_visualizations, &mut self.animate_home]
     }
 
-    /// Whether the interface moves: Zen mode overrides the setting without changing it.
+    /// Whether the interface moves: Zen Mode overrides the setting without changing it.
     pub const fn animates_interface(&self) -> bool {
         self.animate_interface && !self.zen_mode
     }
 
-    /// Whether Agent Arena shows its duel stage: Zen mode overrides the setting without changing it.
+    /// Whether Agent Arena shows its duel stage: Zen Mode overrides the setting without changing it.
     pub const fn show_arena_visualizations(&self) -> bool {
         self.arena_visualizations && !self.zen_mode
     }
@@ -3017,7 +3017,7 @@ mod tests {
             );
         }
 
-        // Turning Zen mode on and off leaves the saved preference untouched.
+        // Turning Zen Mode on and off leaves the saved preference untouched.
         let mut config = AppConfig::default();
         config.zen_mode = true;
         assert!(!config.show_arena_visualizations());

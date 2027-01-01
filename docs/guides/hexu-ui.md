@@ -1,4 +1,4 @@
-# hexu-ui
+# hexu desktop guide
 
 Native Rust desktop (fastframe, egui, wgpu) for Paseo daemons: run agents and review work beside terminals or browsers. Screenshots show demo data.
 
@@ -14,7 +14,7 @@ Native Rust desktop (fastframe, egui, wgpu) for Paseo daemons: run agents and re
 
 ## Install or build
 
-Get hexu-ui at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases](https://github.com/maci0/hexu/releases). [UI and daemon release separately](../releases/releases.md#release-tracks), so Latest may bundle an older desktop.
+Get hexu at [Downloads](https://hexu.ai/#install); verify `.sha256` on [releases](https://github.com/maci0/hexu/releases). [UI and daemon release separately](../releases/releases.md#release-tracks), so Latest may bundle an older desktop.
 
 | Platform | Steps and requirements |
 | --- | --- |
@@ -29,21 +29,21 @@ Keeps existing `hexu` in `~/.local/bin` (`$HEXU_PREFIX/bin`); SHA-256 checks dow
 
 ### Updates
 
-hexu-ui looks for releases of itself, `hexu` and `hexud` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+The app looks for releases of itself, `hexu` and `hexud` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
 
 - Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
 - Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
-- Zen mode, Settings and open dialogs hide it.
+- Zen Mode, Settings and open dialogs hide it.
 
-**Settings → Updates → Update and restart automatically** (on by default) installs new hexu-ui releases after a SHA-256 check and restarts after 3 s without input. `hexu` and `hexud` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
+**Settings → Updates → Update and restart automatically** (on by default) installs new `hexu-ui` releases after a SHA-256 check and restarts after 3 s without input. `hexu` and `hexud` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
 
 #### When a new version does not start
 
-If a new hexu-ui ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
+If a new `hexu-ui` ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
 
-hexu-ui keeps its current version and the 3 before it: in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) when `hexu` installed it, otherwise under `~/.hexu/ui/versions/`.
+hexu keeps its current version and the 3 before it: in [`versions/hexu-ui`](daemon.md#earlier-versions-and-automatic-rollback) when `hexu` installed it, otherwise under `~/.hexu/ui/versions/`.
 
-A version that hangs without a window is not ended. End it and start hexu-ui again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
+A version that hangs without a window is not ended. End it and start hexu again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
 [Source build](../../native/hexu-ui) (Rust 1.98+, Zig 0.17+):
 1. `make hexu-ui` (or `make hexu-ui HEXU_UI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
@@ -54,9 +54,9 @@ Swift AppKit shell: [macOS builds](../../native/hexu-ui/macos/).
 
 ### Deep links
 
-hexu-ui accepts `hexu://` and `paseo://` with the same routes. Scheme names are case-insensitive. Run `hexu-ui "hexu://settings/connection"` to open Connection settings. If hexu-ui is running, the existing window handles the link.
+hexu accepts `hexu://` and `paseo://` with the same routes. Scheme names are case-insensitive. Run `hexu-ui "hexu://settings/connection"` to open Connection settings. If hexu is running, the existing window handles the link.
 
-Use `hexu://` for links that should open hexu-ui from another app. The Linux and Windows installers preserve an existing handler for `paseo://`. Linux packages advertise both schemes through their desktop entries, and macOS through the app bundle.
+Use `hexu://` for links that should open hexu from another app. The Linux and Windows installers preserve an existing handler for `paseo://`. Linux packages advertise both schemes through their desktop entries, and macOS through the app bundle.
 
 ## Setup wizard
 
@@ -122,7 +122,7 @@ Leave running daemons alone. To start: `hexu start` ([hexu](daemon.md#installati
 
 Launch `hexu-ui` (default `ws://127.0.0.1:6767/ws`, override with `hexu-ui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when local hexu supports it.
 
-hexu-ui restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
+hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
 
 [Pair devices](daemon.md#pair-another-device): **Settings → Connection → Show pairing QR code** (or **Copy pairing link**). Hides on leaving Connection; excluded from clipboard sync.
 
@@ -145,7 +145,7 @@ Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-If `hexu` is missing, choose **Install hexu CLI**. hexu-ui verifies the download with SHA-256 and refreshes the daemon status after installation. **Install hexu CLI and daemon** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
+If `hexu` is missing, choose **Install hexu CLI**. The app verifies the download with SHA-256 and refreshes the daemon status after installation. **Install hexu CLI and daemon** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
 
 1. Compare **hexu (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.
@@ -190,7 +190,7 @@ Direct or [SSH](daemon.md#connect-over-ssh-hexu-ssh). Resumes from last received
 
 Right-click links to copy or pick built-in/external (default: **Settings → Chat → Links**; `Ctrl`/`Cmd`-click opens externally).
 
-Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` tools (incl. frames) in daemon settings or empty browser tab. Agent popups open in background tabs; hexu-ui denies and reports page confirm/prompt dialogs under agent control; you can answer them when interacting with the page yourself.
+Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` tools (incl. frames) in daemon settings or empty browser tab. Agent popups open in background tabs; hexu denies and reports page confirm/prompt dialogs under agent control; you can answer them when interacting with the page yourself.
 
 ## Skills
 
@@ -199,7 +199,7 @@ Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` 
 - [hexu-ui-tabbar](../../native/hexu-ui/skills/hexu-ui-tabbar/SKILL.md): tab groups (`hexu-ui tabbar install-skill "$HOME/.agents/skills"`).
 - [hexu-ui-plugin](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md): adapt Paseo plugin UIs (Bun, Node.js, repo checkout).
 - [paseo-tidy](../../native/hexu-ui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts, adds icons (Bun).
-- [hexu-ui-bug-triage](../../native/hexu-ui/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](../../native/hexu-ui/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu-ui bugs (used by **Bug reports** agents).
+- [hexu-ui-bug-triage](../../native/hexu-ui/skills/hexu-ui-bug-triage/SKILL.md) & [hexu-ui-bug-fix](../../native/hexu-ui/skills/hexu-ui-bug-fix/SKILL.md): diagnose/fix hexu bugs (used by **Bug reports** agents).
 
 **Doctor** and **Skills** flag modified/outdated copies (**Open Skills** shows their folders). **Update** overwrites bundled files (incl. local edits), backs up to `.hexu-ui-backup-<name>-<timestamp>/original`, and rechecks. Reload agent skills afterward.
 
@@ -219,13 +219,13 @@ With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
-hexu-ui carries out interface commands itself, without a turn of the Manager. Say e.g. “turn on Vibe mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”. While you speak, a line with a lightning icon shows the command it understood. The command runs when you release the keys. If you tapped to record, it runs after 0.8 seconds of silence. hexu-ui only does this when it understands every word. Questions, conditions and anything that stops, closes, archives or approves go to the Manager. Your next message tells the Manager what hexu-ui did. Turn this off with **Settings → Voice → Instant commands**.
+hexu carries out interface commands itself, without a turn of the Manager. Say e.g. “turn on Vibe Mode, but don't make it fullscreen”, “switch to light mode and hide the sidebar”, “make the font bigger” or “go to the billing workspace”. While you speak, a line with a lightning icon shows the command it understood. The command runs when you release the keys. If you tapped to record, it runs after 0.8 seconds of silence. hexu only does this when it understands every word. Questions, conditions and anything that stops, closes, archives or approves go to the Manager. Your next message tells the Manager what hexu did. Turn this off with **Settings → Voice → Instant commands**.
 
 #### Find slow and failed requests
 
 `hexu-ui --manager-log` reports how long `Ctrl+Space` requests took at each step, from the first word to the finished action. It lists the slowest requests, recent failures and simple requests that an instant command could cover. `hexu-ui --manager-log --json` prints every record: the text, live-text corrections, model, effort, context size, reasoning time, each tool and window action with its result, and whether you asked again.
 
-hexu-ui keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in its state folder, at most about 8 MB, readable only by you. It never sends the log anywhere. Times to the Manager's reply need its row pinned or its chat open. Turn the log off with **Settings → Voice → Log Manager requests**.
+hexu keeps the log in `manager-requests.jsonl` and `manager-requests.1.jsonl` in its state folder, at most about 8 MB, readable only by you. It never sends the log anywhere. Times to the Manager's reply need its row pinned or its chat open. Turn the log off with **Settings → Voice → Log Manager requests**.
 
 See [Review before sending and recording limits](#budgets-and-voice).
 
@@ -235,7 +235,7 @@ Manager can inspect current settings, open **Execution timeline** or **Auto-opti
 
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
-**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-hexu-ui-requests).
+**Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-hexu-requests).
 
 ### Agent profiles
 
@@ -339,15 +339,15 @@ Setup **Choose sessions** or **Tools → Import sessions** (**Start fresh** leav
 
 **Tools → Agent Arena**: prompt runs on agents A, B, and judge (pick provider/model/thinking each, or **Presets** for all three, + workspace if outside one); share workspace permissions (written answers only), may incur charges. Round stays in current client; chats save titled by role+question. Verdict leads; **Show all** expands.
 
-Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake via **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen Mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/SFX (result/crowd only without animation). Remembers providers/models/mute across arenas/restarts; duel toggle shared. Pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/hexu-ui-arena.png)
 
 ## Hive
 
-**Tools → Hive** splits work in one workspace (shared permissions, possible charges). Keep hexu-ui open to launch agents; runs resume on reopen.
+**Tools → Hive** splits work in one workspace (shared permissions, possible charges). Keep hexu open to launch agents; runs resume on reopen.
 
-Hive opens alongside Chat and Arena in either tab layout. hexu-ui remembers the open Hive tab for each workspace.
+Hive opens alongside Chat and Arena in either tab layout. hexu remembers the open Hive tab for each workspace.
 
 1. Describe task, pick [workspace](#choosing-a-workspace), check provider/model.
 2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
@@ -361,7 +361,7 @@ Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive 
 
 Hive settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Hive in **Settings → Plugins**.
 
-Hive and the model picker share benchmark scores. hexu-ui refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. hexu-ui saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Hive compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
+Hive and the model picker share benchmark scores. hexu refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. hexu saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Hive compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
 
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
@@ -375,9 +375,9 @@ The starred **Paseo** row stays at the top of the process list.
 
 Auto-optimize is off by default and applies to local, non-Flatpak sessions. Enable **Settings → Experimental → Auto-optimize**, then tick **Auto-optimize** above the process list. Sustained CPU, memory, disk I/O, or free space pressure lowers scheduling priority for **Low**, **Background**, and heavily loaded **Normal** agents. **Normal** is the default. Focused and **High** priority agents stay responsive.
 
-Click the status badge or open **Auto-optimize** to see current pressure, policy thresholds, and the latest 200 decisions from this hexu-ui session. Filter for actions, restores, or skipped and failed changes. The badge and log show scheduling limits and background errors. **Restore** sets an agent to **High** priority. Use its priority control in **Running** to change it back.
+Click the status badge or open **Auto-optimize** to see current pressure, policy thresholds, and the latest 200 decisions from this hexu session. Filter for actions, restores, or skipped and failed changes. The badge and log show scheduling limits and background errors. **Restore** sets an agent to **High** priority. Use its priority control in **Running** to change it back.
 
-Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings. After a crash, hexu-ui checks its private restore journal and skips reused PIDs. Linux uses writable workspace weights for isolated agents only. Without nice-restore rights or writable CPU weights, hexu-ui can lower I/O priority only.
+Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings. After a crash, hexu checks its private restore journal and skips reused PIDs. Linux uses writable workspace weights for isolated agents only. Without nice-restore rights or writable CPU weights, hexu can lower I/O priority only.
 
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/hexu-ui-resources.png)
 
@@ -387,17 +387,17 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.hexu/ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `HEXU_HOME`, no hexu-ui window required), querying only `usage`, `contexts`, `agents`, and `projects`.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.hexu/ui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `HEXU_HOME`, no hexu window required), querying only `usage`, `contexts`, `agents`, and `projects`.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/hexu-ui-statistics.png)
 
 ## Budgets and voice
 
-Hold `Space` in an empty chat or **New workspace** composer and release to send after transcription. hexu-ui sends to the chat or new-chat target where you started recording and uses its usual Enter send behavior. If that draft has text or attachments when transcription finishes, hexu-ui adds the transcript to the draft. Press `Esc` to cancel before sending. In chat or on **New workspace**, `Ctrl+D` toggles recording and inserts the transcript for you to send.
+Hold `Space` in an empty chat or **New workspace** composer and release to send after transcription. hexu sends to the chat or new-chat target where you started recording and uses its usual Enter send behavior. If that draft has text or attachments when transcription finishes, hexu adds the transcript to the draft. Press `Esc` to cancel before sending. In chat or on **New workspace**, `Ctrl+D` toggles recording and inserts the transcript for you to send.
 
 Turn on **Review before sending** under **Settings → Voice → Dictation** to keep chat hold-`Space` and Manager `Ctrl+Space` dictation in a draft until you send it. Manager keeps the remaining attachments with its draft.
 
-Toggle dictation stays on through pauses until you stop it. hexu-ui shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
+Toggle dictation stays on through pauses until you stop it. hexu shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe Mode's hands-free setting sends after 10 seconds of silence.
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 
@@ -435,12 +435,12 @@ Card menu: rename, proxy, routing priority. **Subscription settings**: failover 
 
 ## Bug reports
 
-Collects crash logs from hexu-ui, the `hexud` daemon, and the `hexu` CLI; optional agent (most-used agent/model/thinking) triages, files issue, or drafts fix PR in `~/hexu-bugs` (one workspace/bug under **hexu Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
+Collects crash logs from `hexu-ui`, the `hexud` daemon, and the `hexu` CLI; optional agent (most-used agent/model/thinking) triages, files issue, or drafts fix PR in `~/hexu-bugs` (one workspace/bug under **hexu Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
 **Settings → Bug reports**: **Triage**, **Issue**, **Pull request**, **Full auto** (triage prompts or auto-runs; later steps toggleable).
-- hexu-ui publishes (not agent) after redacting secrets/PII, showing exact text/diff to confirm; PRs open draft until **Ready for review**.
+- hexu publishes (not agent) after redacting secrets/PII, showing exact text/diff to confirm; PRs open draft until **Ready for review**.
 - Even **Full auto** prompts if cause uncertain, fix non-simple, bug unreproduced, checks fail, or build files change.
 - Later steps still offered (explaining missing prereqs); screenshots go to agent only (unredacted).
 
@@ -455,8 +455,8 @@ Collects crash logs from hexu-ui, the `hexud` daemon, and the `hexu` CLI; option
 Checks on startup, in the background for `hexu` CLI crashes, and on local daemon reconnect.
 - Recurring crashes reuse Bug ID; skips if PR open or **Don't ask again**.
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
-- Local daemon required. Fatal hexu-ui crashes prompt next start (Windows: panics only). Unexpected `hexu` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
-- When hexu-ui receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
+- Local daemon required. Fatal `hexu-ui` crashes prompt next start (Windows: panics only). Unexpected `hexu` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- When hexu receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
 
 ![A proposed fix with its diff and draft pull request](../images/screenshots/hexu-ui-bug-reports.png)
 
@@ -492,9 +492,9 @@ With **Settings → Appearance → Motion** off, the scene stands still and `F` 
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/hexu-ui-stroll.png)
 
-### Vibe mode
+### Vibe Mode
 
-`Ctrl+Shift+J` or sidebar footer disc. Each agent gets a groove: repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. `-` or **Minimize Vibe mode** plays from dock orb (click restores).
+`Ctrl+Shift+J` or sidebar footer disc. Each agent gets a groove: repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. `-` or **Minimize Vibe Mode** plays from dock orb (click restores).
 
 Right-click disc, orb, or minimize button (or `Shift+F10` focused) for voice, agent, appearance, or exit. Minimized dictation fills message box; hands-free auto-send resumes on restore.
 
@@ -520,7 +520,7 @@ The palette button at the foot of the sidebar opens the theme menu. Type to filt
 
 **Auto** follows the system between one light and one dark theme, **Light** and **Dark** by default. Choose another pair in **Settings → Appearance** under the **Auto** card: each side lists only themes that fit it, including plugin themes that declare a light or dark appearance. A theme that is no longer available gives way to the default. `~/.hexu/ui/config.json` stores the pair as `autoLightTheme` and `autoDarkTheme` (`plugin:<id>` for a plugin theme).
 
-hexu-ui has 27 themes + **Auto**. Flags for some of them:
+hexu has 27 themes + **Auto**. Flags for some of them:
 
 | Look | Flag |
 | --- | --- |
@@ -557,7 +557,7 @@ The frame counter measures layout. Hover for whole-frame timing. Click to open *
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, logo, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
+**Zen Mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) shows the **E-ink** theme and turns images, logos, and colored terminals into shades between its ink and paper, with shaped status indicators. Your saved theme stays as it is: previews still show in color, a theme you pick meanwhile appears when you leave, and terminals follow **Terminal style** (**Match app theme** follows E-ink). It hides the sidebar, explorer, tab strip, logo, traffic graph, and Arena duel. With **Animate the interface** enabled, the page turns to paper at once and what color is left fades as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen Mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen Mode restores your theme (also a plugin theme or **Auto**), which the paper fades into within 0.34 seconds, and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

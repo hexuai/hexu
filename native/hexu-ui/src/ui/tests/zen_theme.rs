@@ -1,4 +1,4 @@
-//! Zen mode shows the E-ink theme and leaves the saved one alone.
+//! Zen Mode shows the E-ink theme and leaves the saved one alone.
 
 use super::{key_press, quiet, raw_input, run_pass, test_ctx_and_state};
 use crate::eink::PAPER;
@@ -66,7 +66,7 @@ fn zen_mode_shows_e_ink_and_gives_back_the_theme_without_a_mixed_frame() {
                     assert_eq!(frame.len(), 1, "{kind:?} {plugin:?}, zen {zen}, animate {animate}: {frames:?}");
                 }
                 // The old theme has one whole frame to go, since a frame reads what theme it draws before
-                // Zen mode takes hold. It never comes back.
+                // Zen Mode takes hold. It never comes back.
                 assert_eq!(frames[0], [from], "{kind:?} {plugin:?}, zen {zen}, animate {animate}");
                 assert_eq!(frames[1..], vec![vec![to]; 4], "{kind:?} {plugin:?}, zen {zen}, animate {animate}");
                 assert_eq!(state.config.theme, kind);
@@ -126,14 +126,14 @@ fn a_theme_picked_in_zen_mode_is_saved_and_shows_afterwards() {
         run_pass(&ctx, &mut state, Vec::new());
     }
     state.set_theme(&ctx, ThemeKind::Midnight);
-    assert_eq!(state.toast.as_ref().unwrap().title, "Midnight is saved. It shows when you leave Zen mode.");
+    assert_eq!(state.toast.as_ref().unwrap().title, "Midnight is saved. It shows when you leave Zen Mode.");
     assert!(state.shows_theme(ThemeKind::Midnight), "the menu marks what was picked");
     for _ in 0..3 {
         run_pass(&ctx, &mut state, Vec::new());
         assert_eq!(state.palette.surface0, PAPER);
     }
     state.set_plugin_theme(&ctx, PLUGIN.into());
-    assert_eq!(state.toast.as_ref().unwrap().title, "Sea (plugin) is saved. It shows when you leave Zen mode.");
+    assert_eq!(state.toast.as_ref().unwrap().title, "Sea (plugin) is saved. It shows when you leave Zen Mode.");
     run_pass(&ctx, &mut state, Vec::new());
     assert_eq!(state.palette.surface0, PAPER);
     state.toast = None;
@@ -143,7 +143,7 @@ fn a_theme_picked_in_zen_mode_is_saved_and_shows_afterwards() {
     }
     assert_eq!(state.palette.surface0, PLUGIN_SURFACE);
     state.set_theme(&ctx, ThemeKind::Light);
-    assert!(state.toast.is_none(), "outside Zen mode the theme shows at once");
+    assert!(state.toast.is_none(), "outside Zen Mode the theme shows at once");
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn the_command_center_says_when_a_theme_picked_in_zen_mode_shows() {
             run_pass(&ctx, &mut state, key_press(Key::Enter));
             let said = state.toast.as_ref().unwrap().title.clone();
             let expected = if zen {
-                format!("{name} is saved. It shows when you leave Zen mode.")
+                format!("{name} is saved. It shows when you leave Zen Mode.")
             } else {
                 format!("Theme: {name}")
             };
@@ -251,7 +251,7 @@ fn opengl_has_no_step_into_zen_mode_and_out_of_it() {
     has_no_step(ThemeKind::Midnight, false);
 }
 
-/// With `wgpu` the picture of Zen mode fades as one, and with OpenGL one shape after the other.
+/// With `wgpu` the picture of Zen Mode fades as one, and with OpenGL one shape after the other.
 fn has_no_step(kind: ThemeKind, wgpu: bool) {
     let Some(render) = offscreen::render_state() else { return };
     let size = Vec2::new(1280.0, 820.0);

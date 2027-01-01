@@ -4,7 +4,7 @@ Agent screen control via [Cua Driver](https://cua.ai) (host screen or container 
 
 ## Install
 
-Needs Paseo 0.23.0+. Enable **Settings → Plugins**, repo root: `paseo plugin install "$PWD/plugins/cua-driver"`. hexu-ui: **Computer Use** Explorer tab, active composer pill, **Explorer: Computer Use** command. Web/mobile: workspace panel+sidebar screen.
+Needs Paseo 0.23.0+. Enable **Settings → Plugins**, repo root: `paseo plugin install "$PWD/plugins/cua-driver"`. hexu: **Computer Use** Explorer tab, active composer pill, **Explorer: Computer Use** command. Web/mobile: workspace panel+sidebar screen.
 
 ## Set up the daemon host
 
@@ -23,7 +23,7 @@ Per agent or workspace default:
 
 ## Watch and take control
 
-Tiles stream while visible. **Take control** pauses the agent in both modes and grants no new agent Computer Use until **Hand back**; on its own desktop, driver suspends (calls wait/time out) and hexu-ui forwards mouse/keyboard (web/mobile pause only).
+Tiles stream while visible. **Take control** pauses the agent in both modes and grants no new agent Computer Use until **Hand back**; on its own desktop, driver suspends (calls wait/time out) and hexu forwards mouse/keyboard (web/mobile pause only).
 
 ## Use another driver or socket
 

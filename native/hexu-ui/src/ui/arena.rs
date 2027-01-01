@@ -459,7 +459,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let zen = state.config.zen_mode;
     let show_viz = state.config.show_arena_visualizations();
     let (viz_icon, viz_tip) = if zen {
-        (Icon::ImageOff, "Visualizations are off in Zen mode")
+        (Icon::ImageOff, "Visualizations are off in Zen Mode")
     } else if show_viz {
         (Icon::Image, "Hide visualizations")
     } else {
@@ -1558,30 +1558,30 @@ mod tests {
         let (stage, _, _) = run(&mut state, vec![], 1.0 / 30.0);
         assert!(stage, "stage should return when visualizations are re-enabled");
 
-        // Zen mode hides visualizations without mutating the saved preference and disables the toggle.
+        // Zen Mode hides visualizations without mutating the saved preference and disables the toggle.
         state.config.zen_mode = true;
         run(&mut state, vec![egui::Event::PointerMoved(pos2(0.0, 0.0))], 0.1);
         for _ in 0..15 {
             run(&mut state, vec![], 0.1);
         }
         let (stage, delay, update) = run(&mut state, vec![], 0.1);
-        assert!(state.config.arena_visualizations, "Zen mode must not mutate saved preference");
+        assert!(state.config.arena_visualizations, "Zen Mode must not mutate saved preference");
         assert!(!state.config.show_arena_visualizations());
-        assert!(!stage, "stage must be hidden in Zen mode");
-        assert_eq!(delay, Duration::MAX, "no continuous repaints in Zen mode");
+        assert!(!stage, "stage must be hidden in Zen Mode");
+        assert_eq!(delay, Duration::MAX, "no continuous repaints in Zen Mode");
         assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
         let (_, node) = update
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Visualizations are off in Zen mode"))
-            .expect("disabled Zen mode toggle");
+            .find(|(_, node)| node.label() == Some("Visualizations are off in Zen Mode"))
+            .expect("disabled Zen Mode toggle");
         assert!(node.is_disabled());
 
-        // Turning Zen mode off restores visualizations automatically.
+        // Turning Zen Mode off restores visualizations automatically.
         state.config.zen_mode = false;
         let (stage, _, _) = run(&mut state, vec![], 1.0 / 30.0);
         assert!(state.config.show_arena_visualizations());
-        assert!(stage, "stage should return when Zen mode turns off");
+        assert!(stage, "stage should return when Zen Mode turns off");
     }
 
     #[test]

@@ -1,6 +1,6 @@
-# hexu-ui plugin interface
+# `hexu-ui` plugin interface
 
-hexu-ui runs plugins via an internal interface; adapters translate each plugin SDK so UI and Manager stay SDK-agnostic. To build/port plugins, see [plugin UI guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md) or [examples](../../examples/plugins/README.md). This reference is for hexu-ui maintainers.
+`hexu-ui` runs plugins via an internal interface; adapters translate each plugin SDK so UI and Manager stay SDK-agnostic. To build/port plugins, see [plugin UI guide](../../native/hexu-ui/skills/hexu-ui-plugin/SKILL.md) or [examples](../../examples/plugins/README.md). This reference is for `hexu-ui` maintainers.
 
 ## Parts
 
@@ -18,13 +18,13 @@ Files in `scripts/plugin-host`:
 - [elements.js](../../scripts/plugin-host/elements.js): elements, styles, React Native names
 - [query.js](../../scripts/plugin-host/query.js), [zod.js](../../scripts/plugin-host/zod.js): TanStack Query and zod shims
 - [hexu.js](../../scripts/plugin-host/hexu.js), [paseo.js](../../scripts/plugin-host/paseo.js), [dsh.js](../../scripts/plugin-host/dsh.js): adapters
-- [main.js](../../scripts/plugin-host/main.js): hexu-ui entrypoints
+- [main.js](../../scripts/plugin-host/main.js): `hexu-ui` entrypoints
 
 [build-porffor-plugin-so.mjs](../../scripts/build-porffor-plugin-so.mjs) bundles/compiles host + plugin; [plugin_aot.rs](../../native/hexu-ui/src/plugin_aot.rs) loads the shared library and defines Rust JSON types.
 
 ## Adapters
 
-hexu-ui compiles the first matching entry in a plugin folder:
+`hexu-ui` compiles the first matching entry in a plugin folder:
 - `index.hexu.tsx` / `.ts` → `hexu.js` (`hexu/plugin`, types in [hexu.d.ts](../../scripts/plugin-host/hexu.d.ts))
 - `index.client.tsx` / `.ts` / `.jsx` / `.js` → `paseo.js` (`@getpaseo/plugin/client`, React Native)
 - `package.json` `exports["./client"]` with `dsh.client` → `dsh.js` (DeepSeek Harness, React + HTML)
@@ -42,7 +42,7 @@ Visible slots: `main`, `sidebar.panellist`, `conversation.composer.dock`, `plugi
 
 ## A run
 
-hexu-ui sends one JSON input and receives one JSON output synchronously (never waits; request answers arrive in a later run):
+`hexu-ui` sends one JSON input and receives one JSON output synchronously (never waits; request answers arrive in a later run):
 - **Input:** `event`, `answers`, permitted agents, workspaces, settings, theme.
 - **Output:** per-place UI trees, commands, `effects` (requests, toasts, opened pages, answers).
 
@@ -87,9 +87,9 @@ Hide actions returning secrets/images (`hidden` hides from Manager only; plugin 
 
 ### Safety and limits
 
-- hexu-ui queries `effect` before each run: refuses `change` without `confirm: true`; `dryRun: true` skips execution.
-- `effect` is author-asserted; hexu-ui cannot verify `read` has no side effects.
+- `hexu-ui` queries `effect` before each run: refuses `change` without `confirm: true`; `dryRun: true` skips execution.
+- `effect` is author-asserted; `hexu-ui` cannot verify `read` has no side effects.
 - Timeouts: 10 s describe, 80 s act (on timeout, Manager is told to check state because action may still complete).
 - Libraries compiled pre-actions do not answer (`list` reports under `didNotAnswer`; recompile).
 - Manager treats everything from the plugin as untrusted data, strips secret-bearing fields, caps output at 32 KB.
-- Requires client-running compiled plugin (**Settings → Plugins → Run compiled plugins** on, exactly one connected hexu-ui window, Linux only). Otherwise use [summaries](plugin-summaries.md).
+- Requires client-running compiled plugin (**Settings → Plugins → Run compiled plugins** on, exactly one connected `hexu-ui` window, Linux only). Otherwise use [summaries](plugin-summaries.md).

@@ -2,7 +2,7 @@
 
 Manage experimental Porffor-compiled Paseo daemon (`hexud`) via `hexu` on Linux x64, macOS, Windows x64 (no Node.js). **Already using Paseo? [Check conflicts](#migrate-from-paseo-or-paseo-bun) first:** both default to `~/.paseo` and port `6767`, and [you can switch between them](#switch-between-hexu-and-paseo).
 
-[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [hexu-ui](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[All docs](../README.md) · [Quickstart](../../README.md#quickstart) · [Desktop app](hexu-ui.md) · [Install](#installation) · [Trial](#side-by-side-trial) · [Plugins](#bundled-plugins) · [Keep Paseo](#use-hexu-ui-with-an-existing-paseo-or-paseo-bun-daemon) · [Shared home](#shared-paseo-home) · [Switch](#switch-between-hexu-and-paseo) · [Migrate](#migrate-from-paseo-or-paseo-bun) · [From TurboPaseo](#migrate-from-turbopaseo) · [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates](#updates-and-rollback) · [SSH](#connect-over-ssh-hexu-ssh) · [Terminals/events](#scriptable-terminals-and-events) · [Limits](#memory-and-cpu-limits) · [Workspace](#per-workspace-containment) · [Disk I/O](#automatic-disk-io-limits-on-linux) · [Temp/cache](#temporary-filesystem) · [Git](#git-executable) · [Workspaces](#workspace-folders) · [XFS](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
@@ -10,7 +10,7 @@ Existing Paseo users: use [side-by-side trial](#side-by-side-trial). Fresh homes
 - **Linux x64 / macOS:** run [quickstart installer](../../README.md#try-the-experimental-native-daemon); add bin dir to `PATH` if prompted. Script verifies launcher `.sha256`; launcher verifies downloads.
 - **Windows x64:** fetch `hexu-windows-x64.exe` + `.sha256` from newest [CLI release](https://github.com/maci0/hexu/releases) containing it, verify `Get-FileHash .\hexu-windows-x64.exe -Algorithm SHA256` (PowerShell), rename `hexu.exe` on `PATH`, run `hexu install`, add install `bin` to `PATH`.
 
-Run `hexu start`, verify [`hexu status`](#diagnostics), [connect hexu-ui](hexu-ui.md#connect-to-a-daemon).
+Run `hexu start`, verify [`hexu status`](#diagnostics), [connect the app](hexu-ui.md#connect-to-a-daemon).
 
 ### Installed files
 
@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/maci0/hexu/main/install.sh | sh
 "$HEXU_PREFIX/bin/hexu" status
 ```
 
-Verify port 6770; [connect hexu-ui](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths apply). Cleanup: `"$HEXU_PREFIX/bin/hexu" stop`, close shell.
+Verify port 6770; [connect the app](hexu-ui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws` (normal UI paths apply). Cleanup: `"$HEXU_PREFIX/bin/hexu" stop`, close shell.
 
 ## Bundled plugins
 
@@ -42,11 +42,11 @@ Verify port 6770; [connect hexu-ui](hexu-ui.md#connect-to-a-daemon) to `ws://127
 - **Existing Paseo home:** pre-migration, current launchers skip plugin/config edits on install/update/rollback; opt in via [`hexu migrate`](#migrate-from-paseo-or-paseo-bun) or `hexu plugins sync [--home <path>]`.
 - **Updates:** refreshes `.hexu-bundled` dirs, preserves enablement, tracks IDs in `<PASEO_HOME>/plugins/.hexu-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
 
-If Manager is missing on a compatible local daemon, hexu-ui installs/enables `<PASEO_HOME>/plugins/.hexu-ui/paseo-manager/` live, sets `pluginsEnabled` only if unset and no other plugin would start, keeps disabled plugins off, remembers per-daemon removals, reloads only unmodified own copies. `hexu plugins sync` does not reload running daemons; run [`hexu restart`](#commands) on hexu.
+If Manager is missing on a compatible local daemon, `hexu-ui` installs/enables `<PASEO_HOME>/plugins/.hexu-ui/paseo-manager/` live, sets `pluginsEnabled` only if unset and no other plugin would start, keeps disabled plugins off, remembers per-daemon removals, reloads only unmodified own copies. `hexu plugins sync` does not reload running daemons; run [`hexu restart`](#commands) on hexu.
 
 ## Use `hexu-ui` with an existing Paseo or Paseo Bun daemon
 
-Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install hexu-ui alone](hexu-ui.md#install-or-build), [connect](hexu-ui.md#connect-to-a-daemon). Check [compatibility](hexu-ui.md#daemon-compatibility) before switching.
+Keep Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running; [install `hexu-ui` alone](hexu-ui.md#install-or-build), [connect](hexu-ui.md#connect-to-a-daemon). Check [compatibility](hexu-ui.md#daemon-compatibility) before switching.
 
 ## Shared Paseo home
 
@@ -104,7 +104,7 @@ Use [setup wizard](hexu-ui.md#setup-wizard) locally or `hexu migrate` on origina
 1. `hexu migrate --dry-run`: inspect home, paths, service, backups (no edits).
 2. `hexu migrate`: confirm fixes (backups `.pre-hexu-migrate.bak`; prints manual package-manager/admin steps). A systemd user service becomes `hexu.service`, enabled if the earlier one was; `paseo.service` stays, disabled.
 3. Switch via owning method: manual (`paseo daemon stop` / `paseo-bun daemon stop`, then `hexu start`); systemd user unit (`systemctl --user start hexu.service`, which stops `paseo.service`); desktop-managed (stop in owning app; auto-shutdown skipped).
-4. Run `hexu doctor`, `hexu status`, `hexud --version`; confirm executable/home, check workspaces/agents in hexu-ui.
+4. Run `hexu doctor`, `hexu status`, `hexud --version`; confirm executable/home, check workspaces/agents in `hexu-ui`.
 
 Rollback: [switch back](#switch-between-hexu-and-paseo); restore other files from their backups.
 
@@ -185,7 +185,7 @@ Without `--apply`: `hexu restart` (full) or `hexu reload` (worker), then `hexu s
 Keeps current + 3 prior versions; `hexu install`/`update` prune older after verified install (never current, rollback target, or in-use). Under `<prefix>/opt/hexu/`:
 - `hexu` (`versions/hexu/<tag>/`): must report tag + read command table before/after swap; else restores old, `hexu update` fails.
 - `hexud` (`paseo-<version>-porffor-<host>[-N]/`): must answer within 120 s of `hexu start`/`restart`/`reload`/`update --apply` (`HEXU_START_WINDOW=<sec>`) and stay up; else `current` reverts to last answering release, starts it, command fails naming cause.
-- `hexu-ui` (`versions/hexu-ui/<tag>/`): must show window + keep event loop up 1 s ([hexu-ui rollback](hexu-ui.md#when-a-new-version-does-not-start)).
+- `hexu-ui` (`versions/hexu-ui/<tag>/`): must show window + keep event loop up 1 s ([`hexu-ui` rollback](hexu-ui.md#when-a-new-version-does-not-start)).
 
 `hexu update` skips rolled-back/abandoned versions until newer release (`hexu update --only hexu|hexud|hexu-ui` forces; `hexu update --check --json` lists under `skipped`). No auto-rollback for daemons without a prior answering release on this host or non-`hexu` starters (e.g. systemd): use `hexu rollback && hexu restart`. Foreign `bin/paseo` warns/untouched (use `hexud`); foreign `bin/hexud` refused; both survive rollback.
 
@@ -198,7 +198,7 @@ Keeps current + 3 prior versions; `hexu install`/`update` prune older after veri
 Uses SSH client (`User`, `Port`, `IdentityFile`, `ProxyJump`, agent), no relay.
 1. `hexu ssh --list`: concrete `~/.ssh/config` + include aliases (no wildcards/negations; `--config <path>` or `HEXU_SSH_CONFIG`).
 2. `hexu ssh <host>` (alias or `user@host`): inspect missing/stopped remote daemon first (**`--bootstrap` can install software and start remote daemon**).
-3. Opens/reuses persistent loopback tunnel in `<PASEO_HOME>/hosts.json`; interactive runs launch hexu-ui at `ws://127.0.0.1:<port>/ws` if installed (`--no-open` skips).
+3. Opens/reuses persistent loopback tunnel in `<PASEO_HOME>/hosts.json`; interactive runs launch `hexu-ui` at `ws://127.0.0.1:<port>/ws` if installed (`--no-open` skips).
 
 Stable local port `16767..17766` (override `--port <port>`; destination `--remote-port <port>`). Non-interactive/`--json` uses SSH batch mode (configure auth first).
 
@@ -210,7 +210,7 @@ Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `he
 - `cpu` (default `95%` cores): %, cores (`2.5`, min `0.1`), `none`
 - `swap` (default `none`, unlimited): size, %, `0` (no swap), `none`
 - `tasks` (default `none`, unlimited): count >=100, `none`
-- `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps per-process memory only. hexu-ui **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
+- `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps per-process memory only. `hexu-ui` **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
 
 `hexu restart` keeps state, history, queues, terminals (old terminals keep old limits); clients reconnect. Linux/macOS `--keep-agents` preserves agent processes; Windows/older may interrupt turns (`agents.resumeOnStartup` resumes eligible). `hexud daemon start` has no limits (`daemon restart` keeps `hexu start`'s). Without `loginctl enable-linger`, systemd stops at logout; `hexu start` does not autostart at boot.
 
@@ -234,7 +234,7 @@ Linux `hexu start` sets `Delegate=yes` before `bwrap` (`*-mount`), under global 
 - **Heavy:** read 150 MiB/s, 2,000 IOPS; write 40 MiB/s, 500 IOPS
 - **Strict:** read 50 MiB/s, 500 IOPS; write 10 MiB/s, 150 IOPS
 
-Needs local daemon in own systemd unit, writable cgroup v2 `io.max`, no existing caps. Targets populated `workspaces/` (else daemon+children); menu shows target/disks. **No limit** or normal hexu-ui exit removes session caps.
+Needs local daemon in own systemd unit, writable cgroup v2 `io.max`, no existing caps. Targets populated `workspaces/` (else daemon+children); menu shows target/disks. **No limit** or normal `hexu-ui` exit removes session caps.
 
 ## Temporary filesystem
 

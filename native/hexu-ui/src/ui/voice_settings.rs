@@ -529,7 +529,7 @@ pub fn show(
             ui,
             p,
             "Instant commands",
-            "Ctrl+Space carries out interface commands like “turn on Vibe mode, but not fullscreen” right away. Everything else goes to the Manager.",
+            "Ctrl+Space carries out interface commands like “turn on Vibe Mode, but not fullscreen” right away. Everything else goes to the Manager.",
             |ui| {
                 toggle_switch(ui, p, &mut config.instant_manager_commands, "Instant commands");
             },
@@ -550,7 +550,7 @@ pub fn show(
 }
 
 fn dictation_heading(ui: &mut Ui, p: &Palette) {
-    section_heading(ui, p, "Dictation", "Speech to text for the message box, the Manager and Vibe mode.");
+    section_heading(ui, p, "Dictation", "Speech to text for the message box, the Manager and Vibe Mode.");
 }
 
 /// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the

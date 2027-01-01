@@ -328,7 +328,7 @@ fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
     Rect::from_x_y_ranges(axis(from.x_range(), to.x_range()), axis(from.y_range(), to.y_range()))
 }
 
-/// Turns Zen mode on or off. Returns whether that changed anything.
+/// Turns Zen Mode on or off. Returns whether that changed anything.
 pub fn set_calm(calm: bool) -> bool {
     CALM.replace(calm) != calm
 }
@@ -351,8 +351,8 @@ pub fn desaturation() -> f32 {
     DESATURATION.get()
 }
 
-/// Whether Zen mode is on. General interface motion, spinners, pulses,
-/// scrolling animations and the text cursor stand still in Zen mode.
+/// Whether Zen Mode is on. General interface motion, spinners, pulses,
+/// scrolling animations and the text cursor stand still in Zen Mode.
 pub fn is_calm() -> bool {
     CALM.get()
 }
@@ -477,12 +477,12 @@ impl ZenPanels {
         self.eased(0.0, 0.8)
     }
 
-    /// The opacity of the bar behind the controls in Zen mode.
+    /// The opacity of the bar behind the controls in Zen Mode.
     pub fn bar(&self) -> f32 {
         self.eased(0.7, 1.0)
     }
 
-    /// How far `control` is from its place in Zen mode, for [`zen_control_position`]. They leave one
+    /// How far `control` is from its place in Zen Mode, for [`zen_control_position`]. They leave one
     /// after the other, the leaf first.
     pub(crate) fn flight(&self, control: ZenControl) -> f32 {
         let turn = match control {
@@ -504,7 +504,7 @@ impl ZenPanels {
         self.depth() > 0.0 && self.depth() < 1.0
     }
 
-    /// Whether the controls have settled in Zen mode.
+    /// Whether the controls have settled in Zen Mode.
     pub fn in_zen(&self) -> bool {
         self.depth() == 1.0
     }
@@ -1049,7 +1049,7 @@ mod tests {
     const SLOT: Pos2 = Pos2::new(1200.0, 25.0);
     const CONTROLS: [ZenControl; 3] = [ZenControl::Zen, ZenControl::Vibe, ZenControl::Search];
 
-    /// Everything that the window reads from the transition, each going from 0 to 1 into Zen mode.
+    /// Everything that the window reads from the transition, each going from 0 to 1 into Zen Mode.
     fn zen_look(panels: &ZenPanels) -> [f32; 8] {
         let [zen, vibe, search] = CONTROLS.map(|control| 1.0 - panels.flight(control));
         let [docks, tabs] = [panels.visibility(), panels.tabs()].map(|shown| 1.0 - shown);
