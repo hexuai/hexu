@@ -36,6 +36,10 @@ Uninstalling leaves saved settings in `plugin-settings/<plugin-id>/` in the
 daemon home. Reinstall under the same plugin ID on the same daemon to pick up
 those settings automatically.
 
+Older daemons can delete settings during removal. If Settings says an update
+is required, disable the plugin until you can update the daemon. Then remove
+it from Settings or through Manager.
+
 ## Source reference
 
 Local folders override GitHub shorthand. Remote sources use host Git credentials and accept `owner/repo`, `https://host/owner/repo.git` or `git@host:owner/repo.git`. Append `#ref` (branch, tag or commit, default remote HEAD). Pin commits for reproducibility.
