@@ -99,7 +99,7 @@ hexu --version
 hexu-ui --version
 ```
 
-The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/paseo` to `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and macOS DMG) are also available from [hexu.ai](https://hexu.ai) and [GitHub Releases](https://github.com/hexuai/hexu/releases).
+The installer installs `hexu`, `hexu-ui`, and `hexu-server` (with precompiled built-in plugins so no compiler or runtime compilation is required) and links `~/.hexu/paseo` to `~/.paseo`. Standalone desktop packages (Windows installer, Linux AppImage and Flatpak, and universal macOS DMG) are consolidated in [hexuai/hexu Releases](https://github.com/hexuai/hexu/releases) and linked directly from [hexu.ai](https://hexu.ai), while raw component binaries live in `hexuai/hexu-cli`, `hexuai/hexu-ui`, and `hexuai/hexu-server`.
 
 ### Windows
 
@@ -252,7 +252,7 @@ Confirm:
 2. Open `hexu-ui` (`open -a hexu` on macOS). All existing workspaces, agents, conversation histories, and paired remote hosts appear without re-pairing.
 3. Bundled plugins start cleanly with zero runtime native compilation (`~/.paseo/native-plugins` stays empty).
 4. Open Manager chat and confirm your saved memories from `~/.paseo/plugin-data/manager/memory.json` are present.
-5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.2+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
+5. Note on `hexu-server`: `hexu-server --version` reports the underlying Paseo backend version (`0.23.2` on `v1.0.0`, `0.23.3` on `v1.0.3+`), while `hexu status` tracks the `hexu-server` release. Experimental plugins (`shared-board`, `agent-freeze`) and `parquet` remain off by default until you enable them.
 
 ---
 
@@ -280,7 +280,7 @@ update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 ## Optional: Use the Hexu Community Plugin Registry
 
-Hexu maintains a SHA-pinned, screenshot-verified, security-audited community plugin registry at [hexuai.github.io/hexu-plugins](https://hexuai.github.io/hexu-plugins/) ([source](https://github.com/hexuai/hexu-plugins)), with a themed catalog at [hexu.ai/plugins](https://hexu.ai/plugins/) supporting one-click `hexu://plugin/install/<owner>/<slug>` links.
+Hexu maintains a SHA-pinned, screenshot-verified, security-audited community plugin registry at [hexuai.github.io/hexu-plugins](https://hexuai.github.io/hexu-plugins/) ([source](https://github.com/hexuai/hexu-plugins)), with a themed catalog at [hexu.ai/plugins](https://hexu.ai/plugins/) supporting one-click `hexu://plugin/install/<owner>/<slug>` links (opening an in-app review confirmation dialog in `hexu-ui-v1.1.17+`).
 
 To point your local daemon at it, set `PASEO_PLUGIN_REGISTRY` in the daemon environment and restart:
 
