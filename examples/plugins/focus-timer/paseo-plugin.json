@@ -1,0 +1,13 @@
+{
+  "id": "focus-timer",
+  "name": "Focus Timer",
+  "description": "Start focus and break sessions from the composer.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "managerActions": {
+    "timer.status": { "description": "Read the current session and time remaining.", "effect": "read" },
+    "timer.start": { "description": "Start a focus (default) or break session using saved durations.", "effect": "change" },
+    "timer.stop": { "description": "Stop the current timer.", "effect": "change" },
+    "settings.focus-timer.read": { "hidden": true },
+    "settings.focus-timer.change": { "hidden": true }
+  }
+}

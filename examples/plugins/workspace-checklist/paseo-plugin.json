@@ -1,0 +1,7 @@
+{
+  "id": "workspace-checklist",
+  "name": "Workspace Checklist",
+  "description": "Keep a short checklist for each workspace.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "managerActions": { "checklist.open": { "hidden": true } }
+}

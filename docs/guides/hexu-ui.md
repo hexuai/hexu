@@ -128,18 +128,7 @@ hexu restores tabs, groups, and splits per daemon. The sidebar host picker shows
 
 ### Daemon compatibility
 
-Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised (**Settings → Connection**).
-
-| Capability | Standard Paseo | hexu |
-| --- | --- | --- |
-| Chat, workspaces, shared terminals, themes, layouts | Yes | Yes |
-| Subscriptions, aliases | Needs plugin | Needs plugin |
-| [Agent profiles](#agent-profiles) | Needs profile/config | Needs profile/config |
-| Porffor runtime + [launcher limits](daemon.md#memory-and-cpu-limits) | No | Yes (Linux limits) |
-| Binary protocol of hexud, delta sync, lossless resume | No | Yes |
-| Agent handoff on restart | No | [Platform dependent](daemon.md#memory-and-cpu-limits) |
-| Reverse forwarding, LAN pairing, clipboard sync | No | Yes |
-| Remote resource stats, DB compaction | No | Yes |
+See [hexu and Paseo compatibility](../reference/paseo-compatibility.md) for the connection paths, daemon capabilities, and shared storage.
 
 ### Local daemon control
 

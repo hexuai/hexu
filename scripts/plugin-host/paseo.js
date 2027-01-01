@@ -245,7 +245,8 @@ function __saveSettings(id, isDevice, revision, values) {
     return error === null;
   };
   return __call("settings." + id + ".write", { revision, values }).then(
-    () => done(null),
+    (answer) => done(answer && (answer.status === "conflict" || answer.status === "invalid")
+      ? answer.error || "Could not save settings" : null),
     (e) => done((e && e.message) || "" + e),
   );
 }

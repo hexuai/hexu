@@ -1,0 +1,7 @@
+{
+  "id": "dual-client-bookmarks",
+  "name": "Shared Bookmarks",
+  "description": "Save links from either hexu or Paseo.",
+  "requirements": { "paseo": ">=0.22.4" },
+  "managerActions": { "bookmarks.list": { "effect": "read" } }
+}

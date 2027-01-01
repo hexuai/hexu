@@ -474,6 +474,10 @@ porffor-plugin-error-check: porffor-compiler
 	$(NODE) "$(ROOT)/scripts/porffor-plugin-error-check.ts" "$(PORFFOR_DIR)"
 	$(NODE) "$(ROOT)/scripts/porffor-plugin-examples-check.ts" "$(PORFFOR_DIR)"
 
+.PHONY: porffor-plugin-examples-check
+porffor-plugin-examples-check: porffor-compiler
+	$(NODE) "$(ROOT)/scripts/porffor-plugin-examples-check.ts" "$(PORFFOR_DIR)" "$(PLUGIN_EXAMPLE)"
+
 .PHONY: porffor-parity-check porffor-standard-client-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-call-return-type-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -821,3 +825,7 @@ clean:
 # and untracked source stays.
 distclean: clean
 	git -C $(PASEO) clean -fdqX
+
+.PHONY: docs-check
+docs-check:
+	bun scripts/check-doc-links.ts docs/README.md docs/guides/hexu-ui.md docs/guides/writing-plugins.md docs/reference/paseo-compatibility.md docs/reference/plugin-interface.md examples/plugins/README.md examples/plugins/external-repo-starter/hexu-plugin/README.md

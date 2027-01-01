@@ -33,6 +33,8 @@ Use the [desktop guide](guides/hexu-ui.md) for setup and shortcuts, or [search S
 
 Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from [the app](guides/hexu-ui.md#local-daemon-control).
 
+[hexu and Paseo compatibility](reference/paseo-compatibility.md) compares desktop, web, and mobile connections, plugin support, and storage.
+
 - [Commands](guides/daemon.md#commands) (start, reload, restart) · [diagnostics](guides/daemon.md#diagnostics)
 - [SSH hosts](guides/daemon.md#connect-over-ssh-hexu-ssh) · [persistent terminals/events](guides/daemon.md#scriptable-terminals-and-events)
 - [Memory/CPU limits](guides/daemon.md#memory-and-cpu-limits), [workspace containment](guides/daemon.md#per-workspace-containment), [Linux disk I/O](guides/daemon.md#automatic-disk-io-limits-on-linux)
@@ -43,6 +45,7 @@ Manage the native service with `hexu` ([daemon guide](guides/daemon.md)) or from
 
 Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/hexu-ui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/hexu-ui.md#plugin-controls) in hexu.
 
+- [Write and ship a plugin](guides/writing-plugins.md): first install, adapter selection, Manager actions, and tests
 - [Install from a repository or folder](guides/external-plugins.md) with Settings, the CLI or Manager
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
 - [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
