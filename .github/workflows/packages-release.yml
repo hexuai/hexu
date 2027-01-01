@@ -1,0 +1,169 @@
+name: Desktop packages
+
+on:
+  push:
+    tags: ['hexu-packages-v*']
+  workflow_dispatch:
+    inputs:
+      ui_tag:
+        description: Published UI tag (defaults to the latest stable UI)
+        type: string
+        required: false
+  pull_request:
+    paths: ['packaging/**', '.github/workflows/packages-release.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  source:
+    runs-on: &runner ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - &github_cli
+        name: Provide GitHub CLI when missing
+        shell: bash
+        run: |
+          if ! command -v gh >/dev/null; then
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o gh.tar.gz
+            echo "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  gh.tar.gz" | sha256sum -c -
+            tar -xzf gh.tar.gz gh_2.108.0_linux_amd64/bin/gh
+            echo "$RUNNER_TEMP/gh_2.108.0_linux_amd64/bin" >> "$GITHUB_PATH"
+          fi
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_TAG: ${{ inputs.ui_tag }}
+        run: |
+          tag=${UI_TAG:-$(gh release view -R hexuai/hexu-ui --json tagName -q .tagName)}
+          [[ "$tag" =~ ^hexu-ui-v([0-9]+\.[0-9]+\.[0-9]+)(-[1-9][0-9]*)?$ ]]
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "hexu-packages-v${tag#hexu-ui-v}"
+          fi
+
+  package:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [AppImage, flatpak, dmg]
+    # Flatpak needs a disposable host with user namespaces and a clean user installation.
+    runs-on: ${{ matrix.format != 'flatpak' && vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packaging
+        shell: bash
+    env:
+      UI_VERSION: ${{ needs.source.outputs.version }}
+      UI_TAG: ${{ needs.source.outputs.tag }}
+      FORMAT: ${{ matrix.format }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - *github_cli
+      - name: Verify release inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fetch() {
+            gh release download "$UI_TAG" -R hexuai/hexu-ui -p "$1" -p "$1.sha256"
+            sha256sum "$1" | diff - "$1.sha256"
+          }
+          if [[ "$FORMAT" == dmg ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              fetch hexu-ui-macos-aarch64
+              fetch hexu-ui-macos-x86_64
+            fi
+          else
+            fetch hexu-ui-linux-x64
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              cp macos/libghostty-vt-LICENSE hexu-ui-linux-x64-licenses.txt
+            else
+              fetch hexu-ui-linux-x64-licenses.txt
+            fi
+          fi
+      - name: Install missing tools
+        run: |
+          case "$FORMAT" in
+            dmg) tools=(cmake g++ llvm-18 unzip zlib1g-dev libbz2-dev liblzma-dev)
+                 if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then tools+=(clang-18 lld-18); fi ;;
+            AppImage) tools=(squashfs-tools) ;;
+            flatpak) tools=(flatpak flatpak-builder mesa-vulkan-drivers xvfb) ;;
+          esac
+          if ! dpkg -s "${tools[@]}" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${tools[@]}"
+          fi
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.format == 'flatpak'
+        with:
+          path: ~/.local/share/flatpak/repo
+          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('packaging/linux/ai.hexu.app.yml') }}
+      - name: Prepare Flatpak runtime
+        if: matrix.format == 'flatpak'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - name: Exercise DMG packaging with sample Mach-O slices on pull requests
+        if: github.event_name == 'pull_request' && matrix.format == 'dmg'
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          for cpu in aarch64 x86_64; do
+            echo 'int main(void) { return 0; }' | clang -target "$cpu-apple-macos13" -fuse-ld=lld -nostdlib -x c - -o "hexu-ui-macos-$cpu"
+          done
+      - name: Package and verify
+        run: |
+          if [[ "$FORMAT" == dmg ]]; then
+            export PATH="/usr/lib/llvm-18/bin:$PATH"
+            bash macos/package-cross.sh dist/hexu-ui-macos.dmg hexu-ui-macos-aarch64 hexu-ui-macos-x86_64
+          else
+            bash linux/package.sh "$FORMAT"
+          fi
+          cd dist
+          for asset in *."$FORMAT"; do sha256sum "$asset" > "$asset.sha256"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-${{ matrix.format }}
+          path: packaging/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [source, package]
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'hexu-packages-v')
+    runs-on: *runner
+    permissions:
+      contents: write
+    steps:
+      - *github_cli
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+      - working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          UI_TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber -- *
+          else
+            gh release create "$TAG" --verify-tag --latest=false \
+              --notes "Linux AppImage, Flatpak and universal macOS disk image for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
+          fi
