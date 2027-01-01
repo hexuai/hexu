@@ -5,6 +5,7 @@ import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
 import { resources } from "./server/resources";
+import { builtin } from "./server/builtin";
 import { runPluginActions } from "./server/plugin-actions";
 import { queryStatistics } from "./server/statistics";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -34,6 +35,7 @@ import {
   memoryList,
   memoryRecall,
   memoryRemember,
+  builtinAction,
   pluginActions,
   pluginSummaries,
   pollUiActions,
@@ -117,6 +119,7 @@ export default function contribute(
   server.handle(browserAction, (input, { paseo }) => browser(paseo, bridge, input));
   server.handle(microvmAction, (input, { paseo }) => microvm(paseo, bridge, input));
   server.handle(resourceAction, (input, { paseo }) => resources(paseo, bridge, input));
+  server.handle(builtinAction, (input, { paseo }) => builtin(paseo, bridge, input));
   server.handle(pluginActions, (input, { paseo }) => runPluginActions(paseo, bridge, input));
   server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
   server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));

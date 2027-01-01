@@ -1106,9 +1106,14 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     const bridge = new UiBridge();
     const fake = createFakePaseo();
 
+    expect(await setPluginEnabledAction(fake.paseo, bridge, {
+      pluginId: "paseo-yolo", enabled: true,
+    })).toMatchObject({ ok: false, requiresConfirmation: true });
+    expect(bridge.pollActions()).toEqual([]);
     const enabledYolo = await setPluginEnabledAction(fake.paseo, bridge, {
       pluginId: "paseo-yolo",
       enabled: true,
+      confirm: true,
       navigateAndPing: true,
     });
     expect(enabledYolo.ok).toBe(true);

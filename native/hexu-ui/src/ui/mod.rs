@@ -35,6 +35,7 @@ pub mod new_workspace;
 pub mod overview;
 pub mod ping;
 mod plugin_settings;
+pub(crate) use plugin_settings::select_plugin;
 pub mod plugins;
 #[cfg(target_os = "ios")]
 mod phone;

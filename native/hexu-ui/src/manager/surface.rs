@@ -1,3 +1,4 @@
+mod builtin;
 use super::*;
 use crate::browser::{self, BrowserCommand};
 use crate::port_forward::{PortForwardDirection, PortForwardStatus};
@@ -99,6 +100,11 @@ impl AppState {
                 | ("subscriptions", "switch")
                 | ("system", "switch_host" | "install_plugin" | "link_plugin" | "remove_plugin" | "enable_plugin" | "disable_plugin" | "reload_plugin")
         ) || (domain == "views" && action == "yolo_set" && p["enabled"] == true);
+        let guarded = guarded || matches!(
+            (domain, action),
+            ("views", "board_reply" | "board_pin" | "board_unpin" | "board_delete")
+                | ("subscriptions", "enable" | "disable" | "next_agent" | "clear_next_agent" | "clear_cooldown" | "refresh_usage")
+        );
         let dry_run = p["dryRun"] == true;
         let organize = domain == "layout" && organization::supports(action);
         let result = if (dry_run && !organize && !matches!(domain, "microvm" | "plugins")) || (guarded && p["confirm"] != true)
@@ -108,11 +114,13 @@ impl AppState {
         } else if p["workspaceId"]
             .as_str()
             .is_some_and(|id| !self.workspaces.contains_key(id))
+            && !(domain == "builtin" && action == "undo_archive")
             && !(domain == "resources" && matches!(action, "summary" | "inspect"))
         {
             Err("Workspace unavailable in this window.")
         } else {
             match domain {
+                "builtin" => self.manager_builtin(ctx, action, p, &request.id),
                 "resources" => self.manager_resources(ctx, action, p),
                 "layout" if organize => self.manager_organization(action, p),
                 "layout" => self.manager_layout(ctx, action, p, &request.id),
@@ -1253,12 +1261,30 @@ impl AppState {
                     return self.manager_posts(ws);
                 }
             }
-            "board_post" => {
+            "board_pin" | "board_unpin" | "board_delete" => {
+                if action != "board_delete" && !self.features().workspace_board_pins { return Err("Board pinning unavailable."); }
+                if !self.features().workspace_board { return Err("Workspace Board unavailable."); }
+                let post = p["postId"].as_u64().filter(|n| *n > 0).ok_or("Specify postId.")?;
+                let mut args = json!({"workspaceId":field(p,"workspaceId")?,"postId":post});
+                let method = if action == "board_delete" {
+                    args["confirm"] = true.into();
+                    "delete"
+                } else {
+                    args["pinned"] = (action == "board_pin").into();
+                    "pin"
+                };
+                return self.surface_call(id, crate::board::PLUGIN, method, args);
+            }
+            "board_post" | "board_reply" => {
+                if action == "board_reply" && p["parentId"].as_u64().unwrap_or_default() == 0 {
+                    return Err("Specify parentId.");
+                }
                 if !self.features().workspace_board {
                     return Err("Workspace Board unavailable.");
                 }
                 let mut args = json!({"workspaceId":field(p,"workspaceId")?,"text":field(p,"text")?});
                 if let Some(parent) = p["parentId"].as_u64() {
+                    if !self.features().workspace_board_threads { return Err("Board threads unavailable."); }
                     args["parentId"] = json!(parent);
                 }
                 return self.surface_call(id, crate::board::PLUGIN, "post", args);
@@ -1435,7 +1461,7 @@ impl AppState {
                 })
             })
             .collect::<Vec<_>>();
-        Ok(json!({"workspaceId":ws,"posts":posts}))
+        Ok(json!({"workspaceId":ws,"posts":posts,"pinnedIds":self.board.pinned_ids}))
     }
 
     pub(crate) fn answer_manager_board(&mut self) {
@@ -1456,6 +1482,20 @@ impl AppState {
             }
             "list" | "usage" | "routing" => {
                 self.surface_call(id, plugin, "subscriptions.state", json!({"refreshUsage":false}))
+            }
+            "refresh_usage" => self.surface_call(id, plugin, "subscriptions.state", json!({"refreshUsage":true})),
+            "enable" | "disable" | "next_agent" | "clear_next_agent" | "clear_cooldown" => {
+                let account = field(p, "accountId")?;
+                let mut args = json!({"accountId":account});
+                let method = match action {
+                    "clear_cooldown" => "subscriptions.accounts.available",
+                    "enable" | "disable" => "subscriptions.accounts.enabled",
+                    _ => "subscriptions.accounts.next_agent",
+                };
+                if action != "clear_cooldown" {
+                    args["enabled"] = matches!(action, "enable" | "next_agent").into();
+                }
+                self.surface_call(id, plugin, method, args)
             }
             "switch" => {
                 let account = field(p, "accountId")?;
@@ -1536,6 +1576,8 @@ impl AppState {
             Ok(value) if method == "subscriptions.state" => {
                 account_summary(value).map_err(Cow::Borrowed)
             }
+            Ok(value) if method == "pin" => Ok(json!({"pinnedIds":value["pinnedIds"]})),
+            Ok(value) if method == "delete" => Ok(json!({"postId":value["postId"]})),
             Ok(value) if method == "post" => Ok(json!({
                 "postId": value["post"]["id"],
                 "failedDeliveries": value["failed"].as_array().map(Vec::len)

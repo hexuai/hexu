@@ -523,6 +523,8 @@ impl AppState {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
                         self.answer_plugin(plugin_id, call, output);
+                    } else if self.manager_server_action(&plugin_id, call) {
+                        self.answer_plugin_action(ctx, &plugin_id, call, output);
                     } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.accounts.import" {
                         let added = output.is_ok_and(|v| v["accountId"].as_str().is_some_and(|id| !id.is_empty()));
                         if let Some(wizard) = self.setup.as_mut() {

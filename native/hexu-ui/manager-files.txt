@@ -6,6 +6,7 @@ server/agent-ops.ts
 server/agent-tools.ts
 server/aliases.ts
 server/benchmarks.ts
+server/builtin.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts

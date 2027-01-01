@@ -2,6 +2,7 @@ import type { PaseoApi } from "./context";
 import type { z } from "zod";
 import type { browserAction, layoutAction, viewsAction, SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";
+import { boundedPage } from "./plugin-actions";
 import { preview, workspaceTarget } from "./targets";
 
 type Layout = z.infer<typeof layoutAction.input>;
@@ -80,6 +81,10 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
       "open_workspace",
       "archive",
       "board_post",
+      "board_reply",
+      "board_pin",
+      "board_unpin",
+      "board_delete",
       "board_read",
       "arena_launch",
     ].includes(action) &&
@@ -88,7 +93,10 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
   )
     throw new Error("Specify workspace or workspaceId.");
   if (action === "arena_launch" && !input.prompt) throw new Error("Specify prompt.");
-  if (action === "board_post" && !input.text) throw new Error("Specify text.");
+  if (action === "board_reply" && !input.parentId) throw new Error("Specify parentId.");
+  if (["board_pin", "board_unpin", "board_delete"].includes(action) && !input.postId)
+    throw new Error("Specify postId.");
+  if ((action === "board_post" || action === "board_reply") && !input.text) throw new Error("Specify text.");
   if (action === "review_send") {
     if (!input.agentId || !input.text || new TextEncoder().encode(input.text).length > 2048)
       throw new Error("Specify agentId and the exact review draft (up to 2048 bytes).");
@@ -109,12 +117,13 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
       path.split(/[\\/]/).some((p) => !p || p === ".." || p === "."))
   )
     throw new Error("Specify a workspace-relative file path.");
+  if (action.startsWith("board_")) return dispatch(paseo, bridge, "views", input, action !== "board_read").then((result) => boundedPage(result, "posts", input.offset));
   return dispatch(
     paseo,
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "arena_stop", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "bug_triage_start"].includes(action) ||
+    ["archive", "arena_launch", "arena_stop", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "bug_triage_start"].includes(action) ||
       (action === "yolo_set" && input.enabled === true),
   );
 }
