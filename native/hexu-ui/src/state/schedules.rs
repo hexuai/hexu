@@ -104,13 +104,14 @@ impl AppState {
         if !self.schedule_compression_available() {
             return;
         }
+        let plugin_id = self.resolve_plugin_id(PLUGIN);
         let Some(editor) = self.schedules.editor.as_mut().filter(|editor| editor.can_compress()) else {
             return;
         };
         let sub = COMPRESSION_SUB_START + self.schedules.next_compression_sub;
         self.schedules.next_compression_sub += 1;
         let command = UiCommand::PluginRpcSubscribe {
-            plugin_id: PLUGIN.into(),
+            plugin_id,
             method: "manager.schedule.compress".into(),
             input: json!({ "prompt": editor.prompt }),
             sub,
@@ -127,7 +128,7 @@ impl AppState {
         let output = match news {
             PluginNews::Live => return,
             PluginNews::Event(event) => {
-                self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: PLUGIN.into(), sub });
+                self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: self.resolve_plugin_id(PLUGIN), sub });
                 event.get("prompt").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| {
                     event.get("error").and_then(Value::as_str).unwrap_or("The Manager returned an invalid reply").to_owned()
                 })

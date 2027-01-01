@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 const [checkout, writer, output] = process.argv.slice(2);
 if (!checkout || !writer || !output) throw new Error("usage: daemon.mts <paseo checkout> <writer> <output folder>");
-process.env.PASEO_PARQUET_WRITER = path.resolve(writer);
+process.env.HEXU_PARQUET_WRITER = path.resolve(writer);
 const load = (file: string) => import(pathToFileURL(path.join(path.resolve(checkout), "packages/server/src/server", file)).href);
 const { createTestPaseoDaemon } = await load("test-utils/paseo-daemon.ts");
 const { createTestAgentClients } = await load("test-utils/fake-agent-client.ts");
@@ -36,9 +36,9 @@ try {
   await client.waitForFinish(before.id, 20_000);
   await client.archiveAgent(after.id);
   await sleep(1_000);
-  data = path.join(daemon.config.paseoHome, "plugin-data", "paseo-parquet");
+  data = path.join(daemon.config.paseoHome, "plugin-data", "parquet");
   // Ends the plugin, which finishes its file.
-  await client.disablePlugin("paseo-parquet");
+  await client.disablePlugin("parquet");
   await mkdir(output, { recursive: true });
   const files = (await readdir(data)).filter((name) => name.endsWith(".parquet"));
   assert.ok(files.length > 0, `no file in ${data}`);

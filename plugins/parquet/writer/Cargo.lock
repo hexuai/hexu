@@ -267,7 +267,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "paseo-parquet"
+name = "hexu-parquet"
 version = "0.1.0"
 dependencies = [
  "parquet",

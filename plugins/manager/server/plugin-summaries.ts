@@ -44,6 +44,7 @@ export interface PluginSummaryOptions {
 
 interface BuiltinSummarySpec {
   id: string;
+  legacyId?: string;
   name: string;
   description: string;
   adapter: (ctx: AdapterContext) => Promise<AdapterResult>;
@@ -53,10 +54,26 @@ interface AdapterContext {
   paseo?: PaseoApi;
   paseoHome: string;
   rpcCaller: PluginRpcCaller | null;
+  rpcPluginId: string;
   sortieRunner?: CommandRunner;
   timeoutMs: number;
   signal: AbortSignal;
   now: Date;
+}
+
+const LEGACY_TO_CANONICAL_PLUGIN_ID: Readonly<Record<string, string>> = {
+  "paseo-alias": "alias",
+  "paseo-cleanup": "cleanup",
+  "paseo-daybreak": "daybreak",
+  "paseo-manager": "manager",
+  "paseo-parquet": "parquet",
+  "paseo-subscriptions": "subscriptions",
+  "paseo-visual-ask": "visual-ask",
+  "paseo-yolo": "yolo",
+};
+
+function canonicalPluginId(id: string): string {
+  return LEGACY_TO_CANONICAL_PLUGIN_ID[id] ?? id;
 }
 
 type AdapterResult =
@@ -467,7 +484,7 @@ function isFutureIso(value: unknown, nowMs: number): boolean {
 
 async function readYoloAdapter(ctx: AdapterContext): Promise<AdapterResult> {
   if (ctx.rpcCaller) {
-    const raw = await ctx.rpcCaller("paseo-yolo", "yolo.status", {}, ctx.signal);
+    const raw = await ctx.rpcCaller(ctx.rpcPluginId, "yolo.status", {}, ctx.signal);
     const rec = asRecord(raw);
     if (!rec || typeof rec.enabled !== "boolean") {
       return { status: "unavailable", reason: "Malformed yolo.status response." };
@@ -501,8 +518,9 @@ async function readYoloAdapter(ctx: AdapterContext): Promise<AdapterResult> {
     };
   }
 
-  const statePath = path.join(ctx.paseoHome, "plugin-data", "paseo-yolo", "state.json");
-  const raw = await readBoundedJson(statePath);
+  const raw =
+    (await readBoundedJson(path.join(ctx.paseoHome, "plugin-data", "yolo", "state.json"))) ??
+    (await readBoundedJson(path.join(ctx.paseoHome, "plugin-data", "paseo-yolo", "state.json")));
   const rec = asRecord(raw);
   if (!rec) {
     return {
@@ -542,7 +560,7 @@ async function readCleanupAdapter(ctx: AdapterContext): Promise<AdapterResult> {
       cwd: typeof a.cwd === "string" ? a.cwd : null,
       running: a.status === "running",
     }));
-  const raw = await ctx.rpcCaller("paseo-cleanup", "stuck.list", { agents: scanAgents }, ctx.signal);
+  const raw = await ctx.rpcCaller(ctx.rpcPluginId, "stuck.list", { agents: scanAgents }, ctx.signal);
   const rec = asRecord(raw);
   if (!rec || !Array.isArray(rec.agents) || typeof rec.unresolved !== "number") {
     return { status: "unavailable", reason: "Malformed stuck.list response." };
@@ -589,8 +607,9 @@ async function readCleanupAdapter(ctx: AdapterContext): Promise<AdapterResult> {
 }
 
 async function readAliasAdapter(ctx: AdapterContext): Promise<AdapterResult> {
-  const settingsPath = path.join(ctx.paseoHome, "plugin-settings", "paseo-alias", "aliases.json");
-  const raw = await readBoundedJson(settingsPath);
+  const raw =
+    (await readBoundedJson(path.join(ctx.paseoHome, "plugin-settings", "alias", "aliases.json"))) ??
+    (await readBoundedJson(path.join(ctx.paseoHome, "plugin-settings", "paseo-alias", "aliases.json")));
   if (raw === null) {
     return {
       status: "unavailable",
@@ -775,7 +794,7 @@ function sanitizeAccountLabel(label: unknown, autoLabel: unknown): string {
 async function readSubscriptionsAdapter(ctx: AdapterContext): Promise<AdapterResult> {
   if (ctx.rpcCaller) {
     const raw = await ctx.rpcCaller(
-      "paseo-subscriptions",
+      ctx.rpcPluginId,
       "subscriptions.state",
       { refreshUsage: false },
       ctx.signal,
@@ -857,8 +876,9 @@ async function readSubscriptionsAdapter(ctx: AdapterContext): Promise<AdapterRes
     };
   }
 
-  const statePath = path.join(ctx.paseoHome, "paseo-subscriptions", "data", "state.json");
-  const raw = await readBoundedJson(statePath);
+  const raw =
+    (await readBoundedJson(path.join(ctx.paseoHome, "subscriptions", "data", "state.json"))) ??
+    (await readBoundedJson(path.join(ctx.paseoHome, "paseo-subscriptions", "data", "state.json")));
   const rec = asRecord(raw);
   if (!rec || !Array.isArray(rec.accounts)) {
     return {
@@ -922,25 +942,29 @@ async function readSubscriptionsAdapter(ctx: AdapterContext): Promise<AdapterRes
 
 export const BUILTIN_PLUGIN_SUMMARIES: readonly BuiltinSummarySpec[] = [
   {
-    id: "paseo-yolo",
+    id: "yolo",
+    legacyId: "paseo-yolo",
     name: "YOLO mode",
     description: "YOLO mode status and recent auto-approval history.",
     adapter: readYoloAdapter,
   },
   {
-    id: "paseo-cleanup",
+    id: "cleanup",
+    legacyId: "paseo-cleanup",
     name: "Cleanup",
     description: "Stuck subagents detected across active agents.",
     adapter: readCleanupAdapter,
   },
   {
-    id: "paseo-alias",
+    id: "alias",
+    legacyId: "paseo-alias",
     name: "Alias",
     description: "Configured slash command alias counts and names.",
     adapter: readAliasAdapter,
   },
   {
-    id: "paseo-daybreak",
+    id: "daybreak",
+    legacyId: "paseo-daybreak",
     name: "Codex Daybreak",
     description: "Codex Daybreak eligibility and enabled chat counts.",
     adapter: readDaybreakAdapter,
@@ -958,14 +982,29 @@ export const BUILTIN_PLUGIN_SUMMARIES: readonly BuiltinSummarySpec[] = [
     adapter: readSortieAdapter,
   },
   {
-    id: "paseo-subscriptions",
-    name: "Paseo Subscriptions",
+    id: "subscriptions",
+    legacyId: "paseo-subscriptions",
+    name: "Subscriptions",
     description: "Subscription account counts, routing mode, and usage windows.",
     adapter: readSubscriptionsAdapter,
   },
 ];
 
 const BUILTIN_BY_ID = new Map(BUILTIN_PLUGIN_SUMMARIES.map((spec) => [spec.id, spec]));
+
+function configuredEntryFor(
+  config: PluginConfigMap,
+  canonicalId: string,
+): { activeId: string; entry?: { enabled?: boolean; path?: string } } {
+  if (config.plugins[canonicalId]) {
+    return { activeId: canonicalId, entry: config.plugins[canonicalId] };
+  }
+  const legacyId = BUILTIN_BY_ID.get(canonicalId)?.legacyId;
+  if (legacyId && config.plugins[legacyId]) {
+    return { activeId: legacyId, entry: config.plugins[legacyId] };
+  }
+  return { activeId: canonicalId, entry: undefined };
+}
 
 interface PluginConfigMap {
   pluginsEnabled: boolean;
@@ -1020,7 +1059,7 @@ export async function listPluginSummaryDeclarations(
   const byId = new Map<string, PluginSummaryDeclaration>();
 
   for (const spec of BUILTIN_PLUGIN_SUMMARIES) {
-    const configured = config.plugins[spec.id];
+    const { entry: configured } = configuredEntryFor(config, spec.id);
     const enabled =
       !config.pluginsEnabled ? false : configured?.enabled === undefined ? null : configured.enabled;
     byId.set(spec.id, {
@@ -1035,10 +1074,11 @@ export async function listPluginSummaryDeclarations(
     });
   }
 
-  for (const [pluginId, entry] of Object.entries(config.plugins)) {
+  for (const [rawPluginId, entry] of Object.entries(config.plugins)) {
     if (!entry.path) continue;
     const manifest = await readManifestSummary(entry.path);
     if (!manifest) continue;
+    const pluginId = canonicalPluginId(rawPluginId);
     const existing = byId.get(pluginId);
     const enabled = !config.pluginsEnabled ? false : entry.enabled !== false;
     byId.set(pluginId, {
@@ -1058,18 +1098,19 @@ export async function listPluginSummaryDeclarations(
 
 async function tryStandardSummaryRpc(
   declaration: PluginSummaryDeclaration,
+  rpcPluginId: string,
   rpcCaller: PluginRpcCaller,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<{ result?: PluginSummaryResult; error?: string }> {
   try {
-    const raw = await rpcCaller(declaration.id, MANAGER_SUMMARY_RPC_NAME, {}, signal);
+    const raw = await rpcCaller(rpcPluginId, MANAGER_SUMMARY_RPC_NAME, {}, signal);
     const parsed = pluginSummaryResponseSchema.safeParse(raw);
     if (!parsed.success) {
       return { error: "Malformed manager.summary response." };
     }
     const payload = parsed.data;
-    if (payload.id !== declaration.id) {
+    if (canonicalPluginId(payload.id) !== declaration.id) {
       return { error: "manager.summary id mismatch." };
     }
     if (payload.status === "unavailable") {
@@ -1126,7 +1167,7 @@ async function readSinglePluginSummary(
   if (!config.pluginsEnabled) {
     return unavailableResult(declaration.id, declaration.description, "Plugins are disabled on this host.", options.maxBytes);
   }
-  const configured = config.plugins[declaration.id];
+  const { activeId, entry: configured } = configuredEntryFor(config, declaration.id);
   if (configured?.enabled === false) {
     return unavailableResult(declaration.id, declaration.description, "Plugin is disabled.", options.maxBytes);
   }
@@ -1136,7 +1177,7 @@ async function readSinglePluginSummary(
     return await withTimeout(options.timeoutMs, options.signal, async (signal) => {
       let rpcError: string | undefined;
       if (options.rpcCaller) {
-        const standard = await tryStandardSummaryRpc(declaration, options.rpcCaller, signal, options.maxBytes);
+        const standard = await tryStandardSummaryRpc(declaration, activeId, options.rpcCaller, signal, options.maxBytes);
         if (standard.result) return standard.result;
         rpcError = standard.error;
       }
@@ -1146,6 +1187,7 @@ async function readSinglePluginSummary(
           paseo: options.paseo,
           paseoHome: options.paseoHome,
           rpcCaller: options.rpcCaller,
+          rpcPluginId: activeId,
           sortieRunner: options.sortieRunner,
           timeoutMs: options.timeoutMs,
           signal,
@@ -1223,7 +1265,7 @@ export async function runPluginSummariesAction(
 
   let targets = declarations;
   if (input.pluginId) {
-    const wanted = input.pluginId.trim();
+    const wanted = canonicalPluginId(input.pluginId.trim());
     if (!SESSION_ID_RE.test(wanted)) {
       return {
         ok: false,
@@ -1238,6 +1280,7 @@ export async function runPluginSummariesAction(
       };
     }
     const existing = declarations.find((d) => d.id === wanted);
+    const { entry: configured } = configuredEntryFor(config, wanted);
     targets = existing
       ? [existing]
       : [
@@ -1245,9 +1288,9 @@ export async function runPluginSummariesAction(
             id: wanted,
             name: wanted,
             description: "Plugin summary",
-            enabled: config.plugins[wanted]?.enabled ?? null,
-            installed: Boolean(config.plugins[wanted]),
-            source: config.plugins[wanted] ? "configured" : "manifest",
+            enabled: configured?.enabled ?? null,
+            installed: Boolean(configured),
+            source: configured ? "configured" : "manifest",
             hasAdapter: false,
             rpcMethod: MANAGER_SUMMARY_RPC_NAME,
           },

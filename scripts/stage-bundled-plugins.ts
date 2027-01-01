@@ -2,7 +2,7 @@
 // Stages bundled Paseo plugins from `plugins/` into a release payload directory,
 // keeping runtime source, manifests and icons while omitting git metadata, tests and dev files.
 //   stage-bundled-plugins.ts <src-dir> <dest-dir>
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stageSubscriptionImport } from "./stage-subscription-import.ts";
@@ -29,7 +29,36 @@ const TEST_FILE_RE = /\.(?:test|spec|test-support)\.[^.]+$/;
 
 interface PluginManifest {
   id?: unknown;
+  name?: unknown;
   icon?: unknown;
+  [key: string]: unknown;
+}
+
+function normalizeBundledPluginId(rawId: string): string {
+  return rawId.startsWith("paseo-") ? rawId.slice("paseo-".length) : rawId;
+}
+
+function stageYoloPaths(outDir: string): void {
+  const storePath = join(outDir, "server", "store.ts");
+  if (!existsSync(storePath)) return;
+  let source = readFileSync(storePath, "utf8");
+  const target = '  return join(home, "plugin-data", "paseo-yolo", "state.json");';
+  if (!source.includes(target)) return;
+  if (!source.includes("existsSync")) {
+    source = source.replace(
+      'import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";',
+      'import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";',
+    );
+  }
+  source = source.replace(
+    target,
+    [
+      '  const preferred = join(home, "plugin-data", "yolo", "state.json");',
+      '  const legacy = join(home, "plugin-data", "paseo-yolo", "state.json");',
+      '  return existsSync(preferred) || !existsSync(legacy) ? preferred : legacy;',
+    ].join("\n"),
+  );
+  writeFileSync(storePath, source);
 }
 
 function isRelativeInside(root: string, target: string): boolean {
@@ -91,12 +120,16 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
     if (typeof manifest.id !== "string" || !PLUGIN_ID_RE.test(manifest.id)) {
       throw new Error(`Invalid plugin id in ${manifestPath}`);
     }
-    if (seen.has(manifest.id)) {
-      throw new Error(`Duplicate bundled plugin id "${manifest.id}" in ${pluginDir}`);
+    const id = normalizeBundledPluginId(manifest.id);
+    if (!PLUGIN_ID_RE.test(id)) {
+      throw new Error(`Invalid normalized plugin id "${id}" in ${manifestPath}`);
     }
-    seen.add(manifest.id);
+    if (seen.has(id)) {
+      throw new Error(`Duplicate bundled plugin id "${id}" in ${pluginDir}`);
+    }
+    seen.add(id);
 
-    const outDir = join(resolvedDest, manifest.id);
+    const outDir = join(resolvedDest, id);
     mkdirSync(outDir, { recursive: true });
 
     for (const name of children.sort()) {
@@ -105,6 +138,14 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       const fileStat = lstatSync(srcPath);
       if (!fileStat.isFile() || fileStat.isSymbolicLink()) continue;
       copyFileSync(srcPath, join(outDir, name));
+    }
+
+    if (id !== manifest.id || (id === "subscriptions" && manifest.name === "Paseo Subscriptions")) {
+      const updatedManifest: PluginManifest = { ...manifest, id };
+      if (id === "subscriptions" && updatedManifest.name === "Paseo Subscriptions") {
+        updatedManifest.name = "Subscriptions";
+      }
+      writeFileSync(join(outDir, "paseo-plugin.json"), `${JSON.stringify(updatedManifest, null, 2)}\n`);
     }
 
     for (const dirName of CODE_DIRS) {
@@ -127,8 +168,9 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       }
     }
 
-    if (manifest.id === "paseo-subscriptions") stageSubscriptionImport(outDir);
-    staged.push(manifest.id);
+    if (id === "subscriptions") stageSubscriptionImport(outDir);
+    if (id === "yolo") stageYoloPaths(outDir);
+    staged.push(id);
   }
 
   return staged;

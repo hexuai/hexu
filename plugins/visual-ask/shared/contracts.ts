@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const VISUAL_ASK_PLUGIN_ID = "paseo-visual-ask";
+export const VISUAL_ASK_PLUGIN_ID = "visual-ask";
 
 export const visualAskKindSchema = z.enum([
   "annotator",

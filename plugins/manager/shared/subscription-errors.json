@@ -10,6 +10,8 @@
     "hexu disconnected. Check state before retrying.",
     "hexu disconnected or timed out. Check state before retrying.",
     "Manager stopped.",
+    "Plugin subscriptions is offline.",
+    "Plugin is not available: subscriptions",
     "Plugin paseo-subscriptions is offline.",
     "Plugin is not available: paseo-subscriptions",
     "Some account changes failed.",

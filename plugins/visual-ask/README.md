@@ -4,7 +4,7 @@ Interactive native visual prompts for coding agents in hexu.
 
 ## Overview
 
-`paseo-visual-ask` injects `visual_ask` into interactive agent sessions and streams prompts to connected hexu windows via plugin subscriptions (`visual_ask.watch`/`visual_ask.reply`/`visual_ask.list`).
+`visual-ask` injects `visual_ask` into interactive agent sessions and streams prompts to connected hexu windows via plugin subscriptions (`visual_ask.watch`/`visual_ask.reply`/`visual_ask.list`).
 
 ## Supported widgets
 

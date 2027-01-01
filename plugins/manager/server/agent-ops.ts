@@ -77,8 +77,8 @@ export function isProtectedManagerRecord(
 ): boolean {
   if (managerAgentId && agent.id === managerAgentId) return true;
   if (callerAgentId && agent.id === callerAgentId) return true;
-  if (agent.labels.role === MANAGER_PLUGIN_ID) return true;
-  const meta = agent.metadata[MANAGER_PLUGIN_ID];
+  if (agent.labels.role === MANAGER_PLUGIN_ID || agent.labels.role === "paseo-manager") return true;
+  const meta = agent.metadata[MANAGER_PLUGIN_ID] ?? agent.metadata["paseo-manager"];
   if (meta && typeof meta === "object" && !Array.isArray(meta)) {
     return (meta as Record<string, unknown>).role === "manager";
   }

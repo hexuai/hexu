@@ -87,7 +87,7 @@ pub fn adopt_turbopaseo(home: &Path) -> Result {
             .map(|id| (id.clone(), old.join(&id), new.join(&id)))
             .collect::<Vec<_>>();
         if config.exists()
-            && let Err(e) = merge_plugin_config(&config, &[], &moves, false, || {})
+            && let Err(e) = merge_plugin_config(&config, &[], &moves, &[], false, || {})
         {
             fs::rename(&new, &old)?;
             return Err(e);
@@ -317,9 +317,60 @@ fn eligible(path: &Path) -> bool {
                         .any(|v| v == "daybreak_blue" || v == "daybreak_red")
             })
 }
+fn legacy_id(id: &str) -> Option<&'static str> {
+    match id {
+        "alias" => Some("paseo-alias"),
+        "cleanup" => Some("paseo-cleanup"),
+        "daybreak" => Some("paseo-daybreak"),
+        "manager" => Some("paseo-manager"),
+        "parquet" => Some("paseo-parquet"),
+        "subscriptions" => Some("paseo-subscriptions"),
+        "visual-ask" => Some("paseo-visual-ask"),
+        "yolo" => Some("paseo-yolo"),
+        _ => None,
+    }
+}
+
+/// Non-destructively copies `src` to `dst` when `src` is a directory and `dst` does not exist yet.
+fn copy_dir_if_missing(src: &Path, dst: &Path) -> Result {
+    if !dir(src) || dst.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    let Some(parent) = dst.parent() else {
+        return Ok(());
+    };
+    files::mkdir(parent)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".migrate-stage.")
+        .tempdir_in(parent)?;
+    fn copy_recursive(from: &Path, to: &Path) -> Result {
+        for entry in files::list(from) {
+            let Some(name) = entry.file_name() else {
+                continue;
+            };
+            let meta = entry.symlink_metadata()?;
+            let dest = to.join(name);
+            if meta.is_dir() {
+                fs::create_dir(&dest)?;
+                copy_recursive(&entry, &dest)?;
+            } else if meta.is_file() {
+                fs::copy(&entry, &dest)?;
+            }
+        }
+        Ok(())
+    }
+    copy_recursive(src, stage.path())?;
+    files::sync_tree(stage.path())?;
+    if dst.symlink_metadata().is_err() {
+        fs::rename(stage.path(), dst)?;
+        files::sync_dir(parent);
+    }
+    Ok(())
+}
+
 fn enabled(id: &str, base: &Path) -> bool {
     match id {
-        "paseo-daybreak" => {
+        "daybreak" | "paseo-daybreak" => {
             let codex = var("CODEX_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home().join(".codex"));
@@ -327,10 +378,11 @@ fn enabled(id: &str, base: &Path) -> bool {
                 && var("OPENAI_API_KEY").is_none()
                 && codex.is_absolute()
                 && eligible(&codex)
-                || files::list(base.join("paseo-subscriptions/data/homes"))
+                || ["subscriptions/data/homes", "paseo-subscriptions/data/homes"]
                     .iter()
-                    .any(|p| dir(p) && eligible(p))
+                    .any(|rel| files::list(base.join(rel)).iter().any(|p| dir(p) && eligible(p)))
         }
+        "parquet" | "paseo-parquet" => false,
         "sortie" => env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .chain([
                 home().join(".local/bin"),
@@ -399,6 +451,8 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
     }
     let mut entries = Vec::new();
     let mut path_migrations: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut key_migrations: Vec<(String, PathBuf, String, PathBuf, bool)> = Vec::new();
+    let mut obsolete_dirs: Vec<PathBuf> = Vec::new();
     let hexu_ui_root = root.join(UI_ROOT);
     for (id, src) in sources {
         recover(&root, &id)?;
@@ -420,7 +474,123 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
             None
         };
         let src_bundle_ver = bundle_version(&src);
-        let category = if let Some(hexu_ui_ver) = hexu_ui_bundle {
+
+        // Check whether a legacy `paseo-<id>` installation exists when `<id>` is not yet present.
+        let legacy_state = if !present
+            && !entry.is_object()
+            && managed.get(&id).is_none()
+            && !ids.contains(&id)
+        {
+            legacy_id(&id).and_then(|old_id| {
+                let old_target = root.join(old_id);
+                let old_marker = old_target.join(MARK);
+                let old_present = old_target.symlink_metadata().is_ok();
+                let old_entry = &cfg["plugins"][old_id];
+                let old_in_config = old_entry.is_object();
+                let old_seeded = ids.contains(old_id);
+                let old_managed = managed.get(old_id).is_some();
+                if !old_present && !old_in_config && !old_seeded && !old_managed {
+                    return None;
+                }
+                let old_points = old_entry["path"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && resolve(s) == old_target);
+                let old_hexu_ui_target = hexu_ui_root.join(old_id);
+                let old_points_hexu_ui = old_entry["source"] == "directory"
+                    && old_entry["path"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty() && resolve(s) == old_hexu_ui_target);
+                let old_hexu_ui_bundle = if old_points_hexu_ui
+                    && !old_managed
+                    && (!old_present || (dir(&old_target) && old_marker.is_file()))
+                {
+                    intact_hexu_ui_bundle_version(&old_hexu_ui_target, old_id)
+                } else {
+                    None
+                };
+                Some((
+                    old_id,
+                    old_target,
+                    old_marker,
+                    old_present,
+                    old_in_config,
+                    old_points,
+                    old_seeded,
+                    old_managed,
+                    old_hexu_ui_target,
+                    old_hexu_ui_bundle,
+                ))
+            })
+        } else {
+            None
+        };
+
+        let category = if let Some((
+            old_id,
+            old_target,
+            old_marker,
+            old_present,
+            old_in_config,
+            old_points,
+            old_seeded,
+            old_managed,
+            old_hexu_ui_target,
+            old_hexu_ui_bundle,
+        )) = legacy_state
+        {
+            if old_managed
+                || (old_present && (!dir(&old_target) || !old_marker.is_file()))
+                || (old_in_config && !old_points && old_hexu_ui_bundle.is_none())
+            {
+                "skipped_user"
+            } else if old_seeded && (!old_present || (exists && !bad && !old_in_config)) {
+                "skipped_removed"
+            } else if let Some(hexu_ui_ver) = old_hexu_ui_bundle
+                && src_bundle_ver <= hexu_ui_ver
+            {
+                // Keep a newer or equal hexu-ui-bundled legacy copy untouched so hexu never downgrades it.
+                "unchanged"
+            } else if !bad {
+                let mut hash = Sha256::new();
+                tree(&src, None, "", &mut hash)?;
+                let digest = format!("{:x}", hash.finalize());
+                swap(
+                    &root,
+                    &id,
+                    &src,
+                    &json!({"version":1,"id":id,"bundleVersion":src_bundle_ver,"tag":tag,"digest":digest}),
+                )?;
+                // Preserve plugin-settings and plugin-data non-destructively under the unprefixed ID.
+                let _ = copy_dir_if_missing(
+                    &p.home.join("plugin-settings").join(old_id),
+                    &p.home.join("plugin-settings").join(&id),
+                );
+                let _ = copy_dir_if_missing(
+                    &p.home.join("plugin-data").join(old_id),
+                    &p.home.join("plugin-data").join(&id),
+                );
+                let expected_old_path = if old_hexu_ui_bundle.is_some() {
+                    old_hexu_ui_target
+                } else {
+                    old_target.clone()
+                };
+                key_migrations.push((
+                    old_id.to_owned(),
+                    expected_old_path,
+                    id.clone(),
+                    target.clone(),
+                    enabled(&id, &p.home),
+                ));
+                if old_present && dir(&old_target) && old_marker.is_file() {
+                    obsolete_dirs.push(old_target);
+                }
+                ids.remove(old_id);
+                ids.insert(id.clone());
+                "updated"
+            } else {
+                "unchanged"
+            }
+        } else if let Some(hexu_ui_ver) = hexu_ui_bundle {
             if src_bundle_ver > hexu_ui_ver && !bad {
                 let mut hash = Sha256::new();
                 tree(&src, None, "", &mut hash)?;
@@ -476,14 +646,18 @@ pub fn sync(p: &Paths, tag: &str) -> Result<Json> {
         };
         data[category].as_array_mut().unwrap().push(json!(id));
     }
-    if !entries.is_empty() || !path_migrations.is_empty() {
+    if !entries.is_empty() || !path_migrations.is_empty() || !key_migrations.is_empty() {
         merge_plugin_config(
             &config,
             &entries,
             &path_migrations,
+            &key_migrations,
             cfg.get("pluginsEnabled").is_none(),
             || {},
         )?;
+    }
+    for dir_path in obsolete_dirs {
+        let _ = fs::remove_dir_all(dir_path);
     }
     if ids != initial || !state.exists() && !bad && !data.arr("skipped_user").is_empty() {
         files::save(&state, &json!({"version":1,"seeded":ids}))?
@@ -514,6 +688,7 @@ fn merge_plugin_config(
     path: &Path,
     entries: &[(String, Json)],
     path_migrations: &[(String, PathBuf, PathBuf)],
+    key_migrations: &[(String, PathBuf, String, PathBuf, bool)],
     seed_plugins_enabled: bool,
     mut before_compare: impl FnMut(),
 ) -> Result {
@@ -546,6 +721,33 @@ fn merge_plugin_config(
                     .is_some_and(|s| resolve(s) == *old_path)
             {
                 existing.insert("path".into(), json!(new_path));
+            }
+        }
+        for (old_id, old_path, new_id, new_path, default_enabled) in key_migrations {
+            if cfg["plugins"].get(new_id).is_none() {
+                let mut preserved_enabled = json!(default_enabled);
+                let mut remove_old = false;
+                if let Some(existing) = cfg["plugins"].get(old_id).and_then(Json::as_object)
+                    && existing
+                        .get("path")
+                        .and_then(Json::as_str)
+                        .is_some_and(|s| resolve(s) == *old_path)
+                {
+                    if let Some(enabled_val) = existing.get("enabled") {
+                        preserved_enabled = enabled_val.clone();
+                    }
+                    remove_old = true;
+                }
+                if remove_old
+                    && let Some(plugins_map) = cfg["plugins"].as_object_mut()
+                {
+                    plugins_map.remove(old_id);
+                }
+                cfg["plugins"][new_id] = json!({
+                    "source": "directory",
+                    "path": new_path,
+                    "enabled": preserved_enabled,
+                });
             }
         }
         if seed_plugins_enabled && cfg.get("pluginsEnabled").is_none() {
@@ -646,6 +848,7 @@ mod merge_tests {
             &path,
             &[("sortie".into(), json!({"enabled":true}))],
             &[],
+            &[],
             true,
             || {
                 if !hook_ran {
@@ -676,11 +879,11 @@ mod merge_tests {
         let home = temp.path().join("home");
         let opt = temp.path().join("opt");
         let release_dir = opt.join("v0.23.2-hexu-9");
-        let src = release_dir.join("plugins").join("paseo-manager");
+        let src = release_dir.join("plugins").join("manager");
         fs::create_dir_all(&src).unwrap();
         fs::write(
             src.join("paseo-plugin.json"),
-            r#"{"id":"paseo-manager","bundleVersion":2}"#,
+            r#"{"id":"manager","bundleVersion":2}"#,
         )
         .unwrap();
         fs::write(src.join("index.server.ts"), "export const v = 2;").unwrap();
@@ -689,18 +892,18 @@ mod merge_tests {
         #[cfg(windows)]
         fs::write(opt.join("current"), "v0.23.2-hexu-9\n").unwrap();
 
-        let hexu_ui_dir = home.join("plugins").join(".hexu-ui").join("paseo-manager");
+        let hexu_ui_dir = home.join("plugins").join(".hexu-ui").join("manager");
         fs::create_dir_all(&hexu_ui_dir).unwrap();
         fs::write(
             hexu_ui_dir.join("paseo-plugin.json"),
-            r#"{"id":"paseo-manager"}"#,
+            r#"{"id":"manager"}"#,
         )
         .unwrap();
         fs::write(hexu_ui_dir.join("index.server.ts"), "export const v = 0;").unwrap();
         let digest = hexu_ui_bundle_digest(&hexu_ui_dir).unwrap();
         files::save(
             &hexu_ui_dir.join(MARK),
-            &json!({"owner":"hexu-ui","id":"paseo-manager","version":1,"tag":"hexu-ui-v1.1.11","digest":digest}),
+            &json!({"owner":"hexu-ui","id":"manager","version":1,"tag":"hexu-ui-v1.1.11","digest":digest}),
         )
         .unwrap();
         files::save(
@@ -708,7 +911,7 @@ mod merge_tests {
             &json!({
                 "pluginsEnabled": true,
                 "plugins": {
-                    "paseo-manager": {
+                    "manager": {
                         "source": "directory",
                         "path": hexu_ui_dir,
                         "enabled": false
@@ -725,17 +928,17 @@ mod merge_tests {
             bin: temp.path().join("bin"),
         };
 
-        // Newer hexu bundleVersion (2 > 0) migrates path to plugins/paseo-manager and preserves enabled: false.
+        // Newer hexu bundleVersion (2 > 0) migrates path to plugins/manager and preserves enabled: false.
         let out = sync(&paths, "v0.23.2-hexu-9").unwrap();
-        assert_eq!(out["updated"], json!(["paseo-manager"]));
+        assert_eq!(out["updated"], json!(["manager"]));
         assert_eq!(out["skipped_user"], json!([]));
         let saved = json_file(home.join("config.json"));
-        let migrated = home.join("plugins").join("paseo-manager");
+        let migrated = home.join("plugins").join("manager");
         assert_eq!(
-            Path::new(saved["plugins"]["paseo-manager"]["path"].as_str().unwrap()),
+            Path::new(saved["plugins"]["manager"]["path"].as_str().unwrap()),
             migrated.as_path()
         );
-        assert_eq!(saved["plugins"]["paseo-manager"]["enabled"], false);
+        assert_eq!(saved["plugins"]["manager"]["enabled"], false);
         assert_eq!(
             fs::read_to_string(migrated.join("index.server.ts")).unwrap(),
             "export const v = 2;"
@@ -743,18 +946,18 @@ mod merge_tests {
 
         // Now test that an older hexu bundle (bundleVersion 1) does NOT downgrade a newer intact .hexu-ui bundle (bundleVersion 3).
         let home2 = temp.path().join("home2");
-        let hexu_ui_dir2 = home2.join("plugins").join(".hexu-ui").join("paseo-manager");
+        let hexu_ui_dir2 = home2.join("plugins").join(".hexu-ui").join("manager");
         fs::create_dir_all(&hexu_ui_dir2).unwrap();
         fs::write(
             hexu_ui_dir2.join("paseo-plugin.json"),
-            r#"{"id":"paseo-manager","bundleVersion":3}"#,
+            r#"{"id":"manager","bundleVersion":3}"#,
         )
         .unwrap();
         fs::write(hexu_ui_dir2.join("index.server.ts"), "export const v = 3;").unwrap();
         let digest2 = hexu_ui_bundle_digest(&hexu_ui_dir2).unwrap();
         files::save(
             &hexu_ui_dir2.join(MARK),
-            &json!({"owner":"hexu-ui","id":"paseo-manager","version":1,"bundleVersion":3,"tag":"hexu-ui-v1.2.0","digest":digest2}),
+            &json!({"owner":"hexu-ui","id":"manager","version":1,"bundleVersion":3,"tag":"hexu-ui-v1.2.0","digest":digest2}),
         )
         .unwrap();
         files::save(
@@ -762,7 +965,7 @@ mod merge_tests {
             &json!({
                 "pluginsEnabled": true,
                 "plugins": {
-                    "paseo-manager": {
+                    "manager": {
                         "source": "directory",
                         "path": hexu_ui_dir2,
                         "enabled": true
@@ -778,11 +981,11 @@ mod merge_tests {
             bin: temp.path().join("bin"),
         };
         let out2 = sync(&paths2, "v0.23.2-hexu-9").unwrap();
-        assert_eq!(out2["unchanged"], json!(["paseo-manager"]));
+        assert_eq!(out2["unchanged"], json!(["manager"]));
         assert_eq!(out2["updated"], json!([]));
         assert_eq!(
             Path::new(
-                json_file(home2.join("config.json"))["plugins"]["paseo-manager"]["path"]
+                json_file(home2.join("config.json"))["plugins"]["manager"]["path"]
                     .as_str()
                     .unwrap()
             ),
@@ -792,6 +995,119 @@ mod merge_tests {
         // User-modified .hexu-ui copy (digest mismatch) is preserved as skipped_user.
         fs::write(hexu_ui_dir2.join("index.server.ts"), "export const custom = true;").unwrap();
         let out3 = sync(&paths2, "v0.23.2-hexu-9").unwrap();
-        assert_eq!(out3["skipped_user"], json!(["paseo-manager"]));
+        assert_eq!(out3["skipped_user"], json!(["manager"]));
+    }
+
+    #[test]
+    fn hexu_sync_migrates_legacy_paseo_prefixed_plugins_preserving_enabled_and_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let opt = temp.path().join("opt");
+        let release_dir = opt.join("v0.23.2-hexu-10");
+
+        for (id, body) in [
+            ("alias", "export const a = 2;"),
+            ("cleanup", "export const c = 2;"),
+            ("manager", "export const m = 2;"),
+            ("parquet", "export const p = 2;"),
+            ("yolo", "export const y = 2;"),
+        ] {
+            let src = release_dir.join("plugins").join(id);
+            fs::create_dir_all(&src).unwrap();
+            fs::write(
+                src.join("paseo-plugin.json"),
+                format!(r#"{{"id":"{id}","bundleVersion":6}}"#),
+            )
+            .unwrap();
+            fs::write(src.join("index.server.ts"), body).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("v0.23.2-hexu-10", opt.join("current")).unwrap();
+        #[cfg(windows)]
+        fs::write(opt.join("current"), "v0.23.2-hexu-10\n").unwrap();
+
+        // 1. Bundled paseo-alias (disabled by user) with saved aliases.json.
+        let old_alias = home.join("plugins").join("paseo-alias");
+        fs::create_dir_all(&old_alias).unwrap();
+        fs::write(old_alias.join("paseo-plugin.json"), r#"{"id":"paseo-alias"}"#).unwrap();
+        files::save(&old_alias.join(MARK), &json!({"version":1,"id":"paseo-alias","tag":"v1","digest":"old"})).unwrap();
+        fs::create_dir_all(home.join("plugin-settings/paseo-alias")).unwrap();
+        fs::write(home.join("plugin-settings/paseo-alias/aliases.json"), r#"{"values":{"aliases":{"hi":"hello"}}}"#).unwrap();
+
+        // 2. Bundled paseo-manager with saved memories.json.
+        let old_manager = home.join("plugins").join("paseo-manager");
+        fs::create_dir_all(&old_manager).unwrap();
+        fs::write(old_manager.join("paseo-plugin.json"), r#"{"id":"paseo-manager","bundleVersion":5}"#).unwrap();
+        files::save(&old_manager.join(MARK), &json!({"version":1,"id":"paseo-manager","tag":"v1","digest":"old"})).unwrap();
+        fs::create_dir_all(home.join("plugin-data/paseo-manager")).unwrap();
+        fs::write(home.join("plugin-data/paseo-manager/memories.json"), r#"{"entries":[{"key":"k","value":"v"}]}"#).unwrap();
+
+        // 3. User-modified paseo-cleanup (no bundled marker) -> must stay skipped_user.
+        let user_cleanup = home.join("plugins").join("paseo-cleanup");
+        fs::create_dir_all(&user_cleanup).unwrap();
+        fs::write(user_cleanup.join("index.server.ts"), "custom").unwrap();
+
+        // 4. User-removed paseo-yolo (in seeded list, deleted from disk) -> must stay skipped_removed.
+        files::save(
+            &home.join("plugins").join(STATE),
+            &json!({"version":1,"seeded":["paseo-alias","paseo-manager","paseo-yolo"]}),
+        )
+        .unwrap();
+        files::save(
+            &home.join("config.json"),
+            &json!({
+                "pluginsEnabled": true,
+                "plugins": {
+                    "paseo-alias": {"source":"directory","path":old_alias,"enabled":false},
+                    "paseo-manager": {"source":"directory","path":old_manager,"enabled":true},
+                    "paseo-cleanup": {"source":"directory","path":user_cleanup,"enabled":true}
+                }
+            }),
+        )
+        .unwrap();
+
+        let paths = Paths {
+            home: home.clone(),
+            opt: opt.clone(),
+            prefix: temp.path().to_path_buf(),
+            bin: temp.path().join("bin"),
+        };
+
+        let out = sync(&paths, "v0.23.2-hexu-10").unwrap();
+        assert_eq!(out["updated"], json!(["alias", "manager"]));
+        assert_eq!(out["seeded"], json!(["parquet"]));
+        assert_eq!(out["skipped_user"], json!(["cleanup"]));
+        assert_eq!(out["skipped_removed"], json!(["yolo"]));
+
+        let saved = json_file(home.join("config.json"));
+        assert!(saved["plugins"].get("paseo-alias").is_none());
+        assert!(saved["plugins"].get("paseo-manager").is_none());
+        assert_eq!(saved["plugins"]["alias"]["enabled"], false);
+        assert_eq!(saved["plugins"]["manager"]["enabled"], true);
+        assert_eq!(saved["plugins"]["parquet"]["enabled"], false);
+        assert!(saved["plugins"].get("paseo-cleanup").is_some());
+        assert!(!old_alias.exists());
+        assert!(!old_manager.exists());
+        assert!(home.join("plugins/alias").is_dir());
+        assert!(home.join("plugins/manager").is_dir());
+
+        // Settings and plugin-data copied non-destructively (originals still intact).
+        assert_eq!(
+            fs::read_to_string(home.join("plugin-settings/alias/aliases.json")).unwrap(),
+            r#"{"values":{"aliases":{"hi":"hello"}}}"#
+        );
+        assert!(home.join("plugin-settings/paseo-alias/aliases.json").is_file());
+        assert_eq!(
+            fs::read_to_string(home.join("plugin-data/manager/memories.json")).unwrap(),
+            r#"{"entries":[{"key":"k","value":"v"}]}"#
+        );
+        assert!(home.join("plugin-data/paseo-manager/memories.json").is_file());
+
+        // Running sync again is completely idempotent.
+        let out2 = sync(&paths, "v0.23.2-hexu-10").unwrap();
+        assert_eq!(out2["changed"], false);
+        assert_eq!(out2["unchanged"], json!(["alias", "manager", "parquet"]));
+        assert_eq!(out2["skipped_user"], json!(["cleanup"]));
+        assert_eq!(out2["skipped_removed"], json!(["yolo"]));
     }
 }

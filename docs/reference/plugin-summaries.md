@@ -47,8 +47,8 @@ Responses are marked `untrusted: true` and normalized:
 | --- | --- | --- | --- |
 | `cua-driver` | Implemented in plugin | `<PASEO_HOME>/plugin-data/cua-driver/cua-state.json` (omits custom paths; `liveDriverChecked: false`) | Yes (config/takeover) |
 | `sortie` | Implemented in plugin | `listSortieSessions` on daemon host | Yes |
-| `paseo-yolo` | Supported if provided | `yolo.status` RPC; else `plugin-data/paseo-yolo/state.json` (`historyAvailable: false`, no fake `approvedCount`) | State only; history needs RPC |
-| `paseo-cleanup` | Supported if provided | `stuck.list` RPC (omits subagent descriptions); `unavailable` without RPC | Needs RPC |
-| `paseo-alias` | Supported if provided | `plugin-settings/paseo-alias/aliases.json` (names/counts only; omits expansions) | Yes |
-| `paseo-daybreak` | Supported if provided | Codex metadata from `paseo.agents.list()` (omits raw errors) | Yes |
-| `paseo-subscriptions` | Supported if provided | `subscriptions.state` RPC; else `paseo-subscriptions/data/state.json` (allowlisted non-secret fields; `usageWindowsAvailable: false`) | Registry counts; windows need RPC |
+| `yolo` | Supported if provided | `yolo.status` RPC; else `plugin-data/yolo/state.json` (fallback `plugin-data/paseo-yolo/state.json`; `historyAvailable: false`, no fake `approvedCount`) | State only; history needs RPC |
+| `cleanup` | Supported if provided | `stuck.list` RPC (omits subagent descriptions); `unavailable` without RPC | Needs RPC |
+| `alias` | Supported if provided | `plugin-settings/alias/aliases.json` (fallback `plugin-settings/paseo-alias/aliases.json`; names/counts only; omits expansions) | Yes |
+| `daybreak` | Supported if provided | Codex metadata from `paseo.agents.list()` (omits raw errors) | Yes |
+| `subscriptions` | Supported if provided | `subscriptions.state` RPC; else `subscriptions/data/state.json` (fallback `paseo-subscriptions/data/state.json`; allowlisted non-secret fields; `usageWindowsAvailable: false`) | Registry counts; windows need RPC |

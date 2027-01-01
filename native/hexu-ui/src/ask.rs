@@ -53,7 +53,7 @@ pub enum Ask {
     EnablePluginsForManager(String),
     InstallManager(String),
     /// Keep a typed command locally until the plugin answers.
-    Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
+    Daybreak { plugin_id: String, agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.

@@ -1481,7 +1481,7 @@ pub(super) fn plugin_marker(plugin_id: &str, kind: &str, data: &serde_json::Valu
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
     };
-    if plugin_id == "paseo-subscriptions"
+    if crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions"
         && let Some(to) = field("to")
     {
         let from = field("from");

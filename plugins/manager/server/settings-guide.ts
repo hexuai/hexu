@@ -384,9 +384,9 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     title: "YOLO Auto-Approval Mode",
     category: "workflow",
     settingsSection: "plugins",
-    pingTarget: "settings.plugin.paseo-yolo",
+    pingTarget: "settings.plugin.yolo",
     configPath: "~/.paseo/config.json",
-    configKey: "plugins.paseo-yolo.enabled",
+    configKey: "plugins.yolo.enabled",
     cli: "/yolo | /yolo off",
     shortcut: "Tools -> YOLO",
     summary:

@@ -361,13 +361,17 @@ pub struct IsolatedProfileOpenRequest {
     pub account_id: Option<String>,
 }
 
-/// Default root directory where `paseo-subscriptions` stores isolated browser profiles.
+/// Default root directory where `subscriptions` stores isolated browser profiles.
 pub fn subscriptions_browser_profiles_dir() -> PathBuf {
-    crate::places::paseo_home()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("paseo-subscriptions")
-        .join("data")
-        .join("browser-profiles")
+    let base = crate::places::paseo_home().unwrap_or_else(std::env::temp_dir);
+    let preferred = base.join("subscriptions").join("data");
+    let legacy = base.join("paseo-subscriptions").join("data");
+    let data = if preferred.is_dir() || !legacy.is_dir() {
+        preferred
+    } else {
+        legacy
+    };
+    data.join("browser-profiles")
 }
 
 /// Returns the default web home URL for opening an account's isolated browser profile.
@@ -514,9 +518,11 @@ pub fn validate_isolated_profile_dir(raw: &Path) -> Result<PathBuf, String> {
     if canonical
         .components()
         .any(|c| c.as_os_str() == std::ffi::OsStr::new("homes"))
-        && canonical
-            .components()
-            .any(|c| c.as_os_str() == std::ffi::OsStr::new("paseo-subscriptions"))
+        && canonical.components().any(|c| {
+            let s = c.as_os_str();
+            s == std::ffi::OsStr::new("subscriptions")
+                || s == std::ffi::OsStr::new("paseo-subscriptions")
+        })
     {
         return Err("Isolated browser profile cannot live inside subscription CLI homes".to_owned());
     }

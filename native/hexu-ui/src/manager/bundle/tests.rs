@@ -140,7 +140,7 @@ fn manager_payload_includes_server_and_shared_runtime_only() {
     for (file, bytes) in &files {
         assert_eq!(
             *bytes,
-            fs::read(Path::new("../../plugins/paseo-manager").join(file)).unwrap()
+            fs::read(Path::new("../../plugins/manager").join(file)).unwrap()
         );
     }
 }
@@ -414,7 +414,7 @@ fn bundle_version_upgrades_across_release_trains_and_never_downgrades() {
 
     // Simulate an older pre-bundleVersion copy (bundleVersion omitted -> 0) with a higher tag string.
     fs::write(&file, "pre-vibe-options").unwrap();
-    fs::write(target.join("paseo-plugin.json"), r#"{"id":"paseo-manager"}"#).unwrap();
+    fs::write(target.join("paseo-plugin.json"), r#"{"id":"manager"}"#).unwrap();
     let pre_digest = digest(&target).unwrap();
     fs::write(
         &marker,

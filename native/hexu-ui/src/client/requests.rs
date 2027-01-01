@@ -49,7 +49,7 @@ pub(super) struct PluginRpcRequest {
 }
 
 pub(super) fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) -> bool {
-    plugin_id == "paseo-subscriptions"
+    crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions"
         && method == "subscriptions.state"
         && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
 }
@@ -138,6 +138,8 @@ pub(super) struct Requests {
     pub(super) project_icon_revisions: HashMap<String, String>,
     /// In-flight project icon fetches (`project_id` -> expected revision key).
     pub(super) pending_project_icon_revisions: HashMap<String, String>,
+    /// Active Manager plugin ID on the connected daemon (`"manager"` or legacy `"paseo-manager"`).
+    pub(super) manager_plugin_id: Option<String>,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     pub(super) no_alerts: bool,
@@ -379,9 +381,13 @@ impl Requests {
         }
         if let Some(watch) = next {
             let request_id = next_req_id("manager");
+            let manager_id = self
+                .manager_plugin_id
+                .as_deref()
+                .unwrap_or(crate::manager::PLUGIN);
             messages.push(build_plugin_rpc_subscribe(
                 &request_id,
-                crate::manager::PLUGIN,
+                manager_id,
                 "manager.ui.actions.watch",
                 json!({ "replies": true }),
             ));

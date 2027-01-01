@@ -1104,20 +1104,20 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
                     output,
                     ..
                 } => {
-                    if plugin_id == "paseo-subscriptions" && method == "subscriptions.state" {
+                    if crate::plugins::canonical_plugin_id(&plugin_id) == "subscriptions" && method == "subscriptions.state" {
                         let n = output
                             .get("accounts")
                             .and_then(|a| a.as_array())
                             .map_or(0, Vec::len);
-                        println!("paseo-subscriptions accounts loaded: {n}");
+                        println!("subscriptions accounts loaded: {n}");
                         subs_count = Some(n);
-                    } else if plugin_id == "paseo-alias" && method == "settings.aliases.read" {
+                    } else if crate::plugins::canonical_plugin_id(&plugin_id) == "alias" && method == "settings.aliases.read" {
                         let n = output
                             .get("values")
                             .and_then(|v| v.get("aliases"))
                             .and_then(|a| a.as_object())
                             .map_or(0, serde_json::Map::len);
-                        println!("paseo-alias aliases loaded: {n}");
+                        println!("alias aliases loaded: {n}");
                         aliases_count = Some(n);
                     }
                 }

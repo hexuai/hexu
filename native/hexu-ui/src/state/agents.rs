@@ -187,7 +187,7 @@ pub(super) fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
 pub(super) fn timeline_item_quota_stop_at<'a>(item: &'a TimelineItem, timestamp: &'a str) -> Option<&'a str> {
     match item {
         TimelineItem::Plugin { plugin_id, kind, data, .. }
-            if plugin_id == "paseo-subscriptions" && kind == "zerosub-switch" =>
+            if crate::plugins::canonical_plugin_id(plugin_id) == "subscriptions" && kind == "zerosub-switch" =>
         {
             let stopped = matches!(data["reason"].as_str(), Some("limit" | "exhausted"))
                 && data["outcome"].as_str() == Some("stayed")

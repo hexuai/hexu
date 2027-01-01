@@ -1,3 +1,5 @@
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import { dispatchUi, forgetMemory } from "./server/guards";
 import { compressAliasEntries } from "./server/aliases";
 import { compressPrompt, scheduleActionHandler } from "./server/schedules";
@@ -98,10 +100,29 @@ export interface ManagerContributeOptions {
   rpcCaller?: PluginRpcCaller;
 }
 
+function migrateLegacyManagerDataDir(dataDir: string): void {
+  if (path.basename(dataDir) !== "manager") return;
+  const legacyDir = path.join(path.dirname(dataDir), "paseo-manager");
+  if (!existsSync(legacyDir)) return;
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    for (const file of ["state.json", "memories.json"]) {
+      const src = path.join(legacyDir, file);
+      const dst = path.join(dataDir, file);
+      if (existsSync(src) && !existsSync(dst)) {
+        copyFileSync(src, dst);
+      }
+    }
+  } catch {
+    // Best-effort non-destructive migration; leave legacy files untouched.
+  }
+}
+
 export default function contribute(
   server: PluginServerContext,
   options: ManagerContributeOptions = {},
 ) {
+  migrateLegacyManagerDataDir(server.dataDir);
   const memory = resolveMemoryBackend({
     dataDir: server.dataDir,
     paseo: server.paseo,

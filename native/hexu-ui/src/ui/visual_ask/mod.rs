@@ -259,7 +259,7 @@ impl VisualAskState {
     }
 }
 
-/// Synchronizes the `paseo-visual-ask` subscription with daemon connection & plugin state.
+/// Synchronizes the `visual-ask` subscription with daemon connection & plugin state.
 pub fn sync(state: &mut AppState) {
     let want_sub = matches!(state.connection, ConnectionState::Connected(_))
         && state.features().plugin_subscriptions
@@ -269,15 +269,17 @@ pub fn sync(state: &mut AppState) {
         let sub = state.visual_ask.next_sub;
         state.visual_ask.next_sub = state.visual_ask.next_sub.wrapping_add(1);
         state.visual_ask.watch_sub = Some(sub);
+        let plugin_id = state.resolve_plugin_id(PLUGIN_ID);
         state.send_cmd(UiCommand::PluginRpcSubscribe {
-            plugin_id: PLUGIN_ID.to_owned(),
+            plugin_id,
             method: "visual_ask.watch".to_owned(),
             input: json!({}),
             sub,
         });
     } else if !want_sub && let Some(sub) = state.visual_ask.watch_sub.take() {
+        let plugin_id = state.resolve_plugin_id(PLUGIN_ID);
         state.send_cmd(UiCommand::PluginRpcRelease {
-            plugin_id: PLUGIN_ID.to_owned(),
+            plugin_id,
             sub,
         });
         if !state.visual_ask.pending_queue.is_empty() {
@@ -359,7 +361,7 @@ pub fn submit_live_reply(
     }
 
     let command = UiCommand::PluginCall {
-        plugin_id: PLUGIN_ID.to_owned(),
+        plugin_id: state.resolve_plugin_id(PLUGIN_ID),
         method: "visual_ask.reply".to_owned(),
         input,
         call,

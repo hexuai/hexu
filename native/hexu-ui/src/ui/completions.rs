@@ -277,7 +277,7 @@ impl Completions<'_> {
             description: text.clone(),
             argument_hint: String::new(),
         });
-        let manages = self.agent_id.is_some() && state.use_builtin_aliases() && state.has_plugin("paseo-alias");
+        let manages = self.agent_id.is_some() && state.use_builtin_aliases() && state.has_plugin("alias");
         let alias = manages.then(|| SlashCommand {
             name: "alias".into(),
             description: "Define your own slash commands".into(),
