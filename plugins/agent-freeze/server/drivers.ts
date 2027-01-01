@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import type { Capabilities, Driver, Kind } from "../shared/types";
 import type { Saved } from "./store";
 
@@ -33,6 +33,20 @@ export const run: Run = (command, args) =>
       }
     );
   });
+const HELPER = "hexu-agent-freeze";
+// hexu-server names the helper it ships in HEXU_FREEZE_HELPER. Other daemons need one on PATH or from Cargo.
+export function helperPath(platform: string = process.platform, env = process.env): string {
+  const name = HELPER + (platform === "win32" ? ".exe" : "");
+  const chosen = env.HEXU_FREEZE_HELPER;
+  const folders = (env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
+  folders.push(join(env.CARGO_HOME || join(homedir(), ".cargo"), "bin"));
+  const found = chosen || folders.map((folder) => join(folder, name)).find((file) => existsSync(file));
+  if (found && (!isAbsolute(found) || existsSync(found))) return found;
+  throw Error(
+    (chosen ? "HEXU_FREEZE_HELPER names a missing file: " + chosen : "Helper program " + name + " not found") +
+      ". Update hexu-server to 1.0.4 or later, or build the helper as the plugin's README describes."
+  );
+}
 export function hostDriver(platform: string): Driver | null {
   if (platform === "linux") return "linux-cgroup";
   if (platform === "win32") return "windows-win32";
@@ -74,11 +88,8 @@ export interface FreezeDriver {
 
 export class Native implements FreezeDriver {
   constructor(readonly command: Run = run, readonly platform = process.platform, readonly guest?: Guest) {}
-  private invoke(...args: string[]) {
-    const name = "hexu-agent-freeze" + (this.platform === "win32" ? ".exe" : "");
-    const helper =
-      process.env.HEXU_FREEZE_HELPER || join(process.env.CARGO_HOME || join(homedir(), ".cargo"), "bin", name);
-    return this.command(this.guest ? "hexu-agent-freeze" : helper, args);
+  private async invoke(...args: string[]) {
+    return this.command(this.guest ? HELPER : helperPath(this.platform), args);
   }
   async discoverTree(): Promise<Scan> {
     return JSON.parse(await this.invoke("scan"));

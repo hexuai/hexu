@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { guestDriver, diskKind, hostDriver, Microvm, Native, sameTree, type Tree } from "../server/drivers";
+import { guestDriver, diskKind, helperPath, hostDriver, Microvm, Native, sameTree, type Tree } from "../server/drivers";
 import { manager, reconcile, Service } from "../server/service";
 import { Store, type Saved } from "../server/store";
 
@@ -58,6 +58,37 @@ test("dispatch and reboot reconciliation", () => {
   expect(reconcile({ ...record, mode: "checkpoint", status: "checkpointed" }, scan)).toBe(false);
   expect(manager({ labels: { role: "manager" } })).toBe(true);
   expect(manager({ labels: {}, metadata: { "paseo-manager": { role: "manager" } } })).toBe(true);
+});
+
+test("finds the helper in order and explains a missing one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "helper-"));
+  const name = "hexu-agent-freeze" + (process.platform === "win32" ? ".exe" : "");
+  const place = (folder: string) => {
+    mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, folder, name), "");
+    return join(dir, folder, name);
+  };
+  const env: NodeJS.ProcessEnv = { PATH: join(dir, "path"), CARGO_HOME: join(dir, "cargo") };
+  const find = () => helperPath(process.platform, env);
+  try {
+    expect(find).toThrow("not found. Update hexu-server to 1.0.4 or later");
+    const cargo = place("cargo/bin");
+    expect(find()).toBe(cargo);
+    const path = place("path");
+    expect(find()).toBe(path);
+    env.HEXU_FREEZE_HELPER = place("release");
+    expect(find()).toBe(join(dir, "release", name));
+    env.HEXU_FREEZE_HELPER = join(dir, "gone", name);
+    expect(find).toThrow("names a missing file");
+
+    process.env.HEXU_FREEZE_HELPER = env.HEXU_FREEZE_HELPER;
+    const caps = await new Service(new Store(join(dir, "data"))).capabilities();
+    expect(caps.memory).toBeNull();
+    expect(caps.diagnostic).toContain("Update hexu-server to 1.0.4 or later");
+  } finally {
+    process.env.HEXU_FREEZE_HELPER = exe;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("CRIU verifies restored ancestry even when the process count matches", async () => {

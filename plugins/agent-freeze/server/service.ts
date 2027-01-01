@@ -89,7 +89,7 @@ export class Service {
         disk: "session-durable",
         freezer: "Unavailable",
         criu: "Unavailable",
-        diagnostic: "Check target access and the native helper. " + String(e),
+        diagnostic: "Agent Freeze is unavailable. " + (e instanceof Error ? e.message : String(e)),
       };
     }
   }
