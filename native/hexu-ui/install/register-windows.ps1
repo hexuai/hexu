@@ -23,7 +23,7 @@ function Test-ForeignProtocol($root, $name, $command) {
     } finally { $key.Dispose() }
 }
 
-foreach ($scheme in 'hexu', 'paseo', 'hexu') {
+foreach ($scheme in 'hexu', 'paseo') {
     $name = $UserClasses + $scheme
     if ($scheme -ne 'hexu') {
         $choice = $user.OpenSubKey("$Choices$scheme\UserChoice")

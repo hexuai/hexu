@@ -27,6 +27,8 @@ check() {
 package_hexu() {
   pkgdesc='Native Porffor-compiled Paseo CLI, daemon supervisor, and worker'
   depends=('git')
+  conflicts=('turbopaseo')
+  replaces=('turbopaseo')
   optdepends=(
     'hexu-ui: native fastframe/egui desktop UI (alternative UI)'
     'openssh: SSH connections and Git remotes'
@@ -44,10 +46,12 @@ package_hexu() {
   install -Dm755 "${_root}/dist/hexu-${_arch_name}" "${pkgdir}/usr/bin/hexu"
 }
 
-package_hexu_ui() {
+package_hexu-ui() {
   pkgdesc='hexu native desktop UI for the Paseo daemon (fastframe + egui)'
   depends=('glibc' 'gcc-libs' 'libglvnd' 'wayland' 'libxkbcommon' 'libxcb' 'fontconfig' 'desktop-file-utils')
   optdepends=('hexu: native local Paseo daemon')
+  conflicts=('tpui')
+  replaces=('tpui')
 
   local _bin="${_root}/builds/hexu-ui/hexu-ui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/hexu-ui"

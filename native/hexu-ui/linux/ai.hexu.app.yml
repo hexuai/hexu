@@ -5,7 +5,7 @@ runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: hexu-ui
 rename-desktop-file: hexu.desktop
-rename-icon: hexu-ui
+rename-icon: hexu
 finish-args:
   - --share=network
   - --share=ipc

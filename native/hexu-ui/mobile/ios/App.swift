@@ -34,10 +34,10 @@ private func appWindow() -> UIWindow? {
         .first(where: \.isKeyWindow)
 }
 
-@objc(TPUIWindowSceneDelegate)
-final class TPUIWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
+@objc(HexuWindowSceneDelegate)
+final class HexuWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private static weak var sceneDelegate: TPUIWindowSceneDelegate?
+    private static weak var sceneDelegate: HexuWindowSceneDelegate?
     private static weak var renderView: UIView?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
@@ -72,7 +72,7 @@ final class TPUIWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
 func attachWindow(_ view: UnsafeMutableRawPointer) {
     let renderView = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
     DispatchQueue.main.async {
-        TPUIWindowSceneDelegate.setRenderView(renderView)
+        HexuWindowSceneDelegate.setRenderView(renderView)
     }
 }
 

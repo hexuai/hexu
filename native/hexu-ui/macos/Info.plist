@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleDisplayName</key><string>hexu</string>
     <key>CFBundleName</key><string>hexu</string>
-    <key>CFBundleExecutable</key><string>hexu</string>
+    <key>CFBundleExecutable</key><string>hexu-ui</string>
     <key>CFBundleIdentifier</key><string>ai.hexu.app</string>
     <key>CFBundleIconFile</key><string>hexu.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -21,7 +21,6 @@
             <array>
                 <string>hexu</string>
                 <string>paseo</string>
-                <string>hexu</string>
             </array>
         </dict>
     </array>

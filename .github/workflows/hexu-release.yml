@@ -1,4 +1,4 @@
-name: TP release
+name: hexu release
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
           if-no-files-found: error
 
   hexu-macos:
-    name: Cross-build TP for macOS (${{ matrix.label }})
+    name: Cross-build hexu for macOS (${{ matrix.label }})
     runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
     timeout-minutes: 60
     continue-on-error: true
@@ -151,7 +151,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish TP GitHub release
+    name: Publish hexu GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [hexu]
     runs-on: ubuntu-24.04
@@ -164,7 +164,7 @@ jobs:
           pattern: hexu-release-required-*
           merge-multiple: true
           path: release
-      - name: Publish verified TP assets
+      - name: Publish verified hexu assets
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -175,7 +175,7 @@ jobs:
             --verify-tag --latest=false --generate-notes -- *
 
   publish-macos:
-    name: Add the macOS files to the TP release
+    name: Add the macOS files to the hexu release
     # `always`, as a job without a runner counts as cancelled.
     if: ${{ always() && needs.publish.result == 'success' }}
     needs: [publish, hexu-macos]

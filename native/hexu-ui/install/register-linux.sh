@@ -1,22 +1,18 @@
 apps=$1
 desktop_id=hexu.desktop
-aliases=
+paseo=x-scheme-handler/paseo
 
-# Read the current associations before refreshing the cache, which can change inferred defaults.
+# Read the current association before refreshing the cache, which can change inferred defaults.
 if command -v xdg-mime >/dev/null 2>&1; then
-    for scheme in paseo hexu; do
-        mime=x-scheme-handler/$scheme
-        if current=$(xdg-mime query default "$mime") &&
-            { [ -z "$current" ] || [ "$current" = "$desktop_id" ]; }; then
-            aliases="$aliases $mime"
-        fi
-    done
+    if ! current=$(xdg-mime query default "$paseo") ||
+        { [ -n "$current" ] && [ "$current" != "$desktop_id" ]; }; then
+        paseo=
+    fi
 fi
 
 update-desktop-database "$apps" 2>/dev/null || true
 command -v xdg-mime >/dev/null 2>&1 || exit 0
 mkdir -p "${XDG_CONFIG_HOME:-${HOME}/.config}" || exit 1
-xdg-mime default "$desktop_id" x-scheme-handler/hexu
-for mime in $aliases; do
+for mime in x-scheme-handler/hexu $paseo; do
     xdg-mime default "$desktop_id" "$mime"
 done

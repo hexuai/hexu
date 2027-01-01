@@ -9,7 +9,7 @@ if (!bundle || !binary || !deploymentTarget) {
 const source = new URL("../", import.meta.url);
 const contents = join(bundle, "Contents");
 const resources = join(contents, "Resources");
-const exe = join(contents, "MacOS", "hexu");
+const exe = join(contents, "MacOS", "hexu-ui");
 await mkdir(resources, { recursive: true });
 await mkdir(join(contents, "MacOS"), { recursive: true });
 await copyFile(binary, exe);

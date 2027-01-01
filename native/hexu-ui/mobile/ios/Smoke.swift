@@ -7,7 +7,7 @@ final class Smoke: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testNativeConnectionFormHandsOffToTPUI() {
+    func testNativeConnectionFormHandsOffToHexu() {
         app.launchArguments = ["-endpoint", "ws://127.0.0.1:17677/ws"]
         app.launch()
         let connect = app.buttons["Connect"]

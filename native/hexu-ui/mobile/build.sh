@@ -23,7 +23,7 @@ case "${1:-}" in
     cargo build --locked --release --target aarch64-linux-android
     dest=android/src/main/jniLibs/arm64-v8a
     mkdir -p "$dest"
-    cp target/aarch64-linux-android/release/libtpui_mobile.so "$dest/"
+    cp target/aarch64-linux-android/release/libhexu_ui_mobile.so "$dest/"
     cd android
     "${GRADLE:-gradle}" assembleDebug
     ;;
