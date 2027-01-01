@@ -219,7 +219,7 @@ impl DemoBackend {
                 let seq = self.alloc_seq();
                 let ts = now_iso();
                 let msg = if allowed {
-                    "Permission approved. Ran `make hexu-ui-web && make site` — WebGL2 bundle passed with **0 console errors** and sub-millisecond idle frames."
+                    "Permission approved. Ran `make hexu-ui-web`: WebGL2 bundle passed with **0 console errors** and sub-millisecond idle frames."
                 } else {
                     "Permission denied. Skipped the command and kept the working tree clean."
                 };
@@ -1148,11 +1148,11 @@ fn seed_agents() -> Vec<AgentSnapshot> {
                 name: "Bash".to_owned(),
                 kind: "shell".to_owned(),
                 title: Some("Build optimized WebAssembly bundle & website".to_owned()),
-                description: Some("Runs `make hexu-ui-web && make site` and checks output sizes.".to_owned()),
-                input: Some(json!({ "command": "make hexu-ui-web && make site" })),
+                description: Some("Runs `make hexu-ui-web` and checks output sizes.".to_owned()),
+                input: Some(json!({ "command": "make hexu-ui-web" })),
                 detail: Some(ToolCallDetail {
                     kind: "shell".to_owned(),
-                    command: Some("make hexu-ui-web && make site".to_owned()),
+                    command: Some("make hexu-ui-web".to_owned()),
                     ..Default::default()
                 }),
                 actions: Some(vec![
