@@ -515,6 +515,23 @@ fn activate_release(
     Ok(daemon_bin)
 }
 
+fn active_gateway(opt_dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let current = opt_dir.join("current");
+    #[cfg(windows)]
+    let release = PathBuf::from(fs_ops::read_tag(current)?);
+    #[cfg(unix)]
+    let release = fs::read_link(&current).ok()?;
+    if release.file_name() != Some(release.as_os_str()) {
+        return None;
+    }
+    #[cfg(windows)]
+    let current = opt_dir.join(release);
+    let binary = fs_ops::release_bin(&current)?;
+    let tag = fs_ops::read_tag(current.join(".hexu-tag"))
+        .or_else(|| fs_ops::read_tag(opt_dir.join("release")));
+    Some((binary, tag))
+}
+
 fn install_daemon_and_place_ui(
     net: Net,
     daemon_target: Option<&ReleaseTarget>,
@@ -527,17 +544,39 @@ fn install_daemon_and_place_ui(
     let opt_dir = config.opt_dir();
     let bin_dir = config.bin_dir();
     fs_ops::mkdir(&opt_dir)?;
+    check_cancelled(cancelled)?;
 
-    let Some(daemon_target) = daemon_target else {
+    let kept = active_gateway(&opt_dir).filter(|(_, tag)| {
+        daemon_target.is_none_or(|target| {
+            tag.as_deref().is_some_and(|installed| {
+                net::safe_tag(installed)
+                    && net::is_server_tag(installed)
+                    && net::tag_rank(installed) > net::tag_rank(&target.tag)
+            })
+        })
+    });
+    let (Some(daemon_target), None) = (daemon_target, &kept) else {
+        let (daemon_bin, daemon_tag, status) = if let Some((binary, tag)) = kept {
+            let detail = tag.as_ref().map_or_else(
+                || "Keeping installed gateway".into(),
+                |tag| format!("Keeping {tag}"),
+            );
+            (Some(binary), tag, StepStatus::Done(detail))
+        } else {
+            warnings.push(
+                "No daemon release is published for this platform yet. Run `hexu install` when a build is available.".into(),
+            );
+            (None, None, StepStatus::Skipped("No build for this platform".into()))
+        };
         on_event(ProgressEvent::Step {
             component: Component::Daemon,
-            status: StepStatus::Skipped("Not published yet".into()),
+            status,
         });
-        warnings.push(
-            "No daemon release is published for this platform yet. Installed hexu and hexu-ui; run `hexu install` once a daemon release is published.".into(),
-        );
+        let ui_dir = daemon_bin
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| opt_dir.join("hexu-ui"), Path::to_path_buf);
         let ui_installed = if let Some((staged, stored, ui_tag)) = staged_ui {
-            let ui_dir = opt_dir.join("hexu-ui");
             fs_ops::mkdir(&ui_dir)?;
             let ui_dest = ui_dir.join(stored);
             fs_ops::replace_executable(staged, &ui_dest)?;
@@ -545,13 +584,21 @@ fn install_daemon_and_place_ui(
             link_ui_launcher(&opt_dir, &bin_dir, &ui_dest, warnings)?;
             Some(ui_dest)
         } else {
-            None
+            let existing_ui = net::ui_asset()
+                .map(|(_, stored)| ui_dir.join(stored))
+                .filter(|ui| ui.is_file());
+            if existing_ui.is_some() {
+                on_event(ProgressEvent::Step {
+                    component: Component::Ui,
+                    status: StepStatus::Done("Keeping installed desktop app".into()),
+                });
+            }
+            existing_ui
         };
         on_event(ProgressEvent::OverallPercent(0.85));
-        return Ok((None, None, ui_installed));
+        return Ok((daemon_bin, daemon_tag, ui_installed));
     };
 
-    check_cancelled(cancelled)?;
     if fs_ops::is_foreign_launcher(&opt_dir, &bin_dir, "hexu-server") {
         return Err(InstallerError::new(
             "conflict",
@@ -835,7 +882,7 @@ pub fn run_install(
         &mut warnings,
         &mut on_event,
     )?;
-    let ui_tag = staged_ui.map(|(_, _, tag)| tag);
+    let ui_tag = ui_exe.as_ref().and_then(|ui| fs_ops::read_tag(ui.with_file_name(".hexu-ui-tag")));
 
     check_cancelled(cancelled)?;
     on_event(ProgressEvent::Headline("Finishing setup".into()));

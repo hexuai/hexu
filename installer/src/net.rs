@@ -210,9 +210,19 @@ impl Net {
         redirect: bool,
         download: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
+        self.response(url, redirect, download, false)
+    }
+
+    fn response(
+        self,
+        url: &str,
+        redirect: bool,
+        download: bool,
+        headers_only: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut attempt = 1;
         loop {
-            match self.request(url, redirect, download) {
+            match self.request(url, redirect, download, headers_only) {
                 Err((_, true)) if attempt < ATTEMPTS => {
                     thread::sleep(Duration::from_secs(attempt.into()));
                     attempt += 1;
@@ -228,6 +238,7 @@ impl Net {
         url: &str,
         redirect: bool,
         download: bool,
+        headers_only: bool,
     ) -> std::result::Result<ureq::http::Response<ureq::Body>, (InstallerError, bool)> {
         let timeout = Duration::from_secs(self.timeout_secs);
         let proxy = trust::proxy(url).map_err(|err| (err, false))?;
@@ -253,8 +264,8 @@ impl Net {
             .timeout_per_read(Some(timeout))
             .build()
             .into();
-        let response = agent
-            .get(url)
+        let request = if headers_only { agent.head(url) } else { agent.get(url) };
+        let response = request
             .header("Connection", "close")
             .call()
             .map_err(|err| {
@@ -324,6 +335,14 @@ impl Net {
         match self.fetch_checksum(repo, tag, asset) {
             Err(err) if err.kind == "not_found" => Ok(None),
             other => other.map(Some),
+        }
+    }
+
+    fn asset_exists(self, repo: &str, tag: &str, asset: &str) -> Result<bool> {
+        match self.response(&release_url(repo, tag, asset), true, false, true) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind == "not_found" => Ok(false),
+            Err(err) => Err(err),
         }
     }
 
@@ -441,7 +460,9 @@ impl Net {
             && let Some(tag) = srv_latest.as_deref().filter(|t| is_server_tag(t))
         {
             for asset in &daemon_candidates {
-                if self.optional_checksum(SERVER_REPO, tag, asset)?.is_some() {
+                if self.optional_checksum(SERVER_REPO, tag, asset)?.is_some()
+                    && self.asset_exists(SERVER_REPO, tag, asset)?
+                {
                     daemon = Some(ReleaseTarget {
                         repo: SERVER_REPO.to_owned(),
                         tag: tag.to_owned(),
