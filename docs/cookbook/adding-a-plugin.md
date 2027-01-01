@@ -25,7 +25,7 @@ hexu plugin discover ./my-tool --json
 hexu plugin add ./my-tool --plugin my-tool --link --enable
 ```
 
-In `hexu-ui`, enable **Settings → Plugins → Run compiled plugins**, click **Compile** on your plugin row, and verify your page or Manager action. After editing server code on a running test daemon, use the installed backend CLI. Its `hexud` compatibility alias supports `hexud plugin reload <id>` and `hexud plugin logs <id>`.
+In `hexu-ui`, enable **Settings → Experimental → Compiled plugins**, click **Compile** on your plugin row, and verify your page or Manager action. After editing server code on a running test daemon, use the installed backend CLI. Its `hexud` compatibility alias supports `hexud plugin reload <id>` and `hexud plugin logs <id>`.
 
 ## 3. Validate compilation and contracts
 

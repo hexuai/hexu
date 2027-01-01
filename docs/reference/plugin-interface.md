@@ -95,4 +95,4 @@ Hide actions returning secrets/images (`hidden` hides from Manager only; plugin 
 - Timeouts: 10 s describe, 80 s act (on timeout, Manager is told to check state because action may still complete).
 - Libraries compiled pre-actions do not answer (`list` reports under `didNotAnswer`; recompile).
 - Manager treats everything from the plugin as untrusted data, strips secret-bearing fields, caps output at 32 KB.
-- Actions require a running compiled library, including server-only actions. Enable **Settings → Plugins → Run compiled plugins** and connect exactly one `hexu-ui` window on Linux. Otherwise use [summaries](plugin-summaries.md).
+- Actions require a running compiled library, including server-only actions. Enable **Settings → Experimental → Compiled plugins** and connect exactly one `hexu-ui` window on Linux. Otherwise use [summaries](plugin-summaries.md).

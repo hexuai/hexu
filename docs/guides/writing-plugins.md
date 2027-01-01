@@ -17,7 +17,7 @@ Use a running local test daemon and the `hexu` CLI (or `paseo` CLI when targetin
 
    For an already-running remote or custom test daemon (such as `localhost:6778` on the Paseo backend), use the installed backend CLI through its `hexud` compatibility alias. Run `hexud --host localhost:6778 plugin install "$plugin_dir"` and `hexud --host localhost:6778 plugin ls`. Check that `external-repo-starter` is running. The example needs Git on the daemon's PATH.
 
-2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Plugins → Run compiled plugins**, then choose **Compile** on the plugin row.
+2. Connect hexu to the same daemon. Set `HEXU_UI_PLUGIN_COMPILER` to the absolute path of `../hexu-server/scripts/build-porffor-plugin-so.mjs` if your hexu installation cannot find the checkout. Enable **Settings → Experimental → Compiled plugins**, then choose **Compile** on the plugin row.
 3. Open **Tools → Tool Status** and choose **Check again**. The card calls the daemon and displays its Git version or explains that Git is unavailable. Change the heading in [the client entry](../../examples/plugins/external-repo-starter/hexu-plugin/index.hexu.tsx), then choose **Recompile** to see it change.
 
 ## Choose a client adapter
