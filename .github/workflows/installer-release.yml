@@ -77,7 +77,7 @@ jobs:
     name: Publish the Windows installer to GitHub Releases
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'hexu-installer-v')
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: write
@@ -92,6 +92,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --notes 'Run hexu-installer-windows-x64.exe for guided setup on Windows x64. The SHA256SUMS file contains the checksum for the download.' \
-            -- hexu-installer-windows-x64.exe hexu-installer-windows-x64.exe.sha256 SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --notes 'Run hexu-installer-windows-x64.exe for guided setup on Windows x64. The SHA256SUMS file contains the checksum for the download.' \
+              -- hexu-installer-windows-x64.exe hexu-installer-windows-x64.exe.sha256 SHA256SUMS
+          fi
