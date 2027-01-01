@@ -160,6 +160,8 @@ function reset(enableApi = false): void {
 type InstallFixture = {
   existing?: "home" | "system" | "none";
   installedGateway?: string;
+  installedAppVersion?: string;
+  installedAppTag?: string;
   writableSystemApps?: boolean;
   linux?: boolean;
   env?: Record<string, string>;
@@ -176,7 +178,17 @@ async function install(opts: InstallFixture = {}) {
   const seed = (folder: string) => {
     const bundle = join(folder, "hexu.app");
     mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
-    program(join(bundle, "Contents", "MacOS", "hexu-ui"), "echo old");
+    program(join(bundle, "Contents", "MacOS", "hexu-ui"), `echo ${opts.installedAppVersion ?? "old"}`);
+    if (opts.installedAppVersion) {
+      writeFileSync(join(bundle, "Contents", "Info.plist"), `<?xml version="1.0"?>\n<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key><string>${opts.installedAppVersion}</string>
+</dict></plist>\n`);
+    }
+    if (opts.installedAppTag) {
+      const opt = join(home, "prefix", "opt", "hexu");
+      mkdirSync(opt, { recursive: true });
+      writeFileSync(join(opt, "hexu-ui-macos.json"), JSON.stringify({ tag: opts.installedAppTag, path: bundle, sha256: "a".repeat(64) }));
+    }
   };
   if (existing === "home") seed(join(home, "Applications"));
   if (existing === "system") seed(systemApps);
@@ -242,6 +254,14 @@ before(async () => {
   // attach: the mount point and the image are the last two arguments.
   program(join(bin, "hdiutil"), 'cat; [ "$1" = attach ] || exit 0\nwhile [ $# -gt 2 ]; do shift; done\ntar -xf "$2" -C "$1"');
   program(join(bin, "ditto"), 'cp -R "$1" "$2"');
+  program(join(bin, "plutil"), String.raw`exec node -e '
+    const [, key, , , , path] = process.argv.slice(1);
+    const data = require("node:fs").readFileSync(path, "utf8");
+    const value = path.endsWith(".json") ? JSON.parse(data)[key]
+      : data.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1];
+    if (typeof value !== "string") process.exit(1);
+    process.stdout.write(value);
+  ' -- "$@"`);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 });
 
@@ -422,6 +442,36 @@ test("finds the newer macOS app when only the list of packages is unavailable", 
   assert.equal(done.version, "1.1.18");
 });
 
+test("keeps a newer macOS app when the disk image falls back", async () => {
+  reset(true);
+  splitUi();
+  const newer = await install({ installedAppVersion: "1.1.19" });
+  assert.equal(newer.status, 0, newer.output);
+  assert.equal(newer.version, "1.1.19");
+  assert.doesNotMatch(newer.output, /Downloading hexu-ui-macos\.dmg/);
+  assert.equal(newer.record, undefined);
+
+  const revision = await install({ installedAppVersion: "1.1.17", installedAppTag: "hexu-ui-v1.1.17-2" });
+  assert.equal(revision.status, 0, revision.output);
+  assert.doesNotMatch(revision.output, /Downloading hexu-ui-macos\.dmg/);
+  assert.equal(JSON.parse(revision.record!).tag, "hexu-ui-v1.1.17-2");
+
+  const updated = await install({ installedAppVersion: "1.1.16", installedAppTag: "hexu-ui-v1.1.19" });
+  assert.equal(updated.status, 0, updated.output);
+  assert.equal(updated.version, "1.1.17", "a stale receipt does not override the installed bundle version");
+});
+
+test("keeps an installed macOS app when no disk image is available", async () => {
+  reset(true);
+  releaseIn(CLI_REPO, "hexu-v1.1.16", { [HEXU]: hexu("hexu-v1.1.16") });
+  releaseIn(SERVER_REPO, "hexu-server-v1.0.5", { [SERVER]: "gateway" });
+  releaseIn(UI_REPO, "hexu-ui-v1.1.19", { "hexu-ui-linux-x64": "latest" });
+  const done = await install({ installedAppVersion: "1.1.19", existing: "system" });
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.version, "1.1.19");
+  assert.match(done.output, /Keeping installed desktop app/);
+});
+
 test("keeps the app if the package does not match its checksum", async () => {
   reset(true);
   splitUi();
@@ -430,6 +480,7 @@ test("keeps the app if the package does not match its checksum", async () => {
   const done = await install();
   assert.equal(done.status, 1);
   assert.match(done.output, /Could not download hexu-ui-macos\.dmg/);
+  assert.match(done.output, /Desktop setup did not finish\. You can open the app at/);
   assert.equal(done.version, "old");
   assert.equal(done.record, undefined);
 });
@@ -512,11 +563,11 @@ test("installs the daemon and fails if no release has hexu-ui", async () => {
   reset();
   releaseIn(CLI_REPO, "hexu-v1.0.0", { [HEXU]: hexu("hexu-v1.0.0") });
   releaseIn(SERVER_REPO, "hexu-server-v0.23.2-1", { [SERVER]: "daemon" });
-  const done = await install();
+  const done = await install({ existing: "none" });
   assert.equal(done.status, 1);
-  assert.match(done.output, /hexu\.app is not\n$/);
+  assert.match(done.output, /hexu\.app could not be installed\.\n$/);
   assert.equal(done.calls, "hexu-v1.0.0 install \n");
-  assert.equal(done.version, "old");
+  assert.equal(done.version, undefined);
 });
 
 test("keeps the old app if the new one is damaged or does not start", async () => {
@@ -721,7 +772,7 @@ test("does not claim a daemon when neither it nor the macOS app is installed", a
   broken = `${DMG}.sha256`;
   const done = await install({ existing: "none", env: { DAEMON_ERROR: `no release found for ${HOST}` } });
   assert.equal(done.status, 1, done.output);
-  assert.match(done.output, /The hexu command is installed, but hexu\.app is not/);
+  assert.match(done.output, /The hexu command is installed\.\nhexu\.app could not be installed\./);
 });
 
 /** A Linux CLI that records its calls, and a UI that answers `--version`. */
