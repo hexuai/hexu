@@ -7,8 +7,7 @@ build and signing instructions in the corresponding app checkout.
 
 ## Pair through the relay
 
-1. On the host, run `hexu status` to check the daemon. If relay is off, run
-   `hexu pair --relay` to enable it. If it is already on, run `hexu pair`.
+1. On the host, [generate a pairing QR code or link](cli-and-hosts.md#pairing-mobile-devices-hexu-pair).
 2. In the mobile app, scan the QR code, choose its saved image, or paste the
    complete pairing link into **Daemon URL or pairing link**. Keep the code and
    link private.
@@ -29,6 +28,8 @@ The apps remember a direct address without a query after a successful
 connection. Pairing links and query-bearing addresses stay in the current
 app session. Editing the address field changes the next attempt. A failed or
 cancelled attempt leaves your saved address available for the next launch.
+If **Open workspace** cannot connect on Android, the address stays in the
+form for another attempt. Re-enter the password if the host requires one.
 
 An iOS Simulator on the daemon’s Mac can use `ws://127.0.0.1:6767/ws`. An
 Android emulator can use a loopback URL when its app checkout’s test guide
