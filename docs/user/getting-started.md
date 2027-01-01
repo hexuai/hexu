@@ -12,6 +12,8 @@ Run the verified shell installer to install `hexu`, `hexu-server`, and `hexu-ui`
 curl -fsSL https://hexu.ai/install.sh | sh
 ```
 
+If no `hexu-server` release is published for your system, the script installs the rest and says so. Run `hexu install` once one is published.
+
 Start the local daemon and check its health:
 
 ```sh

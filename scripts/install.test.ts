@@ -1,6 +1,6 @@
 // Runs install.sh for macOS and Linux against a stand-in for GitHub's split repos.
 // On a Mac it uses the real disk image tools, elsewhere fakes of them.
-// Run: HEXU_BINARY=../hexu-cli/target/debug/hexu node --test scripts/install.test.ts
+// Run: HEXU_BINARY=<hexu-cli checkout>/target/debug/hexu node --test scripts/install.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -21,6 +21,7 @@ const DMG = "hexu-ui-macos.dmg";
 const CLI_REPO = "/maci0/hexu-cli";
 const UI_REPO = "/maci0/hexu-ui";
 const SERVER_REPO = "/maci0/hexu-server";
+const realBackend = process.env.HEXU_E2E_BACKEND;
 
 type ApiRelease = { tag_name: string; draft?: boolean; prerelease?: boolean; assets: Array<{ name: string }> };
 
@@ -51,8 +52,10 @@ const server = createServer((request, response) => {
     }
     if (path === `${repo}/releases/latest`) {
       const latest = latestByRepo.get(repo);
-      if (!latest) return response.writeHead(404).end();
-      return response.writeHead(302, { location: `http://${request.headers.host}${repo}/releases/tag/${latest}` }).end();
+      if (latest === undefined) return response.writeHead(404).end();
+      // "" is a repository without releases, which GitHub redirects to its release list.
+      const page = latest === "" ? "releases" : `releases/tag/${latest}`;
+      return response.writeHead(302, { location: `http://${request.headers.host}${repo}/${page}` }).end();
     }
     if (path === `${repo}/releases.atom`) {
       const tags = tagsByRepo.get(repo) ?? [];
@@ -237,6 +240,118 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("headless install, update, rollback and status with a real daemon", {
+  skip: !realBackend,
+  timeout: 120_000,
+}, async () => {
+  assert.ok(realBackend && existsSync(realBackend));
+  const binary = process.env.HEXU_BINARY;
+  assert.ok(binary && existsSync(binary));
+  const home = mkdtempSync(join(root, "headless-"));
+  const prefix = join(home, "prefix");
+  const paseo = join(home, "daemon");
+  const tools = join(home, "bin");
+  mkdirSync(tools);
+  mkdirSync(paseo);
+  const config = join(paseo, "config.json");
+  writeFileSync(config, '{"daemon":{"listen":"127.0.0.1:0","relay":{"enabled":false}}}\n');
+  program(join(tools, "systemctl"), 'printf "%s\\n" "$*" >> "$HOME/systemctl.calls"; exit 1');
+  const env = {
+    PATH: `${tools}:${process.env.PATH}`,
+    HOME: home,
+    HEXU_HOME: join(home, "hexu"),
+    HEXU_PREFIX: prefix,
+    HEXU_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    HEXU_E2E_BACKEND: realBackend,
+    HEXU_E2E_NODE: process.execPath,
+    PASEO_HOME: paseo,
+    PASEO_LISTEN: "127.0.0.1:0",
+    PASEO_RELAY_ENABLED: "0",
+    PASEO_LAN_DISCOVERY: "0",
+    PASEO_DICTATION_ENABLED: "0",
+    PASEO_VOICE_MODE_ENABLED: "0",
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_DATA_HOME: join(home, "data"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    XDG_RUNTIME_DIR: join(home, "run"),
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
+  };
+  const run = async (...args: string[]) => {
+    const child = spawn(binary, ["--json", ...args], {
+      cwd: home, env, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    assert.equal(code, 0, `hexu ${args.join(" ")}\n${stdout}${stderr}`);
+    return JSON.parse(stdout);
+  };
+  const bundle = (version: string) => `#!/bin/sh
+set -eu
+case "$1" in --unpack=*) ;; *) exit 1 ;; esac
+mkdir "\${1#--unpack=}" && cd "\${1#--unpack=}"
+cat > hexud <<'EOF'
+#!/bin/sh
+exec "$HEXU_E2E_NODE" "$HEXU_E2E_BACKEND" "$@"
+EOF
+chmod 755 hexud
+printf '%s\n' '${JSON.stringify({ version })}' > package.json
+`;
+  const checkRunning = async (tag: string) => {
+    const running = await run("status");
+    assert.equal(running.tag, tag);
+    assert.equal(running.daemon.status, "healthy");
+    assert.ok(running.daemon.pid > 0);
+    assert.ok(running.daemon.worker_pid > 0);
+    const endpoint = /^127\.0\.0\.1:(\d+)$/.exec(running.daemon.listen);
+    assert.ok(endpoint && Number(endpoint[1]) > 1024 && Number(endpoint[1]) !== 6767);
+    const health = await fetch(`http://${running.daemon.listen}/api/health`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(health.status, 200);
+    assert.equal((await health.json()).status, "ok");
+  };
+
+  const oldTag = "hexu-server-v90.0.1";
+  const newTag = "hexu-server-v90.0.2";
+  reset(true);
+  releaseIn(SERVER_REPO, oldTag, { "hexu-server-linux-x64": bundle("90.0.1") });
+  try {
+    await run("install");
+    assert.equal((await run("status")).daemon.status, "stopped");
+    const savedConfig = readFileSync(config);
+    assert.equal((await run("migrate", "--fix", "--dry-run")).changed, false);
+    assert.deepEqual(readFileSync(config), savedConfig);
+    await run("config", "set", "sandbox", "none");
+    await run("start");
+    await checkRunning(oldTag);
+    // This fixture starts a Node supervisor whose executable is outside the installed release.
+    await run("stop", "--force");
+
+    releaseIn(SERVER_REPO, newTag, { "hexu-server-linux-x64": bundle("90.0.2") });
+    await run("update", "--only-daemon");
+    assert.equal((await run("status")).tag, newTag);
+    await run("rollback");
+    await run("start");
+    await checkRunning(oldTag);
+    await run("stop", "--force");
+    assert.equal((await run("status")).daemon.status, "stopped");
+    assert.equal(existsSync(join(home, "config", "systemd", "user", "hexu.service")), false);
+    const serviceCalls = join(home, "systemctl.calls");
+    if (existsSync(serviceCalls)) {
+      assert.doesNotMatch(readFileSync(serviceCalls, "utf8"), /\b(enable|start|restart|stop)\b/);
+    }
+  } finally {
+    await run("stop", "--force").catch(() => {});
+  }
+});
+
 test("installs hexu, hexu-server and hexu.app from split repositories", async () => {
   reset(true);
   releaseIn(CLI_REPO, "hexu-v1.1.7", { [HEXU]: hexu("hexu-v1.1.7") });
@@ -335,7 +450,7 @@ test("keeps the old app if the new one is damaged or does not start", async () =
   assert.equal(done.status, 1);
   assert.equal(done.version, "old");
   assert.equal(done.record, undefined);
-  assert.equal(done.calls, "v1-1 install \n");
+  assert.equal(done.calls, "v1-1 install --output\n");
 });
 
 test("does not take a server error for a missing file", async () => {
@@ -469,6 +584,60 @@ test("Linux installer preserves other daemon install failures", async () => {
   assert.deepEqual(done.commands, ["hexu"]);
 });
 
+/** A macOS CLI whose `install` fails with `$DAEMON_ERROR`, beside releases without a daemon for macOS. */
+function macWithoutDaemon(): void {
+  reset(true);
+  const cli = `#!/bin/sh
+case "$*" in
+  "install --output text") printf 'hexu: %s\\n' "$DAEMON_ERROR" >&2; exit 3 ;;
+  "skills install --all") echo "skills install --all" >> "$HEXU_PREFIX/calls" ;;
+  *) exit 1 ;;
+esac
+`;
+  releaseIn(CLI_REPO, "hexu-v1.1.7", { [HEXU]: cli });
+  releaseIn(SERVER_REPO, "hexu-server-v0.23.2-1", { "hexu-server-linux-x64": "daemon" });
+  releaseIn(UI_REPO, "hexu-ui-v1.1.14", { [DMG]: image("one") });
+}
+
+const github = () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+test("installs the macOS CLI, app and skills when no daemon release is published", async () => {
+  macWithoutDaemon();
+  for (const error of [
+    `no release found for ${HOST}`,
+    `${github()}${SERVER_REPO}/releases/latest does not exist`,
+    `${github()}${SERVER_REPO}/releases/download/hexu-server-v0.23.2-1/${LEGACY_PASEO}.sha256 does not exist`,
+    `no release found for maci0/hexu-server\nsee: ${github()}${SERVER_REPO}/releases`,
+  ]) {
+    const done = await install({ existing: "none", env: { DAEMON_ERROR: error } });
+    assert.equal(done.status, 0, done.output);
+    assert.match(done.output, new RegExp(`hexu-server is not published for ${HOST} yet.*hexu install`));
+    assert.equal(done.version, "one");
+    assert.deepEqual(done.commands, ["hexu"]);
+    assert.equal(done.calls, "skills install --all\n");
+    assert.match(done.output, /Open hexu\.app to connect to another computer/);
+    assert.match(done.output, /Run "hexu install" once hexu-server is published/);
+    assert.doesNotMatch(done.output, /setup starts the daemon/);
+  }
+});
+
+test("macOS installer preserves other daemon install failures", async () => {
+  macWithoutDaemon();
+  const done = await install({ existing: "none", env: { DAEMON_ERROR: "cannot reach github.com" } });
+  assert.equal(done.status, 3, done.output);
+  assert.match(done.output, /cannot reach github\.com/);
+  assert.match(done.output, /daemon is not\. Run ".*\/hexu install" to try again/);
+  assert.equal(done.calls, undefined);
+});
+
+test("does not claim a daemon when neither it nor the macOS app is installed", async () => {
+  macWithoutDaemon();
+  broken = `${DMG}.sha256`;
+  const done = await install({ existing: "none", env: { DAEMON_ERROR: `no release found for ${HOST}` } });
+  assert.equal(done.status, 1, done.output);
+  assert.match(done.output, /The hexu command is installed, but hexu\.app is not/);
+});
+
 /** A Linux CLI that records its calls, and a UI that answers `--version`. */
 function linuxRelease(ui = "#!/bin/sh\necho hexu-ui 1.0.1\n"): void {
   reset(true);
@@ -583,7 +752,7 @@ test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", as
   assert.equal(existsSync(join(appsDir, "hexu.app", "Contents", "MacOS", "hexu-ui")), true);
 });
 
-test("install.sh + hexu install preserves an existing regular Paseo install byte-for-byte while installing side-by-side", async () => {
+test("install.sh + hexu install preserves an existing regular Paseo install byte-for-byte while installing side-by-side", async (t) => {
   if (process.platform === "win32") return;
   const realHost =
     process.platform === "darwin"
@@ -595,8 +764,11 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
         : "";
   if (realHost === "") return;
 
-  const binaryPath = process.env.HEXU_BINARY ?? join(import.meta.dirname, "../../hexu-cli/target/debug/hexu");
-  if (!existsSync(binaryPath)) throw new Error("Build hexu-cli or set HEXU_BINARY to the CLI executable");
+  const binaryPath = process.env.HEXU_BINARY ?? join(import.meta.dirname, "..", "builds", `hexu-${realHost}`);
+  if (!existsSync(binaryPath)) {
+    assert.ok(!process.env.HEXU_BINARY, `${binaryPath} does not exist`);
+    return t.skip("set HEXU_BINARY to a hexu executable");
+  }
   const hexuBinary = readFileSync(binaryPath);
   const makeMockServer = (ver: string, innerBin = "hexu-server") =>
     [
@@ -660,7 +832,8 @@ test("install.sh + hexu install preserves an existing regular Paseo install byte
   if (realHost === "linux-x64") {
     const missingDaemonTag = latestByRepo.get(SERVER_REPO)!;
     latestByRepo.delete(SERVER_REPO);
-    for (const missing of ["no release", "other platforms only"]) {
+    for (const missing of ["no release", "empty repository", "other platforms only"]) {
+      if (missing === "empty repository") latestByRepo.set(SERVER_REPO, "");
       if (missing === "other platforms only") {
         releaseIn(SERVER_REPO, "hexu-server-v0.23.3", { "hexu-server-windows-x64.exe": "other host" });
       }

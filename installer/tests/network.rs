@@ -1,6 +1,5 @@
 //! Downloads against a server whose certificate comes from a private authority, as a company proxy
 //! that inspects TLS presents one, and through a SOCKS proxy.
-#![cfg(unix)]
 #![allow(deprecated, reason = "the ring provider, as hexu itself installs")]
 
 use hexu_installer::net::Net;
@@ -141,8 +140,10 @@ fn downloads_trust_the_system_certificates_and_use_a_socks_proxy() {
         .get("http://hexu.invalid/file", true, false)
         .unwrap_err()
         .to_string();
+    // Windows ignores the case of names, so the first spelling that is asked for matches there.
+    let name = if cfg!(windows) { "all_proxy" } else { "ALL_PROXY" };
     assert!(
-        error.contains("ALL_PROXY is not a proxy address"),
+        error.contains(&format!("{name} is not a proxy address")),
         "{error}"
     );
     assert!(!error.contains("secret"), "{error}");
