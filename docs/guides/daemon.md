@@ -241,7 +241,7 @@ Linux `hexu start` applies `~/.hexu/config.json` to daemon+descendants. Edit `he
 - `cpu` (default `95%` cores): %, cores (`2.5`, min `0.1`), `none`
 - `swap` (default `none`, unlimited): size, %, `0` (no swap), `none`
 - `tasks` (default `none`, unlimited): count >=100, `none`
-- `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps per-process memory only. `hexu-ui` **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
+- `sandbox` (default `auto`): transient systemd scope → writable `cgroup` v2 → `ulimit` (or `none`). First two cap group (OOM kill, CPU throttle); `ulimit` caps memory per process. With `memory=none`, the fallback keeps any limit inherited from the parent process. `hexu-ui` **Resources** edits local `hexu` CPU live+persists (separate systemd units keep own).
 
 `hexu restart` preserves state, history, queues and terminals with existing limits. Clients reconnect. Linux/macOS `--keep-agents` preserves agent processes. Windows or older versions may interrupt turns. `agents.resumeOnStartup` resumes eligible work.
 
