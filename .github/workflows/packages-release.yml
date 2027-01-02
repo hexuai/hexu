@@ -192,8 +192,57 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  linux-installer:
+    name: Test and build static Linux x64 installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: installer
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare Rust, musl, and Xvfb
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-unknown-linux-musl
+          rustup default 1.101.0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools xvfb binutils file
+      - name: Test the installer on Linux
+        run: |
+          cargo test --locked
+          xvfb-run -a cargo test --locked --test linux_gui x11_live_window_open_paint_and_close_smoke -- --ignored
+      - name: Build static Linux x64 installer, verify, and checksum
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: -C target-feature=+crt-static -C link-self-contained=yes -C relocation-model=static
+        run: |
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          mkdir -p dist
+          name='hexu-installer-linux-x64'
+          cp target/x86_64-unknown-linux-musl/release/hexu-installer "dist/$name"
+          chmod 755 "dist/$name"
+          file_out="$(file "dist/$name")"
+          echo "$file_out"
+          echo "$file_out" | grep -q "statically linked"
+          if readelf -d "dist/$name" 2>/dev/null | grep -q "NEEDED"; then
+            echo "ERROR: dynamic shared library dependencies found:"
+            readelf -d "dist/$name" | grep "NEEDED"
+            exit 1
+          fi
+          "./dist/$name" --version
+          (cd dist && sha256sum "$name" > "$name.sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-required-linux-installer-x64
+          path: installer/dist/
+          if-no-files-found: error
+          overwrite: true
+
   publish:
-    needs: [source, package, windows]
+    needs: [source, package, windows, linux-installer]
     runs-on: *runner
     permissions:
       contents: write
@@ -207,7 +256,7 @@ jobs:
       - name: Verify Windows and Linux release assets
         working-directory: release
         run: |
-          files=(hexu-installer-windows-x64.exe hexu-ui-linux-x64.AppImage hexu-ui-linux-x64.flatpak)
+          files=(hexu-installer-linux-x64 hexu-installer-windows-x64.exe hexu-ui-linux-x64.AppImage hexu-ui-linux-x64.flatpak)
           LC_ALL=C sort -k2 -- "${files[@]/%/.sha256}" > SHA256SUMS
           sha256sum --strict -c SHA256SUMS
       - name: Publish the desktop release
@@ -227,12 +276,13 @@ jobs:
               sha256sum --strict -c hexu-ui-macos.dmg.sha256
               LC_ALL=C sort -k2 -o SHA256SUMS SHA256SUMS hexu-ui-macos.dmg.sha256
             fi
-            gh release upload "$tag" --clobber -- hexu-installer-windows-x64.exe{,.sha256} \
+            gh release upload "$tag" --clobber -- hexu-installer-linux-x64{,.sha256} \
+              hexu-installer-windows-x64.exe{,.sha256} \
               hexu-ui-linux-x64.{AppImage,flatpak}{,.sha256} SHA256SUMS
             gh release edit "$tag" --title "$title"
           else
             gh release create "$tag" --verify-tag --title "$title" --latest=true \
-              --notes "Windows installer and desktop packages for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
+              --notes "Linux and Windows installers and desktop packages for hexuai/hexu-ui@$UI_TAG. Verify downloads with SHA256SUMS." -- *
           fi
 
   dmg:
@@ -267,7 +317,7 @@ jobs:
         run: |
           tag=$GITHUB_REF_NAME
           sha256sum --strict -c hexu-ui-macos.dmg.sha256
-          for file in hexu-installer-windows-x64.exe hexu-ui-linux-x64.{AppImage,flatpak}; do
+          for file in hexu-installer-linux-x64 hexu-installer-windows-x64.exe hexu-ui-linux-x64.{AppImage,flatpak}; do
             gh release download "$tag" -p "$file.sha256"
           done
           LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS

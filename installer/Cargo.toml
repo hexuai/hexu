@@ -22,6 +22,14 @@ tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "gzip", "socks-proxy"] }
 webpki-root-certs = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ab_glyph = "0.2"
+libc = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
+x11rb = { version = "0.13", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
