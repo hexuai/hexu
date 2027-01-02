@@ -2,7 +2,7 @@ import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/c
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Switch, Text, TextInput, View } from "react-native";
-import type { Configuration, Entry, RunPoint, RunSummary } from "./server/experiments";
+import type { Configuration, Entry, RunPoint, RunSummary } from "./shared/types";
 import {
   buildDeclarativeSpecs, computeSummary, exportCsv, exportJsonl, formatDuration,
   formatImprovementBadge, formatNumber, type AnalyticsTab, type XAxisMode,
