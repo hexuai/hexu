@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { stageBundledPlugins } from "./plugin-staging";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BUNDLED_SERVER_PLUGINS = ["cua-driver", "manager", "parquet", "shared-board", "sortie", "visual-ask"];
+const BUNDLED_SERVER_PLUGINS = ["cua-driver", "kanban", "manager", "parquet", "records", "shared-board", "sortie", "visual-ask"];
 
 describe("bundled plugins standalone build and regressions", () => {
   for (const name of BUNDLED_SERVER_PLUGINS) {
@@ -87,23 +87,18 @@ describe("bundled plugins standalone build and regressions", () => {
     expect(text).toContain("${provider}/${model}");
   });
 
-  test("stageBundledPlugins stages all plugins with unprefixed IDs including parquet", () => {
+  test("stageBundledPlugins follows the manifest inventory and uses unprefixed IDs", () => {
     const dest = mkdtempSync(join(tmpdir(), "hexu-stage-all-"));
     try {
-      const staged = stageBundledPlugins(join(ROOT, "plugins"), dest);
-      expect(staged).toEqual([
-        "alias",
-        "cleanup",
-        "cua-driver",
-        "daybreak",
-        "manager",
-        "parquet",
-        "shared-board",
-        "sortie",
-        "subscriptions",
-        "visual-ask",
-        "yolo",
-      ]);
+      const sources = join(ROOT, "plugins");
+      const staged = stageBundledPlugins(sources, dest);
+      const expected = readdirSync(sources, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => join(sources, entry.name, "paseo-plugin.json"))
+        .filter((manifest) => existsSync(manifest))
+        .map((manifest) => JSON.parse(readFileSync(manifest, "utf8")).id.replace(/^paseo-/, ""));
+      expect([...staged].sort()).toEqual(expected.sort());
+      for (const id of ["kanban", "parquet", "records"]) expect(staged).toContain(id);
       for (const id of staged) {
         const manifest = JSON.parse(readFileSync(join(dest, id, "paseo-plugin.json"), "utf8"));
         expect(manifest.id).toBe(id);
