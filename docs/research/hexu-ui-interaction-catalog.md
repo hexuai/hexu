@@ -1,6 +1,6 @@
 # Exhaustive hexu-ui User Interaction Catalog
 
-Research snapshot of 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `SettingsSection` tabs and 28 remappable `ShortcutAction` bindings. Each section maps controls to source files under `hexu-ui/src/`.
+Research snapshot of 24 `ActiveView` screens, 10 `ExplorerTab` panels, 23 `SettingsSection` tabs and 28 remappable `ShortcutAction` bindings. Each section maps controls to source files under `hexu-ui/src/`.
 
 ## Summary by Domain
 
@@ -19,7 +19,7 @@ Research snapshot of 23 `ActiveView` screens, 10 `ExplorerTab` panels, 20 `Setti
 13. [Schedules, tasks and agents](#13-schedules-better-paseo-spydrhive-arena--agent-graph) · `Page`, `Sidebar`, `Conversation` · `ui/hive/*`, `ui/arena/*`, `ui/agent_graph/*`
 14. [Statistics, maps and tools](#14-statistics-workspace-map-sweep-session-import-bug-reports-visual-ask--microvm) · `Page`, `Overlay`
 15. [Ambient modes](#15-ambient-modes--vibe-mode--stroll) · Fullscreen / `Overlay` · `ui/vibe/*`
-16. [Settings and shared widgets](#16-settings-22-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
+16. [Settings and shared widgets](#16-settings-23-sections-setup-wizard-accounts-plugins-skills-yolo--shared-widgets) · `Page`, `Overlay` · `ui/accounts/*`, `ui/plugins/*`, `ui/skills/*`
 
 ## 1. Global Shortcuts, Chords, Input, Clipboard, Space-Hold & OS DnD
 
@@ -503,13 +503,13 @@ Promenade easter egg and live agent switcher.
 
 Keys (`Esc`, `←`/`→` time, `T` presets, `R` live, `F` fireworks), Wheel time scrub, Pointer parallax/cat gaze, Sun/Moon orb drag, Agent walkers click-open, 6 interactive props (balloon, sloop, ice cream cart, cat, guitarist, dog), Background clicks (water ripple/dolphins, night meteor, promenade pigeons)
 
-## 16. Settings (22 Sections), Setup Wizard, Accounts, Plugins, Skills, YOLO & Shared Widgets
+## 16. Settings (23 Sections), Setup Wizard, Accounts, Plugins, Skills, YOLO & Shared Widgets
 
-**Settings Shell & 22 Sections** · `ui/settings.rs`, `ui/settings/*`, `ui/daemon_settings/*`, `ui/voice_settings.rs`, `ui/plugin_settings/*`
+**Settings Shell & 23 Sections** · `ui/settings.rs`, `ui/settings/*`, `ui/daemon_settings/*`, `ui/voice_settings.rs`, `ui/plugin_settings/*`, `ui/mcp_settings.rs`
 
 Desktop and daemon settings in `Pane::Page`.
 
-Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`Esc`/pagination, `Settings level` segmented), Left Nav (5 collapsible groups, 22 sections, narrow select), Level-hint jump buttons
+Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`Esc`/pagination, `Settings level` segmented), Left Nav (5 collapsible groups, 23 sections, narrow select), Level-hint jump buttons
 
 - **Appearance** (theme grid, Auto light/dark menus, density, terminal theme, Zen, titlebar)
 - **Animations** (Motion + Arena + 7 effect toggles + Home anim)
@@ -527,10 +527,11 @@ Header (`Setup wizard`, `Feature tour`, `Ctrl+F` search with `↑↓`/`Enter`/`E
 - **Git**
 - **Bug Reports**
 - **Plugins** (search, 5 filter chips, virtualized rows, install/remove confirms, screenshot lightbox, UI mode, reload/logs, build from source)
+- **MCP** (server list, status, tools inspection, add/edit/remove MCP server configuration)
 - **Connection** (URL/password, QR pairing, clipboard sync, LAN discovery/PIN, saved remotes)
 - **Local Daemon** (self-install, lifecycle confirms, runtime switch confirm, config/limits sliders, logs, migration check, rollback confirm)
 - **Doctor**
-- **Performance** (VSync, Max FPS + custom slider, Frame timing HUD)
+- **Performance** (VSync, Max FPS + custom slider, Frame timing HUD, Adaptive prefetch toggle & learned model reset)
 - **Experimental** (4 toggles with risks, microVM options, 2 daemon plugins, Turn all off confirm)
 - **Updates** (auto-update, hexu-ui/daemon install/reload)
 
