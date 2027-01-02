@@ -20,7 +20,6 @@ See [Git sources, manifests and Manager actions](../guides/external-plugins.md#s
 
 - [`manager`](../../plugins/manager/README.md) (enabled) Pinned workspace assistant, voice commands, Memory, layout/schedule/MicroVM actions
 - [`cua-driver`](../../plugins/cua-driver/README.md) (enabled) Host and container Computer Use (`Desktop` tab) with DMA-BUF/SHM, TailRemote, and VNC
-- [`sortie`](../../plugins/sortie/README.md) (enabled if `sortie` on `PATH`) Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell
 - [`visual-ask`](../../plugins/visual-ask/README.md) (enabled) Interactive native visual widgets for coding agents
 - [`parquet`](../../plugins/parquet/README.md) (disabled) Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts)
 - [`kanban`](../../plugins/kanban/README.md) Workspace cards, exclusive claims, dependencies and cost tracking

@@ -36,7 +36,6 @@ Stable references for `hexu.ai`
 
 - [Computer Use (`cua-driver`)](../plugins/cua-driver/README.md)
 - [Manager](../plugins/manager/README.md)
-- [Sortie VM sessions](../plugins/sortie/README.md)
 - [Visual Ask widgets](../plugins/visual-ask/README.md)
 - [Parquet recorder (disabled by default)](../plugins/parquet/README.md)
 - [On-demand MCP proxy](../scripts/mcp-on-demand/README.md) · Blender and SolidCraft on Linux

@@ -44,8 +44,8 @@ Verify that `hexu status` reports port 6770. Open your existing desktop app and 
 
 ## Bundled plugins
 
-[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](hexu-ui.md#manager), [Parquet recorder](../../plugins/parquet/README.md), [Subscriptions](hexu-ui.md#subscriptions), [Visual Ask](../../plugins/visual-ask/README.md), YOLO, [Sortie](../../plugins/sortie/README.md).
-- **Fresh home:** `hexu install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Sortie if CLI found, Daybreak if eligible hardware-key session exists, and seeds `parquet` disabled by default.
+[Plugins](../../plugins/): Computer Use, aliases, cleanup, Daybreak, [Manager](hexu-ui.md#manager), [Parquet recorder](../../plugins/parquet/README.md), [Subscriptions](hexu-ui.md#subscriptions), [Visual Ask](../../plugins/visual-ask/README.md), YOLO.
+- **Fresh home:** `hexu install` copies to `<PASEO_HOME>/plugins/<id>/`, registers in `config.json`, sets `pluginsEnabled` if unset; enables Daybreak if eligible hardware-key session exists, and seeds `parquet` disabled by default.
 - **Existing Paseo home:** pre-migration, current launchers skip plugin/config edits on install/update/rollback; opt in via [`hexu migrate`](#migrate-from-paseo-or-paseo-bun) or `hexu plugins sync [--home <path>]`.
 - **Updates:** refreshes `.hexu-bundled` dirs, preserves enablement, tracks IDs in `<PASEO_HOME>/plugins/.hexu-seeded.json` (`0600`), skips user-installed/removed seeded plugins.
 

@@ -49,7 +49,7 @@ Keep `hexu-server` running across reboots:
 | **`hexu` CLI** | [`hexuai/hexu-cli`](https://github.com/hexuai/hexu-cli) | Standalone Rust CLI (`install`, `update`, `service`, `doctor`, SSH tunnels, skills). |
 | **`hexu-installer`** | [`hexuai/hexu` Releases](https://github.com/hexuai/hexu/releases) | Native Windows x64 GUI installer ([source](installer/)). |
 | **`hexu-server`** | [`hexuai/hexu-server`](https://github.com/hexuai/hexu-server) | Standalone Tokio gateway, backend supervision, and self-extracting server bundle. |
-| **Plugins & skills** | [`hexuai/hexu`](https://github.com/hexuai/hexu) | Bundled extensions (Manager, Computer Use, Sortie, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
+| **Plugins & skills** | [`hexuai/hexu`](https://github.com/hexuai/hexu) | Bundled extensions (Manager, Computer Use, Visual Ask, Parquet recorder, Subscriptions, Aliases, Cleanup, Daybreak, YOLO), shared skills, and umbrella docs. |
 | **`hexu-paseo` backend** | [`hexuai/hexu-paseo`](https://github.com/hexuai/hexu-paseo) | First supported backend, bundled and supervised as a sibling process by `hexu-server`. |
 
 See [Architecture](docs/architecture.md) for the process model, backend boundary, and wire transport.
