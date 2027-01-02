@@ -81,6 +81,33 @@ Linux offloads upload/submit/present to render thread. PGO @ load 9-13: UI CPU m
 
 ![hexu-ui whole-frame cost before and after retained GPU panels](../images/charts/perf-hexu-ui-frametime.svg)
 
+### Release frame measurements
+
+Baseline [#249](https://github.com/hexuai/hexu/pull/249) (`fc5f9cde`) → optimized. Shared Linux 7.3.10 host, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Locked `bench` releases, 3 GiB process limit, no swap, 40 warmup frames per run. Frame results use medians of three alternating pairs (optimized first at 960 frames). LongChat at 1,920 frames uses four pairs, two per order.
+
+[Render cases](https://github.com/hexuai/hexu-ui/blob/main/src/bench/render.rs) · four logical CPUs, 1280×820 pixels, p50/p95/p99. CPU spans layout through submission, GPU only the render pass.
+
+| Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenTabs | 150 | 690/764/857 → 407/515/628 | 16/17/17 → 16/17/17 | 6.88/7.28/7.45 → 4.17/4.58/4.75 | 3.53/3.91/4.38 → 2.04/2.54/2.73 |
+| GroupedTabs | 150 | 606/695/781 → 511/596/653 | 16/17/17 → 16/17/17 | 7.70/8.11/8.28 → 6.41/6.75/6.92 | 3.08/3.53/3.95 → 2.60/3.02/3.33 |
+| LongChat | 150 | 662/779/861 → 620/762/817 | 17/18/18 → 17/18/18 | 6.36/6.64/6.76 → 6.35/6.63/6.75 | 3.25/3.86/4.28 → 3.08/3.62/4.07 |
+| LongFind | 150 | 571/650/720 → 551/648/694 | 21/22/22 → 21/22/22 | 5.15/5.23/5.23 → 5.15/5.23/5.23 | 2.89/3.25/3.70 → 2.81/3.11/3.52 |
+| OpenTabs | 480 | 701/817/1,008 → 413/497/582 | 16/17/17 → 16/33/34 | 6.88/7.29/7.46 → 4.17/4.59/4.75 | 3.59/4.14/4.52 → 2.09/2.51/2.86 |
+| GroupedTabs | 480 | 616/733/912 → 505/644/785 | 16/17/17 → 16/17/17 | 7.71/8.12/8.29 → 6.34/6.75/6.92 | 3.15/3.58/4.15 → 2.58/3.20/3.95 |
+| LongChat | 480 | 595/699/825 → 594/777/881 | 17/18/18 → 17/18/18 | 5.94/6.52/6.65 → 5.94/6.51/6.64 | 2.99/3.39/3.93 → 2.97/3.78/4.47 |
+| LongFind | 480 | 545/676/807 → 533/600/706 | 21/22/22 → 21/22/22 | 4.76/5.21/5.23 → 4.77/5.21/5.23 | 2.79/3.30/3.97 → 2.73/3.05/3.52 |
+| OpenTabs | 960 | 704/843/1,081 → 412/493/582 | 16/17/17 → 16/17/17 | 6.88/7.29/7.46 → 4.18/4.59/4.75 | 3.60/4.28/5.49 → 2.08/2.48/2.85 |
+| LongChat | 960 | 579/742/893 → 570/732/1,232 | 17/18/18 → 17/35/36 | 5.40/6.43/6.63 → 5.39/6.42/6.62 | 2.87/3.66/4.42 → 2.85/3.62/6.00 |
+| LongChat | 1920 | 282/659/847 → 285/682/815 | 17/26/27 → 17/34/35 | 2.58/6.28/6.55 → 2.58/6.28/6.55 | 1.39/3.20/4.01 → 1.41/3.34/3.99 |
+| Conversation | 150 | 158/215/233 → 158/208/248 | 17/17/18 → 17/17/18 | 0.74/1.20/1.22 → 0.74/1.20/1.21 | 0.75/1.02/1.13 → 0.74/0.97/1.04 |
+| Sidebar | 150 | 127/199/225 → 122/197/224 | 14/14/14 → 14/14/14 | 0.57/1.00/1.17 → 0.57/1.00/1.17 | 0.57/0.97/1.10 → 0.55/0.95/1.09 |
+
+- Both scenes traverse the full strip for geometry and input. Over 480 frames, OpenTabs (500 ungrouped tabs) cut allocations/frame from 4,493/4,626/4,795 to 1,450/1,583/1,752. GroupedTabs (2,000 tabs, all but one collapsed into one chip) cut median allocations from 4,408 to 2,404.
+- Compare equal run lengths because conversation repaint frequency varies. OpenTabs GPU p95 rose at 480 frames despite unchanged shape, job and mesh byte percentiles, then recovered at 960. LongChat showed no consistent gain. CPU p95 rose at 480 despite nearly identical instruction counts, CPU p99 rose at 960 and fell slightly vs baseline at 1,920, where both CPU and GPU p95 remained higher.
+- Peak RSS (KiB) · six scenes 187,112 → 185,140, four 480-frame scenes 187,452 → 185,728, two 960-frame scenes 145,592 → 144,112, separate LongChat 145,142 → 144,398.
+- All 1,363 frame digests matched. Xvfb/glow task board and command palette screenshots were byte-identical across builds and retained/fresh draws. Both X11 sessions logged two BadWindow messages on exit. Seven guards caught all seven injected faults in a test copy. Disabling the culling guard painted 256 titles across 920 pixels, failing visibility.
+
 ## 2. Algorithmic Scaling (`N = 1` to `100,000`)
 
 `8dd4e99→b4a6358`, 22 workloads ([report](benchmarks/hexu-ui-perf.html), [JSON](benchmarks/hexu-ui-perf.json), [changes](performance.md#key-architectural-and-algorithmic-changes)); ins @ 10K (bounded @ 100K): `update.agent` 125.1× (`179.12→1.43M`), `update.workspace` 99.1× (`131.27→1.33M`, O(N)→O(log N)); `palette.idle` 25.8× (`46.69→1.81M`), `frame.sidebar` 5.2× (O(N)→O(1)); `history.load` 6.4× (O(N²)→O(N)); `frame.board` 7.3×; `palette.type` 4.0×; `stream.code` 3.7× @ 100 KB (O(doc)→O(delta)); `find.type` 34.8× (`226.1→10.6→6.50M`, O(rows×matches)→O(rows+matches)).
@@ -94,6 +121,21 @@ Linux offloads upload/submit/present to render thread. PGO @ load 9-13: UI CPU m
 **Pickers/streaming/skills:** [Pickers/web timing](../research/picker-performance.md) ([report](benchmarks/hexu-ui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`hexu-ui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
 
 ![Measured speedups across hexu-ui, pickers, Find, streaming, and skills](../images/charts/perf-hexu-ui-speedups.svg)
+
+### Large workspace operations
+
+These Linux `rustc -O` models measure individual operations outside the frame loop. Workspace measurements exclude drawing and restoring the incoming workspace. Socket measurements exclude kernel I/O and decoding.
+
+| Operation | Time µs | Allocated bytes |
+| --- | ---: | ---: |
+| Save outgoing Explorer data, 100,000 diff lines and 10,000 files | 6,912 → 0.28 | 12,028,261 → 1,112 |
+| Same operation, 1,000 diff lines and 100 files | 26.02 → 0.16 | 119,977 → 1,112 |
+| Plan history loads, 10,000 agents in one workspace and 48 tabs | 1,791 → 344 | 1,777,644 → 21,334 |
+| Same agent count, 5,000 in the workspace and 500 tabs | 10,616 → 442 | 1,682,660 → 79,614 |
+
+- [Explorer](https://github.com/hexuai/hexu-ui/blob/main/src/state/explorer.rs) moves discarded trees and diffs into the LRU. Switching scopes still copies a snapshot because two scopes can resolve to the same live comparison. Five alternating pairs of 21 fixtures used the extracted save methods. Large-case instructions dropped from 53.78M to 1,605 and cycles from 18.32M to 1,868.
+- [History planning](https://github.com/hexuai/hexu-ui/blob/main/src/state/history.rs) keeps the best 128 ranked candidates and all open tabs. The daemon takes up to 48 additional agents. The local cache prefers the active workspace. Five alternating pairs used precomputed status, constant fetch limits and no I/O. The 48-tab case used 25 calls per run and the 500-tab case used two.
+- [Socket buffering](https://github.com/hexuai/hexu-ui/blob/main/src/daemon_socket.rs) advances a cursor and compacts partial frames on refill. A burst of 128 × 64-byte frames moves zero unread bytes, down from 520,192. In three alternating pairs of 1,000 groups of 20 ready 8 KiB reads, p50/p95/p99 µs fell from 4.05/4.21/4.35 to 0.50/0.54/0.70. One 8 KiB frame was flat at 0.224 → 0.223 µs p50. Delaying the buffer reset until refill was rejected after a 359 → 381 ns single-frame pilot.
 
 ## 3. Differential CPU Flamegraphs
 
