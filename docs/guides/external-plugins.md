@@ -36,6 +36,11 @@ Uninstalling leaves saved settings in `plugin-settings/<plugin-id>/` in the
 daemon home. Reinstall under the same plugin ID on the same daemon to pick up
 those settings automatically.
 
+To restore an unmodified bundled plugin removed in Settings, run
+`hexu plugin add <retained-plugin-directory> --enable` for the same daemon
+home. For Alias, the directory is `plugins/alias/` inside that home.
+Restart the daemon if it is running.
+
 Older daemons can delete settings during removal. If Settings says an update
 is required, disable the plugin until you can update the daemon. Then remove
 it from Settings or through Manager.
