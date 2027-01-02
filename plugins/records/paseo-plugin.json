@@ -1,0 +1,14 @@
+{
+  "id": "records",
+  "name": "Engineering Records",
+  "description": "Search and maintain workspace ADRs, RFCs, PRDs and reports.",
+  "media": ["assets/records.png"],
+  "requirements": { "paseo": ">=0.23.2" },
+  "managerActions": {
+    "records_list": { "rpc": true, "title": "List records", "effect": "read" },
+    "records_search": { "rpc": true, "title": "Search records", "effect": "read" },
+    "records_open": { "rpc": true, "title": "Open record", "effect": "read" },
+    "records_prd_checklist": { "rpc": true, "title": "Check PRD readiness", "effect": "read" },
+    "records.workspaces": { "rpc": true, "title": "List records workspaces", "effect": "read" }
+  }
+}

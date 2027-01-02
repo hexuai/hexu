@@ -1,0 +1,11 @@
+{
+  "id": "kanban",
+  "name": "Kanban",
+  "description": "Coordinate workspace work with exclusive claims, dependencies and cost tracking.",
+  "media": ["assets/board.png"],
+  "requirements": { "paseo": ">=0.23.2" },
+  "managerActions": {
+    "kanban_list": { "rpc": true, "title": "List Kanban cards", "effect": "read" },
+    "kanban.workspaces": { "rpc": true, "title": "List Kanban workspaces", "effect": "read" }
+  }
+}

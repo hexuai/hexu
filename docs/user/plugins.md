@@ -23,6 +23,8 @@ See [Git sources, manifests and Manager actions](../guides/external-plugins.md#s
 - [`sortie`](../../plugins/sortie/README.md) (enabled if `sortie` on `PATH`) Remote Sortie VM sessions, live CPU/RAM/disk/net stats, saved logs, sync/shell
 - [`visual-ask`](../../plugins/visual-ask/README.md) (enabled) Interactive native visual widgets for coding agents
 - [`parquet`](../../plugins/parquet/README.md) (disabled) Local Parquet event recorder for DuckDB/Polars/Spark (stores full transcripts)
+- [`kanban`](../../plugins/kanban/README.md) Workspace cards, exclusive claims, dependencies and cost tracking
+- [`records`](../../plugins/records/README.md) Workspace ADRs, RFCs, PRDs and reports with cross-store search
 - [`shared-board`](../../plugins/shared-board/README.md) (disabled) EXPERIMENTAL & POTENTIALLY DANGEROUS. Share untrusted workspace or project text by Tailcat ID
 - [`subscriptions`](../guides/hexu-ui.md#subscriptions) (enabled) Multi-account quota tracking, failover, and per-agent account switching
 - [`alias`](../guides/hexu-ui.md#plugin-controls) (enabled) Custom `/slash` command shortcuts
