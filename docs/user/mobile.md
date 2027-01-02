@@ -11,8 +11,8 @@ build and signing instructions in the corresponding app checkout.
 2. In the mobile app, scan the QR code, choose its saved image, or paste the
    complete pairing link into **Daemon URL or pairing link**. Keep the code and
    link private.
-3. Tap **Connect**. Android builds with a shared workspace also offer **Open
-   workspace**. Open a known agent or conversation to confirm the host.
+3. [Open a client view](#open-a-client-view), then open a known agent to confirm
+   you reached the right host.
 
 See [pairing options](../guides/daemon.md#pair-another-device) to select a
 specific daemon home or endpoint from the CLI.
@@ -20,9 +20,9 @@ specific daemon home or endpoint from the CLI.
 ## Connect directly
 
 Enter a WebSocket address the device can reach, such as
-`wss://hexu.example.com/ws`. Enter the daemon password if prompted, then tap
-**Connect**. The default `127.0.0.1:6767` listener is local to the host. On a
-physical phone, `127.0.0.1` refers to the phone itself.
+`wss://hexu.example.com/ws`. Enter the daemon password if prompted, then
+[open a client view](#open-a-client-view). The default `127.0.0.1:6767` listener
+is local to the host. On a physical phone, `127.0.0.1` refers to the phone itself.
 
 The apps remember a direct address without a query after a successful
 connection. Pairing links and query-bearing addresses stay in the current
@@ -34,6 +34,20 @@ form for another attempt. Re-enter the password if the host requires one.
 An iOS Simulator on the daemon’s Mac can use `ws://127.0.0.1:6767/ws`. An
 Android emulator can use a loopback URL when its app checkout’s test guide
 sets up an ADB port forward. Use the URL and port from that guide.
+
+## Open a client view
+
+- On iOS, tap **Connect** to open the workspace.
+- On Android, tap **Open workspace** for workspaces, conversations and tools.
+  Tap **Connect** for the compact agent list and text conversations.
+
+In the workspace, tap **Tools** to open Files, Terminal or Settings. Use
+**Switch tabs** to return to an open tab. Tap the message box to open your
+phone’s keyboard.
+
+For plugins, open **Tools → Management → Settings** and search for **Plugins**.
+See [Reinstall a plugin](../guides/external-plugins.md#reinstall-a-plugin) for
+saved settings and the removal safeguard on older daemons.
 
 ## Troubleshoot a connection
 
