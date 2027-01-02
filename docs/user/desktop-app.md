@@ -14,7 +14,7 @@
 - **Autoresearch and reusable UI elements:** Explore scientific benchmark dashboards in [Autoresearch](../../plugins/autoresearch/README.md) powered by `hexu.ui.elements@1` (`LinePlot`, `ScatterPlot`, `BarChart`, `Histogram`, `Heatmap`, `MetricCard`, `DataTable`, and structural widgets).
 - **Profiles, subscriptions, and schedules:** Reuse [launch profiles](../guides/hexu-ui.md#agent-profiles), route by [account quota](../guides/hexu-ui.md#subscriptions), and [schedule cron jobs and heartbeats](../guides/hexu-ui.md#schedules).
 - **Resources, statistics, and diagnostics:** Monitor [live CPU/RAM/GPU/disk, vertical hold-and-drag tree depth scrubbing, and experimental Auto-optimize QoS](../guides/hexu-ui.md#resources-and-cleanup), track [local token usage and costs](../guides/hexu-ui.md#statistics) (`statistics.db`), inspect plugin and skill context footprints, tune local adaptive prefetch (**Settings > Performance**), and triage [bug reports](../guides/hexu-ui.md#bug-reports).
-- **Themes and ambient views:** Explore [27 themes plus Auto and motion controls](../guides/hexu-ui.md#appearance-and-motion), grayscale E-ink Zen Mode, [Vibe Mode](../guides/hexu-ui.md#vibe-mode), [Agent Office](../guides/hexu-ui.md#agent-office), Agent Graph, and Sweep.
+- **Themes and ambient views:** Explore [30 themes plus Auto and motion controls](../guides/hexu-ui.md#appearance-and-motion), grayscale E-ink Zen Mode, [Vibe Mode](../guides/hexu-ui.md#vibe-mode), [Agent Office](../guides/hexu-ui.md#agent-office), Agent Graph, and Sweep.
 
 ## Desktop tab (Computer Use / CUA)
 
