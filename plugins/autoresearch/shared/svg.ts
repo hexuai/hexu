@@ -1,4 +1,4 @@
-import type { RunPoint, RunSummary } from "../server/experiments";
+import type { RunPoint, RunSummary } from "./types";
 import {
   computeBestFrontier,
   computeEma,

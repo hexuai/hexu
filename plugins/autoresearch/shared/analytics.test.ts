@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Configuration, Entry, RunPoint, RunSummary } from "../server/experiments";
+import type { Configuration, Entry, RunPoint, RunSummary } from "./types";
 import {
   buildDeclarativeSpecs,
   computeBestFrontier,
